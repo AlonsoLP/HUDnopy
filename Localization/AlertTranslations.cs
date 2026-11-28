@@ -26,7 +26,21 @@ internal static class AlertTranslations
         "fuel-low", "fuel-critical", "overheating", "hull-critical", "shields-down",
         "interdiction", "danger", "cockpit-breach", "jump-arrival", "docking",
         "mission-activity", "mission-expiry", "bounty-reward", "crime-committed",
-        "cargo-activity", "carrier-activity", "exploration-activity", "copilot-safety"
+        "cargo-activity", "carrier-activity", "exploration-activity", "copilot-safety",
+        "odyssey-vitals", "cargo-full", "fuel-scoop-full", "exobio-sample-ready", "fsd-health-low",
+        "high-gravity", "sco-warning", "module-damage", "under-attack", "ship-scanned",
+        "wanted-target", "route-fuel", "limpets-reminder", "mining-prospect", "wishlist-material",
+        "silent-running", "flight-assist-off", "heat-damage", "carrier-tritium-low",
+        "shields-restored", "fighter-srv-damage", "target-shields-down",
+        "scoopable-star", "high-value-body", "docking-pad", "docking-denied", "route-complete", "jet-cone-boost",
+        "material-full", "community-goal-update", "player-message",
+        "emergency-drop", "afmu-repairs", "odyssey-temp-warn",
+        "mission-redirected", "hostile-system", "rank-promotion",
+        "first-discovery", "mining-hotspot", "carrier-jump-countdown",
+        "transfer-complete", "synthesis-complete", "passenger-alert",
+        "thargoid-contact", "notoriety-increase", "combat-gear-reminder",
+        "supercruise-assist-off", "surface-touchdown", "odyssey-combat-alert",
+        "external-service-error", "galnet-news"
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<AlertDefinition>> Catalog = Load();

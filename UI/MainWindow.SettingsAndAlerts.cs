@@ -37,9 +37,77 @@ namespace HUDnopy;
 /// </summary>
 public partial class MainWindow
 {
+    private string _alertCategoryFilter = "all";
+    private string _alertSearchText = string.Empty;
+    private readonly HashSet<string> _collapsedAlertCategories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (System.Windows.Controls.ComboBox Profile, System.Windows.Controls.Button Preview)> _alertSoundRowControls = new(StringComparer.OrdinalIgnoreCase);
+
+    private void ApplyAlertToolbarLocalization(IReadOnlyDictionary<string, string> text)
+    {
+        if (LblCargoFullThreshold is not null) LblCargoFullThreshold.Text = text["cargoFullThreshold"];
+        if (LblFsdHealthThreshold is not null) LblFsdHealthThreshold.Text = text["fsdHealthThreshold"];
+        if (LblHighGravityThreshold is not null) LblHighGravityThreshold.Text = text["highGravityThreshold"];
+        if (LblAlertToastDuration is not null) LblAlertToastDuration.Text = text["toastDurationTitle"];
+        if (ChkSuppressInfoAlertsInCombat is not null) ChkSuppressInfoAlertsInCombat.Content = text["suppressInfoCombat"];
+
+        if (LblAlertPreset is not null) LblAlertPreset.Text = text["presetLabel"];
+        if (BtnApplyAlertPreset is not null) BtnApplyAlertPreset.Content = text["applyPreset"];
+        if (LblAlertCategoryFilter is not null) LblAlertCategoryFilter.Text = text["categoryLabel"];
+        if (BtnAlertExpandCollapseAll is not null) BtnAlertExpandCollapseAll.Content = text["expandCollapseAll"];
+        if (TxtAlertSearch is not null) TxtAlertSearch.ToolTip = text["searchPlaceholder"];
+
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            if (CmbAlertPreset is not null)
+            {
+                string selectedPreset = CmbAlertPreset.SelectedValue as string ?? "critical";
+                var presets = new FilterOption[]
+                {
+                    new("critical", text["presetCritical"]),
+                    new("explore", text["presetExplore"]),
+                    new("combat", text["presetCombat"]),
+                    new("mining", text["presetMining"]),
+                    new("trade", text["presetTrade"]),
+                    new("all", text["presetAll"]),
+                    new("visual", text["presetVisualOnly"])
+                };
+                CmbAlertPreset.ItemsSource = presets;
+                CmbAlertPreset.SelectedValue = selectedPreset;
+                SizeComboBoxToLongestItem(CmbAlertPreset, presets.Select(p => p.Label));
+            }
+
+            if (CmbAlertCategoryFilter is not null)
+            {
+                var filterOptions = new FilterOption[]
+                {
+                    new("all", text["filterAll"]),
+                    new("catSurvival", text["catSurvival"]),
+                    new("catCombat", text["catCombat"]),
+                    new("catNavigation", text["catNavigation"]),
+                    new("catExploration", text["catExploration"]),
+                    new("catMining", text["catMining"]),
+                    new("catDockingCarrier", text["catDockingCarrier"]),
+                    new("catOperations", text["catOperations"])
+                };
+                CmbAlertCategoryFilter.ItemsSource = filterOptions;
+                CmbAlertCategoryFilter.SelectedValue = _alertCategoryFilter;
+                SizeComboBoxToLongestItem(CmbAlertCategoryFilter, filterOptions.Select(o => o.Label));
+            }
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+    }
+
     private void BuildAlertSettingsGrid()
     {
         var text = AlertControlTranslations.ForLanguage(_uiLanguage);
+        ApplyAlertToolbarLocalization(text);
+        _alertSoundRowControls.Clear();
+
         var soundProfiles = _alertSoundService.Profiles
             .Select(profile => new AlertSoundProfileOption(profile.Id, SoundProfileTranslations.Name(profile.Id, profile.Name, _uiLanguage)))
             .ToList();
@@ -57,7 +125,7 @@ public partial class MainWindow
         AlertSettingsGrid.RowDefinitions.Clear();
         Grid.SetIsSharedSizeScope(AlertSettingsGrid, true);
         AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4, GridUnitType.Star) });
-        AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.8, GridUnitType.Star) });
+        AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -69,23 +137,42 @@ public partial class MainWindow
         var allDefinitions = AlertDefinitions.ForLanguage(_uiLanguage);
         var categories = new (string Key, HashSet<string> Ids)[]
         {
-            ("catSurvival", new(StringComparer.OrdinalIgnoreCase) { "fuel-low", "fuel-critical", "overheating", "hull-critical", "shields-down", "cockpit-breach", "copilot-safety" }),
-            ("catCombat", new(StringComparer.OrdinalIgnoreCase) { "interdiction", "danger", "bounty-reward", "crime-committed" }),
-            ("catNavigation", new(StringComparer.OrdinalIgnoreCase) { "jump-arrival", "docking", "exploration-activity" }),
-            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "cargo-activity", "carrier-activity" })
+            ("catSurvival", new(StringComparer.OrdinalIgnoreCase) { "fuel-low", "fuel-critical", "overheating", "emergency-drop", "heat-damage", "hull-critical", "shields-down", "cockpit-breach", "fsd-health-low", "module-damage", "afmu-repairs" }),
+            ("catCombat", new(StringComparer.OrdinalIgnoreCase) { "interdiction", "danger", "under-attack", "thargoid-contact", "hostile-system", "shields-restored", "target-shields-down", "fighter-srv-damage", "combat-gear-reminder", "ship-scanned", "wanted-target", "crime-committed", "notoriety-increase" }),
+            ("catNavigation", new(StringComparer.OrdinalIgnoreCase) { "jump-arrival", "copilot-safety", "scoopable-star", "route-fuel", "route-complete", "jet-cone-boost", "fuel-scoop-full", "supercruise-assist-off", "high-gravity", "sco-warning", "silent-running", "flight-assist-off" }),
+            ("catExploration", new(StringComparer.OrdinalIgnoreCase) { "exploration-activity", "first-discovery", "high-value-body", "exobio-sample-ready", "surface-touchdown", "odyssey-vitals", "odyssey-temp-warn", "odyssey-combat-alert" }),
+            ("catMining", new(StringComparer.OrdinalIgnoreCase) { "cargo-activity", "cargo-full", "limpets-reminder", "mining-prospect", "mining-hotspot", "wishlist-material", "material-full", "synthesis-complete" }),
+            ("catDockingCarrier", new(StringComparer.OrdinalIgnoreCase) { "docking", "docking-pad", "docking-denied", "carrier-activity", "carrier-jump-countdown", "carrier-tritium-low" }),
+            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "mission-redirected", "passenger-alert", "bounty-reward", "community-goal-update", "rank-promotion", "transfer-complete", "player-message", "external-service-error", "galnet-news" })
         };
 
+        string query = _alertSearchText.Trim();
         var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var orderedGroups = new List<(string CategoryKey, List<AlertDefinition> Items)>();
         foreach (var (catKey, ids) in categories)
         {
-            var items = allDefinitions.Where(d => ids.Contains(d.Id)).ToList();
-            foreach (var item in items) placed.Add(item.Id);
+            var items = allDefinitions
+                .Where(d => ids.Contains(d.Id))
+                .Where(d => string.IsNullOrEmpty(query) ||
+                            d.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                            d.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (var item in allDefinitions.Where(d => ids.Contains(d.Id))) placed.Add(item.Id);
+            if (!string.Equals(_alertCategoryFilter, "all", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(_alertCategoryFilter, catKey, StringComparison.OrdinalIgnoreCase))
+                continue;
             if (items.Count > 0)
                 orderedGroups.Add((catKey, items));
         }
-        var remaining = allDefinitions.Where(d => !placed.Contains(d.Id)).ToList();
-        if (remaining.Count > 0)
+        var remaining = allDefinitions
+            .Where(d => !placed.Contains(d.Id))
+            .Where(d => string.IsNullOrEmpty(query) ||
+                        d.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        d.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (remaining.Count > 0 &&
+            (string.Equals(_alertCategoryFilter, "all", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(_alertCategoryFilter, "catOperations", StringComparison.OrdinalIgnoreCase)))
             orderedGroups.Add(("catOperations", remaining));
 
         var rowBrushEven = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0B, 0x0F, 0x15));
@@ -108,25 +195,67 @@ public partial class MainWindow
             };
             catHeader.SetResourceReference(Border.BackgroundProperty, "HudPanelAltBrush");
             catHeader.SetResourceReference(Border.BorderBrushProperty, "HudAccentBrush");
-            var catLabel = new TextBlock
+
+            var catHeaderDock = new DockPanel { LastChildFill = true };
+            var catToggles = new StackPanel
             {
-                Text = text.TryGetValue(categoryKey, out string? catTitle) ? catTitle : categoryKey,
-                FontSize = 11,
-                FontWeight = FontWeights.Bold,
+                Orientation = System.Windows.Controls.Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            catLabel.SetResourceReference(TextBlock.ForegroundProperty, "HudAccentBrush");
-            catHeader.Child = catLabel;
+            DockPanel.SetDock(catToggles, Dock.Right);
+
+            string[] groupIds = items.Select(i => i.Id).ToArray();
+            int activeCount = groupIds.Count(id =>
+            {
+                var p = _configService.Current.AlertPreferences[id];
+                return p.VisualEnabled || p.SoundEnabled || p.VoiceEnabled;
+            });
+            bool isCollapsed = string.IsNullOrEmpty(query) && _collapsedAlertCategories.Contains(categoryKey);
+
+            catToggles.Children.Add(CreateCategoryChannelToggle(groupIds, "VisualEnabled", text["visual"], text["categoryToggleTip"]));
+            catToggles.Children.Add(CreateCategoryChannelToggle(groupIds, "SoundEnabled", text["sound"], text["categoryToggleTip"]));
+            catToggles.Children.Add(CreateCategoryChannelToggle(groupIds, "VoiceEnabled", text["voice"], text["categoryToggleTip"]));
+            catHeaderDock.Children.Add(catToggles);
+
+            string catTitleText = text.TryGetValue(categoryKey, out string? catTitle) ? catTitle : categoryKey;
+            var catCollapseBtn = new System.Windows.Controls.Button
+            {
+                Content = $"{(isCollapsed ? "▸" : "▾")}  {catTitleText} ({activeCount}/{groupIds.Length})",
+                Background = System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(2, 4, 8, 4),
+                MinHeight = 38,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Tag = categoryKey
+            };
+            catCollapseBtn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "HudAccentBrush");
+            catCollapseBtn.Click += (_, _) =>
+            {
+                if (!_collapsedAlertCategories.Add(categoryKey))
+                    _collapsedAlertCategories.Remove(categoryKey);
+                BuildAlertSettingsGrid();
+                ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+            };
+            catHeaderDock.Children.Add(catCollapseBtn);
+            catHeader.Child = catHeaderDock;
+
             Grid.SetRow(catHeader, row);
             Grid.SetColumn(catHeader, 0);
             Grid.SetColumnSpan(catHeader, 4);
             AlertSettingsGrid.Children.Add(catHeader);
             row++;
 
+            if (isCollapsed)
+                continue;
+
             int rowIndexInGroup = 0;
             foreach (var definition in items)
             {
-                AlertSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 44 });
+                AlertSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 46 });
                 var rowBg = new Border
                 {
                     Background = (rowIndexInGroup % 2 == 0) ? rowBrushEven : rowBrushOdd,
@@ -190,7 +319,27 @@ public partial class MainWindow
                 Grid.SetRow(details, row);
                 AlertSettingsGrid.Children.Add(details);
 
-                AddAlertChannelCheckbox(definition.Id, "VisualEnabled", preference.VisualEnabled, row, 1, text["visualTooltip"]);
+                // Visual channel + preview banner button
+                var visualCheckbox = CreateAlertChannelCheckbox(definition.Id, "VisualEnabled", preference.VisualEnabled,
+                    text["visualTooltip"]);
+                var visualPreviewBtn = CreateAlertPreviewButton(
+                    definition,
+                    text["visualPreview"],
+                    string.Format(text["testVisual"], definition.Name),
+                    PreviewAlertVisual_Click,
+                    content: "👁");
+                var visualControls = new StackPanel
+                {
+                    Orientation = System.Windows.Controls.Orientation.Horizontal,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                    Margin = new Thickness(4, 0, 6, 0)
+                };
+                visualControls.Children.Add(visualCheckbox);
+                visualControls.Children.Add(visualPreviewBtn);
+                Grid.SetRow(visualControls, row);
+                Grid.SetColumn(visualControls, 1);
+                AlertSettingsGrid.Children.Add(visualControls);
+
                 var soundCheckbox = CreateAlertChannelCheckbox(definition.Id, "SoundEnabled", preference.SoundEnabled,
                     text["soundTooltip"]);
                 soundCheckbox.Margin = new Thickness(4, 0, 8, 0);
@@ -214,7 +363,7 @@ public partial class MainWindow
                     Tag = new AlertPreferenceTag(definition.Id, "SoundProfile"),
                     ToolTip = text["profileTooltip"],
                     MinWidth = 0,
-                    MinHeight = 36,
+                    MinHeight = 38,
                     MaxWidth = 300,
                     Margin = new Thickness(2, 4, 4, 4),
                     VerticalAlignment = VerticalAlignment.Center
@@ -226,6 +375,9 @@ public partial class MainWindow
                     text["soundPreview"],
                     string.Format(text["testSound"], definition.Name),
                     PreviewAlertSound_Click);
+                _alertSoundRowControls[definition.Id] = (soundProfile, previewButton);
+                ApplyAlertSoundRowVisualState(definition.Id, preference.SoundEnabled);
+
                 var profileControls = new Grid { HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(4, 0, 4, 0) };
                 profileControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 profileControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "AlertSoundProfile" });
@@ -292,12 +444,60 @@ public partial class MainWindow
         }
     }
 
+    private System.Windows.Controls.CheckBox CreateCategoryChannelToggle(string[] alertIds, string channel, string label, string tooltip)
+    {
+        bool allOn = alertIds.All(id => channel switch
+        {
+            "VisualEnabled" => _configService.Current.AlertPreferences[id].VisualEnabled,
+            "SoundEnabled" => _configService.Current.AlertPreferences[id].SoundEnabled,
+            _ => _configService.Current.AlertPreferences[id].VoiceEnabled
+        });
+        var checkBox = new System.Windows.Controls.CheckBox
+        {
+            Content = label,
+            IsChecked = allOn,
+            FontSize = 10,
+            Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            ToolTip = tooltip
+        };
+        checkBox.Click += (_, _) =>
+        {
+            bool enable = checkBox.IsChecked == true;
+            foreach (string id in alertIds)
+            {
+                var pref = _configService.Current.AlertPreferences[id];
+                switch (channel)
+                {
+                    case "VisualEnabled": pref.VisualEnabled = enable; break;
+                    case "SoundEnabled": pref.SoundEnabled = enable; break;
+                    case "VoiceEnabled": pref.VoiceEnabled = enable; break;
+                }
+            }
+            _configService.Save();
+            BuildAlertSettingsGrid();
+            ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+        };
+        return checkBox;
+    }
+
+    private void ApplyAlertSoundRowVisualState(string alertId, bool soundEnabled)
+    {
+        if (!_alertSoundRowControls.TryGetValue(alertId, out var pair))
+            return;
+        pair.Profile.IsEnabled = soundEnabled;
+        pair.Profile.Opacity = soundEnabled ? 1.0 : 0.35;
+        pair.Preview.IsEnabled = soundEnabled;
+        pair.Preview.Opacity = soundEnabled ? 1.0 : 0.35;
+    }
+
     private System.Windows.Controls.Button CreateAlertPreviewButton(
-        object tag, string tooltip, string accessibleName, RoutedEventHandler click)
+        object tag, string tooltip, string accessibleName, RoutedEventHandler click, string content = "▶")
     {
         var button = new System.Windows.Controls.Button
         {
-            Content = "▶",
+            Content = content,
             Style = (Style)FindResource("HudIconButtonStyle"),
             Padding = new Thickness(6),
             Margin = new Thickness(4, 3, 0, 3),
@@ -370,6 +570,7 @@ public partial class MainWindow
                 break;
             case "SoundEnabled":
                 preference.SoundEnabled = checkBox.IsChecked == true;
+                ApplyAlertSoundRowVisualState(tag.AlertId, preference.SoundEnabled);
                 break;
             case "VoiceEnabled":
                 preference.VoiceEnabled = checkBox.IsChecked == true;
@@ -532,6 +733,190 @@ public partial class MainWindow
         }
     }
 
+    private void PreviewAlertVisual_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: AlertDefinition definition })
+            return;
+
+        var severity = definition.Id switch
+        {
+            "fuel-critical" or "overheating" or "heat-damage" or "hull-critical" or "shields-down" or "interdiction" or "cockpit-breach" or "odyssey-vitals" or "under-attack" or "module-damage" or "fighter-srv-damage" or "thargoid-contact" or "odyssey-combat-alert" => AlertSeverity.Critical,
+            "fuel-low" or "danger" or "mission-expiry" or "crime-committed" or "copilot-safety" or "fsd-health-low" or "cargo-full" or "high-gravity" or "sco-warning" or "route-fuel" or "limpets-reminder" or "ship-scanned" or "silent-running" or "carrier-tritium-low" or "docking-denied" or "emergency-drop" or "odyssey-temp-warn" or "hostile-system" or "carrier-jump-countdown" or "passenger-alert" or "notoriety-increase" or "combat-gear-reminder" or "external-service-error" => AlertSeverity.Warning,
+            _ => AlertSeverity.Information
+        };
+        string sampleMessage = AlertSpeechTranslations.FormatPreview(definition, _configService.Current, _uiLanguage);
+        var previewNotification = new AlertNotification(
+            $"preview-{definition.Id}",
+            definition.Id,
+            definition.Name,
+            sampleMessage,
+            severity,
+            DateTimeOffset.UtcNow);
+        ShowAlertToast(previewNotification);
+    }
+
+    private void BtnApplyAlertPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (CmbAlertPreset?.SelectedValue is not string preset)
+            return;
+
+        var criticalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "fuel-low", "fuel-critical", "overheating", "emergency-drop", "heat-damage", "hull-critical", "shields-down",
+            "interdiction", "cockpit-breach", "odyssey-vitals", "odyssey-temp-warn", "odyssey-combat-alert",
+            "high-gravity", "sco-warning", "fsd-health-low", "module-damage", "under-attack",
+            "thargoid-contact", "fighter-srv-damage", "silent-running"
+        };
+        var exploreIds = new HashSet<string>(criticalIds, StringComparer.OrdinalIgnoreCase)
+        {
+            "jump-arrival", "scoopable-star", "route-fuel", "route-complete", "jet-cone-boost",
+            "fuel-scoop-full", "exploration-activity", "first-discovery", "high-value-body",
+            "exobio-sample-ready", "surface-touchdown", "afmu-repairs", "carrier-tritium-low",
+            "carrier-jump-countdown", "copilot-safety"
+        };
+        var combatIds = new HashSet<string>(criticalIds, StringComparer.OrdinalIgnoreCase)
+        {
+            "danger", "hostile-system", "shields-restored", "target-shields-down", "combat-gear-reminder",
+            "ship-scanned", "wanted-target", "bounty-reward", "crime-committed", "notoriety-increase",
+            "mission-redirected", "rank-promotion", "copilot-safety"
+        };
+        var miningIds = new HashSet<string>(criticalIds, StringComparer.OrdinalIgnoreCase)
+        {
+            "cargo-full", "limpets-reminder", "mining-prospect", "mining-hotspot",
+            "wishlist-material", "material-full", "synthesis-complete", "ship-scanned",
+            "docking-pad", "docking-denied", "carrier-tritium-low"
+        };
+        var tradeIds = new HashSet<string>(criticalIds, StringComparer.OrdinalIgnoreCase)
+        {
+            "jump-arrival", "route-complete", "supercruise-assist-off", "docking", "docking-pad", "docking-denied",
+            "cargo-activity", "cargo-full", "carrier-activity", "carrier-jump-countdown", "carrier-tritium-low",
+            "mission-activity", "mission-expiry", "transfer-complete", "community-goal-update"
+        };
+
+        foreach (var (id, pref) in _configService.Current.AlertPreferences)
+        {
+            switch (preset)
+            {
+                case "critical":
+                    bool isCrit = criticalIds.Contains(id);
+                    pref.VisualEnabled = isCrit;
+                    pref.SoundEnabled = isCrit;
+                    pref.VoiceEnabled = isCrit;
+                    break;
+                case "explore":
+                    bool isExp = exploreIds.Contains(id);
+                    pref.VisualEnabled = isExp;
+                    pref.SoundEnabled = isExp;
+                    pref.VoiceEnabled = isExp;
+                    break;
+                case "combat":
+                    bool isCom = combatIds.Contains(id);
+                    pref.VisualEnabled = isCom;
+                    pref.SoundEnabled = isCom;
+                    pref.VoiceEnabled = isCom;
+                    break;
+                case "mining":
+                    bool isMin = miningIds.Contains(id);
+                    pref.VisualEnabled = isMin;
+                    pref.SoundEnabled = isMin;
+                    pref.VoiceEnabled = isMin;
+                    break;
+                case "trade":
+                    bool isTrd = tradeIds.Contains(id);
+                    pref.VisualEnabled = isTrd;
+                    pref.SoundEnabled = isTrd;
+                    pref.VoiceEnabled = isTrd;
+                    break;
+                case "all":
+                    pref.VisualEnabled = true;
+                    pref.SoundEnabled = true;
+                    pref.VoiceEnabled = true;
+                    break;
+                case "visual":
+                    pref.VisualEnabled = true;
+                    pref.SoundEnabled = false;
+                    pref.VoiceEnabled = false;
+                    break;
+            }
+        }
+
+        _configService.Save();
+        BuildAlertSettingsGrid();
+        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+    }
+
+    private void BtnAlertExpandCollapseAll_Click(object sender, RoutedEventArgs e)
+    {
+        string[] allCats =
+        [
+            "catSurvival", "catCombat", "catNavigation", "catExploration",
+            "catMining", "catDockingCarrier", "catOperations"
+        ];
+        if (_collapsedAlertCategories.Count == 0)
+        {
+            foreach (string c in allCats) _collapsedAlertCategories.Add(c);
+        }
+        else
+        {
+            _collapsedAlertCategories.Clear();
+        }
+        BuildAlertSettingsGrid();
+        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+    }
+
+    private void CmbAlertCategoryFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || CmbAlertCategoryFilter?.SelectedValue is not string filter)
+            return;
+        _alertCategoryFilter = filter;
+        BuildAlertSettingsGrid();
+        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+    }
+
+    private void TxtAlertSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressEvents || TxtAlertSearch is null)
+            return;
+        _alertSearchText = TxtAlertSearch.Text ?? string.Empty;
+        DebounceSearch(() =>
+        {
+            BuildAlertSettingsGrid();
+            ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+        });
+    }
+
+    private void ChkSuppressInfoAlertsInCombat_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _configService is null || ChkSuppressInfoAlertsInCombat is null)
+            return;
+        _configService.Current.SuppressInfoAlertsInCombat = ChkSuppressInfoAlertsInCombat.IsChecked == true;
+        _configService.Save();
+    }
+
+    private void SldHighGravityThreshold_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (TxtHighGravityThresholdVal is null || SldHighGravityThreshold is null)
+            return;
+        double grav = Math.Round(Math.Clamp(SldHighGravityThreshold.Value, 0.5, 5.0), 1);
+        TxtHighGravityThresholdVal.Text = $"{grav:F1} G";
+        if (_suppressEvents || _configService is null)
+            return;
+        _configService.Current.HighGravityThresholdG = grav;
+        _configService.Save();
+    }
+
+    private void SldAlertToastDuration_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (TxtAlertToastDurationVal is null || SldAlertToastDuration is null)
+            return;
+        int sec = Math.Clamp((int)Math.Round(SldAlertToastDuration.Value), 3, 15);
+        TxtAlertToastDurationVal.Text = $"{sec} s";
+        if (_suppressEvents || _configService is null)
+            return;
+        _configService.Current.AlertToastDurationSeconds = sec;
+        _configService.Save();
+    }
+
     private void PreviewAlertSound_Click(object sender, RoutedEventArgs e)
     {
         if (sender is System.Windows.Controls.Button { Tag: AlertSoundPreviewTag tag })
@@ -564,10 +949,11 @@ public partial class MainWindow
 
         int volume = (int)SldAlertSoundVolume.Value;
         TxtAlertSoundVolume.Text = $"{volume} %";
-        if (_suppressEvents)
+        if (_suppressEvents || _configService.Current.AudioAlertsMuted)
             return;
 
         _configService.Current.AlertSoundVolumePercent = volume;
+        if (TxtMixerAlertsVal is not null) TxtMixerAlertsVal.Text = $"{volume} %";
         _configService.Save();
         SetStatusBarMessage(volume == 0
             ? SettingsTranslations.ForLanguage(_uiLanguage)["muted"]
@@ -698,10 +1084,9 @@ public partial class MainWindow
         TxtAlertToastMessage.Text = alert.Message;
         AlertToast.Visibility = Visibility.Visible;
 
-        _alertToastTimer ??= new System.Windows.Threading.DispatcherTimer
-        {
-            Interval = TimeSpan.FromSeconds(12)
-        };
+        int toastSeconds = Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15);
+        _alertToastTimer ??= new System.Windows.Threading.DispatcherTimer();
+        _alertToastTimer.Interval = TimeSpan.FromSeconds(toastSeconds);
         _alertToastTimer.Stop();
         _alertToastTimer.Tick -= AlertToastTimer_Tick;
         _alertToastTimer.Tick += AlertToastTimer_Tick;
@@ -995,12 +1380,23 @@ public partial class MainWindow
                 missionCriticalHours >= missionWarningHours)
                 return;
 
+            int cargoFullThreshold = TxtCargoFullThreshold is not null && int.TryParse(TxtCargoFullThreshold.Text.Trim(), out int parsedCargo)
+                ? parsedCargo
+                : _configService.Current.CargoFullThresholdPercent;
+            int fsdHealthThreshold = TxtFsdHealthThreshold is not null && int.TryParse(TxtFsdHealthThreshold.Text.Trim(), out int parsedFsd)
+                ? parsedFsd
+                : _configService.Current.FsdHealthThresholdPercent;
+            if (cargoFullThreshold is < 50 or > 100 || fsdHealthThreshold is < 20 or > 95)
+                return;
+
             var cfg = _configService.Current;
             if (cfg.FuelLowThresholdPercent == lowThreshold &&
                 cfg.FuelCriticalThresholdPercent == criticalThreshold &&
                 cfg.HullCriticalThresholdPercent == hullCriticalThreshold &&
                 cfg.MissionExpiryWarningHours == missionWarningHours &&
-                cfg.MissionExpiryCriticalHours == missionCriticalHours)
+                cfg.MissionExpiryCriticalHours == missionCriticalHours &&
+                cfg.CargoFullThresholdPercent == cargoFullThreshold &&
+                cfg.FsdHealthThresholdPercent == fsdHealthThreshold)
                 return;
 
             cfg.FuelLowThresholdPercent = lowThreshold;
@@ -1008,6 +1404,8 @@ public partial class MainWindow
             cfg.HullCriticalThresholdPercent = hullCriticalThreshold;
             cfg.MissionExpiryWarningHours = missionWarningHours;
             cfg.MissionExpiryCriticalHours = missionCriticalHours;
+            cfg.CargoFullThresholdPercent = cargoFullThreshold;
+            cfg.FsdHealthThresholdPercent = fsdHealthThreshold;
             _configService.Save();
             SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["thresholdSaved"],
                 lowThreshold, criticalThreshold, hullCriticalThreshold, missionWarningHours, missionCriticalHours)}");

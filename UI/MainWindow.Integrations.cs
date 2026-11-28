@@ -360,18 +360,10 @@ public partial class MainWindow
     {
         if (CarrierCargoCard is not null && GridCarrierCargo is not null)
         {
-            bool hasCargo = s.CarrierCargo.Count > 0;
-            CarrierCargoCard.Visibility = hasCargo ? Visibility.Visible : Visibility.Collapsed;
-            if (hasCargo && !ReferenceEquals(GridCarrierCargo.ItemsSource, s.CarrierCargo))
-                GridCarrierCargo.ItemsSource = s.CarrierCargo;
-        }
-
-        if (CarrierMarketOrdersCard is not null && GridCarrierMarketOrders is not null)
-        {
-            bool hasOrders = s.CarrierMarketOrders.Count > 0;
-            CarrierMarketOrdersCard.Visibility = hasOrders ? Visibility.Visible : Visibility.Collapsed;
-            if (hasOrders && !ReferenceEquals(GridCarrierMarketOrders.ItemsSource, s.CarrierMarketOrders))
-                GridCarrierMarketOrders.ItemsSource = s.CarrierMarketOrders;
+            var unifiedCarrier = UnifiedDataMerger.BuildUnifiedCarrierInventory(s.CarrierCargo, s.CarrierMarketOrders);
+            CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (unifiedCarrier.Count > 0)
+                GridCarrierCargo.ItemsSource = unifiedCarrier;
         }
 
         if (CarrierServicesCard is not null && TxtCarrierServices is not null)
@@ -410,6 +402,8 @@ public partial class MainWindow
             BtnOpenInaraSystem.Visibility = _configService.Current.EnableInaraSync ? Visibility.Visible : Visibility.Collapsed;
         if (ArdentMarketCard is not null)
             ArdentMarketCard.Visibility = _configService.Current.EnableArdentMarketApi ? Visibility.Visible : Visibility.Collapsed;
+        if (GalpediaCard is not null)
+            GalpediaCard.Visibility = _configService.Current.EnableGalpedia ? Visibility.Visible : Visibility.Collapsed;
         if (BtnFetchNearestDssa is not null)
             BtnFetchNearestDssa.Visibility = _configService.Current.EnableEdastroDssa ? Visibility.Visible : Visibility.Collapsed;
 
@@ -431,15 +425,15 @@ public partial class MainWindow
             }
         }
 
-        if (EliteBgsWatchlistCard is not null)
+        if (BtnRefreshEliteBgs is not null)
         {
             bool showBgs = _configService.Current.EnableEliteBgsWatchlist || s.WatchedBgsFactions.Count > 0;
-            EliteBgsWatchlistCard.Visibility = showBgs ? Visibility.Visible : Visibility.Collapsed;
-            if (GridEliteBgsWatchlist is not null && s.WatchedBgsFactions.Count > 0 &&
-                !ReferenceEquals(GridEliteBgsWatchlist.ItemsSource, s.WatchedBgsFactions))
-            {
-                GridEliteBgsWatchlist.ItemsSource = s.WatchedBgsFactions;
-            }
+            BtnRefreshEliteBgs.Visibility = showBgs ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (TxtEliteBgsWatchlistStatus is not null)
+        {
+            TxtEliteBgsWatchlistStatus.Visibility = !string.IsNullOrWhiteSpace(TxtEliteBgsWatchlistStatus.Text)
+                ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -476,6 +470,7 @@ public partial class MainWindow
         if (ChkEnableEliteBgsWatchlist is not null) ChkEnableEliteBgsWatchlist.IsChecked = cfg.EnableEliteBgsWatchlist;
         if (TxtEliteBgsFactions is not null) TxtEliteBgsFactions.Text = cfg.EliteBgsWatchedFactions ?? "";
         if (ChkEnableArdentMarketApi is not null) ChkEnableArdentMarketApi.IsChecked = cfg.EnableArdentMarketApi;
+        if (ChkEnableGalpedia is not null) ChkEnableGalpedia.IsChecked = cfg.EnableGalpedia;
         if (ChkEnableEdastroDssa is not null) ChkEnableEdastroDssa.IsChecked = cfg.EnableEdastroDssa;
         if (ChkEnableCanonnUpload is not null) ChkEnableCanonnUpload.IsChecked = cfg.EnableCanonnUpload;
         if (ChkEnableDiscord is not null) ChkEnableDiscord.IsChecked = cfg.EnableDiscord;
@@ -494,8 +489,8 @@ public partial class MainWindow
             EliteBgsOptionsPanel.Visibility = ChkEnableEliteBgsWatchlist?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         if (DiscordOptionsPanel is not null)
             DiscordOptionsPanel.Visibility = ChkEnableDiscord?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (EliteBgsWatchlistCard is not null)
-            EliteBgsWatchlistCard.Visibility = ChkEnableEliteBgsWatchlist?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (BtnRefreshEliteBgs is not null)
+            BtnRefreshEliteBgs.Visibility = ChkEnableEliteBgsWatchlist?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RefreshV3IntegrationsStatus()
@@ -659,10 +654,10 @@ public partial class MainWindow
 
     private void UpdateEliteBgsWatchlistUi(IReadOnlyList<EliteBgsFactionWatchItem> items)
     {
-        if (GridEliteBgsWatchlist is not null)
-            GridEliteBgsWatchlist.ItemsSource = items;
-        if (EliteBgsWatchlistCard is not null)
-            EliteBgsWatchlistCard.Visibility = (_configService.Current.EnableEliteBgsWatchlist || items.Count > 0)
+        if (GridSystemFactions is not null)
+            GridSystemFactions.ItemsSource = UnifiedDataMerger.BuildUnifiedFactions(_fileWatcher.State, items, includeRemoteWatchlist: true);
+        if (BtnRefreshEliteBgs is not null)
+            BtnRefreshEliteBgs.Visibility = (_configService.Current.EnableEliteBgsWatchlist || items.Count > 0)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         RefreshV3IntegrationsStatus();
@@ -673,6 +668,20 @@ public partial class MainWindow
         if (_suppressEvents) return;
         _configService.Current.EnableArdentMarketApi = ChkEnableArdentMarketApi.IsChecked == true;
         _configService.Save();
+    }
+
+    private void ChkEnableGalpedia_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        bool enabled = ChkEnableGalpedia.IsChecked == true;
+        _configService.Current.EnableGalpedia = enabled;
+        _configService.Save();
+        if (GalpediaCard is not null)
+            GalpediaCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (enabled && _fileWatcher.State.Docked && !string.IsNullOrWhiteSpace(_fileWatcher.State.StationName))
+            _galpedia.RequestAutoLookup(_fileWatcher.State.StationName, _uiLanguage);
+        RefreshGalpediaUi();
+        RefreshServiceHealthUi();
     }
 
     private async void BtnSearchArdentMarket_Click(object sender, RoutedEventArgs e) =>
@@ -847,9 +856,19 @@ public partial class MainWindow
             _eliteBgsWatchlist,
             _ardentMarket,
             _edastroCanonn,
-            _discord);
+            _discord,
+            _galpedia,
+            _uiLanguage);
 
-        string sig = $"{_desktopFontScale:0.00}|{_configService.Current.ThemeAccentHex}|{_configService.Current.ThemeSecondaryHex}|" +
+        foreach (var svc in items)
+        {
+            if (svc.Status == "error")
+                _alertService.ReportExternalServiceError(svc.Name, svc.Detail);
+            else
+                _alertService.ClearExternalServiceError(svc.Name);
+        }
+
+        string sig = $"{_uiLanguage}|{_desktopFontScale:0.00}|{_configService.Current.ThemeAccentHex}|{_configService.Current.ThemeSecondaryHex}|" +
                      string.Join("|", items.Select(static i => $"{i.Id}:{i.Enabled}:{i.Status}:{i.Detail}"));
         bool overlayOpen = ServiceHealthOverlay?.Visibility == Visibility.Visible;
         if (!forceOverlay && string.Equals(sig, _lastServiceHealthSignature, StringComparison.Ordinal))
@@ -991,11 +1010,15 @@ public partial class MainWindow
             await TriggerStartupIntegrationsSyncAsync(forceOverlay: true);
         });
 
+    private bool _startupRetryScheduled;
+
     /// <summary>
-    /// Immediately synchronizes all enabled opt-in external integrations on application startup
-    /// (or when manually refreshed from the service health strip).
+    /// Immediately synchronizes all enabled opt-in external integrations on application startup,
+    /// on live LoadGame (entering the game while HUDnopy is already open), or when manually refreshed.
+    /// Schedules one automatic delayed retry for any enabled integration that still lacks data
+    /// (crucial when launching HUDnopy while Elite Dangerous is already running).
     /// </summary>
-    private async Task TriggerStartupIntegrationsSyncAsync(bool forceOverlay = false)
+    private async Task TriggerStartupIntegrationsSyncAsync(bool forceOverlay = false, bool allowDelayedRetry = true)
     {
         if (HttpClientHeaderDefaults.TestHttpHandlerFactory is not null && !forceOverlay)
             return;
@@ -1049,6 +1072,47 @@ public partial class MainWindow
         }
 
         RefreshServiceHealthUi(forceOverlay: forceOverlay);
+
+        // Single automatic delayed retry (15 s) for any enabled service that failed or stayed empty on startup
+        if (allowDelayedRetry && !_startupRetryScheduled && HttpClientHeaderDefaults.TestHttpHandlerFactory is null)
+        {
+            var postState = _fileWatcher.State;
+            bool missingFrontier = cfg.EnableFrontierCapi && _frontierCapi.IsConnected && !_frontierCapi.HasSyncedFleetCarrier;
+            bool missingEdsm = cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(postState.CurrentSystem) && postState.CurrentSystem != "---" && postState.EdsmDiscoveryIntel is null;
+            bool missingInara = cfg.EnableInaraSync && postState.InaraProfile is null;
+            bool missingBgs = cfg.EnableEliteBgsWatchlist && postState.WatchedBgsFactions.Count == 0;
+            bool missingGalnet = _galnetService.Articles.Count == 0;
+
+            if (missingFrontier || missingEdsm || missingInara || missingBgs || missingGalnet)
+            {
+                _startupRetryScheduled = true;
+                ObserveBackgroundTask("Delayed Integrations Retry", Task.Run(async () =>
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                    var retryTasks = new List<Task>();
+                    var latest = _fileWatcher.State;
+                    if (cfg.EnableFrontierCapi && _frontierCapi.IsConnected && !_frontierCapi.HasSyncedFleetCarrier)
+                        retryTasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: latest.Docked));
+                    if (cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(latest.CurrentSystem) && latest.CurrentSystem != "---" && latest.EdsmDiscoveryIntel is null)
+                    {
+                        retryTasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(latest.CurrentSystem));
+                        retryTasks.Add(_communitySync.FetchEdsmSystemIntelAsync(latest.CurrentSystem));
+                    }
+                    if (cfg.EnableInaraSync && latest.InaraProfile is null)
+                        retryTasks.Add(_communitySync.FetchInaraCommanderProfileAsync());
+                    if (cfg.EnableEliteBgsWatchlist && latest.WatchedBgsFactions.Count == 0)
+                        retryTasks.Add(_eliteBgsWatchlist.RefreshAsync());
+                    if (_galnetService.Articles.Count == 0)
+                        retryTasks.Add(_galnetService.RefreshAsync(_uiLanguage));
+
+                    if (retryTasks.Count > 0)
+                    {
+                        try { await Task.WhenAll(retryTasks).ConfigureAwait(false); } catch { }
+                        await Dispatcher.InvokeAsync(() => RefreshServiceHealthUi(forceOverlay: false));
+                    }
+                }));
+            }
+        }
     }
 
     private void BtnExitApp_Click(object sender, RoutedEventArgs e)

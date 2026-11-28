@@ -64,35 +64,43 @@ public partial class MainWindow
         });
 
 
+    private List<BackpackItem>? _lastBackpackSource;
     private List<BackpackItem>? _lastShipLockerSource;
     private string _lastShipLockerQuery = "";
+    private string _lastOnFootFilter = "all";
     private string _lastShipLockerLang = "";
 
     private void UpdateShipLockerUi(ShipState s)
     {
-        if (GridShipLocker is null || TxtShipLockerStatus is null)
+        if (GridBackpack is null || TxtShipLockerStatus is null)
             return;
 
         string query = TxtShipLockerSearch?.Text.Trim() ?? "";
-        if (ReferenceEquals(_lastShipLockerSource, s.ShipLockerInventory) &&
+        string locFilter = (CmbOnFootLocationFilter?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "all";
+        if (ReferenceEquals(_lastBackpackSource, s.BackpackInventory) &&
+            ReferenceEquals(_lastShipLockerSource, s.ShipLockerInventory) &&
             string.Equals(_lastShipLockerQuery, query, StringComparison.Ordinal) &&
+            string.Equals(_lastOnFootFilter, locFilter, StringComparison.Ordinal) &&
             string.Equals(_lastShipLockerLang, _uiLanguage, StringComparison.Ordinal))
         {
             return;
         }
 
+        _lastBackpackSource = s.BackpackInventory;
         _lastShipLockerSource = s.ShipLockerInventory;
         _lastShipLockerQuery = query;
+        _lastOnFootFilter = locFilter;
         _lastShipLockerLang = _uiLanguage;
 
         var text = OperationsTranslations.ForLanguage(_uiLanguage);
+        var unified = UnifiedDataMerger.BuildUnifiedOnFootInventory(s.BackpackInventory, s.ShipLockerInventory, locFilter);
         var items = string.IsNullOrEmpty(query)
-            ? s.ShipLockerInventory
-            : s.ShipLockerInventory.Where(item =>
+            ? unified
+            : unified.Where(item =>
                 item.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
                 item.Type.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToList();
 
-        GridShipLocker.ItemsSource = items;
+        GridBackpack.ItemsSource = items;
         TxtShipLockerStatus.Text = s.ShipLockerInventory.Count == 0
             ? text["shipLockerWaiting"]
             : string.Format(UiCulture, text["shipLockerCount"], s.ShipLockerInventory.Count);
@@ -100,6 +108,12 @@ public partial class MainWindow
 
     private void TxtShipLockerSearch_TextChanged(object sender, TextChangedEventArgs e) =>
         DebounceSearch(() => UpdateShipLockerUi(_fileWatcher.State));
+
+    private void CmbOnFootLocationFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fileWatcher is null) return;
+        UpdateShipLockerUi(_fileWatcher.State);
+    }
 
     private IReadOnlyList<EngineerProgressItem>? _lastEngineersSource;
     private string? _lastEngineersLang;
@@ -300,6 +314,7 @@ public partial class MainWindow
         {
             if (TxtSurfaceCompassTape is not null)
                 TxtSurfaceCompassTape.Visibility = Visibility.Collapsed;
+            SurfaceHsiCompass?.Update(s.HasLatLong ? s.Heading : null, null, "", flight);
             TxtSurfaceGuidance.Text = flight["surfaceGuidancePrompt"];
             return;
         }
@@ -308,6 +323,7 @@ public partial class MainWindow
         {
             if (TxtSurfaceCompassTape is not null)
                 TxtSurfaceCompassTape.Visibility = Visibility.Collapsed;
+            SurfaceHsiCompass?.Update(null, null, "", flight);
             TxtSurfaceGuidance.Text = flight["noSurface"];
             return;
         }
@@ -320,6 +336,7 @@ public partial class MainWindow
         }
 
         string distDisplay = SurfaceNavigationService.FormatDistance(solution.DistanceMeters);
+        SurfaceHsiCompass?.Update(s.Heading, solution.BearingDegrees, distDisplay, flight);
         TxtSurfaceGuidance.Text = $"{solution.SteeringArrow} " + string.Format(culture, flight["surfaceGuidanceResult"], solution.BearingDegrees.ToString("0", culture), distDisplay);
     }
 
@@ -816,6 +833,13 @@ public partial class MainWindow
         {
             if (sender is FrameworkElement el && el.Tag is string actionId && !string.IsNullOrEmpty(actionId))
             {
+                AudioPlaybackHelper.PlayDeckClickSfx(_configService.Current);
+                var radioRes = await _cockpitRadio.TryHandleDeckActionAsync(actionId);
+                if (radioRes.Handled)
+                {
+                    SetStatusBarMessage(radioRes.Success ? $"✓ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}" : $"⚠ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}");
+                    return;
+                }
                 var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId);
                 SetStatusBarMessage(success ? $"✓ [{DateTime.Now:HH:mm:ss}] {message}" : $"⚠ [{DateTime.Now:HH:mm:ss}] {message}");
             }
@@ -1934,60 +1958,6 @@ public partial class MainWindow
         BtnToggleFullscreen.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
         BtnToggleFullscreen.SetResourceReference(ForegroundProperty, "HudTextBrush");
         BtnToggleFullscreen.ToolTip = SettingsTranslations.ForLanguage(_uiLanguage)["fullscreen"];
-    }
-
-    private void BtnToggleMiniHud_Click(object sender, RoutedEventArgs e)
-    {
-        ToggleMiniHud();
-    }
-
-    private void ToggleMiniHud()
-    {
-        if (_isFullscreen)
-            ToggleFullscreen();
-
-        var text = SettingsTranslations.ForLanguage(_uiLanguage);
-        if (!_isMiniHud)
-        {
-            _miniHudBounds = WindowState == WindowState.Normal
-                ? new Rect(Left, Top, Width, Height)
-                : RestoreBounds;
-            _miniHudState = WindowState;
-            _miniHudTopmost = Topmost;
-            _miniHudOpacity = Opacity;
-
-            WindowState = WindowState.Normal;
-            Topmost = true;
-            Opacity = 0.88;
-            Width = 560;
-            Height = 290;
-            NavigationMenu.Visibility = Visibility.Collapsed;
-            BottomStatusBar.Visibility = Visibility.Collapsed;
-            SectionNavigationPanel.Visibility = Visibility.Collapsed;
-            SwitchView(0);
-            _isMiniHud = true;
-            UpdateMiniHudContextUi(_fileWatcher.State);
-            BtnToggleMiniHud.SetResourceReference(BackgroundProperty, "HudAccentBrush");
-            BtnToggleMiniHud.SetResourceReference(ForegroundProperty, "HudBgBrush");
-            BtnToggleMiniHud.ToolTip = text["miniHudExit"];
-            return;
-        }
-
-        Topmost = _miniHudTopmost;
-        Opacity = _miniHudOpacity;
-        NavigationMenu.Visibility = Visibility.Visible;
-        BottomStatusBar.Visibility = Visibility.Visible;
-        Left = _miniHudBounds.Left;
-        Top = _miniHudBounds.Top;
-        Width = _miniHudBounds.Width;
-        Height = _miniHudBounds.Height;
-        WindowState = _miniHudState;
-        _isMiniHud = false;
-        UpdateMiniHudContextUi(_fileWatcher.State);
-        BtnToggleMiniHud.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
-        BtnToggleMiniHud.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        BtnToggleMiniHud.ToolTip = text["miniHud"];
-        BuildSectionNavigation(0, preserveSelection: true);
     }
 
     private void RefreshUnhandledMessagesUi()

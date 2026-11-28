@@ -90,6 +90,7 @@ internal static partial class Program
         RunTest("32. Crash Sanitization, Support ZIP & WPF MainWindow Layout Smoke-Test", TestCrashSanitizationAndWpfLayoutSmoke);
         RunTest("33. v0.5.0 Visual & Immersion: HUD/EDHM import, Exo radar math, 2D System Map & Update semver", TestVisualImmersionV050);
         RunTest("34. v0.5.0 Overlay, PWA, Deck Editor, Whisper Offline STT & Cockpit Radio", TestV050OverlayPwaDeckWhisperRadio);
+        await RunTestAsync("35. GalpediaService: Subject extraction, curated Elite lore & mocked Wikipedia cache", TestGalpediaServiceAsync);
 
         totalSw.Stop();
         if (!string.IsNullOrWhiteSpace(_junitPath))
@@ -820,6 +821,86 @@ internal static partial class Program
             Assert(watcher.State.WatchedBgsFactions.Count == 0, "Watched BGS factions must be purged when EliteBGS disabled");
             Assert(watcher.State.InaraProfile is null && !watcher.State.CommanderProfile.Any(p => p.Category == "Inara"), "Inara rows must be purged when Inara disabled");
             Assert(watcher.State.ExplorationBodies.Count == 1 && watcher.State.ExplorationBodies[0].DataSource == "Local", "Only Local body must remain after disabling EDSM & Spansh");
+
+            // 5. UnifiedDataMerger precedence tests: Journal > EliteBGS > EDSM, Journal > Spansh, Backpack+Locker, Carrier Cargo+Market
+            var mergeState = new ShipState
+            {
+                CurrentSystem = "Sol",
+                StationName = "Abraham Lincoln",
+                AssignedLandingStationType = "Orbis Starport",
+                Economy = "High Tech",
+                RawFlags = (uint)EliteStatusFlags.Docked,
+                SystemFactions = new List<SystemFactionItem>
+                {
+                    new() { Name = "Mother Gaia", InfluencePercent = 61.5, FactionState = "Boom", Government = "Democracy", MyReputation = 92, DataSource = "Local" },
+                    new() { Name = "Sol Workers' Party", InfluencePercent = 20.0, FactionState = "None", DataSource = "EDSM" }
+                }
+            };
+            var bgsWatch = new List<EliteBgsFactionWatchItem>
+            {
+                new() { FactionName = "Mother Gaia", SystemName = "Sol", InfluencePercent = 55.0, State = "Expansion", ActiveStates = "Boom, CivilLiberty", PendingStates = "Expansion" },
+                new() { FactionName = "Sol Workers' Party", SystemName = "Sol", InfluencePercent = 24.5, State = "Election", ActiveStates = "Election" },
+                new() { FactionName = "Remote Faction", SystemName = "Achenar", InfluencePercent = 40.0, State = "War" }
+            };
+            var unifiedFacs = UnifiedDataMerger.BuildUnifiedFactions(mergeState, bgsWatch, includeRemoteWatchlist: true);
+            Assert(unifiedFacs.Count == 3, $"Expected 3 unified factions, got {unifiedFacs.Count}");
+            var mg = unifiedFacs.First(f => f.Name == "Mother Gaia");
+            Assert(Math.Abs(mg.InfluencePercent - 61.5) < 0.01 && mg.FactionState == "Boom", "Journal must take priority over EliteBGS for live influence/state");
+            Assert(mg.ActiveStates.Contains("CivilLiberty") && mg.IsWatched && mg.DataSource == "Journal + EliteBGS", "EliteBGS must enrich active/pending states onto Journal row");
+            var swp = unifiedFacs.First(f => f.Name == "Sol Workers' Party");
+            Assert(Math.Abs(swp.InfluencePercent - 24.5) < 0.01 && swp.FactionState == "Election", "EliteBGS must take priority over EDSM fallback");
+
+            var mergeSpanshSnap = new SpanshSystemSnapshot
+            {
+                Name = "Sol",
+                Stations = new List<SpanshStationSummary>
+                {
+                    new("Abraham Lincoln", "Coriolis", "Earth", 500, "Mother Gaia"),
+                    new("M.Gorbachev", "Orbis Starport", "Earth", 510, "Mother Gaia")
+                }
+            };
+            var unifiedSts = UnifiedDataMerger.BuildUnifiedStations(mergeState, mergeSpanshSnap);
+            Assert(unifiedSts.Count == 2, $"Expected 2 unified stations, got {unifiedSts.Count}");
+            Assert(unifiedSts[0].Name == "Abraham Lincoln" && unifiedSts[0].IsDocked && unifiedSts[0].Type == "Orbis Starport" && unifiedSts[0].DataSource == "Journal + Spansh",
+                "Docked Journal station must merge with Spansh and take priority for live Type/Docked");
+
+            var onFoot = UnifiedDataMerger.BuildUnifiedOnFootInventory(
+                new List<BackpackItem> { new() { Name = "graphene", DisplayName = "Graphene", Type = "Asset", Count = 3 } },
+                new List<BackpackItem> { new() { Name = "graphene", DisplayName = "Graphene", Type = "Asset", Count = 12 } });
+            Assert(onFoot.Count == 1 && onFoot[0].BackpackCount == 3 && onFoot[0].ShipLockerCount == 12 && onFoot[0].TotalCount == 15,
+                "Backpack and ShipLocker must merge matching Odyssey items");
+
+            var carrierInv = UnifiedDataMerger.BuildUnifiedCarrierInventory(
+                new List<CarrierCargoItem> { new() { Commodity = "Tritium", Quantity = 1500, OriginSystem = "Sol" } },
+                new List<CarrierMarketOrderItem> { new() { Commodity = "Tritium", OrderType = "Sell", Quantity = 500, Price = 75000 } });
+            Assert(carrierInv.Count == 1 && carrierInv[0].StockQuantity == 1500 && carrierInv[0].OrderPrice == 75000 && carrierInv[0].DataSource == "Cargo + Market (cAPI)",
+                "Carrier cargo and market orders must merge by commodity");
+
+            var (routeRemoteFields, routeRemoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(
+                new RouteSystemSpanshSummary("Sol", 40, 12, "Abraham Lincoln, M.Gorbachev", "Federation", "Democracy", "High Tech", "High", 22780000000, "Jerome Archer (Stronghold)"),
+                new RouteSystemEdsmSummary("Sol", true, "Federation", "Democracy", "Service", "Medium", 1000, "Mother Gaia", 35, 10, "Galileo", "Earth (Earth-like world)"));
+            Assert(routeRemoteSources.SequenceEqual(new[] { "Spansh", "EDSM" }), "Route remote merge must track Spansh + EDSM provenance");
+            Assert(routeRemoteFields.Any(f => f.Label == "Economía" && f.Value == "High Tech"), "Spansh economy must take priority over EDSM");
+            Assert(routeRemoteFields.Any(f => f.Label == "Descubrimiento EDSM" && f.Value.Contains("Conocido")), "EDSM discovery status must be included");
+            Assert(routeRemoteFields.Any(f => f.Label == "Cuerpos destacados" && f.Value.Contains("Earth")), "EDSM notable bodies must complement Spansh");
+
+            // 6. CarrierJournal.Apply must ignore SquadronCarrier and preserve cAPI CarrierState on CarrierLocation ID match/backfill
+            var carrierTestState = new ShipState
+            {
+                Carrier = new CarrierState { Id = 0, Name = "HMS Vanguard", Callsign = "X1Y-2Z3", Fuel = 820, Balance = 1200000000, Capacity = 25000 }
+            };
+            using (var sqDoc = JsonDocument.Parse("""{"timestamp":"2026-11-28T16:00:00Z","event":"CarrierLocation","CarrierType":"SquadronCarrier","CarrierID":999999999,"StarSystem":"Colonia"}"""))
+            {
+                CarrierJournal.Apply(carrierTestState, "CarrierLocation", sqDoc.RootElement);
+                Assert(carrierTestState.Carrier?.Name == "HMS Vanguard" && carrierTestState.Carrier?.Fuel == 820,
+                    "SquadronCarrier CarrierLocation must never overwrite personal Fleet Carrier data");
+            }
+            using (var fcDoc = JsonDocument.Parse("""{"timestamp":"2026-11-28T16:01:00Z","event":"CarrierLocation","CarrierType":"FleetCarrier","CarrierID":3705123456,"StarSystem":"Sol"}"""))
+            {
+                CarrierJournal.Apply(carrierTestState, "CarrierLocation", fcDoc.RootElement);
+                Assert(carrierTestState.Carrier?.Id == 3705123456 && carrierTestState.Carrier?.Name == "HMS Vanguard" && carrierTestState.Carrier?.Fuel == 820 && carrierTestState.Carrier?.System == "Sol",
+                    "FleetCarrier CarrierLocation must backfill CarrierID and StarSystem without wiping cAPI fields");
+            }
         }
         finally
         {
@@ -1253,5 +1334,155 @@ internal static partial class Program
         float duckedGain = CockpitRadioService.ComputeEffectiveGain(80, isDucked: true);
         Assert(Math.Abs(normalGain - 0.8f) < 0.001f && Math.Abs(duckedGain - 0.2f) < 0.001f,
             $"Auto-ducking gain mismatch: normal={normalGain}, ducked={duckedGain}");
+        Assert(CockpitRadioService.ParseIcyMetadataTitle("StreamTitle='Solar Fields - Discovering';StreamUrl='';") == "Solar Fields - Discovering",
+            "ICY StreamTitle parser failed.");
+        Assert(CockpitRadioService.NormalizeDspMode("subspace") == "comms" && CockpitRadioService.NormalizeDspMode("cockpit") == "cockpit",
+            "DSP mode normalization failed.");
+        var radioCfg = new ConfigService();
+        using var radioSvc = new CockpitRadioService(radioCfg);
+        Assert(radioSvc.GetFrequencyMhz("sidewinder") == "101.4", "Expected 101.4 MHz for Radio Sidewinder.");
+        Assert(radioSvc.GetPresetStations().Count == 6, "Expected 6 quick-access radio presets.");
+        radioSvc.SetSleepTimerMinutes(15);
+        Assert(radioSvc.GetStatus().SleepTimerRemainingMinutes > 0, "Expected active sleep timer remaining minutes.");
+        radioSvc.SetSleepTimerMinutes(0);
+        Assert(radioSvc.GetStatus().SleepTimerRemainingMinutes == 0, "Expected cleared sleep timer.");
+        var deckVolRes = radioSvc.TryHandleDeckActionAsync("RadioVolumeUp").GetAwaiter().GetResult();
+        Assert(deckVolRes.Handled && deckVolRes.Success, "Expected RadioVolumeUp deck action to be handled.");
+
+        // 5. NAudio 3.3 Master Mixer, Voice DSP normalization & Device enumeration
+        var mixCfg = new AppConfig { AudioMasterVolumePercent = 50, AudioVoiceVolumePercent = 80, AlertSoundVolumePercent = 60, RadioVolumePercent = 100 };
+        Assert(Math.Abs(AudioPlaybackHelper.ComputeChannelGain(mixCfg, "voice") - 0.4f) < 0.001f, "Expected 0.5 * 0.8 = 0.4 voice gain.");
+        mixCfg.AudioMasterMuted = true;
+        Assert(AudioPlaybackHelper.ComputeChannelGain(mixCfg, "radio") == 0f, "Master mute must zero all channels.");
+        Assert(AudioPlaybackHelper.NormalizeVoiceDspMode("helmet") == "eva" && AudioPlaybackHelper.NormalizeVoiceDspMode("ship") == "covas", "Voice DSP mode normalization failed.");
+        Assert(AudioPlaybackHelper.GetOutputDevices().Count >= 1, "Expected at least default output device entry.");
+    }
+
+    private static async Task TestGalpediaServiceAsync()
+    {
+        // 1. Subject name extraction
+        Assert(GalpediaService.ExtractSubjectName("Leonard Nimoy Station") == "Leonard Nimoy", "Expected 'Leonard Nimoy'.");
+        Assert(GalpediaService.ExtractSubjectName("Bohdan Paczynski Research Outpost") == "Bohdan Paczynski", "Expected compound suffix strip.");
+        Assert(GalpediaService.ExtractSubjectName("Galileo's Rest") == "Galileo", "Expected possessive strip.");
+        Assert(GalpediaService.ExtractSubjectName("X1Y-2Z3") == "", "Fleet Carrier callsign should return empty.");
+        Assert(GalpediaService.ExtractSubjectName("Jameson Memorial") == "Jameson Memorial", "Curated lore title should stay intact.");
+
+        string tmpCache = Path.Combine(Path.GetTempPath(), $"hudnopy_galpedia_test_{Guid.NewGuid():N}.json");
+        int httpCalls = 0;
+        using var handler = new DelegateHttpMessageHandler((req, _) =>
+        {
+            httpCalls++;
+            string payload = """
+            {
+              "type": "standard",
+              "title": "Leonard Nimoy",
+              "description": "Actor y director estadounidense (1931-2015)",
+              "extract": "Leonard Simon Nimoy fue un actor y director estadounidense, mundialmente famoso por interpretar a Spock en Star Trek.",
+              "content_urls": { "desktop": { "page": "https://es.wikipedia.org/wiki/Leonard_Nimoy" } }
+            }
+            """;
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json")
+            });
+        });
+        using var http = new System.Net.Http.HttpClient(handler);
+        using var svc = new GalpediaService(http, tmpCache);
+        try
+        {
+            // 2. Curated Elite Dangerous lore (zero HTTP calls)
+            var lore = await svc.LookupStationAsync("Jameson Memorial", "es-ES");
+            Assert(lore.Found && lore.Source == "Elite Lore" && lore.Summary.Contains("Shinrarta Dezhra", StringComparison.OrdinalIgnoreCase),
+                "Curated lore lookup failed for Jameson Memorial.");
+            Assert(httpCalls == 0, "Curated lore should not hit HTTP.");
+
+            // 3. Wikipedia REST API lookup + disk cache hit on second call
+            var wiki1 = await svc.LookupStationAsync("Leonard Nimoy Station", "es-ES");
+            Assert(wiki1.Found && wiki1.Title == "Leonard Nimoy" && wiki1.Source == "Wikipedia (es)" && wiki1.ArticleUrl.Contains("es.wikipedia.org"),
+                "Wikipedia lookup failed for Leonard Nimoy Station.");
+            Assert(httpCalls == 1, $"Expected 1 HTTP call, got {httpCalls}.");
+
+            var wiki2 = await svc.LookupStationAsync("Leonard Nimoy Station", "es-ES");
+            Assert(wiki2.Found && wiki2.Title == "Leonard Nimoy" && httpCalls == 1, "Second lookup must hit in-memory cache with 0 extra HTTP calls.");
+            Assert(File.Exists(tmpCache), "Galpedia disk cache file was not persisted.");
+
+            // 4. COVAS AI new local query handlers (Loadout, Target, ServicesHealth, Radio, Bookmarks, Galpedia)
+            var testCfg = new ConfigService();
+            testCfg.Current.EnableGalpedia = true;
+            testCfg.Current.SystemNotes["Sol"] = "Capital de la Federación";
+            using var appSvcs = new TestAiQueryFixture(testCfg, svc);
+            appSvcs.State.CurrentSystem = "Sol";
+            appSvcs.State.CurrentSystemNote = "Capital de la Federación";
+            appSvcs.State.CurrentTarget = new TargetShipState { PilotName = "CMDR Pirate", Ship = "Fer-de-Lance", PilotRank = "Elite", LegalStatus = "Wanted", Bounty = 250000, ShieldHealth = 80, HullHealth = 65 };
+            appSvcs.State.ShipModules.Add(new ShipModuleItem { Slot = "FrameShiftDrive", DisplayName = "5A FSD (SCO)", HealthPercent = 72, Priority = 1, Engineering = "Increased Range G5" });
+            Assert(appSvcs.Ai.QueryCurrentTargetReport().Contains("CMDR Pirate") && appSvcs.Ai.QueryCurrentTargetReport().Contains("250"), "TARGET query failed.");
+            Assert(appSvcs.Ai.QueryShipLoadoutModules("damaged").Contains("5A FSD"), "LOADOUT damaged query failed.");
+            Assert(appSvcs.Ai.QueryServicesHealthReport().Contains("Galpedia"), "SERVICES_HEALTH query failed.");
+            Assert(appSvcs.Ai.QueryRadioStatusReport().Contains("Radio"), "RADIO query failed.");
+            Assert(appSvcs.Ai.QueryBookmarksAndNotesReport().Contains("Capital de la Federación"), "BOOKMARKS query failed.");
+            string galpRes = await appSvcs.Ai.QueryGalpediaAsync("Jameson Memorial");
+            Assert(galpRes.Contains("Shinrarta Dezhra", StringComparison.OrdinalIgnoreCase), "COVAS GALPEDIA query failed.");
+        }
+        finally
+        {
+            try { if (File.Exists(tmpCache)) File.Delete(tmpCache); } catch { }
+        }
+    }
+
+    private sealed class TestAiQueryFixture : IDisposable
+    {
+        public ShipState State => _watcher.State;
+        public AiCopilotService Ai { get; }
+        private readonly EliteFileWatcherService _watcher;
+        private readonly BindingsService _bindings;
+        private readonly InputSimulatorService _input;
+        private readonly GameEventHub _hub;
+        private readonly SpanshSystemDataService _spansh;
+        private readonly CommunitySyncService _comm;
+        private readonly GalnetService _galnet;
+        private readonly GalaxyStatusService _galStatus;
+        private readonly AlertService _alerts;
+        private readonly PiperTtsService _piper;
+        private readonly AlertSpeechService _speech;
+        private readonly CockpitRadioService _radio;
+
+        public TestAiQueryFixture(ConfigService cfg, GalpediaService galpedia)
+        {
+            _hub = new GameEventHub();
+            _bindings = new BindingsService(cfg);
+            _input = new InputSimulatorService(_bindings, cfg);
+            _watcher = new EliteFileWatcherService(cfg, _input, _hub);
+            _alerts = new AlertService(cfg, _watcher, _hub);
+            _piper = new PiperTtsService();
+            _speech = new AlertSpeechService(_alerts, cfg, _piper);
+            _spansh = new SpanshSystemDataService(cfg, _watcher);
+            _comm = new CommunitySyncService(cfg, _watcher, _hub);
+            _galnet = new GalnetService();
+            _galStatus = new GalaxyStatusService();
+            _radio = new CockpitRadioService(cfg);
+            Ai = new AiCopilotService(cfg, _watcher, _bindings, _input, _spansh, _comm, _galnet, _galStatus, _speech, _hub)
+            {
+                Galpedia = galpedia,
+                CockpitRadio = _radio
+            };
+        }
+
+        public void Dispose()
+        {
+            Ai.Dispose();
+            _radio.Dispose();
+            _galStatus.Dispose();
+            _galnet.Dispose();
+            _comm.Dispose();
+            _spansh.Dispose();
+            _piper.Dispose();
+            _watcher.Dispose();
+        }
+    }
+
+    private sealed class DelegateHttpMessageHandler(Func<System.Net.Http.HttpRequestMessage, CancellationToken, Task<System.Net.Http.HttpResponseMessage>> handler) : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
     }
 }

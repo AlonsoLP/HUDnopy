@@ -5,36 +5,150 @@
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
 // Description: NAudio 3.3 helpers providing low-latency WasapiPlayer output with
-//              automatic stream routing (fallback to WaveOut) and EffectChain
-//              voice conditioning (noise gate + compressor) for COVAS speech input.
+//              per-channel device routing, master/channel gain mixer, EffectChain
+//              mic conditioning, COVAS voice DSP + live FFT spectrum, and sci-fi SFX.
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
+using HUDnopy.Models;
+using NAudio.CoreAudioApi;
+using NAudio.Dsp;
 using NAudio.Effects;
 using NAudio.Wave;
 
 namespace HUDnopy.Services;
 
 /// <summary>
-/// Shared NAudio 3.3 audio helpers for low-latency WASAPI playback and COVAS voice conditioning.
+/// Represents an active Windows WASAPI audio render or capture device.
 /// </summary>
-internal static class AudioPlaybackHelper
+public sealed record AudioDeviceOption(string Id, string Name)
 {
+    public override string ToString() => Name;
+}
+
+/// <summary>
+/// Shared NAudio 3.3 audio helpers for low-latency WASAPI playback, device routing,
+/// master mixer gains, COVAS voice DSP + FFT analysis, and synthesized console SFX.
+/// </summary>
+public static class AudioPlaybackHelper
+{
+    private static readonly Lazy<byte[]> DeckClickWav = new(SynthesizeDeckClickWav);
+
     /// <summary>
-    /// Creates a shared-mode <see cref="WasapiPlayer"/> with automatic Windows default-device
-    /// routing, IAudioClient3 low latency, and MMCSS priority, falling back to <see cref="WaveOut"/>
-    /// if WASAPI initialization is unavailable on the host system.
+    /// Enumerates active Windows audio output (render) devices.
     /// </summary>
-    public static IWavePlayer CreateOutputPlayer(int latencyMs = 80)
+    public static IReadOnlyList<AudioDeviceOption> GetOutputDevices(string defaultLabel = "System Default")
+    {
+        var list = new List<AudioDeviceOption> { new("", defaultLabel) };
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            foreach (var dev in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                try
+                {
+                    list.Add(new AudioDeviceOption(dev.ID, dev.FriendlyName));
+                }
+                finally
+                {
+                    dev.Dispose();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Audio", $"Could not enumerate output devices: {ex.Message}");
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Enumerates active Windows audio input (capture/microphone) devices.
+    /// </summary>
+    public static IReadOnlyList<AudioDeviceOption> GetInputDevices(string defaultLabel = "System Default")
+    {
+        var list = new List<AudioDeviceOption> { new("", defaultLabel) };
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            foreach (var dev in enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
+            {
+                try
+                {
+                    list.Add(new AudioDeviceOption(dev.ID, dev.FriendlyName));
+                }
+                finally
+                {
+                    dev.Dispose();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Audio", $"Could not enumerate input devices: {ex.Message}");
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Computes the effective linear gain (0..1) for a mixer channel ("radio", "voice", "alerts")
+    /// taking master volume/mute and per-channel volume/mute into account.
+    /// </summary>
+    public static float ComputeChannelGain(AppConfig cfg, string channel)
+    {
+        if (cfg.AudioMasterMuted)
+            return 0f;
+
+        float master = Math.Clamp(cfg.AudioMasterVolumePercent, 0, 100) / 100f;
+        return channel.ToLowerInvariant() switch
+        {
+            "radio" => cfg.AudioRadioMuted ? 0f : master * (Math.Clamp(cfg.RadioVolumePercent, 0, 100) / 100f),
+            "voice" => cfg.AudioVoiceMuted ? 0f : master * (Math.Clamp(cfg.AudioVoiceVolumePercent, 0, 100) / 100f),
+            "alerts" => cfg.AudioAlertsMuted ? 0f : master * (Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100) / 100f),
+            _ => master
+        };
+    }
+
+    public static string NormalizeVoiceDspMode(string? mode) =>
+        (mode ?? "natural").Trim().ToLowerInvariant() switch
+        {
+            "covas" or "ship" or "cabin" => "covas",
+            "eva" or "helmet" or "intercom" => "eva",
+            _ => "natural"
+        };
+
+    /// <summary>
+    /// Creates a shared-mode <see cref="WasapiPlayer"/> with optional per-channel WASAPI output
+    /// device routing, IAudioClient3 low latency, and MMCSS priority, falling back to <see cref="WaveOut"/>.
+    /// </summary>
+    public static IWavePlayer CreateOutputPlayer(int latencyMs = 80, string? deviceId = null)
     {
         try
         {
-            return new WasapiPlayerBuilder()
+            var builder = new WasapiPlayerBuilder()
                 .WithLatency(latencyMs)
                 .WithLowLatency()
-                .WithMmcssThreadPriority("Audio")
-                .Build();
+                .WithMmcssThreadPriority("Audio");
+
+            if (!string.IsNullOrWhiteSpace(deviceId))
+            {
+                try
+                {
+                    using var enumerator = new MMDeviceEnumerator();
+                    var dev = enumerator.GetDevice(deviceId.Trim());
+                    if (dev is not null && dev.State == DeviceState.Active)
+                        builder = builder.WithDevice(dev);
+                }
+                catch (Exception devEx)
+                {
+                    AppDiagnosticsLogger.Warn("Audio", $"Requested output device '{deviceId}' unavailable ({devEx.Message}); using default.");
+                }
+            }
+
+            return builder.Build();
         }
         catch (Exception ex)
         {
@@ -45,6 +159,75 @@ internal static class AudioPlaybackHelper
                 NumberOfBuffers = 2
             };
         }
+    }
+
+    /// <summary>
+    /// Plays a brief synthesized sci-fi cockpit switch click on Control Deck button presses.
+    /// </summary>
+    public static void PlayDeckClickSfx(AppConfig cfg)
+    {
+        if (!cfg.AudioDeckClickEnabled)
+            return;
+
+        float gain = ComputeChannelGain(cfg, "alerts") * 0.42f;
+        if (gain <= 0.005f)
+            return;
+
+        string deviceId = cfg.AudioAlertsOutputDeviceId;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                using var ms = new MemoryStream(DeckClickWav.Value, writable: false);
+                using var reader = new WaveFileReader(ms);
+                var vol = new NAudio.Wave.SampleProviders.VolumeSampleProvider(reader.ToSampleProvider()) { Volume = gain };
+                using var output = CreateOutputPlayer(latencyMs: 40, deviceId: deviceId);
+                using var done = new System.Threading.ManualResetEventSlim(false);
+                output.PlaybackStopped += (_, _) => done.Set();
+                output.Init(vol);
+                output.Play();
+                done.Wait(350);
+            }
+            catch
+            {
+                // Non-fatal UI feedback SFX failure
+            }
+        });
+    }
+
+    private static byte[] SynthesizeDeckClickWav()
+    {
+        const int sr = 22050;
+        const int samples = 620; // ~28 ms crisp sci-fi tactile click
+        int dataSize = samples * sizeof(short);
+        var buf = new byte[44 + dataSize];
+        using var ms = new MemoryStream(buf, writable: true);
+        using var w = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+        w.Write("RIFF"u8);
+        w.Write(36 + dataSize);
+        w.Write("WAVE"u8);
+        w.Write("fmt "u8);
+        w.Write(16);
+        w.Write((short)1);
+        w.Write((short)1);
+        w.Write(sr);
+        w.Write(sr * sizeof(short));
+        w.Write((short)sizeof(short));
+        w.Write((short)16);
+        w.Write("data"u8);
+        w.Write(dataSize);
+
+        double phase = 0;
+        for (int i = 0; i < samples; i++)
+        {
+            double t = i / (double)samples;
+            double freq = 1850.0 - 950.0 * t;
+            phase += 2.0 * Math.PI * freq / sr;
+            double env = Math.Sin(Math.Min(1.0, t * 14.0) * Math.PI * 0.5) * Math.Exp(-t * 6.2);
+            double s = Math.Sin(phase) * 0.65 * env;
+            w.Write((short)Math.Clamp(s * short.MaxValue, short.MinValue, short.MaxValue));
+        }
+        return buf;
     }
 
     /// <summary>
@@ -79,6 +262,167 @@ internal static class AudioPlaybackHelper
         {
             AppDiagnosticsLogger.Warn("Audio", $"EffectChain voice conditioning failed; using raw PCM ({ex.Message}).");
             return rawPcm16;
+        }
+    }
+
+    /// <summary>
+    /// NAudio ISampleProvider for COVAS/TTS playback: applies ship-computer ("covas") or
+    /// EVA-helmet ("eva") BiQuadFilter DSP, optional opening roger-beep, channel volume gain,
+    /// and real-time 18-band pre-fader FFT spectrum extraction.
+    /// </summary>
+    public sealed class VoiceDspSampleProvider : ISampleProvider
+    {
+        private const int FftSize = 512;
+        private const int FftM = 9;
+        private const int BandCount = 18;
+
+        private readonly ISampleProvider _source;
+        private readonly int _channels;
+        private readonly int _sampleRate;
+        private readonly string _dspMode;
+        private readonly float _gain;
+        private readonly BiQuadFilter[] _hp;
+        private readonly BiQuadFilter[] _lp;
+        private readonly BiQuadFilter[] _peak;
+        private readonly float[] _delayBuf;
+        private int _delayPos;
+        private int _rogerSamplesRemaining;
+        private int _rogerTotalSamples;
+        private double _rogerPhase;
+        private readonly object _fftLock = new();
+        private readonly Complex[] _fftBuf = new Complex[FftSize];
+        private readonly float[] _bands = new float[BandCount];
+        private int _fftPos;
+
+        public WaveFormat WaveFormat => _source.WaveFormat;
+
+        public VoiceDspSampleProvider(ISampleProvider source, string dspMode, float gain, bool rogerBeep)
+        {
+            _source = source;
+            _channels = Math.Max(1, source.WaveFormat.Channels);
+            _sampleRate = Math.Max(8000, source.WaveFormat.SampleRate);
+            _dspMode = NormalizeVoiceDspMode(dspMode);
+            _gain = Math.Clamp(gain, 0f, 1.5f);
+
+            _hp = new BiQuadFilter[_channels];
+            _lp = new BiQuadFilter[_channels];
+            _peak = new BiQuadFilter[_channels];
+            for (int c = 0; c < _channels; c++)
+            {
+                if (_dspMode == "eva")
+                {
+                    _hp[c] = BiQuadFilter.HighPassFilter(_sampleRate, 380f, 0.85f);
+                    _lp[c] = BiQuadFilter.LowPassFilter(_sampleRate, 2900f, 0.85f);
+                    _peak[c] = BiQuadFilter.PeakingEQ(_sampleRate, 1550f, 1.3f, 4.0f);
+                }
+                else if (_dspMode == "covas")
+                {
+                    _hp[c] = BiQuadFilter.HighPassFilter(_sampleRate, 120f, 0.7f);
+                    _lp[c] = BiQuadFilter.LowPassFilter(_sampleRate, 7800f, 0.7f);
+                    _peak[c] = BiQuadFilter.PeakingEQ(_sampleRate, 2200f, 1.1f, 3.2f);
+                }
+            }
+
+            // 18 ms subtle cockpit slapback delay buffer for COVAS mode
+            int delaySamples = Math.Max(1, (int)(_sampleRate * 0.018)) * _channels;
+            _delayBuf = new float[delaySamples];
+
+            if (rogerBeep)
+            {
+                _rogerTotalSamples = Math.Max(1, (int)(_sampleRate * 0.048)) * _channels;
+                _rogerSamplesRemaining = _rogerTotalSamples;
+            }
+        }
+
+        public float[] GetSpectrumSnapshot()
+        {
+            lock (_fftLock)
+                return (float[])_bands.Clone();
+        }
+
+        public int Read(Span<float> buffer)
+        {
+            int read = _source.Read(buffer);
+            if (read <= 0)
+                return read;
+
+            for (int i = 0; i < read; i++)
+            {
+                int ch = i % _channels;
+                float s = buffer[i];
+
+                if (_dspMode != "natural")
+                {
+                    s = _hp[ch].Transform(s);
+                    s = _lp[ch].Transform(s);
+                    s = _peak[ch].Transform(s);
+                    if (_dspMode == "covas")
+                    {
+                        float delayed = _delayBuf[_delayPos];
+                        _delayBuf[_delayPos] = s;
+                        _delayPos = (_delayPos + 1) % _delayBuf.Length;
+                        s = MathF.Tanh((s + delayed * 0.14f) * 1.15f) * 0.92f;
+                    }
+                    else if (_dspMode == "eva")
+                    {
+                        s = MathF.Tanh(s * 1.45f) * 0.85f;
+                    }
+                }
+
+                if (_rogerSamplesRemaining > 0)
+                {
+                    double prog = 1.0 - (_rogerSamplesRemaining / (double)_rogerTotalSamples);
+                    double freq = prog < 0.5 ? 1320.0 : 1760.0;
+                    _rogerPhase += 2.0 * Math.PI * freq / (_sampleRate * _channels);
+                    double env = Math.Sin(prog * Math.PI);
+                    s += (float)(Math.Sin(_rogerPhase) * 0.14 * env);
+                    _rogerSamplesRemaining--;
+                }
+
+                float preFader = s;
+                buffer[i] = s * _gain;
+
+                if (ch == 0)
+                {
+                    lock (_fftLock)
+                    {
+                        float win = 0.5f * (1f - MathF.Cos(2f * MathF.PI * _fftPos / (FftSize - 1)));
+                        _fftBuf[_fftPos].X = preFader * win;
+                        _fftBuf[_fftPos].Y = 0;
+                        _fftPos++;
+                        if (_fftPos >= FftSize)
+                        {
+                            _fftPos = 0;
+                            ComputeBandsLocked();
+                        }
+                    }
+                }
+            }
+            return read;
+        }
+
+        private void ComputeBandsLocked()
+        {
+            FastFourierTransform.FFT(true, FftM, _fftBuf);
+            int usableMaxBin = Math.Clamp((int)(7500.0 * FftSize / _sampleRate), 24, FftSize / 2);
+            double logRatio = Math.Log(usableMaxBin / 1.0);
+            for (int b = 0; b < BandCount; b++)
+            {
+                int bStart = Math.Clamp((int)Math.Round(Math.Exp(logRatio * b / BandCount)), 1, usableMaxBin - 1);
+                int bEnd = Math.Clamp((int)Math.Round(Math.Exp(logRatio * (b + 1) / BandCount)), bStart + 1, usableMaxBin);
+                double sumSq = 0.0;
+                int count = 0;
+                for (int k = bStart; k < bEnd; k++)
+                {
+                    double mag = Math.Sqrt(_fftBuf[k].X * _fftBuf[k].X + _fftBuf[k].Y * _fftBuf[k].Y);
+                    sumSq += mag * mag;
+                    count++;
+                }
+                double rms = count > 0 ? Math.Sqrt(sumSq / count) : 0.0;
+                double db = 20.0 * Math.Log10(rms + 1e-6) + 12.0 * (b / (double)(BandCount - 1));
+                float norm = (float)Math.Clamp((db + 52.0) / 40.0, 0.0, 1.0);
+                _bands[b] = norm > _bands[b] ? _bands[b] * 0.25f + norm * 0.75f : _bands[b] * 0.74f + norm * 0.26f;
+            }
         }
     }
 }

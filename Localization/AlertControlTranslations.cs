@@ -25,8 +25,15 @@ internal static class AlertControlTranslations
     {
         "alert", "visual", "sound", "voice", "showInfo", "hideInfo", "showInfoName",
         "hideInfoName", "visualTooltip", "soundTooltip", "voiceTooltip", "profileTooltip",
-        "soundPreview", "voicePreview", "testSound", "testVoice", "speechPrefix", "speechTest",
-        "catSurvival", "catCombat", "catNavigation", "catOperations"
+        "soundPreview", "voicePreview", "testSound", "testVoice", "speechTest",
+        "catSurvival", "catCombat", "catNavigation", "catOperations",
+        "visualPreview", "testVisual", "presetCritical", "presetExplore", "presetCombat",
+        "presetAll", "presetVisualOnly", "filterAll", "searchPlaceholder",
+        "suppressInfoCombat", "toastDurationTitle", "cargoFullThreshold",
+        "fsdHealthThreshold", "highGravityThreshold", "categoryToggleTip",
+        "catExploration", "catMining", "catDockingCarrier",
+        "presetMining", "presetTrade", "expandCollapseAll",
+        "presetLabel", "applyPreset", "categoryLabel"
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();

@@ -47,7 +47,8 @@ public partial class MainWindow
 
     private void UpdateSpanshUi(SpanshSystemDataState state)
     {
-        SpanshSection.Visibility = _configService.Current.EnableSpanshSystemData
+        var unifiedStations = UnifiedDataMerger.BuildUnifiedStations(_fileWatcher.State, state.Snapshot);
+        SpanshSection.Visibility = _configService.Current.EnableSpanshSystemData || unifiedStations.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
         SpanshSystemDisplay display = SpanshTranslations.Present(state, _uiLanguage);
         TxtSpanshTitle.Text = display.Title;
@@ -58,14 +59,14 @@ public partial class MainWindow
         TxtSpanshSourceNote.Text = display.SourceNote;
         TxtSpanshStationsTitle.Text = display.StationsTitle;
         TxtSpanshStationsEmpty.Text = display.EmptyStations;
-        TxtSpanshStationsEmpty.Visibility = display.Stations.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        TxtSpanshStationsEmpty.Visibility = unifiedStations.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         GridSpanshStations.Columns[0].Header = display.StationHeader;
         GridSpanshStations.Columns[1].Header = display.TypeHeader;
         GridSpanshStations.Columns[2].Header = display.StationBodyHeader;
         GridSpanshStations.Columns[3].Header = display.ArrivalHeader;
         GridSpanshStations.Columns[4].Header = display.FactionHeader;
-        GridSpanshStations.ItemsSource = display.Stations;
-        GridSpanshStations.Visibility = display.Stations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        GridSpanshStations.ItemsSource = unifiedStations;
+        GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshServiceHealthUi();
     }
 
@@ -129,18 +130,6 @@ public partial class MainWindow
                 : !string.IsNullOrEmpty(s.BodyName)
                     ? $"{text["body"]}: {s.BodyName}"
                     : hasSessionData ? text["deepSpace"] : "---";
-        string hullSummary = s.HasHullTelemetry
-            ? $"{text["hull"]} {Math.Clamp(s.HullHealth, 0, 100).ToString("0.0", culture)}%"
-            : $"{text["hull"]} ---";
-        string fuelSummary = s.HasFuelCapacity && s.FuelMax > 0
-            ? $"{text["fuel"]} {s.FuelMain.ToString("0.0", culture)}/{s.FuelMax.ToString("0.0", culture)} T ({Math.Clamp(s.FuelMain / s.FuelMax * 100, 0, 100).ToString("0.0", culture)}%)"
-            : s.HasStatusTelemetry
-                ? $"{text["fuel"]} {s.FuelMain.ToString("0.0", culture)} T ({text["capacityUnconfirmed"]})"
-                : $"{text["fuel"]} ---";
-        TxtDashboardResources.Text = $"{hullSummary} · {fuelSummary}";
-        TxtDashboardCargo.Text = s.CargoCapacity > 0
-            ? $"{text["cargo"]} {s.CargoUsed} / {s.CargoCapacity} T"
-            : hasSessionData ? $"{text["cargo"]} {s.CargoUsed} T" : $"{text["cargo"]} ---";
         var currentWaypointIndex = s.NavRoute.FindIndex(waypoint => waypoint.IsCurrentSystem);
         var nextWaypoint = currentWaypointIndex >= 0 && currentWaypointIndex + 1 < s.NavRoute.Count
             ? s.NavRoute[currentWaypointIndex + 1]
@@ -161,35 +150,6 @@ public partial class MainWindow
     {
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
-        // Barras de estado
-        double hull = Math.Clamp(s.HullHealth, 0, 100);
-        TxtHullPercent.Text = s.HasHullTelemetry ? $"{hull.ToString("0.0", culture)}%" : "---";
-        BarHull.Value = hull;
-        TxtShieldStatus.Text = !s.HasShieldTelemetry
-            ? "---"
-            : s.HasLoadoutTelemetry && !s.HasShieldGenerator
-                ? flight["noGenerator"]
-                : s.ShieldsUp ? flight["shieldUp"] : flight["shieldDown"];
-        BarShield.Value = s.ShieldsUp ? 100 : 0;
-        BarShield.Visibility = s.HasShieldTelemetry ? Visibility.Visible : Visibility.Collapsed;
-
-        bool hasFuelCapacity = s.HasFuelCapacity && s.FuelMax > 0;
-        double fuelMax = hasFuelCapacity ? s.FuelMax : 0;
-        double fuelPct = hasFuelCapacity ? Math.Clamp((s.FuelMain / fuelMax) * 100.0, 0, 100) : 0;
-        TxtFuelValue.Text = hasFuelCapacity
-            ? $"{s.FuelMain.ToString("0.0", culture)} / {fuelMax.ToString("0.0", culture)} T ({fuelPct.ToString("0.0", culture)}%) · {flight["reserve"]} {s.FuelReservoir.ToString("0.00", culture)} T"
-            : s.HasStatusTelemetry
-                ? $"{s.FuelMain.ToString("0.0", culture)} T · {DashboardTranslations.ForLanguage(_uiLanguage)["capacityUnconfirmed"]}"
-                : "---";
-        BarFuel.Value = fuelPct;
-
-        int cargoCap = s.CargoCapacity;
-        double cargoPct = cargoCap > 0 ? Math.Clamp((s.CargoUsed / (double)cargoCap) * 100.0, 0, 100) : 0;
-        TxtCargoValue.Text = cargoCap > 0
-            ? $"{s.CargoUsed} / {cargoCap} T"
-            : s.HasStatusTelemetry ? $"{s.CargoUsed} T · {DashboardTranslations.ForLanguage(_uiLanguage)["capacityUnconfirmed"]}" : "---";
-        BarCargo.Value = cargoPct;
-
         // Pips
         TxtPipSys.Text = s.HasStatusTelemetry ? s.PipsSys.ToString("0.0", culture) : "---";
         TxtPipEng.Text = s.HasStatusTelemetry ? s.PipsEng.ToString("0.0", culture) : "---";
@@ -473,8 +433,11 @@ public partial class MainWindow
                 : string.Format(flight["bgsPowerplay"], s.PowerplaySummary);
         }
 
-        if (GridSystemFactions is not null && !ReferenceEquals(GridSystemFactions.ItemsSource, s.SystemFactions))
-            GridSystemFactions.ItemsSource = s.SystemFactions;
+        if (GridSystemFactions is not null)
+        {
+            var unifiedFactions = UnifiedDataMerger.BuildUnifiedFactions(s, s.WatchedBgsFactions, includeRemoteWatchlist: true);
+            GridSystemFactions.ItemsSource = unifiedFactions;
+        }
 
         if (TxtSystemNote is not null &&
             !string.Equals(_lastSystemNoteLoaded, s.CurrentSystem, StringComparison.OrdinalIgnoreCase))
@@ -856,65 +819,13 @@ public partial class MainWindow
     private ExpeditionStatsSnapshot? _lastExpeditionStats;
 
     /// <summary>
-    /// Updates the contextual Mini-HUD banner with the highest-priority live telemetry strip
-    /// (docking pad, combat target, exobiology/surface heading, or active navigation route).
+    /// Dispatches live telemetry updates to the floating Click-Through Overlay and active desktop deck tiles.
     /// </summary>
-    private void UpdateMiniHudContextUi(ShipState s)
+    private void UpdateOverlayAndDeckLiveUi(ShipState s)
     {
         if (_overlayWindow is not null && _overlayWindow.IsVisible)
             _overlayWindow.UpdateTelemetry(s, _uiLanguage);
         RefreshDesktopDeckLiveStatesIfVisible(s);
-
-        if (MiniHudContextBanner is null || TxtMiniHudContext is null)
-            return;
-
-        if (!_isMiniHud)
-        {
-            MiniHudContextBanner.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        string line = "";
-        if (s.AssignedLandingPad is int pad && pad > 0)
-        {
-            var info = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
-            line = $"🛬 {info.FormatGuidance(_uiLanguage)}";
-        }
-        else if (s.CurrentTarget is { } target && (s.IsInDanger || s.HardpointsDeployed))
-        {
-            string shield = target.ShieldHealth.HasValue ? $"{target.ShieldHealth.Value:0}%" : "---";
-            string hull = target.HullHealth.HasValue ? $"{target.HullHealth.Value:0}%" : "---";
-            line = $"🎯 {target.PilotName} ({target.Ship}) · SHD {shield} · HULL {hull}";
-        }
-        else if (s.ExobiologyTracker is not null)
-        {
-            var exo = s.ExobiologyTracker;
-            line = $"🧬 {exo.Species} ({exo.SamplesCollected}/3 · {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters} m) · HDG {s.Heading:000}°";
-        }
-        else if (s.HasLatLong)
-        {
-            line = $"🧭 {s.BodyName} · LAT {s.Latitude:0.000}° · LON {s.Longitude:0.000}° · ALT {s.Altitude:0} m · HDG {s.Heading:000}°";
-        }
-        else if (s.NavRoute.Count > 1)
-        {
-            int curIdx = s.NavRoute.FindIndex(static w => w.IsCurrentSystem);
-            var next = curIdx >= 0 && curIdx + 1 < s.NavRoute.Count
-                ? s.NavRoute[curIdx + 1]
-                : s.NavRoute.FirstOrDefault(static w => !w.IsCurrentSystem);
-            int remJumps = Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, curIdx));
-            if (next is not null && remJumps > 0)
-                line = $"🧭 Next: {next.StarSystem} ({next.StarClass}) · {next.StepDistanceLy:0.0} LY · {remJumps} jumps";
-        }
-
-        if (string.IsNullOrWhiteSpace(line))
-        {
-            MiniHudContextBanner.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            TxtMiniHudContext.Text = line;
-            MiniHudContextBanner.Visibility = Visibility.Visible;
-        }
     }
 
     private async void BtnAnalyzeExpeditionHistory_Click(object sender, RoutedEventArgs e) =>

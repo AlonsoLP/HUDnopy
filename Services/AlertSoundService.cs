@@ -140,7 +140,7 @@ public sealed class AlertSoundService
 
     private void Play(string alertId, AlertSeverity severity, string? selectedProfile)
     {
-        double volume = Math.Clamp(_configService.Current.AlertSoundVolumePercent, 0, 100) / 100d;
+        double volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts");
         _ = Task.Run(() =>
         {
             Stream? stream = null;
@@ -177,7 +177,7 @@ public sealed class AlertSoundService
                     stream = CreateWaveStream(profile);
                     reader = new WaveFileReader(stream);
                 }
-                output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80);
+                output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80, deviceId: _configService.Current.AudioAlertsOutputDeviceId);
                 output.PlaybackStopped += (_, eventArgs) =>
                 {
                     if (eventArgs.Exception is not null)

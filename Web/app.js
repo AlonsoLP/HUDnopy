@@ -257,8 +257,17 @@ function renderSpansh(view) {
     });
   };
 
-  renderRows('spanshStationsTableBody', Array.isArray(view.Stations) ? view.Stations : [],
-    ['Name', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction'], view.EmptyStations);
+  // Unified System Stations (Journal + Spansh + EDSM)
+  const spanshSecEl = document.getElementById('spanshSection');
+  const unifiedStations = Array.isArray(lastPayload && lastPayload.unifiedStations) ? lastPayload.unifiedStations : null;
+  if (unifiedStations) {
+    if (unifiedStations.length > 0 && spanshSecEl) spanshSecEl.hidden = false;
+    renderRows('spanshStationsTableBody', unifiedStations,
+      ['DisplayName', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction', 'Economy', 'Services', 'DataSource'], view.EmptyStations);
+  } else {
+    renderRows('spanshStationsTableBody', Array.isArray(view.Stations) ? view.Stations : [],
+      ['Name', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction'], view.EmptyStations);
+  }
 }
 
 function renderCarrier(view) {
@@ -351,6 +360,7 @@ const formatCount = value => {
 };
 
 async function sendCmd(actionId) {
+  playWebLocalClickSfx();
   try {
     const res = await fetch('/api/command/' + encodeURIComponent(actionId), { method: 'POST' });
     const data = await res.json();
@@ -391,6 +401,83 @@ function renderHeaderModules(modules) {
 
 async function refreshWebGalnet() {
   try { await fetch('/api/galnet/refresh', { method: 'POST' }); } catch { }
+}
+
+async function lookupWebGalpedia() {
+  const inp = document.getElementById('webGalpediaInput');
+  const station = inp ? inp.value.trim() : '';
+  const sumEl = document.getElementById('webGalpediaSummary');
+  const fl = (lastPayload && lastPayload.flightTranslations) || {};
+  if (sumEl) {
+    sumEl.textContent = (fl.galpediaLoading || 'Searching Galpedia for {0}...').replace('{0}', station || '...');
+  }
+  try {
+    const resp = await fetch('/api/galpedia/lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ station })
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && data.entry && lastPayload) {
+        lastPayload.galpedia = { isLoading: false, entry: data.entry };
+        renderWebGalpedia(lastPayload);
+      }
+    }
+  } catch { }
+}
+
+async function speakWebGalpedia(stop) {
+  try {
+    await fetch('/api/galpedia/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stop: !!stop })
+    });
+  } catch { }
+}
+
+function renderWebGalpedia(payload) {
+  const headEl = document.getElementById('webGalpediaHeading');
+  const sumEl = document.getElementById('webGalpediaSummary');
+  const wikiLink = document.getElementById('webGalpediaWikiLink');
+  const inaraLink = document.getElementById('webGalpediaInaraLink');
+  if (!headEl || !sumEl) return;
+  const fl = (payload && payload.flightTranslations) || {};
+  const g = payload && payload.galpedia;
+  const entry = g && g.entry;
+  const curStation = (payload && payload.state && payload.state.StationName) || '';
+  if (inaraLink) {
+    const targetStation = (entry && entry.StationName) || curStation;
+    inaraLink.href = (entry && entry.InaraUrl) || (targetStation ? `https://inara.cz/elite/station/?search=${encodeURIComponent(targetStation)}` : 'https://inara.cz/elite/stations/');
+  }
+  if (g && g.isLoading) {
+    headEl.hidden = true;
+    sumEl.textContent = (fl.galpediaLoading || 'Searching Galpedia for {0}...').replace('{0}', curStation || '...');
+    if (wikiLink) wikiLink.hidden = true;
+    return;
+  }
+  if (!entry || !entry.StationName) {
+    headEl.hidden = true;
+    sumEl.textContent = fl.galpediaEmpty || 'Dock at a station or enter a station name to explore its historical origin.';
+    if (wikiLink) wikiLink.hidden = true;
+    return;
+  }
+  if (!entry.Found) {
+    headEl.hidden = true;
+    sumEl.textContent = (fl.galpediaNotFound || 'No historical biography or lore entry found for {0}.').replace('{0}', entry.StationName);
+    if (wikiLink) wikiLink.hidden = true;
+    return;
+  }
+  const sub = entry.Subtitle ? ` · ${entry.Subtitle}` : '';
+  const src = entry.Source ? ` [${entry.Source}]` : '';
+  headEl.textContent = `${entry.Title}${sub}${src}`;
+  headEl.hidden = false;
+  sumEl.textContent = entry.Summary || '';
+  if (wikiLink) {
+    wikiLink.href = entry.ArticleUrl || '#';
+    wikiLink.hidden = !entry.ArticleUrl;
+  }
 }
 
 async function refreshWebGalaxyStatus() {
@@ -575,7 +662,8 @@ function renderState(payload) {
     const themeMeta = document.getElementById('pwaThemeColor');
     if (themeMeta) themeMeta.setAttribute('content', s.ThemeAccentHex);
   }
-  renderWebCockpitRadio(payload.radioStatus, payload.radioStations);
+  renderWebCockpitRadio(payload.radioStatus, payload.radioStations, payload.radioPresets, payload.radioOptions, payload.flightTranslations);
+  renderWebAudioMixer(payload.audioMixer, payload.radioStatus, payload.radioStations);
 
   document.getElementById('onFootStatus').textContent = payload.onFootStatus;
   const telemetry = (value, fractionDigits, multiplier, unit) => value == null
@@ -605,11 +693,8 @@ function renderState(payload) {
   document.getElementById('backpackStatus').textContent = backpack.length
     ? formatOperation('backpackCount', backpack.length)
     : operations.backpackWaiting;
-  renderTableRows('backpackTableBody', backpack, [
-    item => item.DisplayName,
-    (_, index) => view.backpackTypes[index],
-    item => formatCount(item.Count)
-  ], operations.backpackEmpty);
+  window.__lastUnifiedOnFoot = Array.isArray(payload.unifiedOnFoot) ? payload.unifiedOnFoot : [];
+  renderWebShipLockerFilter();
 
   renderMarket(payload);
 
@@ -735,27 +820,18 @@ function renderState(payload) {
     }
   }
   const fcCargoSec = document.getElementById('webCarrierCargoSection');
-  const fcCargo = Array.isArray(s.CarrierCargo) ? s.CarrierCargo : [];
+  const unifiedCarrier = Array.isArray(payload.unifiedCarrierInventory) ? payload.unifiedCarrierInventory : [];
   if (fcCargoSec) {
-    fcCargoSec.hidden = fcCargo.length === 0;
-    if (fcCargo.length > 0) {
-      renderTableRows('webCarrierCargoTableBody', fcCargo, [
+    fcCargoSec.hidden = unifiedCarrier.length === 0;
+    if (unifiedCarrier.length > 0) {
+      renderTableRows('webCarrierCargoTableBody', unifiedCarrier, [
         item => item.Commodity,
-        item => formatCount(item.Quantity),
-        item => item.OriginSystem || '---'
-      ], '');
-    }
-  }
-  const fcOrdersSec = document.getElementById('webCarrierMarketOrdersSection');
-  const fcOrders = Array.isArray(s.CarrierMarketOrders) ? s.CarrierMarketOrders : [];
-  if (fcOrdersSec) {
-    fcOrdersSec.hidden = fcOrders.length === 0;
-    if (fcOrders.length > 0) {
-      renderTableRows('webCarrierMarketOrdersTableBody', fcOrders, [
-        item => item.OrderType,
-        item => item.Commodity,
-        item => formatCount(item.Quantity),
-        item => item.PriceDisplay || `${formatCount(item.Price)} CR`
+        item => item.StockDisplay || '—',
+        item => item.MarketSummary || '—',
+        item => item.OrderType || '—',
+        item => item.OrderQuantityDisplay || '—',
+        item => item.OriginSystem || '—',
+        item => item.DataSource || 'Cargo'
       ], '');
     }
   }
@@ -785,6 +861,11 @@ function renderState(payload) {
     }
     edsmCard.hidden = !edsmBadge.textContent && !inaraUrl;
   }
+  const galpediaCard = document.getElementById('webGalpediaCard');
+  if (galpediaCard) {
+    galpediaCard.hidden = !(payload.enabledIntegrations && payload.enabledIntegrations.galpedia);
+  }
+  renderWebGalpedia(payload);
   // Opt-in visibility for Ardent Market & EDAstro DSSA
   const ardentSec = document.getElementById('webArdentMarketSection');
   if (ardentSec) {
@@ -794,22 +875,12 @@ function renderState(payload) {
   if (dssaBtn) {
     dssaBtn.hidden = !(payload.enabledIntegrations && payload.enabledIntegrations.edastroDssa);
   }
-  // EliteBGS Watchlist
-  const bgsWatchCard = document.getElementById('webEliteBgsWatchlistCard');
+  // EliteBGS refresh button visibility (merged into unified #webBgsCard)
+  const bgsRefreshBtn = document.getElementById('btnWebRefreshEliteBgs');
   const bgsWatchItems = Array.isArray(s.WatchedBgsFactions) ? s.WatchedBgsFactions : [];
   const bgsEnabled = !!(payload.enabledIntegrations && payload.enabledIntegrations.eliteBgsWatchlist);
-  if (bgsWatchCard) {
-    bgsWatchCard.hidden = !bgsEnabled && bgsWatchItems.length === 0;
-    if (bgsWatchItems.length > 0) {
-      renderTableRows('webEliteBgsTableBody', bgsWatchItems, [
-        f => f.FactionName,
-        f => f.SystemName,
-        f => f.InfluenceDisplay,
-        f => f.State,
-        f => f.ActiveStates || '—',
-        f => f.PendingStates || '—'
-      ], '');
-    }
+  if (bgsRefreshBtn) {
+    bgsRefreshBtn.hidden = !bgsEnabled && bgsWatchItems.length === 0;
   }
   // Editable system note & surface bookmarks sync
   const noteInput = document.getElementById('webSystemNoteInput');
@@ -1002,36 +1073,8 @@ function renderState(payload) {
     }
   }
 
-  const healthCard = document.getElementById('webServiceHealthCard');
-  const healthStrip = document.getElementById('webServiceHealthStrip');
-  if (healthCard && healthStrip && Array.isArray(payload.serviceHealth)) {
-    const enabledHealth = payload.serviceHealth.filter(h => h.Enabled);
-    if (enabledHealth.length > 0) {
-      const borderColor = st => st === 'ok' ? 'var(--hud-ok)' : st === 'error' ? 'var(--hud-danger)' : 'var(--hud-secondary)';
-      const bgFill = st => st === 'ok'
-        ? 'color-mix(in srgb, var(--hud-ok) 22%, transparent)'
-        : st === 'error'
-          ? 'color-mix(in srgb, var(--hud-danger) 24%, transparent)'
-          : 'color-mix(in srgb, var(--hud-secondary) 22%, transparent)';
-      healthStrip.replaceChildren();
-      enabledHealth.forEach(h => {
-        const pill = document.createElement('span');
-        pill.title = `${h.Name}: ${h.Detail}`;
-        pill.style.cssText = `display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border:1px solid ${borderColor(h.Status)};border-radius:4px;font-size:0.78rem;background:${bgFill(h.Status)};color:var(--hud-text);`;
-        const lbl = document.createElement('span');
-        lbl.textContent = `${h.Name}`;
-        lbl.style.fontWeight = '700';
-        const det = document.createElement('span');
-        det.textContent = h.Detail ? `· ${h.Detail}` : '';
-        det.style.opacity = '0.85';
-        pill.append(lbl, det);
-        healthStrip.append(pill);
-      });
-      healthCard.hidden = false;
-    } else {
-      healthCard.hidden = true;
-    }
-  }
+  renderWebBottomStatusBar(payload);
+  renderWebAvionicsVisuals(payload);
 
   // GalNet News (tab-activity -> galnet)
   const galnetTbody = document.getElementById('webGalnetTableBody');
@@ -1174,18 +1217,6 @@ function renderState(payload) {
       : s.BodyName
         ? `${text.body}: ${s.BodyName}`
         : hasSessionData ? text.deepSpace : '---';
-  const fuelSummary = s.HasFuelCapacity && s.FuelMax > 0
-    ? `${oneDecimal(s.FuelMain || 0)}/${oneDecimal(s.FuelMax)} T (${oneDecimal(Math.max(0, Math.min(100, s.FuelMain / s.FuelMax * 100)))}%)`
-    : s.HasStatusTelemetry
-      ? `${oneDecimal(s.FuelMain || 0)} T (${text.capacityUnconfirmed})`
-      : '---';
-  const hullSummary = s.HasHullTelemetry
-    ? `${text.hull} ${oneDecimal(Math.max(0, Math.min(100, s.HullHealth || 0)))}%`
-    : `${text.hull} ---`;
-  document.getElementById('dashResources').textContent = `${hullSummary} · ${text.fuel} ${fuelSummary}`;
-  document.getElementById('dashCargo').textContent = s.CargoCapacity > 0
-    ? `${text.cargo} ${s.CargoUsed || 0} / ${s.CargoCapacity} T`
-    : hasSessionData ? `${text.cargo} ${s.CargoUsed || 0} T` : `${text.cargo} ---`;
   const waypoints = s.NavRoute || [];
   const currentWaypointIndex = waypoints.findIndex(waypoint => waypoint.IsCurrentSystem);
   const nextWaypoint = currentWaypointIndex >= 0
@@ -1199,36 +1230,6 @@ function renderState(payload) {
   document.getElementById('dashActivity').textContent = recentEvents.length > 0
     ? `${recentEvents[0].Timestamp} · ${recentEvents[0].EventType}: ${recentEvents[0].Summary}`
     : text.waitingEvents;
-
-  const hull = Math.max(0, Math.min(100, s.HullHealth || 0));
-  document.getElementById('lblHull').textContent = s.HasHullTelemetry ? oneDecimal(hull) + '%' : '---';
-  document.getElementById('barHull').style.width = hull + '%';
-  const shieldBarTrack = document.getElementById('shieldBarTrack');
-  const hasShieldTelemetry = s.HasShieldTelemetry === true;
-  document.getElementById('lblShield').textContent = !hasShieldTelemetry
-    ? '---'
-    : s.HasLoadoutTelemetry && !s.HasShieldGenerator
-      ? flightTranslations.noGenerator
-      : s.ShieldsUp ? flightTranslations.shieldUp : flightTranslations.shieldDown;
-  shieldBarTrack.style.display = hasShieldTelemetry ? '' : 'none';
-  document.getElementById('barShield').style.width = s.ShieldsUp ? '100%' : '0%';
-
-  const hasFuelCapacity = s.HasFuelCapacity && s.FuelMax > 0;
-  const fuelMax = hasFuelCapacity ? s.FuelMax : 0;
-  const fuelPct = hasFuelCapacity ? Math.max(0, Math.min(100, (s.FuelMain / fuelMax) * 100)) : 0;
-  document.getElementById('lblFuel').textContent = hasFuelCapacity
-    ? `${oneDecimal(s.FuelMain || 0)} / ${oneDecimal(fuelMax)} T · ${oneDecimal(fuelPct)}%`
-    : s.HasStatusTelemetry
-      ? `${oneDecimal(s.FuelMain || 0)} T · ${text.capacityUnconfirmed}`
-      : '---';
-  document.getElementById('barFuel').style.width = fuelPct + '%';
-
-  const cargoCap = s.CargoCapacity;
-  const cargoPct = cargoCap > 0 ? Math.max(0, Math.min(100, ((s.CargoUsed || 0) / cargoCap) * 100)) : 0;
-  document.getElementById('lblCargo').textContent = cargoCap > 0
-    ? `${s.CargoUsed || 0} / ${cargoCap} T`
-    : s.HasStatusTelemetry ? `${s.CargoUsed || 0} T · ${text.capacityUnconfirmed}` : '---';
-  document.getElementById('barCargo').style.width = cargoPct + '%';
 
   document.getElementById('pipSys').textContent = s.HasStatusTelemetry ? oneDecimal(s.PipsSys) : '---';
   document.getElementById('pipEng').textContent = s.HasStatusTelemetry ? oneDecimal(s.PipsEng) : '---';
@@ -1415,8 +1416,17 @@ function renderState(payload) {
   document.getElementById('webPowerplaySummary').textContent = s.PowerplaySummary
     ? flightTranslations.bgsPowerplay.replace('{0}', s.PowerplaySummary)
     : flightTranslations.bgsNoPowerplay;
-  renderTableRows('webSystemFactionsTableBody', s.SystemFactions || [], [
-    f => f.DisplayName || f.Name, f => f.InfluenceDisplay, f => f.FactionState || '—', f => f.Government || '—', f => f.ReputationDisplay
+  const unifiedFactions = Array.isArray(payload.unifiedFactions) ? payload.unifiedFactions : (s.SystemFactions || []);
+  renderTableRows('webSystemFactionsTableBody', unifiedFactions, [
+    f => f.DisplayName || f.Name,
+    f => f.InfluenceDisplay,
+    f => f.FactionState || '—',
+    f => f.SystemName || s.CurrentSystem || '—',
+    f => f.Government || '—',
+    f => f.ReputationDisplay || '—',
+    f => f.ActiveStates || '—',
+    f => f.PendingStates || '—',
+    f => f.DataSource || 'Journal'
   ], flightTranslations.bgsNoPowerplay);
 
   const routeLy = parseFloat(document.getElementById('webCarrierRouteLy')?.value);
@@ -2012,6 +2022,14 @@ function connectWs() {
   ws.onmessage = (ev) => {
     try {
       const data = JSON.parse(ev.data);
+      if (data && data.type === 'radio_spectrum' && Array.isArray(data.bands)) {
+        applyWebLiveSpectrum('webRadioVisualizer', 'webRadioVizBars', data.bands);
+        return;
+      }
+      if (data && data.type === 'ai_spectrum' && Array.isArray(data.bands)) {
+        applyWebLiveSpectrum('webAiVisualizer', 'webAiVizBars', data.bands);
+        return;
+      }
       renderState(data);
     } catch (e) {
       console.error('Invalid state update:', e);
@@ -2500,6 +2518,427 @@ let webViewingHistoricalJournal = false;
 let webCurrentJournalEvents = [];
 let webJournalFilesLoaded = false;
 let webLastExpeditionMarkdown = '';
+let lastWebServiceHealthSignature = '';
+let lastWebIssuesSignature = '';
+
+function statusHealthClass(status, enabled) {
+  if (!enabled) return 'status-off';
+  if (status === 'ok') return 'status-ok';
+  if (status === 'error') return 'status-error';
+  if (status === 'warn') return 'status-warn';
+  return 'status-off';
+}
+
+function renderWebBottomStatusBar(payload) {
+  const leftEl = document.getElementById('webStatusBarLeft');
+  if (leftEl && typeof payload.statusBarText === 'string' && payload.statusBarText.trim()) {
+    const msg = payload.statusBarText.trim();
+    leftEl.textContent = msg;
+    leftEl.title = msg;
+    if (msg.startsWith('⚠')) {
+      leftEl.style.color = 'var(--hud-danger)';
+    } else if (msg.startsWith('✓') || msg.startsWith('⬆')) {
+      leftEl.style.color = 'var(--hud-ok)';
+    } else {
+      leftEl.style.color = 'var(--hud-muted)';
+    }
+  }
+
+  const healthStrip = document.getElementById('webServiceHealthStrip');
+  const healthGrid = document.getElementById('webServiceHealthCardsGrid');
+  if (healthStrip && Array.isArray(payload.serviceHealth)) {
+    const items = payload.serviceHealth;
+    const sig = items.map(i => `${i.Id}:${i.Enabled}:${i.Status}:${i.Detail}`).join('|');
+    if (sig !== lastWebServiceHealthSignature) {
+      lastWebServiceHealthSignature = sig;
+      const enabled = items.filter(i => i.Enabled);
+      healthStrip.replaceChildren();
+      if (enabled.length === 0) {
+        const offPill = document.createElement('span');
+        offPill.className = 'service-health-pill status-off';
+        offPill.textContent = 'APIs: OFF';
+        healthStrip.append(offPill);
+      } else {
+        enabled.forEach(item => {
+          const pill = document.createElement('span');
+          pill.className = `service-health-pill ${statusHealthClass(item.Status, true)}`;
+          pill.title = `${item.Name}: ${item.Detail}`;
+          pill.textContent = item.Name;
+          healthStrip.append(pill);
+        });
+      }
+
+      if (healthGrid) {
+        healthGrid.replaceChildren();
+        items.forEach(item => {
+          const card = document.createElement('div');
+          card.className = `service-health-card ${statusHealthClass(item.Status, item.Enabled)}`;
+          const nameEl = document.createElement('div');
+          nameEl.className = 'service-health-card-name';
+          nameEl.textContent = item.Name || '';
+          const detEl = document.createElement('div');
+          detEl.className = 'service-health-card-detail';
+          detEl.textContent = item.Detail || '';
+          card.append(nameEl, detEl);
+          healthGrid.append(card);
+        });
+      }
+    }
+  }
+
+  const issuesPill = document.getElementById('webStatusBarIssuesPill');
+  const issuesList = document.getElementById('webIssuesList');
+  if (issuesPill && Array.isArray(payload.diagnosticIssues)) {
+    const issues = payload.diagnosticIssues;
+    const sig = issues.map(i => `${i.TimestampUtc}:${i.Level}:${i.Category}:${i.Occurrences}:${i.Message}`).join('|');
+    if (sig !== lastWebIssuesSignature) {
+      lastWebIssuesSignature = sig;
+      if (issues.length === 0) {
+        issuesPill.hidden = true;
+      } else {
+        const totalOccurrences = issues.reduce((acc, i) => acc + Math.max(1, Number(i.Occurrences) || 1), 0);
+        const hasError = issues.some(i => String(i.Level || '').toUpperCase() === 'ERROR');
+        issuesPill.className = hasError ? 'status-issues-pill' : 'status-issues-pill level-warn';
+        issuesPill.textContent = totalOccurrences > issues.length
+          ? `🐛 ${issues.length} (${totalOccurrences})`
+          : `🐛 ${issues.length}`;
+        const first = issues[0];
+        issuesPill.title = `${first.Level} [${first.Category}]: ${first.Message}`;
+        issuesPill.hidden = false;
+      }
+
+      if (issuesList) {
+        issuesList.replaceChildren();
+        if (issues.length === 0) {
+          const emptyEl = document.createElement('div');
+          emptyEl.style.color = 'var(--hud-muted)';
+          emptyEl.textContent = '✓ 0';
+          issuesList.append(emptyEl);
+        } else {
+          issues.forEach(issue => {
+            const isWarn = String(issue.Level || '').toUpperCase() !== 'ERROR';
+            const row = document.createElement('div');
+            row.className = isWarn ? 'web-issue-row level-warn' : 'web-issue-row';
+            const meta = document.createElement('div');
+            meta.className = 'web-issue-meta';
+            const leftMeta = document.createElement('span');
+            const countSuffix = (Number(issue.Occurrences) || 1) > 1 ? ` ×${issue.Occurrences}` : '';
+            leftMeta.textContent = `${issue.Level || 'WARN'} [${issue.Category || 'General'}]${countSuffix}`;
+            const rightMeta = document.createElement('span');
+            rightMeta.textContent = issue.TimestampUtc || '';
+            meta.append(leftMeta, rightMeta);
+            const msgEl = document.createElement('div');
+            msgEl.className = 'web-issue-msg';
+            msgEl.textContent = issue.Message || '';
+            row.append(meta, msgEl);
+            issuesList.append(row);
+          });
+        }
+      }
+    }
+  }
+}
+
+function onWebServiceHealthStripKeydown(event) {
+  if (event && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    toggleWebServiceHealthOverlay();
+  }
+}
+
+function toggleWebServiceHealthOverlay() {
+  const overlay = document.getElementById('webServiceHealthOverlay');
+  if (!overlay) return;
+  closeWebIssuesOverlay();
+  overlay.hidden = !overlay.hidden;
+}
+
+function closeWebServiceHealthOverlay() {
+  const overlay = document.getElementById('webServiceHealthOverlay');
+  if (overlay) overlay.hidden = true;
+}
+
+async function refreshWebServicesHealth() {
+  const btn = document.getElementById('btnWebRefreshServicesHealth');
+  if (btn) btn.disabled = true;
+  try {
+    await postWebJson('/api/services/refresh', {});
+    showToast('✓');
+  } catch (err) {
+    console.error('Error refreshing external services:', err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function toggleWebIssuesOverlay() {
+  const overlay = document.getElementById('webIssuesOverlay');
+  if (!overlay) return;
+  closeWebServiceHealthOverlay();
+  overlay.hidden = !overlay.hidden;
+}
+
+function closeWebIssuesOverlay() {
+  const overlay = document.getElementById('webIssuesOverlay');
+  if (overlay) overlay.hidden = true;
+}
+
+function buildAvionicsArcPath(cx, cy, r, startDeg, sweepDeg) {
+  const clamped = Math.max(0.5, Math.min(359.5, sweepDeg));
+  const sRad = (startDeg - 90) * Math.PI / 180;
+  const eRad = (startDeg + clamped - 90) * Math.PI / 180;
+  const x1 = (cx + r * Math.cos(sRad)).toFixed(1);
+  const y1 = (cy + r * Math.sin(sRad)).toFixed(1);
+  const x2 = (cx + r * Math.cos(eRad)).toFixed(1);
+  const y2 = (cy + r * Math.sin(eRad)).toFixed(1);
+  const large = clamped > 180 ? 1 : 0;
+  return `M ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2}`;
+}
+
+function buildWebVitalsSvg(hullPct, shieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl) {
+  const t = (k, fb) => (fl && fl[k]) ? fl[k] : fb;
+  const hullCol = hullPct <= 30 ? 'var(--hud-danger)' : (hullPct <= 65 ? 'var(--hud-accent)' : 'var(--hud-ok)');
+  const shdCol = shieldsUp ? 'var(--hud-secondary)' : 'var(--hud-danger)';
+  const fuelCol = fuelPct <= 15 ? 'var(--hud-danger)' : (fuelPct <= 35 ? 'var(--hud-accent)' : 'var(--hud-secondary)');
+  const cargoCol = cargoPct >= 95 ? 'var(--hud-accent)' : 'var(--hud-ok)';
+  const silD = modeTag === 'SRV'
+    ? 'M 48,62 L 54,50 L 66,50 L 72,62 Z M 46,64 L 52,64 L 52,68 L 46,68 Z M 68,64 L 74,64 L 74,68 L 68,68 Z'
+    : modeTag === 'FOOT'
+      ? 'M 60,44 A 6,6 0 1 1 59.9,44 Z M 51,68 C 51,57 69,57 69,68 Z'
+      : 'M 60,39 L 76,65 L 65,62 L 60,67 L 55,62 L 44,65 Z';
+  const track = 'rgba(138,150,168,0.22)';
+  return `<svg viewBox="0 0 320 116" width="640" height="232" style="max-width:100%;height:auto;display:block;">` +
+    `<circle cx="60" cy="58" r="46" fill="none" stroke="${track}" stroke-width="5" />` +
+    `<circle cx="60" cy="58" r="37" fill="none" stroke="${track}" stroke-width="6" />` +
+    `<path d="${buildAvionicsArcPath(60, 58, 46, 210, 300)}" fill="none" stroke="${shdCol}" stroke-width="${shieldsUp ? 5 : 3}" stroke-linecap="round" ${shieldsUp ? '' : 'stroke-dasharray="4 4"'} />` +
+    (hullPct > 0.5 ? `<path d="${buildAvionicsArcPath(60, 58, 37, 210, 300 * Math.min(100, Math.max(0, hullPct)) / 100)}" fill="none" stroke="${hullCol}" stroke-width="6" stroke-linecap="round" />` : '') +
+    `<path d="${silD}" fill="var(--hud-accent)" fill-opacity="0.78" stroke="var(--hud-text)" stroke-width="0.8" />` +
+    `<text x="60" y="88" text-anchor="middle" fill="${hullCol}" font-family="Consolas,monospace" font-size="11" font-weight="700">${Math.round(hullPct)}%</text>` +
+    (shieldsUp ? `<text x="60" y="105" text-anchor="middle" fill="${shdCol}" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeShieldOn', 'SHD ON'))}</text>` : '') +
+    `<path d="${buildAvionicsArcPath(166, 58, 38, 210, 300)}" fill="none" stroke="${track}" stroke-width="6" stroke-linecap="round" />` +
+    (fuelPct > 0.5 ? `<path d="${buildAvionicsArcPath(166, 58, 38, 210, 300 * Math.min(100, Math.max(0, fuelPct)) / 100)}" fill="none" stroke="${fuelCol}" stroke-width="6" stroke-linecap="round" />` : '') +
+    `<text x="166" y="58" text-anchor="middle" fill="var(--hud-text)" font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(fuelPct)}%</text>` +
+    `<text x="166" y="73" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeFuel', 'FUEL'))}</text>` +
+    `<text x="166" y="105" text-anchor="middle" fill="${fuelCol}" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(fuelLbl)}</text>` +
+    `<path d="${buildAvionicsArcPath(262, 58, 38, 210, 300)}" fill="none" stroke="${track}" stroke-width="6" stroke-linecap="round" />` +
+    (cargoPct > 0.5 ? `<path d="${buildAvionicsArcPath(262, 58, 38, 210, 300 * Math.min(100, Math.max(0, cargoPct)) / 100)}" fill="none" stroke="${cargoCol}" stroke-width="6" stroke-linecap="round" />` : '') +
+    `<text x="262" y="58" text-anchor="middle" fill="var(--hud-text)" font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(cargoPct)}%</text>` +
+    `<text x="262" y="73" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeCargo', 'CARGO'))}</text>` +
+    `<text x="262" y="105" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(cargoLbl)}</text>` +
+    `</svg>`;
+}
+
+function renderWebSegmentedBar(containerId, segments, totalOverride) {
+  const host = document.getElementById(containerId);
+  if (!host) return;
+  const valid = (segments || []).filter(s => s && s.value > 0);
+  if (!valid.length) {
+    host.hidden = true;
+    return;
+  }
+  const sum = valid.reduce((acc, s) => acc + s.value, 0);
+  const total = totalOverride && totalOverride > sum ? totalOverride : sum;
+  if (total <= 0) {
+    host.hidden = true;
+    return;
+  }
+  const palette = ['var(--hud-accent)', 'var(--hud-secondary)', 'var(--hud-ok)', '#FFCC00', '#BA68C8', 'var(--hud-danger)', 'var(--hud-muted)'];
+  const slices = valid.map((s, idx) => {
+    const col = s.color || palette[idx % palette.length];
+    const pct = (s.value / total * 100).toFixed(1);
+    return `<div class="seg-bar-slice" style="width:${pct}%;background:${col};" title="${escapeHtml(s.label)}: ${pct}%"></div>`;
+  }).join('');
+  const legend = valid.slice(0, 6).map((s, idx) => {
+    const col = s.color || palette[idx % palette.length];
+    const pct = Math.round(s.value / total * 100);
+    return `<span class="seg-bar-legend-item"><span class="seg-bar-swatch" style="background:${col};"></span>${escapeHtml(s.label)} (${pct}%)</span>`;
+  }).join('');
+  host.innerHTML = `<div class="seg-bar-track">${slices}</div><div class="seg-bar-legend">${legend}</div>`;
+  host.hidden = false;
+}
+
+function ensureWebVizBars(containerId, count) {
+  const host = document.getElementById(containerId);
+  if (!host || host.children.length === count) return;
+  const html = [];
+  for (let i = 0; i < count; i++) {
+    const peak = 14 + Math.round(16 * Math.abs(Math.sin(i * 0.72 + 0.5)));
+    const delay = ((i * 0.08) % 0.75).toFixed(2);
+    const dur = (0.55 + (i % 5) * 0.11).toFixed(2);
+    html.push(`<span class="audio-viz-bar" style="--eq-peak:${peak}px;animation-delay:-${delay}s;animation-duration:${dur}s;"></span>`);
+  }
+  host.innerHTML = html.join('');
+}
+
+let lastWebVitalsSig = '';
+let lastWebRouteStripSig = '';
+
+function renderWebAvionicsVisuals(payload) {
+  const s = payload && payload.state;
+  if (!s) return;
+  const fl = (payload && payload.flightTranslations) || flightTranslations || {};
+  const t = (k, fb) => (fl && fl[k]) ? fl[k] : fb;
+  const langKey = sectionLanguage || '';
+
+  const rawHull = typeof s.HullHealth === 'number' ? s.HullHealth : 0;
+  const hullPct = s.HasHullTelemetry ? Math.min(100, Math.max(0, rawHull <= 1 && rawHull > 0 ? rawHull * 100 : rawHull)) : 0;
+  const fuelCap = Number(s.FuelMax) || 0;
+  const fuelPct = fuelCap > 0 ? Math.min(100, Math.max(0, (Number(s.FuelMain) || 0) / fuelCap * 100)) : 0;
+  const cargoCap = Number(s.CargoCapacity) || 0;
+  const cargoUsed = Number(s.CargoUsed) || 0;
+  const cargoPct = cargoCap > 0 ? Math.min(100, Math.max(0, cargoUsed / cargoCap * 100)) : 0;
+  const modeTag = s.InSRV ? 'SRV' : (s.OnFoot ? 'FOOT' : 'SHIP');
+  const fuelLbl = fuelCap > 0 ? `${(Number(s.FuelMain) || 0).toFixed(1)}/${fuelCap.toFixed(0)}t` : '---';
+  const cargoLbl = cargoCap > 0 ? `${cargoUsed}/${cargoCap}t` : `${cargoUsed}t`;
+
+  const vitalsSig = `${langKey}|${hullPct.toFixed(0)}|${!!s.ShieldsUp}|${fuelPct.toFixed(0)}|${cargoPct.toFixed(0)}|${modeTag}|${fuelLbl}|${cargoLbl}`;
+  if (vitalsSig !== lastWebVitalsSig) {
+    lastWebVitalsSig = vitalsSig;
+    const svg = buildWebVitalsSvg(hullPct, !!s.ShieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl);
+    const dashHost = document.getElementById('webDashVitals');
+    const flightHost = document.getElementById('webFlightVitals');
+    if (dashHost) dashHost.innerHTML = svg;
+    if (flightHost) flightHost.innerHTML = svg;
+  }
+
+  const annHost = document.getElementById('webAnnunciatorGrid');
+  if (annHost) {
+    const tiles = [
+      [t('annGear', 'GEAR'), !!s.LandingGearDown, 'active-ok'],
+      [t('annCargo', 'CARGO'), !!s.CargoScoopDeployed, 'active-warn'],
+      [t('annHardpoints', 'HARDPTS'), !!s.HardpointsDeployed, 'active-danger'],
+      [t('annSilent', 'SILENT'), !!s.SilentRunning, 'active-danger'],
+      [t('annFaOff', 'FA-OFF'), !!s.FlightAssistOff, 'active-warn'],
+      [t('annNight', 'NIGHT'), !!s.NightVision, 'active-ok'],
+      [t('annLights', 'LIGHTS'), !!s.LightsOn, 'active-ok'],
+      [t('annScoop', 'SCOOP'), !!s.ScoopingFuel, 'active-ok'],
+      [t('annMassLock', 'MASS LCK'), !!s.FsdMassLocked, 'active-warn'],
+      [t('annOverheat', 'OVERHEAT'), !!s.OverHeating, 'active-danger']
+    ];
+    annHost.innerHTML = tiles.map(([lbl, on, cls]) => `<span class="annunciator-tile ${on ? cls : ''}">${escapeHtml(lbl)}</span>`).join('');
+  }
+
+  const hsiHost = document.getElementById('webSurfaceHsi');
+  if (hsiHost) {
+    const hasHdg = s.HasLatLong && typeof s.Heading === 'number';
+    const hdg = hasHdg ? s.Heading : 0;
+    const cx = 64, cy = 64, r = 52;
+    const cN = t('compassNorth', 'N'), cE = t('compassEast', 'E'), cS = t('compassSouth', 'S'), cW = t('compassWest', 'W');
+    let ticks = '';
+    for (let deg = 0; deg < 360; deg += 30) {
+      const rad = (deg - hdg - 90) * Math.PI / 180;
+      const maj = deg % 90 === 0;
+      const r1 = r - (maj ? 9 : 5);
+      ticks += `<line x1="${(cx + r1 * Math.cos(rad)).toFixed(1)}" y1="${(cy + r1 * Math.sin(rad)).toFixed(1)}" x2="${(cx + r * Math.cos(rad)).toFixed(1)}" y2="${(cy + r * Math.sin(rad)).toFixed(1)}" stroke="${maj ? 'var(--hud-accent)' : 'rgba(138,150,168,0.5)'}" stroke-width="${maj ? 1.6 : 1}" />`;
+      if (maj) {
+        const card = deg === 0 ? cN : deg === 90 ? cE : deg === 180 ? cS : cW;
+        ticks += `<text x="${(cx + (r - 16) * Math.cos(rad)).toFixed(1)}" y="${(cy + (r - 16) * Math.sin(rad) + 3.5).toFixed(1)}" text-anchor="middle" fill="${deg === 0 ? 'var(--hud-accent)' : 'var(--hud-text)'}" font-family="Consolas,monospace" font-size="9.5" font-weight="700">${escapeHtml(card)}</text>`;
+      }
+    }
+    hsiHost.innerHTML = `<svg viewBox="0 0 128 128" width="128" height="128" style="display:block;">` +
+      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#070A0F" stroke="var(--hud-accent)" stroke-opacity="0.55" stroke-width="1.4" />` +
+      ticks +
+      `<polygon points="${cx},${cy - r - 2} ${cx - 5},${cy - r + 5} ${cx + 5},${cy - r + 5}" fill="var(--hud-secondary)" />` +
+      `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--hud-text)" font-family="Consolas,monospace" font-size="12" font-weight="900">${hasHdg ? String(Math.round(hdg)).padStart(3, '0') + '°' : '---°'}</text>` +
+      `</svg>`;
+  }
+
+  const stripHost = document.getElementById('webRouteFlightStrip');
+  if (stripHost) {
+    const route = Array.isArray(s.NavRoute) ? s.NavRoute.slice(0, 14) : [];
+    const stripSig = `${langKey}|` + route.map(r => `${r.Index}:${r.StarClass}:${r.IsCurrentSystem}`).join('|');
+    if (stripSig !== lastWebRouteStripSig) {
+      lastWebRouteStripSig = stripSig;
+      if (!route.length) {
+        stripHost.hidden = true;
+      } else {
+        const starColor = c => {
+          if (c === 'O' || c === 'B') return '#82C3FF';
+          if (c === 'A') return '#E1F0FF';
+          if (c === 'F') return '#FFF6BE';
+          if (c === 'G') return '#FFD65C';
+          if (c === 'K') return '#FF9A38';
+          if (c === 'M') return '#FF5C40';
+          if (c === 'N' || c === 'D') return '#00E5FF';
+          return '#965F7D';
+        };
+        const fuelTip = t('routeFuelStar', 'Fuel star');
+        const noFuelTip = t('routeNonScoopable', 'Non-scoopable');
+        stripHost.innerHTML = route.map((wp, idx) => {
+          const line = idx > 0 ? '<span class="route-node-line"></span>' : '';
+          const cls = `route-node-dot${wp.IsFuelStar ? '' : ' non-scoop'}${wp.IsCurrentSystem ? ' current' : ''}`;
+          return `<span class="route-node-wrap">${line}<span class="route-node-col" title="${escapeHtml(wp.StarSystem || '')} (${escapeHtml(wp.StarClass || '?')}) · ${escapeHtml(wp.IsFuelStar ? fuelTip : noFuelTip)}">` +
+            `<span class="${cls}" style="background:${starColor(wp.StarClass)};">${escapeHtml(wp.StarClass || '?')}</span>` +
+            `<span class="route-node-lbl">#${wp.Index}${wp.IsFuelStar ? '⛽' : ''}</span></span></span>`;
+        }).join('');
+        stripHost.hidden = false;
+      }
+    }
+  }
+
+  const bgsFacs = (Array.isArray(s.SystemFactions) ? s.SystemFactions : [])
+    .filter(f => (f.InfluencePercent || 0) > 0)
+    .sort((a, b) => (b.InfluencePercent || 0) - (a.InfluencePercent || 0))
+    .slice(0, 6)
+    .map(f => ({ label: f.Name, value: f.InfluencePercent }));
+  renderWebSegmentedBar('webBgsStackedBar', bgsFacs, 100);
+
+  const refinedList = s.MiningSession && Array.isArray(s.MiningSession.RefinedByMineral)
+    ? s.MiningSession.RefinedByMineral : [];
+  const miningSegs = refinedList
+    .filter(m => (Number(m.Tons) || 0) > 0)
+    .sort((a, b) => (Number(b.Tons) || 0) - (Number(a.Tons) || 0))
+    .slice(0, 6)
+    .map(m => ({ label: m.Mineral, value: Number(m.Tons) || 0 }));
+  renderWebSegmentedBar('webMiningRefinedBar', miningSegs, null);
+
+  const colRes = s.Colonisation && Array.isArray(s.Colonisation.Resources) ? s.Colonisation.Resources : [];
+  if (colRes.length > 0) {
+    const req = colRes.reduce((a, r) => a + Math.max(0, r.RequiredAmount || 0), 0);
+    const prov = colRes.reduce((a, r) => a + Math.max(0, Math.min(r.ProvidedAmount || 0, r.RequiredAmount || 0)), 0);
+    renderWebSegmentedBar('webColonisationBar', [{ label: t('colonisationDelivered', 'Delivered'), value: prov, color: 'var(--hud-ok)' }], Math.max(req, 1));
+  } else {
+    renderWebSegmentedBar('webColonisationBar', [], null);
+  }
+
+  const cargoSegs = (Array.isArray(s.CargoInventory) ? s.CargoInventory : [])
+    .filter(c => (c.Count || 0) > 0)
+    .sort((a, b) => (b.Count || 0) - (a.Count || 0))
+    .slice(0, 6)
+    .map(c => ({ label: c.DisplayName || c.Name, value: c.Count }));
+  renderWebSegmentedBar('webCargoHoldBar', cargoSegs, cargoCap > 0 ? cargoCap : null);
+
+  // Streaming Radio & COVAS AI Spectrum Equalizer Visualizers
+  ensureWebVizBars('webRadioVizBars', 24);
+  ensureWebVizBars('webAiVizBars', 18);
+  const radioBox = document.getElementById('webRadioVisualizer');
+  const radioBeacon = document.getElementById('webRadioVizBeacon');
+  const radioSub = document.getElementById('webRadioVizSub');
+  const rs = payload.radioStatus;
+  if (radioBox && radioBeacon && radioSub) {
+    const playing = !!(rs && (rs.IsPlaying || rs.isPlaying));
+    const ducked = !!(rs && (rs.IsDucked || rs.isDucked));
+    radioBox.classList.toggle('active', playing);
+    radioBox.classList.toggle('ducked', playing && ducked);
+    if (!playing) {
+      radioBox.classList.remove('live-fft');
+      const barsHost = document.getElementById('webRadioVizBars');
+      if (barsHost) {
+        for (let i = 0; i < barsHost.children.length; i++)
+          barsHost.children[i].style.height = '4px';
+      }
+    }
+    radioBeacon.textContent = playing ? (ducked ? t('vizDucked', '● DUCKED') : t('vizOnAir', '● ON AIR')) : t('vizStandby', '● STANDBY');
+    radioSub.textContent = playing ? (rs.NowPlaying || rs.nowPlaying || rs.StationName || rs.stationName || rs.StatusMessage || rs.statusMessage || '') : t('vizNoStream', 'No active stream');
+  }
+  const aiBeacon = document.getElementById('webAiVizBeacon');
+  const aiSub = document.getElementById('webAiVizSub');
+  const aiBox = document.getElementById('webAiVisualizer');
+  if (aiBox && aiBeacon && aiSub && !aiBox.classList.contains('active')) {
+    aiBeacon.textContent = t('vizStandby', '● STANDBY');
+    aiSub.textContent = t('vizCovasReady', 'COVAS ready');
+  }
+}
 
 async function toggleSelectedWebMaterialWishlist() {
   const materialId = window._webSelectedMaterialId;
@@ -2697,12 +3136,22 @@ function findWebWishlistTrader() {
 }
 
 function renderWebShipLockerFilter() {
-  const items = Array.isArray(window.__lastShipLocker) ? window.__lastShipLocker : [];
+  const items = Array.isArray(window.__lastUnifiedOnFoot) ? window.__lastUnifiedOnFoot : [];
   const q = (document.getElementById('webShipLockerSearch')?.value || '').trim().toLowerCase();
-  const filtered = q ? items.filter(i => `${i.DisplayName || ''} ${i.Type || ''}`.toLowerCase().includes(q)) : items;
-  renderTableRows('shipLockerTableBody', filtered, [
-    i => i.DisplayName, i => i.Type, i => formatCount(i.Count)
-  ], operationsTranslations.shipLockerWaiting || '');
+  const loc = document.getElementById('webOnFootLocationFilter')?.value || 'all';
+  let filtered = items;
+  if (loc === 'backpack') filtered = filtered.filter(i => (i.BackpackCount || 0) > 0);
+  else if (loc === 'locker') filtered = filtered.filter(i => (i.ShipLockerCount || 0) > 0);
+  if (q) filtered = filtered.filter(i => `${i.DisplayName || ''} ${i.Type || ''}`.toLowerCase().includes(q));
+  renderTableRows('backpackTableBody', filtered, [
+    i => i.DisplayName || i.Name,
+    i => i.BackpackDisplay || '—',
+    i => i.ShipLockerDisplay || '—',
+    i => i.Type || '—',
+    i => i.TotalDisplay || '0',
+    i => i.LocationSummary || '—',
+    i => i.DataSource || '—'
+  ], (operationsTranslations && operationsTranslations.backpackEmpty) || '');
 }
 
 async function fetchWebNearestDssa() {
@@ -3167,34 +3616,320 @@ function renderWebSystemMap(mapData) {
 }
 
 let lastWebRadioStationsSig = '';
+let lastWebRadioPresetsSig = '';
 let webRadioIsPlaying = false;
 
-function renderWebCockpitRadio(status, stations) {
+function renderWebCockpitRadio(status, stations, presets, opts, fl) {
   const sel = document.getElementById('webRadioStation');
   const btn = document.getElementById('btnWebRadioToggle');
   const vol = document.getElementById('webRadioVolume');
   const stEl = document.getElementById('webRadioStatus');
+  const freqEl = document.getElementById('webRadioFreq');
+  const sigEl = document.getElementById('webRadioSignalBadge');
+  const npEl = document.getElementById('webRadioNowPlaying');
+  const favBtn = document.getElementById('btnWebRadioFavorite');
+  const dspSel = document.getElementById('webRadioDspMode');
+  const presetsHost = document.getElementById('webRadioPresets');
+  const t = (k, fb) => (fl && fl[k]) ? fl[k] : fb;
+
   if (sel && Array.isArray(stations) && stations.length > 0) {
     const sig = stations.map(x => `${x.Id}:${x.Name}`).join('|');
     if (sig !== lastWebRadioStationsSig) {
       lastWebRadioStationsSig = sig;
       sel.replaceChildren();
-      for (const x of stations) {
+      stations.forEach((x, i) => {
         const opt = document.createElement('option');
         opt.value = x.Id;
-        opt.textContent = x.Name;
+        opt.textContent = `${(101.4 + i * 3.4).toFixed(1)} MHz · ${x.Name}`;
         sel.appendChild(opt);
-      }
+      });
     }
   }
+
+  if (presetsHost && Array.isArray(presets)) {
+    const curId = (status && status.StationId) || '';
+    const pSig = `${curId}|` + presets.map(x => `${x.Id}:${x.Name}`).join('|');
+    if (pSig !== lastWebRadioPresetsSig) {
+      lastWebRadioPresetsSig = pSig;
+      presetsHost.innerHTML = presets.map((st, idx) => {
+        const active = st.Id && curId && st.Id.toLowerCase() === curId.toLowerCase();
+        const label = st.Name.length > 18 ? `${st.Name.slice(0, 17)}…` : st.Name;
+        const borderStyle = active ? 'border-color:var(--hud-accent);color:var(--hud-accent);' : '';
+        return `<button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;font-size:0.78rem;${borderStyle}" onclick="playWebRadioPreset('${escapeHtml(st.Id)}')">CH ${idx + 1} · ${escapeHtml(label)}</button>`;
+      }).join('');
+    }
+  }
+
+  if (opts) {
+    const ad = document.getElementById('webRadioAutoDuck');
+    const sq = document.getElementById('webRadioSquelch');
+    const cd = document.getElementById('webRadioCombatDuck');
+    const ws = document.getElementById('webRadioWitchspaceStatic');
+    if (ad) ad.checked = !!opts.autoDuck;
+    if (sq) sq.checked = !!opts.squelch;
+    if (cd) cd.checked = !!opts.combatDuck;
+    if (ws) ws.checked = !!opts.witchspaceStatic;
+  }
+
   if (status) {
     webRadioIsPlaying = !!status.IsPlaying;
     if (sel && status.StationId && document.activeElement !== sel) sel.value = status.StationId;
     if (btn) btn.textContent = webRadioIsPlaying ? '■ Stop' : '▶ Play';
+    if (favBtn) favBtn.textContent = status.IsFavorite ? '★' : '☆';
     if (vol && document.activeElement !== vol) vol.value = String(status.VolumePercent ?? 45);
-    if (stEl) stEl.textContent = status.IsDucked ? `${status.StatusMessage} (Ducked)` : (status.StatusMessage || 'Standby');
+    const volVal = document.getElementById('webRadioVolumeVal');
+    if (volVal) volVal.textContent = `${status.VolumePercent ?? 45} %`;
+    if (dspSel && status.DspMode && document.activeElement !== dspSel) dspSel.value = status.DspMode;
+    if (freqEl && status.FrequencyMhz) freqEl.textContent = `${status.FrequencyMhz} MHz`;
+    if (sigEl) {
+      const sState = status.SignalState || 'standby';
+      const sigMap = {
+        locked: [`● ${t('radioSignalLocked', 'SIGNAL LOCK')}`, 'var(--hud-ok)'],
+        connecting: [`◌ ${t('radioSignalConnecting', 'TUNING...')}`, 'var(--hud-secondary)'],
+        reconnecting: [`◌ ${t('radioSignalReconnecting', 'RECONNECTING')}`, 'var(--hud-secondary)'],
+        error: [`▲ ${t('radioSignalError', 'NO CARRIER')}`, 'var(--hud-danger)'],
+        standby: [`● ${t('radioSignalStandby', 'STANDBY')}`, 'var(--hud-muted)']
+      };
+      const [sigText, sigCol] = sigMap[sState] || sigMap.standby;
+      sigEl.textContent = sigText;
+      sigEl.style.color = sigCol;
+      sigEl.style.borderColor = sigCol;
+    }
+    if (npEl) {
+      npEl.textContent = status.NowPlaying
+        ? `♪ ${status.NowPlaying}`
+        : (status.IsPlaying ? `♪ ${status.StationName} · ${t('radioNowPlayingNone', 'Awaiting ICY transmission metadata...')}` : `♪ ${t('radioNowPlayingNone', 'Awaiting ICY transmission metadata...')}`);
+    }
+    const sleepSuffix = status.SleepTimerRemainingMinutes > 0 ? ` · ⏱ ${status.SleepTimerRemainingMinutes} min` : '';
+    if (stEl) stEl.textContent = (status.IsDucked ? `${status.StatusMessage} (Ducked)` : (status.StatusMessage || 'Standby')) + sleepSuffix;
   }
 }
+
+function applyWebLiveSpectrum(boxId, barsId, bands) {
+  const box = document.getElementById(boxId);
+  const barsHost = document.getElementById(barsId);
+  if (!box || !barsHost) return;
+  if (barsHost.children.length !== bands.length)
+    ensureWebVizBars(barsId, bands.length);
+  box.classList.add('live-fft');
+  const count = Math.min(barsHost.children.length, bands.length);
+  for (let i = 0; i < count; i++) {
+    const pct = Math.max(0, Math.min(100, Number(bands[i]) || 0));
+    const px = Math.round(4 + 28 * (pct / 100));
+    barsHost.children[i].style.height = `${px}px`;
+  }
+}
+
+let webAudioMixerState = {};
+let webLocalAudioCtx = null;
+let webLocalSfxEnabled = localStorage.getItem('hudnopy_web_local_sfx') === '1';
+let webLocalRadioMirror = localStorage.getItem('hudnopy_web_local_radio') === '1';
+let webLocalRadioCurrentUrl = '';
+
+function playWebLocalClickSfx() {
+  if (!webLocalSfxEnabled) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!webLocalAudioCtx) webLocalAudioCtx = new Ctx();
+    if (webLocalAudioCtx.state === 'suspended') webLocalAudioCtx.resume();
+    const now = webLocalAudioCtx.currentTime;
+    const osc = webLocalAudioCtx.createOscillator();
+    const gain = webLocalAudioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1820, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.028);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    osc.connect(gain);
+    gain.connect(webLocalAudioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.035);
+  } catch { }
+}
+
+function toggleWebLocalSfx(enabled) {
+  webLocalSfxEnabled = !!enabled;
+  localStorage.setItem('hudnopy_web_local_sfx', webLocalSfxEnabled ? '1' : '0');
+  if (webLocalSfxEnabled) playWebLocalClickSfx();
+}
+window.toggleWebLocalSfx = toggleWebLocalSfx;
+
+function toggleWebLocalRadioMirror(enabled) {
+  webLocalRadioMirror = !!enabled;
+  localStorage.setItem('hudnopy_web_local_radio', webLocalRadioMirror ? '1' : '0');
+  syncWebLocalRadioMirror(lastPayload && lastPayload.radioStatus, lastPayload && lastPayload.radioStations);
+}
+window.toggleWebLocalRadioMirror = toggleWebLocalRadioMirror;
+
+function syncWebLocalRadioMirror(status, stations) {
+  const audioEl = document.getElementById('webLocalRadioAudio');
+  if (!audioEl) return;
+  if (!webLocalRadioMirror || !status || !status.IsPlaying) {
+    if (!audioEl.paused) audioEl.pause();
+    if (audioEl.src) { audioEl.removeAttribute('src'); audioEl.load(); }
+    webLocalRadioCurrentUrl = '';
+    return;
+  }
+  const st = Array.isArray(stations) ? stations.find(x => x.Id === status.StationId) : null;
+  const url = st && st.StreamUrl ? st.StreamUrl : '';
+  if (!url) return;
+  const vol = Math.max(0, Math.min(1, (Number(status.VolumePercent) || 45) / 100));
+  audioEl.volume = status.IsDucked ? vol * 0.25 : vol;
+  if (webLocalRadioCurrentUrl !== url) {
+    webLocalRadioCurrentUrl = url;
+    audioEl.src = url;
+    audioEl.play().catch(() => { });
+  } else if (audioEl.paused) {
+    audioEl.play().catch(() => { });
+  }
+}
+
+function renderWebAudioMixer(mixer, radioStatus, radioStations) {
+  const sfxCb = document.getElementById('webLocalSfxToggle');
+  const radCb = document.getElementById('webLocalRadioToggle');
+  if (sfxCb) sfxCb.checked = webLocalSfxEnabled;
+  if (radCb) radCb.checked = webLocalRadioMirror;
+  syncWebLocalRadioMirror(radioStatus, radioStations);
+  if (!mixer) return;
+  webAudioMixerState = mixer;
+  const applyMuteSlider = (sliderId, minusId, plusId, valId, muteBtnId, savedVal, muted) => {
+    const s = document.getElementById(sliderId);
+    const m = document.getElementById(minusId);
+    const p = document.getElementById(plusId);
+    const v = document.getElementById(valId);
+    const b = document.getElementById(muteBtnId);
+    if (b) {
+      b.textContent = muted ? '🔇' : '🔊';
+      b.classList.toggle('muted-active', !!muted);
+    }
+    if (s) {
+      s.disabled = !!muted;
+      if (document.activeElement !== s) s.value = muted ? '0' : String(savedVal);
+    }
+    if (m) m.disabled = !!muted;
+    if (p) p.disabled = !!muted;
+    if (v) {
+      v.textContent = muted ? '0 %' : `${savedVal} %`;
+      v.style.opacity = muted ? '0.45' : '1';
+      v.style.color = muted ? 'var(--hud-muted)' : 'var(--hud-accent)';
+    }
+  };
+  applyMuteSlider('webMixerVoice', 'btnWebVoiceVolMinus', 'btnWebVoiceVolPlus', 'webMixerVoiceVal', 'btnWebMuteVoice', mixer.voiceVolume ?? 100, !!mixer.voiceMuted);
+  applyMuteSlider('webRadioVolume', 'btnWebRadioVolMinus', 'btnWebRadioVolPlus', 'webRadioVolumeVal', 'btnWebMuteRadio', mixer.radioVolume ?? 45, !!mixer.radioMuted);
+  const dspSel = document.getElementById('webVoiceDspMode');
+  if (dspSel && mixer.voiceDspMode && document.activeElement !== dspSel) dspSel.value = mixer.voiceDspMode;
+  const rb = document.getElementById('webAudioRogerBeep');
+  if (rb) rb.checked = !!mixer.rogerBeep;
+}
+
+async function setWebAudioMixer(patch) {
+  playWebLocalClickSfx();
+  try {
+    await fetch('/api/audio/mixer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+  } catch { }
+}
+window.setWebAudioMixer = setWebAudioMixer;
+
+function stepWebSlider(id, delta, onApply) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const min = Number(el.min || 0);
+  const max = Number(el.max || 100);
+  const next = Math.max(min, Math.min(max, (Number(el.value) || 0) + delta));
+  el.value = String(next);
+  const valEl = document.getElementById(`${id}Val`);
+  if (valEl) valEl.textContent = `${next} %`;
+  if (typeof onApply === 'function') onApply(next);
+}
+window.stepWebSlider = stepWebSlider;
+
+async function toggleWebAudioMute(channel) {
+  const key = `${channel}Muted`;
+  await setWebAudioMixer({ [key]: !webAudioMixerState[key] });
+}
+window.toggleWebAudioMute = toggleWebAudioMute;
+
+async function stepWebRadioStation(dir) {
+  try {
+    await fetch('/api/radio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: dir === 'prev' ? 'prev' : 'next' })
+    });
+  } catch { }
+}
+window.stepWebRadioStation = stepWebRadioStation;
+
+async function playWebRadioPreset(stationId) {
+  try {
+    await fetch('/api/radio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'play', stationId })
+    });
+  } catch { }
+}
+window.playWebRadioPreset = playWebRadioPreset;
+
+async function toggleWebRadioFavorite() {
+  const sel = document.getElementById('webRadioStation');
+  try {
+    await fetch('/api/radio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'favorite', stationId: sel ? sel.value : '' })
+    });
+  } catch { }
+}
+window.toggleWebRadioFavorite = toggleWebRadioFavorite;
+
+async function setWebRadioDsp(mode) {
+  try {
+    await fetch('/api/radio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'dsp', dspMode: mode })
+    });
+  } catch { }
+}
+window.setWebRadioDsp = setWebRadioDsp;
+
+async function setWebRadioSleep(mins) {
+  try {
+    await fetch('/api/radio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'sleep', sleepMinutes: Number(mins) || 0 })
+    });
+  } catch { }
+}
+window.setWebRadioSleep = setWebRadioSleep;
+
+async function updateWebRadioOptions() {
+  const ad = document.getElementById('webRadioAutoDuck');
+  const sq = document.getElementById('webRadioSquelch');
+  const cd = document.getElementById('webRadioCombatDuck');
+  const ws = document.getElementById('webRadioWitchspaceStatic');
+  try {
+    await fetch('/api/radio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'options',
+        autoDuck: ad ? ad.checked : true,
+        squelch: sq ? sq.checked : true,
+        combatDuck: cd ? cd.checked : true,
+        witchspaceStatic: ws ? ws.checked : true
+      })
+    });
+  } catch { }
+}
+window.updateWebRadioOptions = updateWebRadioOptions;
 
 async function toggleWebRadio() {
   const sel = document.getElementById('webRadioStation');
@@ -3289,6 +4024,46 @@ function openWebRowDetailFromTr(tr) {
   }
   if (!fields.length) return;
 
+  // Cross-enrich NavRoute row with Spansh plotted waypoint + async local/EDSM/Spansh system intel
+  const tbodyId = tr.parentElement?.id || '';
+  let routeSystemNameToEnrich = '';
+  let routeBaseFieldsSnapshot = null;
+  let routeBaseSources = ['NavRoute.json'];
+  if (tbodyId === 'routeTableBody' && fields.length > 1) {
+    routeSystemNameToEnrich = (fields[1].value || '').trim();
+    const sysNameLower = routeSystemNameToEnrich.toLowerCase();
+    const spanshRows = [...document.querySelectorAll('#webSpanshRouteTableBody tr')];
+    const matchRow = spanshRows.find(r => r.children.length >= 4 && (r.children[1].textContent || '').trim().toLowerCase() === sysNameLower);
+    if (matchRow) {
+      const det = (matchRow.children[3].textContent || '').trim();
+      if (det) fields.push({ label: 'Ruta Spansh', value: det });
+      routeBaseSources.push('Spansh Route');
+    }
+    routeBaseFieldsSnapshot = fields.map(f => ({ label: f.label, value: f.value }));
+    const cachedIntel = window.__routeSystemIntelCache && window.__routeSystemIntelCache[sysNameLower];
+    if (cachedIntel) {
+      cachedIntel.fields.forEach(f => fields.push(f));
+      const allSrc = [...new Set([...routeBaseSources, ...(cachedIntel.sources || [])])];
+      fields.push({ label: 'Origen', value: allSrc.join(' + ') });
+      routeSystemNameToEnrich = '';
+    } else {
+      fields.push({ label: 'Inteligencia externa', value: 'Consultando EDSM / Spansh...' });
+      fields.push({ label: 'Origen', value: routeBaseSources.join(' + ') });
+    }
+  }
+
+  const ardentBtn = document.getElementById('btnWebRowDetailArdent');
+  window.__webRowDetailArdentCommodity = '';
+  if (ardentBtn) {
+    const ardentEnabled = !!(lastPayload && lastPayload.enabledIntegrations && lastPayload.enabledIntegrations.ardentMarketApi);
+    if (tbodyId === 'marketTableBody' && ardentEnabled && fields[0] && fields[0].value && fields[0].value !== '—') {
+      window.__webRowDetailArdentCommodity = fields[0].value;
+      ardentBtn.hidden = false;
+    } else {
+      ardentBtn.hidden = true;
+    }
+  }
+
   let title = fields[0].value;
   if (fields.length > 1 && (fields[0].label === '#' || /^\d+$/.test(fields[0].value))) {
     title = `${fields[0].label}${fields[0].value} · ${fields[1].value}`;
@@ -3316,6 +4091,31 @@ function openWebRowDetailFromTr(tr) {
 
   currentWebRowDetailText = `${category}: ${title}\n` + fields.map(f => `${f.label}: ${f.value}`).join('\n');
   overlay.hidden = false;
+
+  if (routeSystemNameToEnrich && routeBaseFieldsSnapshot) {
+    const targetTr = tr;
+    const targetKey = routeSystemNameToEnrich.toLowerCase();
+    fetch(`/api/route/system-intel?system=${encodeURIComponent(routeSystemNameToEnrich)}`)
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (!data || !data.success) return;
+        window.__routeSystemIntelCache = window.__routeSystemIntelCache || {};
+        window.__routeSystemIntelCache[targetKey] = data;
+        if (currentWebRowDetailTr !== targetTr || overlay.hidden) return;
+        const merged = [...routeBaseFieldsSnapshot, ...(Array.isArray(data.fields) ? data.fields : [])];
+        const allSrc = [...new Set([...routeBaseSources, ...(Array.isArray(data.sources) ? data.sources : [])])];
+        merged.push({ label: 'Origen', value: allSrc.join(' + ') });
+        fieldsEl.innerHTML = merged.map(f => {
+          const wide = String(f.value || '').length > 48 || String(f.value || '').includes('\n') ? ' wide' : '';
+          return `<div class="row-detail-field${wide}">` +
+            `<div class="row-detail-field-label">${escapeHtml(f.label)}</div>` +
+            `<div class="row-detail-field-value">${escapeHtml(f.value)}</div>` +
+            `</div>`;
+        }).join('');
+        currentWebRowDetailText = `${category}: ${title}\n` + merged.map(f => `${f.label}: ${f.value}`).join('\n');
+      })
+      .catch(() => { });
+  }
 }
 
 function stepWebRowDetail(delta) {
@@ -3339,6 +4139,18 @@ function closeWebRowDetail() {
   if (overlay) overlay.hidden = true;
 }
 window.closeWebRowDetail = closeWebRowDetail;
+
+function searchArdentFromRowDetail() {
+  const commodity = (window.__webRowDetailArdentCommodity || '').trim();
+  if (!commodity) return;
+  closeWebRowDetail();
+  const input = document.getElementById('webArdentCommodity');
+  if (input) input.value = commodity;
+  const sec = document.getElementById('webArdentMarketSection');
+  if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  searchWebArdentMarket();
+}
+window.searchArdentFromRowDetail = searchArdentFromRowDetail;
 
 function onWebRowDetailBackdropClick(e) {
   if (e && e.target && e.target.id === 'webRowDetailOverlay') {

@@ -62,7 +62,6 @@
                 <!-- Accesos rápidos y controles de ventana -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="BtnOpenWebHeader" Content="🌐" ToolTip="Abrir Web" AutomationProperties.Name="Abrir Web" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Click="BtnOpenWeb_Click" />
-                    <Button x:Name="BtnToggleMiniHud" Content="📌" ToolTip="Modo Mini-HUD siempre encima" AutomationProperties.Name="Mini-HUD" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" Click="BtnToggleMiniHud_Click" />
                     <Button x:Name="BtnToggleOverlay" Content="🪟" ToolTip="Overlay Click-Through sobre el juego (Ctrl+Alt+O bloquear/mover)" AutomationProperties.Name="Overlay Click-Through" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" Click="BtnToggleOverlay_Click" />
                     <Button x:Name="BtnToggleFullscreen" Content="⛶" ToolTip="Activar pantalla completa [F11]" AutomationProperties.Name="Pantalla completa" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" Click="BtnToggleFullscreen_Click" />
                     <Button x:Name="BtnExitHeader" Content="⏻" ToolTip="Salir de la aplicación" AutomationProperties.Name="Salir" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" BorderBrush="{StaticResource HudDangerBrush}" Foreground="{StaticResource HudDangerBrush}" Click="BtnExitApp_Click" />
@@ -167,9 +166,6 @@
 
                 <ScrollViewer x:Name="ViewDashboard" Grid.Row="1" Visibility="Visible" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
-                        <Border x:Name="MiniHudContextBanner" Visibility="Collapsed" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudSecondaryBrush}" BorderThickness="1" Padding="10,6" Margin="0,0,0,8">
-                            <TextBlock x:Name="TxtMiniHudContext" Foreground="{DynamicResource HudSecondaryBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" />
-                        </Border>
                         <Border x:Name="LandingPadCard" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="2" Padding="14" Margin="0,0,0,14">
                             <StackPanel>
                                 <TextBlock x:Name="TxtLandingPadStation" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,4" />
@@ -177,30 +173,28 @@
                                 <TextBlock x:Name="TxtLandingPadDiagram" Foreground="{DynamicResource HudSecondaryBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
-                        <UniformGrid x:Name="DashboardSummarySection" Columns="3" Tag="260" SizeChanged="ResponsiveGrid_SizeChanged" Margin="0,0,0,10">
-                            <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,0,8,0">
+                        <UniformGrid x:Name="DashboardSummarySection" Columns="2" Tag="260" SizeChanged="ResponsiveGrid_SizeChanged" Margin="0,0,0,10">
+                            <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,0,6,0">
                                 <StackPanel>
                                     <TextBlock x:Name="LblDashboardCommander" Text="COMANDANTE Y NAVE" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
                                     <TextBlock x:Name="TxtDashboardCommander" Text="CMDR DESCONOCIDO" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="16" Margin="0,5,0,2" TextWrapping="Wrap" />
                                     <TextBlock x:Name="TxtDashboardShip" Text="---" Foreground="{StaticResource HudTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
-                            <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="4,0">
+                            <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="6,0,0,0">
                                 <StackPanel>
                                     <TextBlock x:Name="LblDashboardLocation" Text="UBICACIÓN ACTUAL" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
                                     <TextBlock x:Name="TxtDashboardSystem" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="16" Margin="0,5,0,2" TextWrapping="Wrap" />
                                     <TextBlock x:Name="TxtDashboardLocation" Text="---" Foreground="{StaticResource HudTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
-                            <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="8,0,0,0">
-                                <StackPanel>
-                                    <TextBlock x:Name="LblDashboardResources" Text="RECURSOS DE VUELO" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
-                                    <TextBlock x:Name="TxtDashboardResources" Text="Casco --- · Combustible ---" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" Margin="0,5,0,2" TextWrapping="Wrap" />
-                                    <TextBlock x:Name="TxtDashboardCargo" Text="Bodega ---" Foreground="{StaticResource HudTextBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Border>
                         </UniformGrid>
                         <StackPanel x:Name="DashboardOverviewSection">
+                        <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="10,8" Margin="0,0,0,10">
+                            <Viewbox Stretch="Uniform" MaxWidth="640" MaxHeight="232" HorizontalAlignment="Center">
+                                <controls:ShipVitalsGaugeControl x:Name="DashVitalsGauge" />
+                            </Viewbox>
+                        </Border>
                         <Border x:Name="SessionStatsCard" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,0,0,14">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,6">
@@ -264,31 +258,11 @@
                                 </Grid.RowDefinitions>
                                 <Border Grid.Row="0" Grid.Column="0" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" VerticalAlignment="Top">
                                     <StackPanel>
-                                        <TextBlock Text="INTEGRIDAD Y RECURSOS DE NAVE" local:UiText.Key="resources" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,12" />
-
-                                        <DockPanel Margin="0,0,0,4">
-                                            <TextBlock Text="INTEGRIDAD DEL CASCO (HULL)" local:UiText.Key="hull" Foreground="{StaticResource HudMutedBrush}" FontSize="11" />
-                                            <TextBlock x:Name="TxtHullPercent" Text="---" HorizontalAlignment="Right" FontWeight="Bold" />
-                                        </DockPanel>
-                                        <ProgressBar x:Name="BarHull" Height="12" Minimum="0" Maximum="100" Value="0" Foreground="{DynamicResource HudAccentBrush}" Background="#05070A" BorderBrush="#33FFFFFF" Margin="0,0,0,10" />
-
-                                        <DockPanel Margin="0,0,0,4">
-                                            <TextBlock Text="ESTADO DEL ESCUDO" local:UiText.Key="shield" Foreground="{StaticResource HudMutedBrush}" FontSize="11" />
-                                            <TextBlock x:Name="TxtShieldStatus" Text="---" HorizontalAlignment="Right" FontWeight="Bold" />
-                                        </DockPanel>
-                                        <ProgressBar x:Name="BarShield" Height="12" Minimum="0" Maximum="100" Value="0" Foreground="{DynamicResource HudSecondaryBrush}" Background="#05070A" BorderBrush="#33FFFFFF" Margin="0,0,0,12" Visibility="Collapsed" />
-
-                                        <DockPanel Margin="0,0,0,4">
-                                            <TextBlock Text="COMBUSTIBLE PRINCIPAL" local:UiText.Key="fuel" Foreground="{StaticResource HudMutedBrush}" FontSize="11" />
-                                            <TextBlock x:Name="TxtFuelValue" Text="---" HorizontalAlignment="Right" FontWeight="Bold" />
-                                        </DockPanel>
-                                        <ProgressBar x:Name="BarFuel" Height="12" Minimum="0" Maximum="100" Value="0" Foreground="{DynamicResource HudSecondaryBrush}" Background="#05070A" BorderBrush="#33FFFFFF" Margin="0,0,0,12" />
-
-                                        <DockPanel Margin="0,0,0,4">
-                                            <TextBlock Text="CAPACIDAD DE BODEGA" local:UiText.Key="cargo" Foreground="{StaticResource HudMutedBrush}" FontSize="11" />
-                                            <TextBlock x:Name="TxtCargoValue" Text="---" HorizontalAlignment="Right" FontWeight="Bold" />
-                                        </DockPanel>
-                                        <ProgressBar x:Name="BarCargo" Height="12" Minimum="0" Maximum="100" Value="0" Foreground="{DynamicResource HudAccentBrush}" Background="#05070A" BorderBrush="#33FFFFFF" Margin="0,0,0,4" />
+                                        <TextBlock Text="INTEGRIDAD Y RECURSOS DE NAVE" local:UiText.Key="resources" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,8" />
+                                        <Viewbox Stretch="Uniform" MaxWidth="640" MaxHeight="232" HorizontalAlignment="Center" Margin="0,0,0,10">
+                                            <controls:ShipVitalsGaugeControl x:Name="FlightVitalsGauge" />
+                                        </Viewbox>
+                                        <controls:AnnunciatorPanelControl x:Name="FlightAnnunciatorPanel" />
                                     </StackPanel>
                                 </Border>
 
@@ -554,16 +528,40 @@
                                         <TextBox x:Name="TxtSystemNote" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="8,6" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48" />
                                     </StackPanel>
                                 </Border>
+                                <!-- Galpedia: Historia y Lore de la Estación -->
+                                <Border x:Name="GalpediaCard" Visibility="Collapsed" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                                <Button x:Name="BtnSpeakGalpedia" Content="🔊" local:UiText.TooltipKey="galpediaSpeakTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,6,0" Click="BtnSpeakGalpedia_Click" />
+                                                <Button x:Name="BtnOpenGalpediaWiki" Content="📖" local:UiText.TooltipKey="galpediaWikiTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,6,0" Visibility="Collapsed" Click="BtnOpenGalpediaWiki_Click" />
+                                                <Button x:Name="BtnOpenGalpediaInara" Content="🌐" local:UiText.TooltipKey="galpediaInaraTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Click="BtnOpenGalpediaInara_Click" />
+                                            </StackPanel>
+                                            <TextBlock Text="GALPEDIA — HISTORIA DE LA ESTACIÓN" local:UiText.Key="galpediaTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <Button x:Name="BtnSearchGalpedia" DockPanel.Dock="Right" Content="🔍 Consultar" local:UiText.Key="galpediaSearchBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="6,0,0,0" Click="BtnSearchGalpedia_Click" />
+                                            <TextBox x:Name="TxtGalpediaSearch" MinHeight="38" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="8,6" VerticalContentAlignment="Center" KeyDown="TxtGalpediaSearch_KeyDown" />
+                                        </DockPanel>
+                                        <TextBlock x:Name="TxtGalpediaHeading" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="Collapsed" />
+                                        <TextBlock x:Name="TxtGalpediaSummary" Foreground="{StaticResource HudTextBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="18" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
 
                             <StackPanel Grid.Row="0" Grid.Column="2">
-                                <!-- Facciones del Sistema (BGS) y Powerplay 2.0 -->
+                                <!-- Facciones del Sistema (BGS + EliteBGS + EDSM) y Powerplay 2.0 -->
                                 <Border x:Name="SystemFactionsCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12">
                                     <StackPanel>
-                                        <TextBlock Text="FACCIONES DEL SISTEMA (BGS) Y POWERPLAY" local:UiText.Key="bgsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                                        <DockPanel Margin="0,0,0,6">
+                                            <Button x:Name="BtnRefreshEliteBgs" DockPanel.Dock="Right" Content="🔄" ToolTip="Actualizar BGS" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="8,0,0,0" Visibility="Collapsed" Click="BtnRefreshEliteBgs_Click" />
+                                            <TextBlock Text="FACCIONES DEL SISTEMA (BGS) Y POWERPLAY" local:UiText.Key="bgsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                        </DockPanel>
                                         <TextBlock x:Name="TxtPowerplaySummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4" />
-                                        <TextBlock x:Name="TxtBgsTickInfo" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                        <DataGrid x:Name="GridSystemFactions" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="340"
+                                        <TextBlock x:Name="TxtBgsTickInfo" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                        <TextBlock x:Name="TxtEliteBgsWatchlistStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
+                                        <controls:SegmentedBarControl x:Name="BgsInfluenceBar" Margin="0,0,0,8" Visibility="Collapsed" />
+                                        <DataGrid x:Name="GridSystemFactions" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="360"
                                                   Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
                                                   AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
                                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
@@ -571,8 +569,12 @@
                                                 <DataGridTextColumn Header="Facción" local:TableHeader.Key="faction" Binding="{Binding DisplayName}" Width="2*" MinWidth="140" />
                                                 <DataGridTextColumn Header="Influencia" local:TableHeader.Key="influence" Binding="{Binding InfluenceDisplay}" Width="95" MinWidth="80" />
                                                 <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding FactionState}" Width="120" MinWidth="95" />
-                                                <DataGridTextColumn Header="Gobierno" local:TableHeader.Key="government" Binding="{Binding Government}" Width="110" MinWidth="95" Visibility="Collapsed" />
-                                                <DataGridTextColumn Header="Reputación" local:TableHeader.Key="reputation" Binding="{Binding ReputationDisplay}" Width="85" MinWidth="75" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="130" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Gobierno" local:TableHeader.Key="government" Binding="{Binding Government}" Width="110" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Reputación" local:TableHeader.Key="reputation" Binding="{Binding ReputationDisplay}" Width="85" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Activos" local:TableHeader.Key="activeStates" Binding="{Binding ActiveStates}" Width="*" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Pendientes" local:TableHeader.Key="pendingStates" Binding="{Binding PendingStates}" Width="*" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding DataSource}" Width="110" Visibility="Collapsed" />
                                             </DataGrid.Columns>
                                         </DataGrid>
                                     </StackPanel>
@@ -586,40 +588,20 @@
                                         <TextBlock x:Name="TxtSpanshSourceNote" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,10" />
                                         <TextBlock x:Name="TxtSpanshStationsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" Margin="0,6,0,5" />
                                         <TextBlock x:Name="TxtSpanshStationsEmpty" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" />
-                                        <DataGrid x:Name="GridSpanshStations" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="200"
+                                        <DataGrid x:Name="GridSpanshStations" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="240"
                                                   Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
                                                   AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
                                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
                                                   Visibility="Collapsed">
                                             <DataGrid.Columns>
-                                                <DataGridTextColumn Header="Estación" Binding="{Binding Name}" Width="2*" MinWidth="130" />
+                                                <DataGridTextColumn Header="Estación" Binding="{Binding DisplayName}" Width="2*" MinWidth="130" />
                                                 <DataGridTextColumn Header="Tipo" Binding="{Binding Type}" Width="*" MinWidth="100" />
                                                 <DataGridTextColumn Header="Cuerpo" Binding="{Binding BodyName}" Width="2*" MinWidth="100" Visibility="Collapsed" />
                                                 <DataGridTextColumn Header="Distancia (LS)" Binding="{Binding ArrivalDistance}" Width="*" MinWidth="100" />
                                                 <DataGridTextColumn Header="Facción" Binding="{Binding ControllingFaction}" Width="2*" MinWidth="100" Visibility="Collapsed" />
-                                            </DataGrid.Columns>
-                                        </DataGrid>
-                                    </StackPanel>
-                                </Border>
-                                <!-- EliteBGS Watchlist (v0.3.0) -->
-                                <Border x:Name="EliteBgsWatchlistCard" Visibility="Collapsed" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <Button x:Name="BtnRefreshEliteBgs" DockPanel.Dock="Right" Content="🔄" ToolTip="Actualizar BGS" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="8,0,0,0" Click="BtnRefreshEliteBgs_Click" />
-                                            <TextBlock Text="SEGUIMIENTO DE FACCIONES (ELITEBGS)" local:UiText.Key="eliteBgsWatchlistTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
-                                        </DockPanel>
-                                        <TextBlock x:Name="TxtEliteBgsWatchlistStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
-                                        <DataGrid x:Name="GridEliteBgsWatchlist" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="220"
-                                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
-                                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
-                                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                            <DataGrid.Columns>
-                                                <DataGridTextColumn Header="Facción" local:TableHeader.Key="faction" Binding="{Binding FactionName}" Width="2*" MinWidth="130" />
-                                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="2*" MinWidth="120" />
-                                                <DataGridTextColumn Header="Influencia" local:TableHeader.Key="influence" Binding="{Binding InfluenceDisplay}" Width="90" />
-                                                <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding State}" Width="95" Visibility="Collapsed" />
-                                                <DataGridTextColumn Header="Activos" local:TableHeader.Key="activeStates" Binding="{Binding ActiveStates}" Width="*" MinWidth="100" Visibility="Collapsed" />
-                                                <DataGridTextColumn Header="Pendientes" local:TableHeader.Key="pendingStates" Binding="{Binding PendingStates}" Width="*" MinWidth="100" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Economía" local:TableHeader.Key="economy" Binding="{Binding Economy}" Width="*" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Servicios" local:TableHeader.Key="details" Binding="{Binding Services}" Width="2*" Visibility="Collapsed" />
+                                                <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding DataSource}" Width="100" Visibility="Collapsed" />
                                             </DataGrid.Columns>
                                         </DataGrid>
                                     </StackPanel>
@@ -723,36 +705,22 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Carga almacenada en el Portanaves (Frontier cAPI /fleetcarrier) -->
+                            <!-- Carga y Mercado unificados del Portanaves (Journal + Frontier cAPI) -->
                             <Border x:Name="CarrierCargoCard" Style="{StaticResource CarrierCard}" Visibility="Collapsed" Margin="0,10,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="BODEGA DEL PORTANAVES (Frontier cAPI)" local:UiText.Key="carrierCargoTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
-                                    <DataGrid x:Name="GridCarrierCargo" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="260"
+                                    <TextBlock Text="BODEGA Y MERCADO DEL PORTANAVES (Frontier cAPI)" local:UiText.Key="carrierCargoTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                                    <DataGrid x:Name="GridCarrierCargo" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="300"
                                               Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
                                               AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
                                               ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                                         <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding Commodity}" Width="*" MinWidth="150" />
-                                            <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding Quantity}" Width="90" MinWidth="80" />
-                                            <DataGridTextColumn Header="Sistema de origen" local:TableHeader.Key="originSystem" Binding="{Binding OriginSystem}" Width="180" MinWidth="120" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Órdenes de mercado activas del Portanaves (Frontier cAPI /fleetcarrier) -->
-                            <Border x:Name="CarrierMarketOrdersCard" Style="{StaticResource CarrierCard}" Visibility="Collapsed" Margin="0,10,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="ÓRDENES DE MERCADO DEL PORTANAVES (Frontier cAPI)" local:UiText.Key="carrierMarketOrdersTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
-                                    <DataGrid x:Name="GridCarrierMarketOrders" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="240"
-                                              Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
-                                              AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding OrderType}" Width="75" />
-                                            <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding Commodity}" Width="*" MinWidth="150" />
-                                            <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding Quantity}" Width="90" />
-                                            <DataGridTextColumn Header="Precio" local:TableHeader.Key="price" Binding="{Binding PriceDisplay}" Width="125" />
+                                            <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding Commodity}" Width="*" MinWidth="140" />
+                                            <DataGridTextColumn Header="Stock" local:TableHeader.Key="stock" Binding="{Binding StockDisplay}" Width="90" MinWidth="80" />
+                                            <DataGridTextColumn Header="Mercado" local:TableHeader.Key="price" Binding="{Binding MarketSummary}" Width="*" MinWidth="150" />
+                                            <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding OrderType}" Width="80" Visibility="Collapsed" />
+                                            <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding OrderQuantityDisplay}" Width="90" Visibility="Collapsed" />
+                                            <DataGridTextColumn Header="Sistema de origen" local:TableHeader.Key="originSystem" Binding="{Binding OriginSystem}" Width="160" Visibility="Collapsed" />
+                                            <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding DataSource}" Width="120" Visibility="Collapsed" />
                                         </DataGrid.Columns>
                                     </DataGrid>
                                 </StackPanel>
@@ -769,10 +737,13 @@
                     </Border>
                     <Border x:Name="NavigationRouteSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">
                         <StackPanel>
-                            <DockPanel Margin="0,0,0,12">
+                            <DockPanel Margin="0,0,0,8">
                                 <TextBlock Text="RUTA DE NAVEGACIÓN ACTIVA (NavRoute.json)" local:UiText.Key="routeTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
                                 <TextBlock x:Name="TxtRouteSummary" Text="0 saltos" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" HorizontalAlignment="Right" />
                             </DockPanel>
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,0,0,8">
+                                <controls:RouteFlightStripControl x:Name="RouteFlightStrip" Visibility="Collapsed" />
+                            </ScrollViewer>
                             <DataGrid x:Name="GridNavRoute"
                                       MaxHeight="340"
                                       AutoGenerateColumns="False"
@@ -1017,18 +988,21 @@
                                 </Grid.RowDefinitions>
                                 <StackPanel Grid.Row="0" Grid.Column="0">
                                     <Border Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,0,0,10">
-                                        <StackPanel>
-                                            <TextBlock Text="NAVEGADOR DE COORDENADAS (LAT / LON)" local:UiText.Key="surfaceCompassTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,6" />
-                                            <WrapPanel Margin="0,0,0,6">
-                                                <TextBlock Text="LAT:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
-                                                <TextBox x:Name="TxtTargetLat" Width="90" MaxLength="10" local:InputConstraint.Mode="Decimal" local:InputConstraint.Min="-90" local:InputConstraint.Max="90" local:InputConstraint.AllowEmpty="True" Margin="0,0,12,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="SurfaceTarget_TextChanged" />
-                                                <TextBlock Text="LON:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
-                                                <TextBox x:Name="TxtTargetLon" Width="90" MaxLength="11" local:InputConstraint.Mode="Decimal" local:InputConstraint.Min="-180" local:InputConstraint.Max="180" local:InputConstraint.AllowEmpty="True" Margin="0,0,12,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="SurfaceTarget_TextChanged" />
-                                                <Button x:Name="BtnTargetLastExoSample" Content="🎯" local:UiText.TooltipKey="targetLastExo" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,0,6" Click="BtnTargetLastExoSample_Click" />
-                                            </WrapPanel>
-                                            <TextBlock x:Name="TxtSurfaceCompassTape" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" Visibility="Collapsed" />
-                                            <TextBlock x:Name="TxtSurfaceGuidance" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" TextWrapping="Wrap" />
-                                        </StackPanel>
+                                        <DockPanel LastChildFill="True">
+                                            <controls:SurfaceHsiCompassControl x:Name="SurfaceHsiCompass" DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                            <StackPanel>
+                                                <TextBlock Text="NAVEGADOR DE COORDENADAS (LAT / LON)" local:UiText.Key="surfaceCompassTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,6" />
+                                                <WrapPanel Margin="0,0,0,6">
+                                                    <TextBlock Text="LAT:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                                    <TextBox x:Name="TxtTargetLat" Width="90" MaxLength="10" local:InputConstraint.Mode="Decimal" local:InputConstraint.Min="-90" local:InputConstraint.Max="90" local:InputConstraint.AllowEmpty="True" Margin="0,0,12,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="SurfaceTarget_TextChanged" />
+                                                    <TextBlock Text="LON:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                                    <TextBox x:Name="TxtTargetLon" Width="90" MaxLength="11" local:InputConstraint.Mode="Decimal" local:InputConstraint.Min="-180" local:InputConstraint.Max="180" local:InputConstraint.AllowEmpty="True" Margin="0,0,12,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="SurfaceTarget_TextChanged" />
+                                                    <Button x:Name="BtnTargetLastExoSample" Content="🎯" local:UiText.TooltipKey="targetLastExo" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,0,6" Click="BtnTargetLastExoSample_Click" />
+                                                </WrapPanel>
+                                                <TextBlock x:Name="TxtSurfaceCompassTape" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" Visibility="Collapsed" />
+                                                <TextBlock x:Name="TxtSurfaceGuidance" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </DockPanel>
                                     </Border>
 
                                     <TextBlock Text="MARCADORES DE SUPERFICIE" local:UiText.Key="surfaceBookmarksTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,6" />
@@ -1285,7 +1259,8 @@
                                         <Button x:Name="BtnSaveMiningFilter" Content="✔" local:UiText.TooltipKey="miningApplyFilter" Style="{StaticResource HudButtonStyle}" Margin="0,0,6,6" MinWidth="34" Padding="8,4" Click="BtnSaveMiningFilter_Click" />
                                         <Button x:Name="BtnResetMiningSession" Content="🔄" local:UiText.TooltipKey="miningResetSession" Style="{StaticResource HudButtonStyle}" Margin="0,0,0,6" MinWidth="34" Padding="8,4" Click="BtnResetMiningSession_Click" />
                                     </WrapPanel>
-                                    <TextBlock x:Name="TxtMiningSessionStats" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                    <TextBlock x:Name="TxtMiningSessionStats" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                    <controls:SegmentedBarControl x:Name="MiningRefinedBar" Margin="0,0,0,8" Visibility="Collapsed" />
                                     <DataGrid x:Name="GridMiningRefined" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="320"
                                               Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
                                               AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
@@ -1355,6 +1330,7 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
                             </StackPanel>
+                            <controls:SegmentedBarControl x:Name="ColonisationProgressBar" DockPanel.Dock="Top" Margin="0,0,0,8" Visibility="Collapsed" />
                             <DataGrid x:Name="GridColonisationResources" AutoGenerateColumns="False" IsReadOnly="True"
                                       Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
                                       AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
@@ -1378,6 +1354,7 @@
                             <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                                 <TextBlock Text="Manifiesto de carga (Cargo.json)" local:UiText.Key="cargoTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
                                 <TextBlock x:Name="TxtCargoTradeProfitSummary" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0" />
+                                <controls:SegmentedBarControl x:Name="CargoHoldBar" Margin="0,8,0,0" Visibility="Collapsed" />
                             </StackPanel>
                             <DataGrid x:Name="GridCargo"
                                       AutoGenerateColumns="False"
@@ -1530,50 +1507,35 @@
                         </StackPanel>
                     </Border>
                     <Border x:Name="OperationsBackpackSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
-                        <Grid Tag="440" SizeChanged="ResponsiveSplit_SizeChanged">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <DockPanel Grid.Row="0" Grid.Column="0">
-                                <TextBlock DockPanel.Dock="Top" Text="Mochila" local:UiText.Key="backpackTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,8" />
-                                <TextBlock x:Name="TxtBackpackStatus" DockPanel.Dock="Top" Text="Esperando evento Backpack del Journal." Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                <DataGrid x:Name="GridBackpack" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="400"
-                                          Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
-                                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
-                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Objeto" local:TableHeader.Key="item" Binding="{Binding DisplayName}" Width="*" MinWidth="120" />
-                                        <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding Type}" Width="130" MinWidth="115" />
-                                        <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding Count}" Width="85" MinWidth="80" />
-                                    </DataGrid.Columns>
-                                </DataGrid>
-                            </DockPanel>
-                            <Border x:Name="OperationsShipLockerSection" Grid.Row="0" Grid.Column="2" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12">
-                                <DockPanel>
-                                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                                        <TextBlock Text="Taquilla de la nave" local:UiText.Key="shipLockerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
-                                        <TextBlock x:Name="TxtShipLockerStatus" Text="Esperando datos de la taquilla de la nave." Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                        <TextBox x:Name="TxtShipLockerSearch" Width="210" HorizontalAlignment="Left" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TxtShipLockerSearch_TextChanged" />
-                                    </StackPanel>
-                                    <DataGrid x:Name="GridShipLocker" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="360"
-                                              Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
-                                              AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
-                                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Objeto" local:TableHeader.Key="item" Binding="{Binding DisplayName}" Width="*" MinWidth="120" />
-                                            <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding Type}" Width="130" MinWidth="115" />
-                                            <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding Count}" Width="85" MinWidth="80" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </DockPanel>
-                            </Border>
-                        </Grid>
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <TextBlock Text="Mochila y Taquilla de la nave" local:UiText.Key="backpackTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
+                                <TextBlock x:Name="TxtBackpackStatus" Text="Esperando evento Backpack del Journal." Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,2" />
+                                <TextBlock x:Name="TxtShipLockerStatus" Text="Esperando datos de la taquilla de la nave." Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                <WrapPanel>
+                                    <TextBox x:Name="TxtShipLockerSearch" Width="210" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,8,4" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TxtShipLockerSearch_TextChanged" />
+                                    <ComboBox x:Name="CmbOnFootLocationFilter" Width="165" MinHeight="38" SelectedIndex="0" Margin="0,0,0,4" SelectionChanged="CmbOnFootLocationFilter_SelectionChanged">
+                                        <ComboBoxItem Content="Todos" Tag="all" />
+                                        <ComboBoxItem Content="Mochila" Tag="backpack" />
+                                        <ComboBoxItem Content="Taquilla" Tag="locker" />
+                                    </ComboBox>
+                                </WrapPanel>
+                            </StackPanel>
+                            <DataGrid x:Name="GridBackpack" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="440"
+                                      Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Objeto" local:TableHeader.Key="item" Binding="{Binding DisplayName}" Width="2*" MinWidth="140" />
+                                    <DataGridTextColumn Header="Mochila" local:TableHeader.Key="quantity" Binding="{Binding BackpackDisplay}" Width="90" MinWidth="75" />
+                                    <DataGridTextColumn Header="Taquilla" local:TableHeader.Key="stock" Binding="{Binding ShipLockerDisplay}" Width="90" MinWidth="75" />
+                                    <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding Type}" Width="120" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Total" local:TableHeader.Key="totalDistance" Binding="{Binding TotalDisplay}" Width="80" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Ubicación" local:TableHeader.Key="details" Binding="{Binding LocationSummary}" Width="150" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding DataSource}" Width="150" Visibility="Collapsed" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
                     </Border>
                     <Border x:Name="OperationsMarketSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">
                         <DockPanel>
@@ -1953,23 +1915,84 @@
                                 <Button x:Name="BtnSendAiPrompt" Grid.Column="4" Content="➤" local:UiText.TooltipKey="aiSend"
                                         Style="{StaticResource HudButtonStyle}" MinWidth="36" Padding="10,7" Margin="6,0,0,0" Click="BtnSendAiPrompt_Click" />
                             </Grid>
+                            <controls:AudioSpectrumVisualizerControl x:Name="AiAudioVisualizer" Margin="0,8,0,0" />
                         </StackPanel>
                     </Border>
                     <Border x:Name="ActivityRadioSection" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
                         <StackPanel>
-                            <TextBlock Text="📻 COCKPIT RADIO · EMISORAS DE LA GALAXIA" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,10" />
+                            <DockPanel Margin="0,0,0,10">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border Background="#0B111A" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" CornerRadius="3" Padding="8,3" Margin="0,0,8,0">
+                                        <TextBlock x:Name="TxtRadioFreq" Text="101.4 MHz" FontFamily="Consolas" FontWeight="Black" FontSize="13" Foreground="{DynamicResource HudAccentBrush}" />
+                                    </Border>
+                                    <Border x:Name="RadioSignalBadgeBorder" Background="#0B111A" BorderBrush="{StaticResource HudMutedBrush}" BorderThickness="1" CornerRadius="3" Padding="8,3">
+                                        <TextBlock x:Name="TxtRadioSignalBadge" Text="● STANDBY" FontFamily="Consolas" FontWeight="Bold" FontSize="11" Foreground="{StaticResource HudMutedBrush}" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock x:Name="TxtRadioTitle" Text="📻 TRANSCEPTOR SUBESPACIAL · RADIO DE CABINA" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" />
+                            </DockPanel>
                             <Border x:Name="CockpitRadioBar" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="14,12">
                                 <StackPanel>
-                                    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,12">
-                                        <ComboBox x:Name="CmbRadioStation" MinWidth="260" MinHeight="42" SelectedValuePath="Tag" Margin="0,0,10,8" SelectionChanged="CmbRadioStation_SelectionChanged" />
-                                        <Button x:Name="BtnRadioPlayStop" Content="▶ Play" Style="{StaticResource HudButtonStyle}" MinWidth="112" MinHeight="42" Padding="16,8" Margin="0,0,12,8" Click="BtnRadioPlayStop_Click" />
-                                        <CheckBox x:Name="ChkRadioAutoDuck" Content="Auto-Duck COVAS" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,10,8" Click="ChkRadioAutoDuck_Click" />
+                                    <!-- Now Playing ICY Metadata Strip -->
+                                    <Border Background="#080C12" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,6" Margin="0,0,0,10">
+                                        <TextBlock x:Name="TxtRadioNowPlaying" Text="♪ Esperando metadatos ICY de transmisión..." local:UiText.Key="radioWaitingIcy" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource HudSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    </Border>
+                                    <!-- Primary Tuner Bar -->
+                                    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,10">
+                                        <Button x:Name="BtnRadioPrev" Content="◀" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="42" Padding="0" Margin="0,0,6,8" Click="BtnRadioPrev_Click" />
+                                        <ComboBox x:Name="CmbRadioStation" MinWidth="250" MinHeight="42" SelectedValuePath="Tag" Margin="0,0,6,8" SelectionChanged="CmbRadioStation_SelectionChanged" />
+                                        <Button x:Name="BtnRadioNext" Content="▶" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="42" Padding="0" Margin="0,0,8,8" Click="BtnRadioNext_Click" />
+                                        <Button x:Name="BtnRadioPlayStop" Content="▶ Play" Style="{StaticResource HudButtonStyle}" MinWidth="112" MinHeight="42" Padding="14,8" Margin="0,0,8,8" Click="BtnRadioPlayStop_Click" />
+                                        <Button x:Name="BtnRadioFavorite" Content="☆" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="42" Padding="0" Margin="0,0,0,8" Click="BtnRadioFavorite_Click" />
                                     </WrapPanel>
-                                    <DockPanel LastChildFill="True">
-                                        <TextBlock DockPanel.Dock="Left" Text="Vol:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                        <Slider x:Name="SldRadioVolume" DockPanel.Dock="Left" Width="180" Minimum="0" Maximum="100" Value="45" VerticalAlignment="Center" Margin="0,0,16,0" ValueChanged="SldRadioVolume_ValueChanged" />
-                                        <TextBlock x:Name="TxtRadioStatus" Text="Standby" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    </DockPanel>
+                                    <!-- 6 Quick Preset Channels (CH 1 - CH 6) -->
+                                    <WrapPanel x:Name="RadioPresetsPanel" Margin="0,0,0,10" />
+                                    <!-- Volume (Mute + Touch +/- Row) -->
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="BtnMuteRadioPanel" Grid.Column="0" Content="🔊" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnMuteAudioChannel_Click" Tag="radio" />
+                                        <TextBlock Grid.Column="1" Text="Vol:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <Button x:Name="BtnStepRadioMinus" Grid.Column="2" Content="−" Tag="SldRadioVolume|-5" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnStepSlider_Click" />
+                                        <Slider x:Name="SldRadioVolume" Grid.Column="3" Minimum="0" Maximum="100" Value="45" TickFrequency="5" VerticalAlignment="Center" ValueChanged="SldRadioVolume_ValueChanged" />
+                                        <Button x:Name="BtnStepRadioPlus" Grid.Column="4" Content="+" Tag="SldRadioVolume|5" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="8,0,10,0" Click="BtnStepSlider_Click" />
+                                        <TextBlock x:Name="TxtRadioVolumeVal" Grid.Column="5" Text="45 %" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" MinWidth="48" TextAlignment="Right" />
+                                    </Grid>
+                                    <!-- DSP Mode & Sleep Timer -->
+                                    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,10">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,6">
+                                            <TextBlock x:Name="TxtRadioDspLabel" Text="DSP:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                            <ComboBox x:Name="CmbRadioDspMode" MinWidth="170" MinHeight="38" SelectedValuePath="Tag" SelectionChanged="CmbRadioDspMode_SelectionChanged">
+                                                <ComboBoxItem x:Name="CbiRadioDspHifi" Content="Hi-Fi (Original)" local:UiText.Key="radioDspHifi" Tag="hifi" />
+                                                <ComboBoxItem x:Name="CbiRadioDspCockpit" Content="Cabina (Cálido)" local:UiText.Key="radioDspCockpit" Tag="cockpit" />
+                                                <ComboBoxItem x:Name="CbiRadioDspComms" Content="Comms Subespacial" local:UiText.Key="radioDspComms" Tag="comms" />
+                                            </ComboBox>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,6">
+                                            <TextBlock x:Name="TxtRadioSleepLabel" Text="Sleep:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                            <ComboBox x:Name="CmbRadioSleepTimer" MinWidth="104" MinHeight="38" SelectedValuePath="Tag" SelectionChanged="CmbRadioSleepTimer_SelectionChanged">
+                                                <ComboBoxItem x:Name="CbiRadioSleepOff" Content="Off" Tag="0" />
+                                                <ComboBoxItem Content="15 min" Tag="15" />
+                                                <ComboBoxItem Content="30 min" Tag="30" />
+                                                <ComboBoxItem Content="60 min" Tag="60" />
+                                            </ComboBox>
+                                        </StackPanel>
+                                    </WrapPanel>
+                                    <!-- Transceiver Options -->
+                                    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
+                                        <CheckBox x:Name="ChkRadioAutoDuck" Content="Auto-Duck COVAS" Foreground="{StaticResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioAutoDuck_Click" />
+                                        <CheckBox x:Name="ChkRadioSquelch" Content="Tuning Squelch" Foreground="{StaticResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
+                                        <CheckBox x:Name="ChkRadioCombatDuck" Content="Combat Duck" Foreground="{StaticResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
+                                        <CheckBox x:Name="ChkRadioWitchspaceStatic" Content="Witchspace Static" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,4" Click="ChkRadioOptions_Click" />
+                                    </WrapPanel>
+                                    <TextBlock x:Name="TxtRadioStatus" Text="Standby" Foreground="{StaticResource HudMutedBrush}" FontWeight="SemiBold" FontSize="11.5" TextWrapping="Wrap" />
+                                    <controls:AudioSpectrumVisualizerControl x:Name="RadioSpectrumVisualizer" Margin="0,10,0,0" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -2487,15 +2510,18 @@
                                         <!-- 5. SPANSH / EDASTRO / ARDENT -->
                                         <Border Background="#111722" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
                                             <StackPanel>
-                                                <TextBlock Text="EXPLORACIÓN, RUTAS Y MERCADOS (SPANSH / EDASTRO / ARDENT)" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,4" />
+                                                <TextBlock Text="EXPLORACIÓN, RUTAS Y MERCADOS (SPANSH / EDASTRO / ARDENT)" local:UiText.Key="extGroupSpanshTitle" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,4" />
                                                 <CheckBox x:Name="ChkEnableSpanshSystemData" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,4" Click="ChkEnableSpanshSystemData_Click">
-                                                    <TextBlock Text="Consultar datos comunitarios de Spansh para el sistema actual" TextWrapping="Wrap" />
+                                                    <TextBlock Text="Consultar datos comunitarios de Spansh para el sistema actual" local:UiText.Key="spanshSystemToggle" TextWrapping="Wrap" />
                                                 </CheckBox>
                                                 <CheckBox x:Name="ChkEnableEdastroDssa" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,4" Click="ChkEnableEdastroDssa_Click">
                                                     <TextBlock Text="EDAstro DSSA: Localizador de Fleet Carriers de apoyo en espacio profundo" local:UiText.Key="edastroDssaToggle" TextWrapping="Wrap" />
                                                 </CheckBox>
-                                                <CheckBox x:Name="ChkEnableArdentMarketApi" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,2" Click="ChkEnableArdentMarketApi_Click">
+                                                <CheckBox x:Name="ChkEnableArdentMarketApi" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,4" Click="ChkEnableArdentMarketApi_Click">
                                                     <TextBlock Text="Ardent Insight API: Consulta de precios de compra/venta de mercados en vivo" local:UiText.Key="ardentMarketToggle" TextWrapping="Wrap" />
+                                                </CheckBox>
+                                                <CheckBox x:Name="ChkEnableGalpedia" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,2" Click="ChkEnableGalpedia_Click">
+                                                    <TextBlock Text="Galpedia: Historia y lore de estaciones (Wikipedia y lore de Elite Dangerous)" local:UiText.Key="galpediaToggle" TextWrapping="Wrap" />
                                                 </CheckBox>
                                             </StackPanel>
                                         </Border>
@@ -2503,7 +2529,7 @@
                                         <!-- 6. ELITEBGS -->
                                         <Border Background="#111722" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
                                             <StackPanel>
-                                                <TextBlock Text="BGS Y ESCUADRÓN (ELITEBGS)" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,4" />
+                                                <TextBlock Text="BGS Y ESCUADRÓN (ELITEBGS)" local:UiText.Key="extGroupBgsTitle" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,4" />
                                                 <CheckBox x:Name="ChkEnableEliteBgsWatchlist" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,4" Click="ChkEnableEliteBgsWatchlist_Click">
                                                     <TextBlock Text="EliteBGS v5: Seguimiento de facciones favoritas / escuadrón y alertas de conflicto" local:UiText.Key="eliteBgsToggle" TextWrapping="Wrap" />
                                                 </CheckBox>
@@ -2598,19 +2624,19 @@
                                             <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,0,0,8">
                                                 <TextBlock Text="Personalidad:" local:UiText.Key="aiPersonalityLabel" Foreground="{StaticResource HudMutedBrush}" FontSize="11" Margin="0,0,0,4" />
                                                 <ComboBox x:Name="CmbAiPersonality" MinHeight="38" SelectedValuePath="Tag" SelectionChanged="CmbAiPersonality_SelectionChanged">
-                                                    <ComboBoxItem Content="COVAS Profesional" Tag="covas" />
-                                                    <ComboBoxItem Content="Oficial Táctico" Tag="tactical" />
-                                                    <ComboBoxItem Content="Explorador Científico" Tag="scientist" />
-                                                    <ComboBoxItem Content="Copiloto Sarcástico" Tag="sarcastic" />
-                                                    <ComboBoxItem Content="Personalizada" Tag="custom" />
+                                                    <ComboBoxItem Content="COVAS Profesional" local:UiText.Key="aiPersCovas" Tag="covas" />
+                                                    <ComboBoxItem Content="Oficial Táctico" local:UiText.Key="aiPersTactical" Tag="tactical" />
+                                                    <ComboBoxItem Content="Explorador Científico" local:UiText.Key="aiPersScientist" Tag="scientist" />
+                                                    <ComboBoxItem Content="Copiloto Sarcástico" local:UiText.Key="aiPersSarcastic" Tag="sarcastic" />
+                                                    <ComboBoxItem Content="Personalizada" local:UiText.Key="aiPersCustom" Tag="custom" />
                                                 </ComboBox>
                                             </StackPanel>
                                             <StackPanel Grid.Row="1" Grid.Column="0">
                                                 <TextBlock Text="Longitud:" local:UiText.Key="aiVerbosityLabel" Foreground="{StaticResource HudMutedBrush}" FontSize="11" Margin="0,0,0,4" />
                                                 <ComboBox x:Name="CmbAiVerbosity" MinHeight="38" SelectedValuePath="Tag" SelectionChanged="CmbAiVerbosity_SelectionChanged">
-                                                    <ComboBoxItem Content="Ultra-breve" Tag="brief" />
-                                                    <ComboBoxItem Content="Normal" Tag="normal" />
-                                                    <ComboBoxItem Content="Detallada" Tag="detailed" />
+                                                    <ComboBoxItem Content="Ultra-breve" local:UiText.Key="aiVerbBrief" Tag="brief" />
+                                                    <ComboBoxItem Content="Normal" local:UiText.Key="aiVerbNormal" Tag="normal" />
+                                                    <ComboBoxItem Content="Detallada" local:UiText.Key="aiVerbDetailed" Tag="detailed" />
                                                 </ComboBox>
                                             </StackPanel>
                                             <StackPanel Grid.Row="1" Grid.Column="2">
@@ -2898,14 +2924,16 @@
                                         <Grid Margin="0,0,0,14">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <Button Grid.Column="0" Content="−" Tag="SldAlertSoundVolume|-5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,8,0" Click="BtnStepSlider_Click" />
-                                            <Slider x:Name="SldAlertSoundVolume" Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SldAlertSoundVolume_ValueChanged" ToolTip="Ajusta el nivel de los sonidos de alerta sin cambiar el volumen del juego ni de Windows" local:UiText.TooltipKey="volumeTip" />
-                                            <Button Grid.Column="2" Content="+" Tag="SldAlertSoundVolume|5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="8,0,10,0" Click="BtnStepSlider_Click" />
-                                            <TextBlock x:Name="TxtAlertSoundVolume" Grid.Column="3" Text="100 %" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" MinWidth="46" TextAlignment="Right" />
+                                            <Button x:Name="BtnMuteAlertSoundVolume" Grid.Column="0" Content="🔊" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnMuteAudioChannel_Click" Tag="alerts" />
+                                            <Button x:Name="BtnStepAlertVolMinus" Grid.Column="1" Content="−" Tag="SldAlertSoundVolume|-5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,8,0" Click="BtnStepSlider_Click" />
+                                            <Slider x:Name="SldAlertSoundVolume" Grid.Column="2" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SldAlertSoundVolume_ValueChanged" ToolTip="Ajusta el nivel de los sonidos de alerta sin cambiar el volumen del juego ni de Windows" local:UiText.TooltipKey="volumeTip" />
+                                            <Button x:Name="BtnStepAlertVolPlus" Grid.Column="3" Content="+" Tag="SldAlertSoundVolume|5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="8,0,10,0" Click="BtnStepSlider_Click" />
+                                            <TextBlock x:Name="TxtAlertSoundVolume" Grid.Column="4" Text="100 %" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" MinWidth="46" TextAlignment="Right" />
                                         </Grid>
                                         <DockPanel Margin="0,0,0,4">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
@@ -2919,6 +2947,106 @@
                                         <ListBox x:Name="LstSoundDirectories" MinHeight="76" MaxHeight="160" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VirtualizingPanel.IsVirtualizing="False" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
                                     </StackPanel>
                                 </Grid>
+
+                                <!-- Mezclador Maestro de Cabina, DSP COVAS y Enrutamiento WASAPI (Unificado en Ajustes → Voz y Sonido) -->
+                                <Border x:Name="AudioMixerCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="14,12" Margin="0,14,0,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtAudioMixerTitle" Text="🎛 MEZCLADOR DE AUDIO DE CABINA (NAUDIO 3.3 WASAPI)" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" Margin="0,0,0,10" TextWrapping="Wrap" />
+
+                                        <!-- 1. Maestro (fila completa táctil) -->
+                                        <TextBlock x:Name="TxtMixerMaster" Text="Maestro" Foreground="{StaticResource HudTextBrush}" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap" />
+                                        <Grid Margin="0,0,0,12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button x:Name="BtnMuteMaster" Grid.Column="0" Content="🔊" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnMuteAudioChannel_Click" Tag="master" />
+                                            <Button x:Name="BtnStepMasterMinus" Grid.Column="1" Content="−" Tag="SldMixerMaster|-5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,8,0" Click="BtnStepSlider_Click" />
+                                            <Slider x:Name="SldMixerMaster" Grid.Column="2" Minimum="0" Maximum="100" Value="100" TickFrequency="5" VerticalAlignment="Center" ValueChanged="SldAudioMixer_ValueChanged" Tag="master" />
+                                            <Button x:Name="BtnStepMasterPlus" Grid.Column="3" Content="+" Tag="SldMixerMaster|5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="8,0,10,0" Click="BtnStepSlider_Click" />
+                                            <TextBlock x:Name="TxtMixerMasterVal" Grid.Column="4" Text="100 %" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" MinWidth="52" TextAlignment="Right" />
+                                        </Grid>
+
+                                        <!-- 2. Radio (fila completa táctil) -->
+                                        <TextBlock x:Name="TxtMixerRadio" Text="Radio" Foreground="{StaticResource HudTextBrush}" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap" />
+                                        <Grid Margin="0,0,0,12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button x:Name="BtnMuteRadio" Grid.Column="0" Content="🔊" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnMuteAudioChannel_Click" Tag="radio" />
+                                            <Button x:Name="BtnStepMixerRadioMinus" Grid.Column="1" Content="−" Tag="SldMixerRadio|-5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,8,0" Click="BtnStepSlider_Click" />
+                                            <Slider x:Name="SldMixerRadio" Grid.Column="2" Minimum="0" Maximum="100" Value="45" TickFrequency="5" VerticalAlignment="Center" ValueChanged="SldAudioMixer_ValueChanged" Tag="radio" />
+                                            <Button x:Name="BtnStepMixerRadioPlus" Grid.Column="3" Content="+" Tag="SldMixerRadio|5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="8,0,10,0" Click="BtnStepSlider_Click" />
+                                            <TextBlock x:Name="TxtMixerRadioVal" Grid.Column="4" Text="45 %" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" MinWidth="52" TextAlignment="Right" />
+                                        </Grid>
+
+                                        <!-- 3. Voz COVAS (fila completa táctil) -->
+                                        <TextBlock x:Name="TxtMixerVoice" Text="Voz COVAS" Foreground="{StaticResource HudTextBrush}" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap" />
+                                        <Grid Margin="0,0,0,12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button x:Name="BtnMuteVoice" Grid.Column="0" Content="🔊" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnMuteAudioChannel_Click" Tag="voice" />
+                                            <Button x:Name="BtnStepVoiceMinus" Grid.Column="1" Content="−" Tag="SldMixerVoice|-5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,8,0" Click="BtnStepSlider_Click" />
+                                            <Slider x:Name="SldMixerVoice" Grid.Column="2" Minimum="0" Maximum="100" Value="100" TickFrequency="5" VerticalAlignment="Center" ValueChanged="SldAudioMixer_ValueChanged" Tag="voice" />
+                                            <Button x:Name="BtnStepVoicePlus" Grid.Column="3" Content="+" Tag="SldMixerVoice|5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="8,0,10,0" Click="BtnStepSlider_Click" />
+                                            <TextBlock x:Name="TxtMixerVoiceVal" Grid.Column="4" Text="100 %" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" MinWidth="52" TextAlignment="Right" />
+                                        </Grid>
+
+                                        <!-- 4. Alertas / SFX (fila completa táctil) -->
+                                        <TextBlock x:Name="TxtMixerAlerts" Text="Alertas / SFX" Foreground="{StaticResource HudTextBrush}" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap" />
+                                        <Grid Margin="0,0,0,14">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button x:Name="BtnMuteAlerts" Grid.Column="0" Content="🔊" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,8,0" Click="BtnMuteAudioChannel_Click" Tag="alerts" />
+                                            <Button x:Name="BtnStepAlertsMinus" Grid.Column="1" Content="−" Tag="SldMixerAlerts|-5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,8,0" Click="BtnStepSlider_Click" />
+                                            <Slider x:Name="SldMixerAlerts" Grid.Column="2" Minimum="0" Maximum="100" Value="80" TickFrequency="5" VerticalAlignment="Center" ValueChanged="SldAudioMixer_ValueChanged" Tag="alerts" />
+                                            <Button x:Name="BtnStepAlertsPlus" Grid.Column="3" Content="+" Tag="SldMixerAlerts|5" Style="{StaticResource HudTouchStepButtonStyle}" Margin="8,0,10,0" Click="BtnStepSlider_Click" />
+                                            <TextBlock x:Name="TxtMixerAlertsVal" Grid.Column="4" Text="80 %" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" MinWidth="52" TextAlignment="Right" />
+                                        </Grid>
+
+                                        <!-- DSP COVAS & SFX -->
+                                        <WrapPanel VerticalAlignment="Center" Margin="0,0,0,12">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,6">
+                                                <TextBlock x:Name="TxtVoiceDspLabel" Text="DSP COVAS:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                <ComboBox x:Name="CmbVoiceDspMode" MinWidth="200" MinHeight="38" SelectedValuePath="Tag" SelectionChanged="CmbVoiceDspMode_SelectionChanged">
+                                                    <ComboBoxItem x:Name="CbiVoiceDspNatural" Content="Natural (Original)" local:UiText.Key="voiceDspNatural" Tag="natural" />
+                                                    <ComboBoxItem x:Name="CbiVoiceDspCovas" Content="COVAS Nave (IA)" local:UiText.Key="voiceDspCovas" Tag="covas" />
+                                                    <ComboBoxItem x:Name="CbiVoiceDspEva" Content="Casco EVA / Intercom" local:UiText.Key="voiceDspEva" Tag="eva" />
+                                                </ComboBox>
+                                            </StackPanel>
+                                            <CheckBox x:Name="ChkAudioRogerBeep" Content="Roger Beep COVAS" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,16,6" Click="ChkAudioSfxOptions_Click" />
+                                            <CheckBox x:Name="ChkAudioDeckClick" Content="SFX Botonera" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,0,6" Click="ChkAudioSfxOptions_Click" />
+                                        </WrapPanel>
+
+                                        <!-- Enrutamiento WASAPI en columna completa -->
+                                        <TextBlock x:Name="TxtAudioRoutingTitle" Text="ENRUTAMIENTO DE SALIDA WASAPI" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" Margin="0,2,0,8" TextWrapping="Wrap" />
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtRouteRadioLabel" Text="Radio" Foreground="{StaticResource HudMutedBrush}" Margin="0,0,0,3" TextWrapping="Wrap" />
+                                            <ComboBox x:Name="CmbAudioDeviceRadio" MinHeight="38" Margin="0,0,0,10" SelectedValuePath="Id" DisplayMemberPath="Name" SelectionChanged="CmbAudioDevice_SelectionChanged" Tag="radio" />
+                                            <TextBlock x:Name="TxtRouteVoiceLabel" Text="Voz COVAS" Foreground="{StaticResource HudMutedBrush}" Margin="0,0,0,3" TextWrapping="Wrap" />
+                                            <ComboBox x:Name="CmbAudioDeviceVoice" MinHeight="38" Margin="0,0,0,10" SelectedValuePath="Id" DisplayMemberPath="Name" SelectionChanged="CmbAudioDevice_SelectionChanged" Tag="voice" />
+                                            <TextBlock x:Name="TxtRouteAlertsLabel" Text="Alertas / SFX" Foreground="{StaticResource HudMutedBrush}" Margin="0,0,0,3" TextWrapping="Wrap" />
+                                            <ComboBox x:Name="CmbAudioDeviceAlerts" MinHeight="38" SelectedValuePath="Id" DisplayMemberPath="Name" SelectionChanged="CmbAudioDevice_SelectionChanged" Tag="alerts" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </Border>
 
@@ -2931,27 +3059,31 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
                                 <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,0,8">
-                                    <TextBlock Text="ALERTAS POR TIPO Y CANAL" local:UiText.Key="alertsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,4" />
+                                    <TextBlock Text="Alertas por tipo y canal" local:UiText.Key="alertsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,4" />
                                     <TextBlock Text="Avisos visuales, sonidos y voz por tipo de alerta." local:UiText.Key="alertsHelp" TextWrapping="Wrap" Foreground="{StaticResource HudMutedBrush}" FontSize="11" LineHeight="15" />
                                 </StackPanel>
+
+                                <!-- Thresholds Card -->
                                 <Border Grid.Row="1" Grid.Column="0" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
                                     <StackPanel>
-                                        <TextBlock Text="UMBRALES DE ALERTA" local:UiText.Key="thresholdsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,8" />
+                                        <TextBlock Text="Umbrales de alerta" local:UiText.Key="thresholdsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,8" />
                                         <WrapPanel>
                                             <Border Background="#0B0F15" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="8,6" Margin="0,0,10,6">
                                                 <StackPanel>
                                                     <TextBlock Text="Combustible:" local:UiText.Key="fuelThreshold" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="10" Margin="0,0,0,4" />
                                                     <WrapPanel>
                                                         <TextBlock Text="Aviso %" local:UiText.Key="thresholdWarnPct" Foreground="{StaticResource HudMutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                                        <Button Content="−" Tag="TxtFuelLowThreshold|-1|2|100" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
-                                                        <TextBox x:Name="TxtFuelLowThreshold" Width="42" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="2" local:InputConstraint.Max="100" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="20" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="2" TextChanged="AlertThreshold_TextChanged" />
-                                                        <Button Content="+" Tag="TxtFuelLowThreshold|1|2|100" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="2,0,10,0" Click="BtnStepNumberBox_Click" />
+                                                        <Button Content="−" Tag="TxtFuelLowThreshold|-1|2|100" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBox x:Name="TxtFuelLowThreshold" MinWidth="54" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="2" local:InputConstraint.Max="100" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="20" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="4,2" TextChanged="AlertThreshold_TextChanged" />
+                                                        <Button Content="+" Tag="TxtFuelLowThreshold|1|2|100" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="2,0,10,0" Click="BtnStepNumberBox_Click" />
                                                         <TextBlock Text="Crítico %" local:UiText.Key="thresholdCritPct" Foreground="{StaticResource HudMutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                                        <Button Content="−" Tag="TxtFuelCriticalThreshold|-1|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
-                                                        <TextBox x:Name="TxtFuelCriticalThreshold" Width="42" MinHeight="38" MaxLength="2" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="99" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="10" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="2" TextChanged="AlertThreshold_TextChanged" />
-                                                        <Button Content="+" Tag="TxtFuelCriticalThreshold|1|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
+                                                        <Button Content="−" Tag="TxtFuelCriticalThreshold|-1|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBox x:Name="TxtFuelCriticalThreshold" MinWidth="54" MinHeight="38" MaxLength="2" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="99" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="10" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="4,2" TextChanged="AlertThreshold_TextChanged" />
+                                                        <Button Content="+" Tag="TxtFuelCriticalThreshold|1|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
                                                     </WrapPanel>
                                                 </StackPanel>
                                             </Border>
@@ -2960,31 +3092,104 @@
                                                     <TextBlock Text="Casco:" local:UiText.Key="hullThreshold" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="10" Margin="0,0,0,4" />
                                                     <WrapPanel>
                                                         <TextBlock Text="Crítico %" local:UiText.Key="thresholdCritPct" Foreground="{StaticResource HudMutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                                        <Button Content="−" Tag="TxtHullCriticalThreshold|-5|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
-                                                        <TextBox x:Name="TxtHullCriticalThreshold" Width="42" MinHeight="38" MaxLength="2" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="99" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="50" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="2" TextChanged="AlertThreshold_TextChanged" />
-                                                        <Button Content="+" Tag="TxtHullCriticalThreshold|5|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
+                                                        <Button Content="−" Tag="TxtHullCriticalThreshold|-5|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBox x:Name="TxtHullCriticalThreshold" MinWidth="54" MinHeight="38" MaxLength="2" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="99" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="50" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="4,2" TextChanged="AlertThreshold_TextChanged" />
+                                                        <Button Content="+" Tag="TxtHullCriticalThreshold|5|1|99" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#0B0F15" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="8,6" Margin="0,0,10,6">
+                                                <StackPanel>
+                                                    <TextBlock Text="Misiones:" local:UiText.Key="missionThreshold" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="10" Margin="0,0,0,4" />
+                                                    <WrapPanel>
+                                                        <TextBlock Text="Aviso h" local:UiText.Key="thresholdWarnHrs" Foreground="{StaticResource HudMutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                        <Button Content="−" Tag="TxtMissionExpiryWarningHours|-1|2|720" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBox x:Name="TxtMissionExpiryWarningHours" MinWidth="54" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="2" local:InputConstraint.Max="720" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="24" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="4,2" TextChanged="AlertThreshold_TextChanged" />
+                                                        <Button Content="+" Tag="TxtMissionExpiryWarningHours|1|2|720" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="2,0,10,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBlock Text="Crítico h" local:UiText.Key="thresholdCritHrs" Foreground="{StaticResource HudMutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                        <Button Content="−" Tag="TxtMissionExpiryCriticalHours|-1|1|719" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBox x:Name="TxtMissionExpiryCriticalHours" MinWidth="54" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="719" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="1" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="4,2" TextChanged="AlertThreshold_TextChanged" />
+                                                        <Button Content="+" Tag="TxtMissionExpiryCriticalHours|1|1|719" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#0B0F15" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="8,6" Margin="0,0,10,6">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="LblCargoFullThreshold" Text="Bodega llena (%):" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="10" Margin="0,0,0,4" />
+                                                    <WrapPanel>
+                                                        <Button Content="−" Tag="TxtCargoFullThreshold|-5|50|100" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBox x:Name="TxtCargoFullThreshold" MinWidth="54" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="50" local:InputConstraint.Max="100" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="90" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="4,2" TextChanged="AlertThreshold_TextChanged" />
+                                                        <Button Content="+" Tag="TxtCargoFullThreshold|5|50|100" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
                                                     </WrapPanel>
                                                 </StackPanel>
                                             </Border>
                                             <Border Background="#0B0F15" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="8,6" Margin="0,0,0,6">
                                                 <StackPanel>
-                                                    <TextBlock Text="Misiones:" local:UiText.Key="missionThreshold" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="10" Margin="0,0,0,4" />
+                                                    <TextBlock x:Name="LblFsdHealthThreshold" Text="Desgaste FSD (%):" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="10" Margin="0,0,0,4" />
                                                     <WrapPanel>
-                                                        <TextBlock Text="Aviso h" local:UiText.Key="thresholdWarnHrs" Foreground="{StaticResource HudMutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                                        <Button Content="−" Tag="TxtMissionExpiryWarningHours|-1|2|720" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
-                                                        <TextBox x:Name="TxtMissionExpiryWarningHours" Width="42" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="2" local:InputConstraint.Max="720" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="24" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="2" TextChanged="AlertThreshold_TextChanged" />
-                                                        <Button Content="+" Tag="TxtMissionExpiryWarningHours|1|2|720" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="2,0,10,0" Click="BtnStepNumberBox_Click" />
-                                                        <TextBlock Text="Crítico h" local:UiText.Key="thresholdCritHrs" Foreground="{StaticResource HudMutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                                        <Button Content="−" Tag="TxtMissionExpiryCriticalHours|-1|1|719" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
-                                                        <TextBox x:Name="TxtMissionExpiryCriticalHours" Width="42" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="719" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="1" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="2" TextChanged="AlertThreshold_TextChanged" />
-                                                        <Button Content="+" Tag="TxtMissionExpiryCriticalHours|1|1|719" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="32" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
+                                                        <Button Content="−" Tag="TxtFsdHealthThreshold|-5|20|95" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,2,0" Click="BtnStepNumberBox_Click" />
+                                                        <TextBox x:Name="TxtFsdHealthThreshold" MinWidth="54" MinHeight="38" MaxLength="2" local:InputConstraint.Mode="Int" local:InputConstraint.Min="20" local:InputConstraint.Max="95" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Text="80" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="4,2" TextChanged="AlertThreshold_TextChanged" />
+                                                        <Button Content="+" Tag="TxtFsdHealthThreshold|5|20|95" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="2,0,0,0" Click="BtnStepNumberBox_Click" />
                                                     </WrapPanel>
                                                 </StackPanel>
                                             </Border>
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
-                                <Border Grid.Row="2" Grid.Column="0" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
+
+                                <!-- Behavior & Sliders Card (Single-column touch sliders) -->
+                                <Border Grid.Row="2" Grid.Column="0" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <CheckBox x:Name="ChkSuppressInfoAlertsInCombat" Content="Suprimir alertas informativas en combate o interdicción" MinHeight="38" VerticalContentAlignment="Center" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,8" Click="ChkSuppressInfoAlertsInCombat_Click" />
+
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" MinWidth="170" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" MinWidth="56" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="LblHighGravityThreshold" Grid.Column="0" Text="Gravedad alta (G):" Foreground="{StaticResource HudMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <Button Grid.Column="1" Content="−" Tag="SldHighGravityThreshold|-0.1" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,4,0" Click="BtnStepSlider_Click" />
+                                            <Slider x:Name="SldHighGravityThreshold" Grid.Column="2" Minimum="0.5" Maximum="5.0" Value="1.5" TickFrequency="0.1" IsSnapToTickEnabled="True" VerticalAlignment="Center" Margin="4,0" ValueChanged="SldHighGravityThreshold_ValueChanged" />
+                                            <Button Grid.Column="3" Content="+" Tag="SldHighGravityThreshold|0.1" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="4,0,8,0" Click="BtnStepSlider_Click" />
+                                            <TextBlock x:Name="TxtHighGravityThresholdVal" Grid.Column="4" Text="1.5 G" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                        </Grid>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" MinWidth="170" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" MinWidth="56" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="LblAlertToastDuration" Grid.Column="0" Text="Duración del aviso visual:" Foreground="{StaticResource HudMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <Button Grid.Column="1" Content="−" Tag="SldAlertToastDuration|-1" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="0,0,4,0" Click="BtnStepSlider_Click" />
+                                            <Slider x:Name="SldAlertToastDuration" Grid.Column="2" Minimum="3" Maximum="15" Value="10" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" Margin="4,0" ValueChanged="SldAlertToastDuration_ValueChanged" />
+                                            <Button Grid.Column="3" Content="+" Tag="SldAlertToastDuration|1" Style="{StaticResource HudTouchStepButtonStyle}" MinWidth="38" MinHeight="38" Margin="4,0,8,0" Click="BtnStepSlider_Click" />
+                                            <TextBlock x:Name="TxtAlertToastDurationVal" Grid.Column="4" Text="10 s" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Compact Presets, Group Filter & Search Toolbar -->
+                                <Border Grid.Row="3" Grid.Column="0" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,0,0,10">
+                                    <WrapPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="LblAlertPreset" Text="Perfil:" Foreground="{StaticResource HudMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                        <ComboBox x:Name="CmbAlertPreset" MinWidth="165" MinHeight="38" DisplayMemberPath="Label" SelectedValuePath="Key" Margin="0,0,6,6" VerticalAlignment="Center" />
+                                        <Button x:Name="BtnApplyAlertPreset" Content="Aplicar" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="14,6" Margin="0,0,14,6" Click="BtnApplyAlertPreset_Click" />
+
+                                        <TextBlock x:Name="LblAlertCategoryFilter" Text="Grupo:" Foreground="{StaticResource HudMutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                        <ComboBox x:Name="CmbAlertCategoryFilter" MinWidth="195" MinHeight="38" DisplayMemberPath="Label" SelectedValuePath="Key" Margin="0,0,14,6" VerticalAlignment="Center" SelectionChanged="CmbAlertCategoryFilter_SelectionChanged" />
+
+                                        <TextBox x:Name="TxtAlertSearch" MinWidth="190" MinHeight="38" VerticalContentAlignment="Center" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="10,4" Margin="0,0,8,6" TextChanged="TxtAlertSearch_TextChanged" />
+                                        <Button x:Name="BtnAlertExpandCollapseAll" Content="▾ / ▸ Grupos" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,6" Margin="0,0,0,6" Click="BtnAlertExpandCollapseAll_Click" />
+                                    </WrapPanel>
+                                </Border>
+
+                                <Border Grid.Row="4" Grid.Column="0" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10">
                                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                                   PreviewMouseWheel="AlertSettings_PreviewMouseWheel">
                                         <Grid x:Name="AlertSettingsGrid" />
@@ -3007,8 +3212,8 @@
                             <!-- Left Column: Deck Tabs Management (Touch-Optimized) -->
                             <Border Grid.Row="0" Grid.Column="0" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" VerticalAlignment="Top">
                                 <StackPanel>
-                                    <TextBlock Text="🎛 PESTAÑAS DE BOTONERA (DESKTOP + WEB)" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
-                                    <TextBlock Text="Toca una pestaña para editarla. ★ FAVORITOS aparece automáticamente al inicio cuando marques botones con ★." Foreground="{StaticResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                    <TextBlock Text="🎛 Pestañas de botonera (Desktop + Web)" local:UiText.Key="deckTabsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
+                                    <TextBlock Text="Toca una pestaña para editarla. ★ Favoritos aparece automáticamente al inicio cuando marques botones con ★." local:UiText.Key="deckTabsHelp" Foreground="{StaticResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10" />
                                     <ListBox x:Name="LstDeckEditorTabs" MinHeight="220" MaxHeight="320" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Margin="0,0,0,10" SelectionChanged="LstDeckEditorTabs_SelectionChanged">
                                         <ListBox.ItemContainerStyle>
                                             <Style TargetType="ListBoxItem">
@@ -3019,11 +3224,11 @@
                                         </ListBox.ItemContainerStyle>
                                     </ListBox>
                                     <WrapPanel Margin="0,0,0,10">
-                                        <Button x:Name="BtnDeckTabAdd" Content="+ Nueva" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,8,8" Click="BtnDeckTabAdd_Click" />
+                                        <Button x:Name="BtnDeckTabAdd" Content="+ Nueva" local:UiText.Key="deckTabAdd" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,8,8" Click="BtnDeckTabAdd_Click" />
                                         <Button x:Name="BtnDeckTabUp" Content="▲" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,8,8" Click="BtnDeckTabUp_Click" />
                                         <Button x:Name="BtnDeckTabDown" Content="▼" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,8,8" Click="BtnDeckTabDown_Click" />
-                                        <Button x:Name="BtnDeckTabToggleVis" Content="👁" ToolTip="Mostrar / ocultar pestaña" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,8,8" Click="BtnDeckTabToggleVis_Click" />
-                                        <Button x:Name="BtnDeckTabDelete" Content="🗑" ToolTip="Eliminar pestaña" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,0,8" Click="BtnDeckTabDelete_Click" />
+                                        <Button x:Name="BtnDeckTabToggleVis" Content="👁" local:UiText.TooltipKey="deckTabToggleVis" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,8,8" Click="BtnDeckTabToggleVis_Click" />
+                                        <Button x:Name="BtnDeckTabDelete" Content="🗑" local:UiText.TooltipKey="deckTabDelete" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,0,8" Click="BtnDeckTabDelete_Click" />
                                     </WrapPanel>
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
@@ -3034,22 +3239,22 @@
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
-                                        <TextBox x:Name="TxtDeckTabIcon" Grid.Row="0" Grid.Column="0" MinHeight="42" Margin="0,0,8,8" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" FontSize="16" Padding="6,4" ToolTip="Icono de pestaña" />
-                                        <TextBox x:Name="TxtDeckTabName" Grid.Row="0" Grid.Column="1" MinHeight="42" Margin="0,0,0,8" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="10,6" ToolTip="Nombre de pestaña" />
-                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Contexto:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" FontSize="11.5" />
+                                        <TextBox x:Name="TxtDeckTabIcon" Grid.Row="0" Grid.Column="0" MinHeight="42" Margin="0,0,8,8" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" FontSize="16" Padding="6,4" local:UiText.TooltipKey="deckTabIconTip" />
+                                        <TextBox x:Name="TxtDeckTabName" Grid.Row="0" Grid.Column="1" MinHeight="42" Margin="0,0,0,8" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="10,6" local:UiText.TooltipKey="deckTabNameTip" />
+                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Contexto:" local:UiText.Key="deckContextLabel" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" FontSize="11.5" />
                                         <ComboBox x:Name="CmbDeckTabAutoContext" Grid.Row="1" Grid.Column="1" MinHeight="42" SelectedValuePath="Tag">
-                                            <ComboBoxItem Content="Ninguno (Manual)" Tag="" />
-                                            <ComboBoxItem Content="⚔ Combate" Tag="combat" />
+                                            <ComboBoxItem Content="Ninguno (Manual)" local:UiText.Key="deckCtxNone" Tag="" />
+                                            <ComboBoxItem Content="⚔ Combate" local:UiText.Key="deckCtxCombat" Tag="combat" />
                                             <ComboBoxItem Content="🚙 SRV" Tag="srv" />
-                                            <ComboBoxItem Content="🥾 A pie (Odyssey)" Tag="onfoot" />
-                                            <ComboBoxItem Content="🛬 Aterrizaje / Atracado" Tag="landing" />
+                                            <ComboBoxItem Content="🥾 A pie (Odyssey)" local:UiText.Key="deckCtxOnFoot" Tag="onfoot" />
+                                            <ComboBoxItem Content="🛬 Aterrizaje / Atracado" local:UiText.Key="deckCtxLanding" Tag="landing" />
                                         </ComboBox>
                                     </Grid>
-                                    <Button x:Name="BtnDeckTabSave" Content="💾 Guardar cambios de pestaña" Style="{StaticResource HudButtonStyle}" MinHeight="42" HorizontalAlignment="Left" Padding="14,6" Margin="0,0,0,12" Click="BtnDeckTabSave_Click" />
+                                    <Button x:Name="BtnDeckTabSave" Content="💾 Guardar cambios de pestaña" local:UiText.Key="deckTabSave" Style="{StaticResource HudButtonStyle}" MinHeight="42" HorizontalAlignment="Left" Padding="14,6" Margin="0,0,0,12" Click="BtnDeckTabSave_Click" />
                                     <WrapPanel>
-                                        <Button x:Name="BtnDeckExportJson" Content="📤 Exportar JSON" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="12,6" Margin="0,0,8,8" Click="BtnDeckExportJson_Click" />
-                                        <Button x:Name="BtnDeckImportJson" Content="📥 Importar JSON" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="12,6" Margin="0,0,8,8" Click="BtnDeckImportJson_Click" />
-                                        <Button x:Name="BtnDeckResetDefaults" Content="↺ Restaurar por defecto" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="12,6" Margin="0,0,0,8" Click="BtnDeckResetDefaults_Click" />
+                                        <Button x:Name="BtnDeckExportJson" Content="📤 Exportar JSON" local:UiText.Key="deckExportJson" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="12,6" Margin="0,0,8,8" Click="BtnDeckExportJson_Click" />
+                                        <Button x:Name="BtnDeckImportJson" Content="📥 Importar JSON" local:UiText.Key="deckImportJson" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="12,6" Margin="0,0,8,8" Click="BtnDeckImportJson_Click" />
+                                        <Button x:Name="BtnDeckResetDefaults" Content="↺ Restaurar por defecto" local:UiText.Key="deckResetDefaults" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="12,6" Margin="0,0,0,8" Click="BtnDeckResetDefaults_Click" />
                                     </WrapPanel>
                                 </StackPanel>
                             </Border>
@@ -3057,7 +3262,7 @@
                             <!-- Right Column: Buttons inside selected tab (Touch-Optimized) -->
                             <Border Grid.Row="0" Grid.Column="2" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" VerticalAlignment="Top">
                                 <StackPanel>
-                                    <TextBlock Text="⚡ BOTONES DE LA PESTAÑA SELECCIONADA" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,8" />
+                                    <TextBlock Text="⚡ Botones de la pestaña seleccionada" local:UiText.Key="deckButtonsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,8" />
                                     <ListBox x:Name="LstDeckEditorButtons" MinHeight="190" MaxHeight="270" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Margin="0,0,0,10" SelectionChanged="LstDeckEditorButtons_SelectionChanged">
                                         <ListBox.ItemContainerStyle>
                                             <Style TargetType="ListBoxItem">
@@ -3070,22 +3275,22 @@
                                     <WrapPanel Margin="0,0,0,12">
                                         <Button x:Name="BtnDeckBtnUp" Content="▲" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,8,8" Click="BtnDeckBtnUp_Click" />
                                         <Button x:Name="BtnDeckBtnDown" Content="▼" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="42" Padding="8,6" Margin="0,0,8,8" Click="BtnDeckBtnDown_Click" />
-                                        <Button x:Name="BtnDeckBtnToggleFav" Content="★ Favorito" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,8,8" Click="BtnDeckBtnToggleFav_Click" />
-                                        <Button x:Name="BtnDeckBtnDelete" Content="🗑 Quitar" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,0,8" Click="BtnDeckBtnDelete_Click" />
+                                        <Button x:Name="BtnDeckBtnToggleFav" Content="★ Favorito" local:UiText.Key="deckBtnFav" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,8,8" Click="BtnDeckBtnToggleFav_Click" />
+                                        <Button x:Name="BtnDeckBtnDelete" Content="🗑 Quitar" local:UiText.Key="deckBtnRemove" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,0,8" Click="BtnDeckBtnDelete_Click" />
                                     </WrapPanel>
 
                                     <Border Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12">
                                         <StackPanel>
-                                            <TextBlock Text="AÑADIR / EDITAR BOTÓN" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,0,0,8" />
+                                            <TextBlock Text="Añadir / editar botón" local:UiText.Key="deckAddEditBtnTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" Margin="0,0,0,8" />
                                             <ComboBox x:Name="CmbDeckBtnAction" MinHeight="42" Margin="0,0,0,8" SelectionChanged="CmbDeckBtnAction_SelectionChanged" />
-                                            <TextBox x:Name="TxtDeckBtnMacroSeq" MinHeight="40" Margin="0,0,0,8" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="10,5" ToolTip="Opcional: Macro multi-paso (ej: LandingGearToggle, DELAY:150, ShipSpotLightToggle)" />
+                                            <TextBox x:Name="TxtDeckBtnMacroSeq" MinHeight="40" Margin="0,0,0,8" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="10,5" local:UiText.TooltipKey="deckMacroTip" />
                                             <Grid Margin="0,0,0,8">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="68" />
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
-                                                <TextBox x:Name="TxtDeckBtnIcon" Grid.Column="0" MinHeight="42" Margin="0,0,8,0" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" FontSize="17" Padding="6,4" ToolTip="Icono" TextChanged="DeckEditorPreviewField_Changed" />
-                                                <TextBox x:Name="TxtDeckBtnLabel" Grid.Column="1" MinHeight="42" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="10,5" ToolTip="Etiqueta visible del botón" TextChanged="DeckEditorPreviewField_Changed" />
+                                                <TextBox x:Name="TxtDeckBtnIcon" Grid.Column="0" MinHeight="42" Margin="0,0,8,0" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" FontSize="17" Padding="6,4" local:UiText.TooltipKey="deckBtnIconTip" TextChanged="DeckEditorPreviewField_Changed" />
+                                                <TextBox x:Name="TxtDeckBtnLabel" Grid.Column="1" MinHeight="42" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="10,5" local:UiText.TooltipKey="deckBtnLabelTip" TextChanged="DeckEditorPreviewField_Changed" />
                                             </Grid>
                                             <!-- Touch quick icons (1 tap) -->
                                             <WrapPanel Margin="0,0,0,8">
@@ -3105,38 +3310,38 @@
 
                                             <!-- Touch Size Stepper (0.5x - 4.0x) + Direct Color Swatches -->
                                             <WrapPanel VerticalAlignment="Center" Margin="0,0,0,10">
-                                                <TextBlock Text="Tamaño:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                                <TextBlock Text="Tamaño:" local:UiText.Key="deckSizeLabel" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
                                                 <Button x:Name="BtnDeckSizeMinus" Content="−" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,6,6" Click="BtnDeckSizeStep_Click" Tag="-1" />
                                                 <TextBlock x:Name="TxtDeckBtnSizeDisplay" Text="1.0×" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="14" MinWidth="48" TextAlignment="Center" VerticalAlignment="Center" Margin="0,0,6,6" />
                                                 <Button x:Name="BtnDeckSizePlus" Content="+" Style="{StaticResource HudTouchStepButtonStyle}" Margin="0,0,14,6" Click="BtnDeckSizeStep_Click" Tag="1" />
 
-                                                <TextBlock Text="Color:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                                <TextBlock Text="Color:" local:UiText.Key="deckColorLabel" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
                                                 <Button Content="HUD" Tag="" Style="{StaticResource HudButtonStyle}" MinWidth="44" MinHeight="38" Padding="6,4" Margin="0,0,5,6" Click="BtnDeckQuickColor_Click" />
-                                                <Button Content="●" Tag="#EF4444" Foreground="#EF4444" BorderBrush="#EF4444" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" ToolTip="Rojo Combate" Click="BtnDeckQuickColor_Click" />
-                                                <Button Content="●" Tag="#22C55E" Foreground="#22C55E" BorderBrush="#22C55E" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" ToolTip="Verde Seguridad" Click="BtnDeckQuickColor_Click" />
-                                                <Button Content="●" Tag="#06B6D4" Foreground="#06B6D4" BorderBrush="#06B6D4" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" ToolTip="Cian Exploración" Click="BtnDeckQuickColor_Click" />
-                                                <Button Content="●" Tag="#F59E0B" Foreground="#F59E0B" BorderBrush="#F59E0B" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" ToolTip="Ámbar Alerta" Click="BtnDeckQuickColor_Click" />
-                                                <Button Content="●" Tag="#A855F7" Foreground="#A855F7" BorderBrush="#A855F7" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,6,6" ToolTip="Violeta Especial" Click="BtnDeckQuickColor_Click" />
-                                                <TextBox x:Name="TxtDeckBtnAccentHex" Width="88" MinHeight="38" MaxLength="7" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="6,4" Margin="0,0,0,6" ToolTip="Color HEX personalizado (ej. #00E5FF)" TextChanged="DeckEditorPreviewField_Changed" />
+                                                <Button Content="●" Tag="#EF4444" Foreground="#EF4444" BorderBrush="#EF4444" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" Click="BtnDeckQuickColor_Click" />
+                                                <Button Content="●" Tag="#22C55E" Foreground="#22C55E" BorderBrush="#22C55E" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" Click="BtnDeckQuickColor_Click" />
+                                                <Button Content="●" Tag="#06B6D4" Foreground="#06B6D4" BorderBrush="#06B6D4" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" Click="BtnDeckQuickColor_Click" />
+                                                <Button Content="●" Tag="#F59E0B" Foreground="#F59E0B" BorderBrush="#F59E0B" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,5,6" Click="BtnDeckQuickColor_Click" />
+                                                <Button Content="●" Tag="#A855F7" Foreground="#A855F7" BorderBrush="#A855F7" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4" Margin="0,0,6,6" Click="BtnDeckQuickColor_Click" />
+                                                <TextBox x:Name="TxtDeckBtnAccentHex" Width="88" MinHeight="38" MaxLength="7" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" Padding="6,4" Margin="0,0,0,6" local:UiText.TooltipKey="deckHexTip" TextChanged="DeckEditorPreviewField_Changed" />
                                             </WrapPanel>
 
                                             <WrapPanel Margin="0,0,0,10">
-                                                <CheckBox x:Name="ChkDeckBtnFavorite" Content="★ Mostrar en FAVORITOS" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,16,6" Click="DeckEditorPreviewCheck_Click" />
-                                                <CheckBox x:Name="ChkDeckBtnConfirm" Content="⚠ Confirmar doble toque" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,0,6" Click="DeckEditorPreviewCheck_Click" />
+                                                <CheckBox x:Name="ChkDeckBtnFavorite" Content="★ Mostrar en favoritos" local:UiText.Key="deckShowInFavs" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,16,6" Click="DeckEditorPreviewCheck_Click" />
+                                                <CheckBox x:Name="ChkDeckBtnConfirm" Content="⚠ Confirmar doble toque" local:UiText.Key="deckConfirmDoubleTap" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,0,6" Click="DeckEditorPreviewCheck_Click" />
                                             </WrapPanel>
 
                                             <!-- Live Touch Button Preview -->
                                             <Border x:Name="DeckButtonPreviewBorder" Background="#0B0F16" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="1.8" Padding="12,8" Margin="0,0,0,10" HorizontalAlignment="Left" MinWidth="168" MinHeight="72">
                                                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                                                     <TextBlock x:Name="TxtDeckPreviewIcon" Text="⚡" FontSize="19" HorizontalAlignment="Center" />
-                                                    <TextBlock x:Name="TxtDeckPreviewLabel" Text="Vista previa" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" TextWrapping="Wrap" Margin="0,2" />
+                                                    <TextBlock x:Name="TxtDeckPreviewLabel" Text="Vista previa" local:UiText.Key="deckPreviewLabel" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" TextWrapping="Wrap" Margin="0,2" />
                                                     <TextBlock x:Name="TxtDeckPreviewMeta" Text="1.0×" Foreground="{DynamicResource HudMutedBrush}" FontFamily="Consolas" FontSize="10.5" HorizontalAlignment="Center" />
                                                 </StackPanel>
                                             </Border>
 
                                             <WrapPanel>
-                                                <Button x:Name="BtnDeckBtnAdd" Content="+ Añadir a pestaña" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,10,4" Click="BtnDeckBtnAdd_Click" />
-                                                <Button x:Name="BtnDeckBtnUpdate" Content="💾 Actualizar seleccionado" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,0,4" Click="BtnDeckBtnUpdate_Click" />
+                                                <Button x:Name="BtnDeckBtnAdd" Content="+ Añadir a pestaña" local:UiText.Key="deckBtnAdd" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,10,4" Click="BtnDeckBtnAdd_Click" />
+                                                <Button x:Name="BtnDeckBtnUpdate" Content="💾 Actualizar seleccionado" local:UiText.Key="deckBtnUpdate" Style="{StaticResource HudButtonStyle}" MinHeight="42" Padding="14,6" Margin="0,0,0,4" Click="BtnDeckBtnUpdate_Click" />
                                             </WrapPanel>
                                         </StackPanel>
                                     </Border>
@@ -3185,10 +3390,10 @@
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,6">
                                             <WrapPanel DockPanel.Dock="Right">
-                                                <Button x:Name="BtnReportLastError" Content="🐛 Reportar fallo / Asistente" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,5" Margin="0,0,6,0" Click="BtnReportLastError_Click" />
-                                                <Button x:Name="BtnClearDiagnosticIssues" Content="🗑" ToolTip="Limpiar registro de incidencias recientes" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,5" Click="BtnClearDiagnosticIssues_Click" />
+                                                <Button x:Name="BtnReportLastError" Content="🐛 Reportar fallo / Asistente" local:UiText.Key="diagReportErrorBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,5" Margin="0,0,6,0" Click="BtnReportLastError_Click" />
+                                                <Button x:Name="BtnClearDiagnosticIssues" Content="🗑" local:UiText.TooltipKey="diagClearIssuesTip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,5" Click="BtnClearDiagnosticIssues_Click" />
                                             </WrapPanel>
-                                            <TextBlock Text="INCIDENCIAS Y ERRORES RECIENTES DE LA SESIÓN (ERROR / WARN)" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                            <TextBlock Text="Incidencias y errores recientes de la sesión (Error / Warn)" local:UiText.Key="diagIssuesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                                         </DockPanel>
                                         <TextBlock x:Name="TxtDiagnosticIssuesStatus" Text="0 incidencias registradas en esta sesión." Foreground="{StaticResource HudMutedBrush}" FontSize="11" Margin="0,0,0,6" />
                                         <DataGrid x:Name="GridDiagnosticIssues" AutoGenerateColumns="False" IsReadOnly="True" RowHeight="44" MinHeight="140" MaxHeight="260"
@@ -3309,8 +3514,8 @@
             <StackPanel>
                 <DockPanel Margin="0,0,0,10">
                     <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="6,0,0,0" Click="CloseServiceHealthOverlay_Click" />
-                    <Button DockPanel.Dock="Right" Content="🔄" ToolTip="Sincronizar servicios activos" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4,0" Click="BtnRefreshServicesHealth_Click" />
-                    <TextBlock Text="ESTADO DE SERVICIOS EXTERNOS" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                    <Button x:Name="BtnRefreshServicesHealth" DockPanel.Dock="Right" Content="🔄" ToolTip="Sincronizar servicios activos" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="4,0" Click="BtnRefreshServicesHealth_Click" />
+                    <TextBlock x:Name="TxtServiceHealthTitle" Text="ESTADO DE SERVICIOS EXTERNOS" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                 </DockPanel>
                 <WrapPanel x:Name="ServiceHealthCardsGrid" />
             </StackPanel>
@@ -3356,6 +3561,10 @@
                                 ToolTip="Copiar detalle al portapapeles" Style="{StaticResource HudButtonStyle}"
                                 MinWidth="44" MinHeight="44" FontSize="15" Padding="0" Margin="8,0,0,0"
                                 Click="BtnCopyRowDetail_Click" />
+                        <Button x:Name="BtnRowDetailArdent" DockPanel.Dock="Right" Content="🔍 Ardent"
+                                ToolTip="Consultar mejores precios en Ardent Insight" Style="{StaticResource HudButtonStyle}"
+                                MinHeight="44" FontSize="12" FontWeight="Bold" Padding="10,0" Margin="8,0,0,0"
+                                Visibility="Collapsed" Click="BtnRowDetailArdent_Click" />
                         <Button x:Name="BtnNextRowDetail" DockPanel.Dock="Right" Content="▶"
                                 ToolTip="Fila siguiente" Style="{StaticResource HudButtonStyle}"
                                 MinWidth="44" MinHeight="44" FontSize="14" FontWeight="Bold" Padding="0"

@@ -51,8 +51,10 @@ public sealed class FrontierCapiService : IDisposable
     private CapiTokenStore? _tokens;
     private DateTimeOffset _lastAutoSyncUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _maintenanceUntilUtc = DateTimeOffset.MinValue;
+    private bool _hasSyncedFleetCarrier;
 
     public bool IsConnected => _tokens is not null && !string.IsNullOrWhiteSpace(_tokens.RefreshToken);
+    public bool HasSyncedFleetCarrier => _hasSyncedFleetCarrier;
     public string LastStatus { get; private set; } = "";
     public event Action? StatusChanged;
 
@@ -84,12 +86,13 @@ public sealed class FrontierCapiService : IDisposable
         if (!cfg.EnableFrontierCapi || !IsConnected)
             return;
 
-        // Allow the very first LoadGame event after startup (even from initial journal read) to trigger auto-sync
-        if (gameEvent.IsHistorical && (_lastAutoSyncUtc != DateTimeOffset.MinValue || gameEvent.EventType != "LoadGame" || HttpClientHeaderDefaults.TestHttpHandlerFactory is not null))
+        // Startup sync is orchestrated once by TriggerStartupIntegrationsSyncAsync (avoids double-firing with historical LoadGame)
+        if (gameEvent.IsHistorical)
             return;
 
+        bool needsCarrierRetry = !_hasSyncedFleetCarrier;
         if (gameEvent.EventType is "LoadGame" or "Docked" &&
-            DateTimeOffset.UtcNow - _lastAutoSyncUtc >= AutoSyncCooldown)
+            (needsCarrierRetry || DateTimeOffset.UtcNow - _lastAutoSyncUtc >= AutoSyncCooldown))
         {
             _ = SyncAllAsync(includeDockedEndpoints: gameEvent.EventType == "Docked");
         }
@@ -323,7 +326,6 @@ public sealed class FrontierCapiService : IDisposable
 
         try
         {
-            _lastAutoSyncUtc = DateTimeOffset.UtcNow;
             string? token = await EnsureValidAccessTokenAsync(ct);
             if (string.IsNullOrWhiteSpace(token))
             {
@@ -331,10 +333,11 @@ public sealed class FrontierCapiService : IDisposable
                 return (false, LastStatus);
             }
 
+            string CurrentToken() => !string.IsNullOrWhiteSpace(_tokens?.AccessToken) ? _tokens.AccessToken : token;
             var syncedParts = new List<string>();
 
             // 1. /profile (comandante + flota almacenada)
-            var (pOk, pDoc, pErr) = await GetCapiJsonAsync("/profile", token, ct);
+            var (pOk, pDoc, pErr) = await GetCapiJsonAsync("/profile", CurrentToken(), ct);
             if (pOk && pDoc is not null)
             {
                 using (pDoc) ApplyProfileJson(pDoc.RootElement);
@@ -344,21 +347,36 @@ public sealed class FrontierCapiService : IDisposable
             {
                 return (false, LastStatus);
             }
+            else
+            {
+                AppDiagnosticsLogger.Warn("FrontierCapi", $"/profile sync failed: {pErr}");
+            }
 
-            // 2. /fleetcarrier (portanaves completo + bodega en remoto)
-            var (fcOk, fcDoc, fcErr) = await GetCapiJsonAsync("/fleetcarrier", token, ct);
+            // 2. /fleetcarrier (portanaves completo + bodega en remoto — retries once after brief pause if Frontier burst-rejects right after /profile)
+            var (fcOk, fcDoc, fcErr) = await GetCapiJsonAsync("/fleetcarrier", CurrentToken(), ct);
+            if (!fcOk && fcErr != "MAINTENANCE" && fcErr != "RATELIMIT" && HttpClientHeaderDefaults.TestHttpHandlerFactory is null)
+            {
+                AppDiagnosticsLogger.Warn("FrontierCapi", $"/fleetcarrier first attempt failed ({fcErr}); retrying in 1.5s...");
+                await Task.Delay(1500, ct);
+                (fcOk, fcDoc, fcErr) = await GetCapiJsonAsync("/fleetcarrier", CurrentToken(), ct);
+            }
             if (fcOk && fcDoc is not null)
             {
                 using (fcDoc) ApplyFleetCarrierJson(fcDoc.RootElement);
+                _hasSyncedFleetCarrier = true;
                 syncedParts.Add("Portanaves");
             }
             else if (fcErr == "MAINTENANCE")
             {
                 return (false, LastStatus);
             }
+            else
+            {
+                AppDiagnosticsLogger.Warn("FrontierCapi", $"/fleetcarrier sync failed: {fcErr}");
+            }
 
             // 3. /communitygoals
-            var (cgOk, cgDoc, _) = await GetCapiJsonAsync("/communitygoals", token, ct);
+            var (cgOk, cgDoc, _) = await GetCapiJsonAsync("/communitygoals", CurrentToken(), ct);
             if (cgOk && cgDoc is not null)
             {
                 using (cgDoc) ApplyCommunityGoalsJson(cgDoc.RootElement);
@@ -368,20 +386,23 @@ public sealed class FrontierCapiService : IDisposable
             // 4 & 5. /market and /shipyard when the commander is docked
             if (includeDockedEndpoints || _fileWatcher.State.Docked)
             {
-                var (mOk, mDoc, _) = await GetCapiJsonAsync("/market", token, ct);
+                var (mOk, mDoc, _) = await GetCapiJsonAsync("/market", CurrentToken(), ct);
                 if (mOk && mDoc is not null)
                 {
                     using (mDoc) ApplyMarketJson(mDoc.RootElement);
                     syncedParts.Add("Mercado");
                 }
 
-                var (sOk, sDoc, _) = await GetCapiJsonAsync("/shipyard", token, ct);
+                var (sOk, sDoc, _) = await GetCapiJsonAsync("/shipyard", CurrentToken(), ct);
                 if (sOk && sDoc is not null)
                 {
                     using (sDoc) ApplyShipyardJson(sDoc.RootElement);
                     syncedParts.Add("Astillero");
                 }
             }
+
+            if (syncedParts.Count > 0)
+                _lastAutoSyncUtc = DateTimeOffset.UtcNow;
 
             string summary = syncedParts.Count > 0
                 ? $"Frontier cAPI OK: {string.Join(", ", syncedParts)} ({DateTime.Now:HH:mm:ss})"
@@ -587,6 +608,7 @@ public sealed class FrontierCapiService : IDisposable
         string decodedName = DecodeHexUtf8(nameHex);
         long id = GetLong(root, "marketId")
                   ?? GetLong(root, "carrierId")
+                  ?? GetLong(root, "id")
                   ?? (root.TryGetProperty("market", out var mktIdObj) && mktIdObj.ValueKind == JsonValueKind.Object ? GetLong(mktIdObj, "id") : null)
                   ?? _fileWatcher.State.Carrier?.Id
                   ?? 0;

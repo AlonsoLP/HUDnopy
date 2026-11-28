@@ -23,10 +23,10 @@ internal static class DashboardTranslations
 {
     private static readonly string[] Keys =
     {
-        "missionSummary", "headerModules", "headerSaveError", "currentSystem", "credits", "commanderAndShip", "currentLocation",
-        "flightResources", "visualAlerts", "nextRoute", "recentActivity", "noAlerts",
+        "headerModules", "headerSaveError", "currentSystem", "credits", "commanderAndShip", "currentLocation",
+        "visualAlerts", "nextRoute", "recentActivity", "noAlerts",
         "noNextJump", "waitingEvents", "unknownCommander", "noSignal", "online", "inactive",
-        "destination", "station", "body", "deepSpace", "hull", "fuel", "cargo",
+        "destination", "station", "body", "deepSpace", "hull", "fuel",
         "capacityUnconfirmed", "lightYears", "remainingJumps", "profile",
         "sessionStatsTitle", "sessionReset", "sessionStatsSummary"
     };

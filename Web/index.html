@@ -57,12 +57,11 @@
         <div class="dashboard-summary">
           <div class="hud-card"><h3 data-dashboard-key="commanderAndShip">Comandante y nave</h3><div class="val" id="dashCommander">---</div><div id="dashShip" style="color:var(--hud-muted);margin-top:5px;"></div></div>
           <div class="hud-card"><h3 data-dashboard-key="currentLocation">Ubicación actual</h3><div class="val" id="dashSystem">---</div><div id="dashLocation" style="color:var(--hud-muted);margin-top:5px;"></div></div>
-          <div class="hud-card"><h3 data-dashboard-key="flightResources">Recursos de vuelo</h3><div class="val" id="dashResources">---</div><div id="dashCargo" style="color:var(--hud-muted);margin-top:5px;"></div></div>
         </div>
         <div class="dashboard-overview">
+          <div class="hud-card wide-card" style="padding:10px 12px;"><div id="webDashVitals" class="avionics-vitals-host"></div></div>
           <div class="hud-card wide-card"><h3><span data-dashboard-key="sessionStatsTitle">Resumen financiero y estadístico de la sesión</span><button class="hud-mini-btn" type="button" onclick="resetWebSessionStats()" data-dashboard-tooltip-key="sessionReset" title="Reiniciar sesión">🔄</button></h3><div id="webSessionStatsSummary" style="color:var(--hud-secondary);font-weight:600;">---</div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;"><span id="webGalaxyStatusLine" style="color:var(--hud-muted);font-size:0.8rem;"></span><button class="hud-mini-btn" type="button" onclick="refreshWebGalaxyStatus()" title="Actualizar">🔄</button></div></div>
           <div class="hud-card wide-card" id="webCapiSummaryCard" hidden><h3>FRONTIER cAPI — FLEET &amp; COMMUNITY GOALS</h3><div id="webCapiSummary" style="color:var(--hud-text);font-size:0.88rem;"></div></div>
-          <div class="hud-card wide-card" id="webServiceHealthCard" hidden><h3>EXTERNAL SERVICES</h3><div id="webServiceHealthStrip" style="display:flex;flex-wrap:wrap;gap:6px;"></div></div>
           <div class="hud-card"><h3 data-dashboard-key="visualAlerts">Centro de alertas visuales</h3><div id="alertList" class="alert-list" style="color:var(--hud-muted);">Sin alertas visuales.</div></div>
           <div class="hud-card"><h3 data-dashboard-key="nextRoute">Siguiente etapa de ruta</h3><div id="dashRoute">No hay ruta activa</div></div>
           <div class="hud-card wide-card"><h3 data-dashboard-key="recentActivity">Actividad reciente</h3><div id="dashActivity">Esperando eventos del diario.</div></div>
@@ -77,22 +76,8 @@
           <div class="hud-split-2">
             <div>
               <h3><span data-flight-key="resources">Integridad y Recursos</span><span id="simBadge" style="font-size:0.72rem;color:var(--hud-secondary);"></span></h3>
-              <div class="bar-group">
-                <div class="bar-header"><span data-flight-key="hull">CASCO (HULL)</span><span id="lblHull">---</span></div>
-                <div class="bar-track"><div class="bar-fill" id="barHull" style="width:0%"></div></div>
-              </div>
-              <div class="bar-group">
-                <div class="bar-header"><span data-flight-key="shield">ESTADO DEL ESCUDO</span><span id="lblShield">---</span></div>
-                <div class="bar-track" id="shieldBarTrack" style="display:none;"><div class="bar-fill" id="barShield" style="width:0%"></div></div>
-              </div>
-              <div class="bar-group">
-                <div class="bar-header"><span data-flight-key="fuel">COMBUSTIBLE PRINCIPAL</span><span id="lblFuel">---</span></div>
-                <div class="bar-track"><div class="bar-fill" id="barFuel" style="width:0%"></div></div>
-              </div>
-              <div class="bar-group">
-                <div class="bar-header"><span data-flight-key="cargo">BODEGA DE CARGA</span><span id="lblCargo">---</span></div>
-                <div class="bar-track"><div class="bar-fill" id="barCargo" style="width:0%"></div></div>
-              </div>
+              <div id="webFlightVitals" class="avionics-vitals-host" style="margin-bottom:10px;"></div>
+              <div id="webAnnunciatorGrid" class="annunciator-grid"></div>
             </div>
             <div>
               <h3><span data-flight-key="power">Distribución de Energía (Pips)</span></h3>
@@ -204,6 +189,10 @@
           <input id="webAutoContextDeck" type="checkbox" onchange="toggleWebAutoContextDeck(this.checked)" />
           <span data-deck-key="autoContext">Cambio contextual automático</span>
         </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;color:var(--hud-text);font-size:0.84rem;cursor:pointer;">
+          <input id="webLocalSfxToggle" type="checkbox" onchange="toggleWebLocalSfx(this.checked)" />
+          <span data-flight-key="audioWebLocalSfx">SFX locales en tablet/navegador</span>
+        </label>
       </div>
       <div id="deckContainer">
         <div class="hud-card"><h3>Esperando el perfil de controles</h3><p style="color:var(--hud-muted);">La botonera aparecerá cuando la aplicación conecte con el perfil .binds.</p></div>
@@ -246,17 +235,38 @@
               <div id="webEdsmDiscoveryCard" class="hud-card" style="margin-top:12px;" hidden>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                   <p id="webEdsmDiscoveryBadge" style="color:var(--hud-ok);font-weight:700;margin:0;"></p>
-                  <a id="webInaraSystemLink" href="#" target="_blank" rel="noopener" class="deck-button" style="min-height:34px;padding:4px 10px;text-decoration:none;display:inline-flex;align-items:center;" hidden>🌐 Inara</a>
+                  <a id="webInaraSystemLink" href="#" target="_blank" rel="noopener" class="deck-button" style="min-height:38px;padding:4px 10px;text-decoration:none;display:inline-flex;align-items:center;" hidden>🌐 Inara</a>
                 </div>
+              </div>
+              <div id="webGalpediaCard" class="hud-card" style="margin-top:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <h3 style="margin:0;" data-flight-key="galpediaTitle">Galpedia — Historia de la estación</h3>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="deck-button icon-action-btn" onclick="speakWebGalpedia(false)" data-flight-tooltip-key="galpediaSpeakTooltip" title="Leer historia en voz alta">🔊</button>
+                    <a id="webGalpediaWikiLink" href="#" target="_blank" rel="noopener" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaWikiTooltip" title="Abrir artículo completo" hidden>📖</a>
+                    <a id="webGalpediaInaraLink" href="https://inara.cz/elite/stations/" target="_blank" rel="noopener" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaInaraTooltip" title="Abrir estación en Inara">🌐</a>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <input id="webGalpediaInput" type="search" data-flight-placeholder="galpediaSearchPlaceholder" placeholder="Nombre de estación (ej. Jameson Memorial)..." style="flex:1;min-width:160px;min-height:38px;" onkeydown="if(event.key==='Enter'){lookupWebGalpedia();}" />
+                  <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="lookupWebGalpedia()" data-flight-key="galpediaSearchBtn">🔍 Consultar</button>
+                </div>
+                <p id="webGalpediaHeading" style="color:var(--hud-secondary);font-weight:700;margin:0 0 4px 0;" hidden></p>
+                <p id="webGalpediaSummary" style="color:var(--hud-text);font-size:0.86rem;line-height:1.45;margin:0;"></p>
               </div>
             </div>
             <div>
               <div id="webBgsCard" class="hud-card">
-                <h3 data-flight-key="bgsTitle">Facciones del sistema (BGS) y Powerplay</h3>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+                  <h3 style="margin:0;" data-flight-key="bgsTitle">Facciones del sistema (BGS) y Powerplay</h3>
+                  <button id="btnWebRefreshEliteBgs" class="deck-button icon-action-btn" onclick="refreshWebEliteBgs()" title="Actualizar BGS" hidden>🔄</button>
+                </div>
                 <p id="webPowerplaySummary" style="color:var(--hud-secondary);font-weight:700;margin-bottom:4px;"></p>
-                <p id="webBgsTickInfo" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:8px;"></p>
+                <p id="webBgsTickInfo" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:4px;"></p>
+                <p id="webEliteBgsStatus" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:6px;" hidden></p>
+                <div id="webBgsStackedBar" class="seg-bar-host" hidden></div>
                 <div class="table-scroll"><table class="hud-table">
-                  <thead><tr><th data-translation-key="faction">Facción</th><th data-translation-key="influence">Influencia</th><th data-translation-key="status">Estado</th><th data-translation-key="government">Gobierno</th><th data-translation-key="reputation">Reputación</th></tr></thead>
+                  <thead><tr><th data-translation-key="faction">Facción</th><th data-translation-key="influence">Influencia</th><th data-translation-key="status">Estado</th><th class="col-detail-only" data-translation-key="system">Sistema</th><th class="col-detail-only" data-translation-key="government">Gobierno</th><th class="col-detail-only" data-translation-key="reputation">Reputación</th><th class="col-detail-only" data-flight-key="bgsActiveStates">Activos</th><th class="col-detail-only" data-flight-key="bgsPendingStates">Pendientes</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
                   <tbody id="webSystemFactionsTableBody"></tbody>
                 </table></div>
               </div>
@@ -268,19 +278,8 @@
                 <p id="spanshSourceNote" style="color:var(--hud-muted);font-size:0.78rem;"></p>
                 <h4 id="spanshStationsTitle" style="margin-top:10px;"></h4>
                 <div class="table-scroll"><table class="hud-table spansh-table">
-                  <thead><tr><th data-spansh-key="station"></th><th data-spansh-key="type"></th><th data-spansh-key="stationBody"></th><th data-spansh-key="arrival"></th><th data-spansh-key="controllingFaction"></th></tr></thead>
+                  <thead><tr><th data-spansh-key="station"></th><th data-spansh-key="type"></th><th class="col-detail-only" data-spansh-key="stationBody"></th><th data-spansh-key="arrival"></th><th class="col-detail-only" data-spansh-key="controllingFaction"></th><th class="col-detail-only" data-translation-key="economy">Economía</th><th class="col-detail-only" data-translation-key="details">Servicios</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
                   <tbody id="spanshStationsTableBody"></tbody>
-                </table></div>
-              </div>
-              <div id="webEliteBgsWatchlistCard" class="hud-card" style="margin-top:12px;" hidden>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-                  <h3 style="margin:0;" data-flight-key="eliteBgsWatchlistTitle">Seguimiento de Facciones (EliteBGS)</h3>
-                  <button class="deck-button icon-action-btn" onclick="refreshWebEliteBgs()" title="Actualizar BGS">🔄</button>
-                </div>
-                <p id="webEliteBgsStatus" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:6px;"></p>
-                <div class="table-scroll"><table class="hud-table">
-                  <thead><tr><th data-translation-key="faction">Facción</th><th data-translation-key="system">Sistema</th><th data-translation-key="influence">Influencia</th><th data-translation-key="status">Estado</th><th data-flight-key="bgsActiveStates">Activos</th><th data-flight-key="bgsPendingStates">Pendientes</th></tr></thead>
-                  <tbody id="webEliteBgsTableBody"></tbody>
                 </table></div>
               </div>
             </div>
@@ -289,6 +288,7 @@
 
         <div class="hud-card wide-card module-section" data-section-title="Ruta" data-section-key="route">
           <h3><span data-flight-key="routeTitle">RUTA DE NAVEGACIÓN ACTIVA (NavRoute.json)</span><span id="routeCount">Sin ruta activa</span></h3>
+          <div id="webRouteFlightStrip" class="route-flight-strip" hidden></div>
           <div class="table-scroll"><table class="hud-table">
             <thead>
               <tr><th class="route-centered">#</th><th data-translation-key="starSystem">SISTEMA ESTELAR</th><th data-translation-key="starClass" class="route-centered">CLASE</th><th data-translation-key="scoopable" class="route-centered">REPOSTABLE</th><th data-translation-key="jumpDistance">SALTO (AL)</th><th data-translation-key="totalDistance">TOTAL (AL)</th></tr>
@@ -358,7 +358,10 @@
         </div>
         <div class="hud-card full-width-card module-section" data-section-title="Superficie" data-section-key="surface-nav">
           <h3><span data-flight-key="surfaceNavTitle">Navegación de superficie, brújula y marcadores</span></h3>
-          <p id="surfaceLiveCoords" style="color:var(--hud-muted);margin-bottom:10px;"></p>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:8px;">
+            <div id="webSurfaceHsi" class="surface-hsi-host"></div>
+            <p id="surfaceLiveCoords" style="color:var(--hud-muted);margin:0;flex:1;min-width:200px;"></p>
+          </div>
           <div class="hud-split-2">
             <div>
               <h4 style="color:var(--hud-accent);margin-bottom:6px;" data-flight-key="surfaceCompassTitle">Navegador de coordenadas (LAT / LON)</h4>
@@ -407,17 +410,10 @@
             <div id="webCarrierUpkeepRunway" style="color:var(--hud-muted);font-size:0.8rem;margin-top:6px;"></div>
           </div>
           <div id="webCarrierCargoSection" style="margin-top:14px;" hidden>
-            <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-flight-key="carrierCargoTitle">Bodega del portanaves (Frontier cAPI)</span></h4>
+            <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-flight-key="carrierCargoTitle">Bodega y Mercado del portanaves (Frontier cAPI)</span></h4>
             <div class="table-scroll"><table class="hud-table">
-              <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="quantity">Cantidad</th><th data-translation-key="originSystem">Sistema de origen</th></tr></thead>
+              <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="stock">Stock</th><th data-translation-key="price">Mercado</th><th class="col-detail-only" data-translation-key="type">Tipo</th><th class="col-detail-only" data-translation-key="quantity">Cantidad</th><th class="col-detail-only" data-translation-key="originSystem">Sistema de origen</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
               <tbody id="webCarrierCargoTableBody"></tbody>
-            </table></div>
-          </div>
-          <div id="webCarrierMarketOrdersSection" style="margin-top:14px;" hidden>
-            <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-flight-key="carrierMarketOrdersTitle">Órdenes de mercado del portanaves (Frontier cAPI)</span></h4>
-            <div class="table-scroll"><table class="hud-table">
-              <thead><tr><th data-translation-key="type">Tipo</th><th data-translation-key="commodity">Mercancía</th><th data-translation-key="quantity">Cantidad</th><th data-translation-key="price">Precio</th></tr></thead>
-              <tbody id="webCarrierMarketOrdersTableBody"></tbody>
             </table></div>
           </div>
           <div id="webCarrierServicesSection" style="margin-top:14px;" hidden>
@@ -516,7 +512,8 @@
                 <button class="deck-button icon-action-btn" onclick="saveWebMiningFilter()" data-operations-tooltip-key="miningApplyFilter" title="Aplicar">✔</button>
                 <button class="deck-button icon-action-btn" onclick="resetWebMiningSession()" data-operations-tooltip-key="miningResetSession" title="Reiniciar sesión">🔄</button>
               </div>
-              <p id="webMiningSessionStats" style="color:var(--hud-secondary);margin-bottom:10px;"></p>
+              <p id="webMiningSessionStats" style="color:var(--hud-secondary);margin-bottom:8px;"></p>
+              <div id="webMiningRefinedBar" class="seg-bar-host" hidden></div>
               <div class="table-scroll"><table class="hud-table">
                 <thead><tr><th data-translation-key="mineral">Mineral</th><th data-translation-key="tons">Toneladas</th></tr></thead>
                 <tbody id="miningRefinedTableBody"></tbody>
@@ -549,6 +546,7 @@
           <h3><span data-operations-key="colonisationTitle">Colonización</span></h3>
           <p id="colonisationStatus" style="color:var(--hud-muted);margin-bottom:6px;">No hay datos de construcción disponibles.</p>
           <p id="colonisationProgress" style="color:var(--hud-muted);margin-bottom:8px;">Progreso: ---</p>
+          <div id="webColonisationBar" class="seg-bar-host" hidden></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <button class="deck-button" style="min-height:36px;padding:0 12px;" onclick="searchWebColonisationSupplier()" data-operations-key="colonisationFindSupplier">🛒 Buscar proveedor cercano (Spansh)</button>
           </div>
@@ -570,6 +568,7 @@
       <div class="hud-card operations-section module-section active" data-section-title="Carga" data-section-key="cargo">
         <h3><span data-operations-key="cargoTitle">Manifiesto de carga (Cargo.json)</span></h3>
         <p id="webCargoTradeProfit" style="color:var(--hud-secondary);font-weight:700;margin-bottom:8px;" hidden></p>
+        <div id="webCargoHoldBar" class="seg-bar-host" hidden></div>
         <div class="table-scroll"><table class="hud-table">
             <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="quantity">Cantidad</th><th data-translation-key="status">Estado</th></tr></thead>
             <tbody id="cargoTableBody"></tbody>
@@ -630,27 +629,21 @@
           </div>
         </div>
         <div class="hud-card operations-section module-section" data-section-title="Mochila" data-section-key="backpack">
-          <div class="hud-split-2">
-            <div>
-              <h3><span data-operations-key="backpackTitle">Mochila</span></h3>
-              <p id="backpackStatus" style="color:var(--hud-muted);margin-bottom:10px;">Esperando evento Backpack del Journal.</p>
-              <div class="table-scroll"><table class="hud-table">
-                <thead><tr><th data-translation-key="item">Objeto</th><th data-translation-key="type">Tipo</th><th data-translation-key="quantity">Cantidad</th></tr></thead>
-                <tbody id="backpackTableBody"></tbody>
-              </table></div>
-            </div>
-            <div>
-              <h3><span data-operations-key="shipLockerTitle">Taquilla de la nave</span></h3>
-              <p id="shipLockerStatus" style="color:var(--hud-muted);margin-bottom:8px;">Esperando datos de la taquilla de la nave.</p>
-              <div style="margin-bottom:8px;">
-                <input id="webShipLockerSearch" type="search" data-operations-placeholder="shipLockerSearchPlaceholder" placeholder="Buscar en taquilla..." style="min-width:210px;" oninput="renderWebShipLockerFilter()" />
-              </div>
-              <div class="table-scroll"><table class="hud-table">
-                <thead><tr><th data-translation-key="item">Objeto</th><th data-translation-key="type">Tipo</th><th data-translation-key="quantity">Cantidad</th></tr></thead>
-                <tbody id="shipLockerTableBody"></tbody>
-              </table></div>
-            </div>
+          <h3><span data-operations-key="backpackTitle">Mochila y Taquilla de la nave</span></h3>
+          <p id="backpackStatus" style="color:var(--hud-muted);margin-bottom:2px;">Esperando evento Backpack del Journal.</p>
+          <p id="shipLockerStatus" style="color:var(--hud-muted);font-size:0.82rem;margin-bottom:8px;">Esperando datos de la taquilla de la nave.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+            <input id="webShipLockerSearch" type="search" data-operations-placeholder="shipLockerSearchPlaceholder" placeholder="Buscar en mochila / taquilla..." style="min-width:210px;" oninput="renderWebShipLockerFilter()" />
+            <select id="webOnFootLocationFilter" onchange="renderWebShipLockerFilter()">
+              <option value="all">Todos</option>
+              <option value="backpack">Mochila</option>
+              <option value="locker">Taquilla</option>
+            </select>
           </div>
+          <div class="table-scroll"><table class="hud-table">
+            <thead><tr><th data-translation-key="item">Objeto</th><th data-translation-key="quantity">Mochila</th><th data-translation-key="stock">Taquilla</th><th class="col-detail-only" data-translation-key="type">Tipo</th><th class="col-detail-only" data-translation-key="totalDistance">Total</th><th class="col-detail-only" data-translation-key="details">Ubicación</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
+            <tbody id="backpackTableBody"></tbody>
+          </table></div>
         </div>
         <div class="hud-card operations-section module-section" data-section-title="Mercado" data-section-key="market">
           <h3><span data-operations-key="marketTitle">Mercado</span></h3>
@@ -742,6 +735,29 @@
             <button id="btnWebAiMic" class="deck-button icon-action-btn" onclick="toggleWebAiVoice()" data-operations-tooltip-key="aiVoiceBtn" title="Hablar">🎤</button>
             <button id="btnWebAiSend" class="deck-button icon-action-btn" onclick="sendWebAiPrompt()" data-operations-tooltip-key="aiSend" title="Enviar">➤</button>
           </div>
+          <div id="webAiVisualizer" class="audio-viz-box" style="margin-top:10px;">
+            <div class="audio-viz-meta"><span id="webAiVizBeacon" class="audio-viz-beacon">● STANDBY</span><span id="webAiVizSub" class="audio-viz-sub">COVAS ready</span></div>
+            <div id="webAiVizBars" class="audio-viz-bars"></div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--hud-border);font-size:0.84rem;color:var(--hud-text);">
+            <button id="btnWebMuteVoice" type="button" class="deck-button icon-action-btn" onclick="toggleWebAudioMute('voice')">🔊</button>
+            <span data-flight-key="audioVoice" style="color:var(--hud-muted);">Voz COVAS</span>
+            <button id="btnWebVoiceVolMinus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webMixerVoice', -5, v => setWebAudioMixer({voiceVolume: v}))">−</button>
+            <input id="webMixerVoice" type="range" min="0" max="100" step="5" value="100" style="flex:1;min-width:110px;" onchange="setWebAudioMixer({voiceVolume:Number(this.value)})" />
+            <button id="btnWebVoiceVolPlus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webMixerVoice', 5, v => setWebAudioMixer({voiceVolume: v}))">+</button>
+            <span id="webMixerVoiceVal" style="min-width:44px;text-align:right;font-weight:700;color:var(--hud-accent);">100 %</span>
+          </div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:0.84rem;color:var(--hud-text);">
+            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--hud-muted);">
+              <span data-flight-key="audioVoiceDspLabel">DSP COVAS:</span>
+              <select id="webVoiceDspMode" onchange="setWebAudioMixer({voiceDspMode:this.value})" style="min-height:38px;">
+                <option value="natural" data-flight-key="audioVoiceDspNatural">Natural (Original)</option>
+                <option value="covas" data-flight-key="audioVoiceDspCovas">COVAS Nave (IA)</option>
+                <option value="eva" data-flight-key="audioVoiceDspEva">Casco EVA / Intercom</option>
+              </select>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webAudioRogerBeep" type="checkbox" onchange="setWebAudioMixer({rogerBeep:this.checked})" /> <span data-flight-key="audioRogerBeep">Roger Beep COVAS</span></label>
+          </div>
         </div>
         <div class="hud-card module-section" data-section-title="GalNet" data-section-key="galnet">
           <h3><span data-operations-key="galnetTitle">GalNet News</span><span style="display:inline-flex;gap:6px;"><button class="hud-mini-btn" type="button" onclick="refreshWebGalnet()" data-operations-tooltip-key="galnetRefresh" title="Actualizar GalNet">🔄</button><button class="hud-mini-btn" type="button" onclick="speakWebGalnet(false)" data-operations-tooltip-key="galnetSpeak" title="Leer en voz alta">🔊</button><button class="hud-mini-btn" type="button" onclick="speakWebGalnet(true)" data-operations-tooltip-key="galnetStop" title="Detener voz">⏹</button></span></h3>
@@ -754,17 +770,62 @@
           </div>
         </div>
         <div id="webCockpitRadioBar" class="hud-card module-section" data-section-title="Radio de cabina" data-section-key="cockpit-radio">
-          <h3><span>📻 Cockpit Radio</span></h3>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
-            <select id="webRadioStation" onchange="changeWebRadioStation()" style="min-width:220px;min-height:42px;flex:1;max-width:340px;"></select>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 style="margin:0;"><span>📻 </span><span data-flight-key="radioTitle">TRANSCEPTOR SUBESPACIAL · RADIO DE CABINA</span></h3>
+            <div style="display:inline-flex;gap:8px;align-items:center;">
+              <span id="webRadioFreq" style="font-family:Consolas,monospace;font-weight:900;font-size:0.95rem;color:var(--hud-accent);background:#0B111A;border:1px solid var(--hud-border);border-radius:4px;padding:4px 10px;">101.4 MHz</span>
+              <span id="webRadioSignalBadge" style="font-family:Consolas,monospace;font-weight:700;font-size:0.78rem;color:var(--hud-muted);background:#0B111A;border:1px solid var(--hud-muted);border-radius:4px;padding:4px 10px;">● STANDBY</span>
+            </div>
+          </div>
+          <div id="webRadioNowPlaying" data-ops-key="radioWaitingIcy" style="font-family:Consolas,monospace;font-size:0.86rem;font-weight:600;color:var(--hud-secondary);background:#080C12;border:1px solid var(--hud-border);padding:8px 12px;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">♪ Waiting for ICY stream metadata...</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+            <button type="button" class="deck-button icon-action-btn" onclick="stepWebRadioStation('prev')" data-flight-tooltip-key="radioPrevTooltip" title="Frecuencia anterior">◀</button>
+            <select id="webRadioStation" onchange="changeWebRadioStation()" style="min-width:210px;min-height:42px;flex:1;max-width:340px;"></select>
+            <button type="button" class="deck-button icon-action-btn" onclick="stepWebRadioStation('next')" data-flight-tooltip-key="radioNextTooltip" title="Siguiente frecuencia">▶</button>
             <button id="btnWebRadioToggle" type="button" class="deck-button" onclick="toggleWebRadio()" style="min-height:42px;min-width:110px;padding:8px 16px;">▶ Play</button>
+            <button id="btnWebRadioFavorite" type="button" class="deck-button icon-action-btn" onclick="toggleWebRadioFavorite()" data-flight-tooltip-key="radioFavoriteTooltip" title="Favorito">☆</button>
           </div>
-          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
-            <label style="display:inline-flex;align-items:center;gap:8px;font-size:0.88rem;color:var(--hud-muted);">
-              Vol <input id="webRadioVolume" type="range" min="0" max="100" value="45" onchange="setWebRadioVolume(this.value)" style="width:160px;" />
+          <div id="webRadioPresets" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;"></div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+            <button id="btnWebMuteRadio" type="button" class="deck-button icon-action-btn" onclick="toggleWebAudioMute('radio')">🔊</button>
+            <span style="font-size:0.86rem;color:var(--hud-muted);">Vol:</span>
+            <button id="btnWebRadioVolMinus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webRadioVolume', -5, setWebRadioVolume)">−</button>
+            <input id="webRadioVolume" type="range" min="0" max="100" step="5" value="45" onchange="setWebRadioVolume(this.value)" style="flex:1;min-width:110px;" />
+            <button id="btnWebRadioVolPlus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webRadioVolume', 5, setWebRadioVolume)">+</button>
+            <span id="webRadioVolumeVal" style="min-width:44px;text-align:right;font-weight:700;color:var(--hud-accent);">45 %</span>
+          </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--hud-muted);">
+              <span data-flight-key="radioDspLabel">DSP:</span>
+              <select id="webRadioDspMode" onchange="setWebRadioDsp(this.value)" style="min-height:38px;">
+                <option value="hifi" data-flight-key="radioDspHifi">Hi-Fi (Original)</option>
+                <option value="cockpit" data-flight-key="radioDspCockpit">Cabina (Cálido)</option>
+                <option value="comms" data-flight-key="radioDspComms">Comms Subespacial</option>
+              </select>
             </label>
-            <span id="webRadioStatus" style="color:var(--hud-secondary);font-size:0.88rem;font-weight:600;">Standby</span>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--hud-muted);">
+              <span data-flight-key="radioSleepLabel">Sleep:</span>
+              <select id="webRadioSleepTimer" onchange="setWebRadioSleep(this.value)" style="min-height:38px;">
+                <option value="0" data-flight-key="radioSleepOff">Off</option>
+                <option value="15">15 min</option>
+                <option value="30">30 min</option>
+                <option value="60">60 min</option>
+              </select>
+            </label>
           </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:0.84rem;color:var(--hud-text);">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioAutoDuck" type="checkbox" onchange="updateWebRadioOptions()" /> Auto-Duck COVAS</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioSquelch" type="checkbox" onchange="updateWebRadioOptions()" /> <span data-flight-key="radioSquelch">Tuning Squelch</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioCombatDuck" type="checkbox" onchange="updateWebRadioOptions()" /> <span data-flight-key="radioCombatDuck">Combat Duck</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioWitchspaceStatic" type="checkbox" onchange="updateWebRadioOptions()" /> <span data-flight-key="radioWitchspaceStatic">Witchspace Static</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webLocalRadioToggle" type="checkbox" onchange="toggleWebLocalRadioMirror(this.checked)" /> <span data-flight-key="audioWebLocalRadio">Escuchar radio en este navegador</span></label>
+          </div>
+          <div id="webRadioStatus" style="color:var(--hud-muted);font-size:0.84rem;font-weight:600;">Standby</div>
+          <div id="webRadioVisualizer" class="audio-viz-box" style="margin-top:10px;">
+            <div class="audio-viz-meta"><span id="webRadioVizBeacon" class="audio-viz-beacon">● STANDBY</span><span id="webRadioVizSub" class="audio-viz-sub">No active stream</span></div>
+            <div id="webRadioVizBars" class="audio-viz-bars"></div>
+          </div>
+          <audio id="webLocalRadioAudio" preload="none" style="display:none;"></audio>
         </div>
       <div class="hud-card module-section active" data-section-title="Hitos de exploración" data-section-key="exploration-milestones">
         <h3><span data-operations-key="milestonesTitle">Hitos de exploración</span></h3>
@@ -811,6 +872,40 @@
   </main>
   </div>
 
+  <footer id="webBottomStatusBar" class="bottom-status-bar" role="contentinfo">
+    <div id="webStatusBarLeft" class="bottom-status-left">Sistema listo. Monitorizando archivos de Elite Dangerous...</div>
+    <div class="bottom-status-right">
+      <div id="webServiceHealthStrip" class="service-health-strip" role="button" tabindex="0"
+           title="Estado en vivo de integraciones externas (clic para detalles)"
+           onclick="toggleWebServiceHealthOverlay()"
+           onkeydown="onWebServiceHealthStripKeydown(event)"></div>
+      <button id="webStatusBarIssuesPill" type="button" class="status-issues-pill" hidden
+              title="Incidencias registradas en esta sesión (clic para ver detalles)"
+              onclick="toggleWebIssuesOverlay()">🐛 0</button>
+    </div>
+  </footer>
+
+  <div id="webServiceHealthOverlay" class="bottom-popup-overlay" role="dialog" aria-label="Estado de servicios externos" hidden>
+    <div class="bottom-popup-header">
+      <span class="bottom-popup-title" data-flight-key="svcHealthTitle">ESTADO DE SERVICIOS EXTERNOS</span>
+      <div class="bottom-popup-actions">
+        <button id="btnWebRefreshServicesHealth" type="button" class="deck-button icon-action-btn" data-flight-tooltip-key="svcHealthSyncTooltip" title="Sincronizar servicios activos" onclick="refreshWebServicesHealth()">🔄</button>
+        <button type="button" class="deck-button icon-action-btn" title="Cerrar" onclick="closeWebServiceHealthOverlay()">×</button>
+      </div>
+    </div>
+    <div id="webServiceHealthCardsGrid" class="service-health-cards-grid"></div>
+  </div>
+
+  <div id="webIssuesOverlay" class="bottom-popup-overlay" role="dialog" aria-label="Incidencias de sesión" hidden>
+    <div class="bottom-popup-header">
+      <span id="webIssuesOverlayTitle" data-ui-key="diagIssuesTitle" class="bottom-popup-title">Session issues</span>
+      <div class="bottom-popup-actions">
+        <button type="button" class="deck-button icon-action-btn" title="Cerrar" onclick="closeWebIssuesOverlay()">×</button>
+      </div>
+    </div>
+    <div id="webIssuesList" class="web-issues-list"></div>
+  </div>
+
   <div id="toast">Comando enviado</div>
   <div id="alertToast" role="status" aria-live="assertive"><div id="alertToastTitle"></div><div id="alertToastMessage"></div></div>
 
@@ -825,6 +920,7 @@
           <button id="btnWebPrevRowDetail" type="button" class="deck-button icon-action-btn" onclick="stepWebRowDetail(-1)" title="Fila anterior">◀</button>
           <span id="webRowDetailCounter" class="row-detail-counter">1 / 1</span>
           <button id="btnWebNextRowDetail" type="button" class="deck-button icon-action-btn" onclick="stepWebRowDetail(1)" title="Fila siguiente">▶</button>
+          <button id="btnWebRowDetailArdent" type="button" class="deck-button" style="min-height:38px;padding:0 10px;" onclick="searchArdentFromRowDetail()" title="Consultar en Ardent Insight" hidden>🔍 Ardent</button>
           <button type="button" class="deck-button icon-action-btn" onclick="copyWebRowDetail()" title="Copiar">📋</button>
           <button type="button" class="deck-button icon-action-btn" onclick="closeWebRowDetail()" title="Cerrar">✕</button>
         </div>

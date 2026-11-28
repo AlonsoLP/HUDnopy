@@ -82,10 +82,11 @@ public sealed partial class AiCopilotService
         sb.AppendLine("- Exploración/Sistema: [[QUERY:EXPLORATION|<bodies|bio|materials:<elem>|gravity|route|factions>]]");
         sb.AppendLine("- Misiones/Masacres: [[QUERY:MISSIONS|<summary|urgent|rewards|massacre|cargo>]]");
         sb.AppendLine("- Informes: [[QUERY:REPORT|<colonisation|session|combat|mining|ship>]]");
-        sb.AppendLine("- Perfil/Ingenieros: [[QUERY:PROFILE|<ranks|engineers|all>]]");
+        sb.AppendLine("- Perfil/Ingenieros/Estadísticas: [[QUERY:PROFILE|<ranks|engineers|stats|all>]] | Módulos equipados: [[QUERY:LOADOUT|<all|damaged|weapons|core|filtro>]]");
         sb.AppendLine("- Flota/Carrier: [[QUERY:FLEET|<ships|ships:<nombre>|modules|modules:<nombre>|carrier|orders|services|bartender|cargo>]]");
         sb.AppendLine("- Carga/Wishlist/Superficie/Pasajeros/CG/Servidor: [[QUERY:CARGO_PROFIT|now]] | [[QUERY:WISHLIST|now]] | [[QUERY:SURFACE|now]] | [[QUERY:PASSENGERS|now]] | [[QUERY:COMMUNITY_GOALS|now]] | [[QUERY:SERVER|status]]");
         sb.AppendLine("- Alertas/Aterrizaje/Combustible/Expedición/WebHUD: [[QUERY:ALERTS|active]] | [[QUERY:LANDING_PAD|now]] | [[QUERY:FUEL_EMERGENCY|now]] | [[QUERY:EXPEDITION|now]] | [[QUERY:WEB_HUD|now]]");
+        sb.AppendLine("- Objetivo/Salud APIs/Galpedia/Radio/Marcadores: [[QUERY:TARGET|now]] | [[QUERY:SERVICES_HEALTH|now]] | [[QUERY:GALPEDIA|<Estación>]] | [[QUERY:RADIO|status]] | [[QUERY:BOOKMARKS|now]]");
         sb.AppendLine("- Síntesis/Odyssey/Valor sin vender/Eventos recientes: [[QUERY:SYNTHESIS|now]] | [[QUERY:ODYSSEY_GEAR|now]] | [[QUERY:EXOBIO_VALUE|now]] | [[QUERY:RECENT_EVENTS|<filtro>]]");
         sb.AppendLine("- Otro sistema EDSM: [[QUERY:SYSTEM|<NombreSistema>]] | Tráfico/Peligro EDSM: [[QUERY:EDSM_TRAFFIC|<NombreSistema>]] | Distancia 3D: [[QUERY:EDSM_DISTANCE|<Origen>|<Destino>]] | Descubrimiento EDSM: [[QUERY:EDSM_DISCOVERY|<NombreSistema>]] | Estaciones EDSM: [[QUERY:EDSM_STATIONS|<NombreSistema>]] | Sistemas cercanos EDSM: [[QUERY:EDSM_NEARBY|<Sistema>|<RadioAL>]] | Dump Spansh actual: [[QUERY:SPANSH_SYSTEM|now]]");
         sb.AppendLine("- Spansh servicios/cuerpos/carriers/comercio/minería: [[QUERY:SPANSH|<material_trader|tech_broker|interstellar_factors|tritium>]] | [[QUERY:SPANSH_BODIES|<Material>]] | [[QUERY:SPANSH_CARRIERS|<Servicio>]] | [[QUERY:SPANSH_TRADE|now]] | [[QUERY:SPANSH_MINING|<Mineral>]]");
@@ -101,11 +102,12 @@ public sealed partial class AiCopilotService
             sb.AppendLine("- Ruta Spansh: [[ACTION:SPANSH_ROUTE|<neutron|riches|exomastery|carrier|ammonia|tourist|galaxy>|<Destino>]] | Ítem: [[ACTION:SPANSH_ITEM|<Nombre>|<true|false LYR>]]");
             sb.AppendLine("- Comercio/Minería/Colonización: [[ACTION:SPANSH_TRADE|now]] | [[ACTION:SPANSH_MINING|<Mineral>]] | [[ACTION:COLONISATION_SUPPLIER|now]]");
             sb.AppendLine("- Integraciones y alertas: [[ACTION:CAPI_SYNC|now]] | [[ACTION:CAPI_JOURNAL|today]] | [[ACTION:BGS_REFRESH|now]] | [[ACTION:BGS_WATCH_ADD|<Facción>]] | [[ACTION:BGS_WATCH_REMOVE|<Facción>]] | [[ACTION:GALAXY_REFRESH|now]] | [[ACTION:ALERTS_CLEAR|now]] | [[ACTION:INARA_OPEN|<system|station|commodity|commander>|<Objetivo>]]");
-            sb.AppendLine("- Activar/Desactivar APIs: [[ACTION:TOGGLE_INTEGRATION|<frontier|eddn|edsm|inara|spansh|bgs|ardent|dssa|canonn|discord>|<on|off>]]");
+            sb.AppendLine("- Activar/Desactivar APIs: [[ACTION:TOGGLE_INTEGRATION|<frontier|eddn|edsm|inara|spansh|bgs|ardent|dssa|canonn|galpedia|discord>|<on|off>]]");
+            sb.AppendLine("- Radio de cabina: [[ACTION:RADIO|<play|stop|volume:0..100|NombreEmisora>]]");
             sb.AppendLine("- Wishlist: [[ACTION:WISHLIST_ADD|<fsd_range_g5|fsd_mass_manager|thrusters_dirty_g5|pp_armoured_g5|pp_overcharged_g5|pd_charge_g5|shield_thermal_g5|mc_overcharged_g5|hull_heavy_g5|odyssey_suit_g5|odyssey_weapon_g5>]] | [[ACTION:WISHLIST_CLEAR|now]]");
             sb.AppendLine("- Pips/Minería/Sesión/Superficie: [[ACTION:PIP_PRESET|<combat|tank|escape|explore|mining|balanced>]] | [[ACTION:MINING_FILTER|<minerales>|<porcentaje>]] | [[ACTION:RESET_SESSION|<combat|mining>]] | [[ACTION:SURFACE_TARGET|<lat>|<lon>]]");
             sb.AppendLine("- Memoria/Timer/Voz/Pausa/Discord: [[ACTION:REMEMBER|<dato>]] | [[ACTION:FORGET|<texto>]] | [[ACTION:TIMER|<min>|<motivo>]] | [[ACTION:TRITIUM_CALC|<AL>]] | [[ACTION:VOICE_RATE|<+1|-1|0>]] | [[ACTION:DISCORD|<Mensaje>]] | [[ACTION:DISCORD_SUMMARY|<session|ship>]] | [[ACTION:DISCORD_EXPEDITION|now]] | [[ACTION:DISCORD_SCREENSHOT|<Pie de foto>]] | [[ACTION:DISCORD_CARRIER|now]] | [[ACTION:DISCORD_BUILD|now]] | [[ACTION:DELAY|<ms>]]");
-            sb.AppendLine("- Utilidades/Ventana: [[ACTION:NOTE|<texto>]] | [[ACTION:COPY|<Sistema>]] | [[ACTION:BOOKMARK|<Etiqueta>]] | [[ACTION:NAV_BOOKMARK|<Etiqueta|EXO>]] | [[ACTION:EXPORT_SHIP|<edsy|coriolis>]] | [[ACTION:HUD_MODE|<minihud|fullscreen|normal>]] | [[ACTION:UI|<dashboard|flight|navigation|operations|inventory|activity|controls|minihud>]]");
+            sb.AppendLine("- Utilidades/Ventana: [[ACTION:NOTE|<texto>]] | [[ACTION:COPY|<Sistema>]] | [[ACTION:BOOKMARK|<Etiqueta>]] | [[ACTION:NAV_BOOKMARK|<Etiqueta|EXO>]] | [[ACTION:EXPORT_SHIP|<edsy|coriolis>]] | [[ACTION:HUD_MODE|<overlay|fullscreen|normal>]] | [[ACTION:UI|<dashboard|flight|navigation|operations|inventory|activity|controls|overlay>]]");
         }
 
         // =====================================================================
@@ -534,6 +536,16 @@ public sealed partial class AiCopilotService
             chunks.Add(QueryExobioAndCartoValueReport());
         if (ContainsAny(p, "acaba de pasar", "ultimo evento", "ultimos eventos", "recent events", "what happened"))
             chunks.Add(QueryRecentEventsReport(""));
+        if (ContainsAny(p, "modulo", "modulos", "equipado", "equipados", "armamento", "loadout", "danado", "dañado", "damaged", "hardpoints", "fsd") && s.ShipModules.Count > 0)
+            chunks.Add(QueryShipLoadoutModules(ContainsAny(p, "danado", "dañado", "damaged") ? "damaged" : "all"));
+        if (ContainsAny(p, "objetivo", "apunto", "target", "enemigo", "subsistema") && s.CurrentTarget is not null)
+            chunks.Add(QueryCurrentTargetReport());
+        if (ContainsAny(p, "salud", "servicios externos", "integracion", "integraciones", "eddn", "edsm", "inara", "capi", "services health", "falla", "fallan"))
+            chunks.Add(QueryServicesHealthReport());
+        if (ContainsAny(p, "radio", "emisora", "musica", "lave radio", "hutton", "somafm") && CockpitRadio is not null)
+            chunks.Add(QueryRadioStatusReport());
+        if (ContainsAny(p, "nota", "notas", "marcador", "marcadores", "bookmark", "bitacora"))
+            chunks.Add(QueryBookmarksAndNotesReport());
 
         return string.Join("\n", chunks.Take(5));
     }

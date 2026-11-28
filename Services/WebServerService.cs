@@ -53,6 +53,7 @@ public class WebServerService : IDisposable
     private readonly SpanshSystemDataService _spanshSystemDataService;
     private readonly AiCopilotService _aiCopilot;
     private readonly GalaxyStatusService _galaxyStatus;
+    private (IReadOnlyList<GalnetArticle>? Source, object[] Views) _cachedGalnetArticles;
     private readonly GalnetService _galnetService;
     private readonly EliteBgsWatchlistService? _eliteBgsWatchlist;
     private readonly ArdentMarketService? _ardentMarket;
@@ -139,7 +140,15 @@ public class WebServerService : IDisposable
     private (IReadOnlyList<ExplorationBodyItem>? Source, string System, object? View) _cachedSystemMap;
     private (string? LoadoutJson, object? Links) _cachedLoadoutLinks;
     private (IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string BlueprintsKey, IReadOnlyList<WishlistMaterialRow> Rows) _cachedWishlist;
-    private (IReadOnlyList<GalnetArticle>? Source, object[] Views) _cachedGalnetArticles;
+    /// <summary>
+    /// Optional Galpedia historical/lore lookup service for stations.
+    /// </summary>
+    public GalpediaService? Galpedia { get; set; }
+
+    private bool _galpediaSubscribed;
+    private bool _radioSubscribed;
+    private System.Threading.Timer? _radioSpectrumTimer;
+    private int _spectrumBroadcastBusy;
     private (IReadOnlyList<CargoItem>? Source, string Language, string[] States) _cachedCargoStates;
     private (IReadOnlyList<MissionItem>? Source, string Language, int Minute, object[] Views) _cachedMissionsView;
     private (IReadOnlyList<PassengerItem>? Source, string Language, string[] Expiries, string[] Types) _cachedPassengersView;
@@ -177,6 +186,24 @@ public class WebServerService : IDisposable
     }
 
     public event Action? ServerStatusChanged;
+    public event Action<string>? StatusBarMessageReceived;
+
+    private volatile string _statusBarMessage = "";
+
+    /// <summary>
+    /// Updates the live status bar message shared between the Desktop WPF bottom bar
+    /// and connected Web HUD clients.
+    /// </summary>
+    public void SetStatusBarMessage(string message, bool notifyDesktop = false)
+    {
+        string normalized = (message ?? "").Trim();
+        if (string.Equals(_statusBarMessage, normalized, StringComparison.Ordinal))
+            return;
+        _statusBarMessage = normalized;
+        if (notifyDesktop && !string.IsNullOrEmpty(normalized))
+            StatusBarMessageReceived?.Invoke(normalized);
+        OnBroadcastRequested();
+    }
 
     public WebServerService(
         ConfigService configService,
@@ -455,6 +482,9 @@ public class WebServerService : IDisposable
                 string action = "stop";
                 string stationId = "";
                 int? volume = null;
+                string dspMode = "";
+                int? sleepMinutes = null;
+                bool? optAutoDuck = null, optSquelch = null, optCombatDuck = null, optWitchspace = null;
                 string customName = "";
                 string customUrl = "";
                 using (var doc = await TryReadJsonBodyAsync(context))
@@ -464,6 +494,12 @@ public class WebServerService : IDisposable
                         action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "stop").Trim().ToLowerInvariant();
                         stationId = (JsonElementExtensions.GetStr(doc.RootElement, "stationId") ?? "").Trim();
                         volume = JsonElementExtensions.GetInt(doc.RootElement, "volume");
+                        dspMode = (JsonElementExtensions.GetStr(doc.RootElement, "dspMode") ?? "").Trim();
+                        sleepMinutes = JsonElementExtensions.GetInt(doc.RootElement, "sleepMinutes");
+                        if (doc.RootElement.TryGetProperty("autoDuck", out var ad) && (ad.ValueKind == JsonValueKind.True || ad.ValueKind == JsonValueKind.False)) optAutoDuck = ad.GetBoolean();
+                        if (doc.RootElement.TryGetProperty("squelch", out var sq) && (sq.ValueKind == JsonValueKind.True || sq.ValueKind == JsonValueKind.False)) optSquelch = sq.GetBoolean();
+                        if (doc.RootElement.TryGetProperty("combatDuck", out var cd) && (cd.ValueKind == JsonValueKind.True || cd.ValueKind == JsonValueKind.False)) optCombatDuck = cd.GetBoolean();
+                        if (doc.RootElement.TryGetProperty("witchspaceStatic", out var ws) && (ws.ValueKind == JsonValueKind.True || ws.ValueKind == JsonValueKind.False)) optWitchspace = ws.GetBoolean();
                         customName = (JsonElementExtensions.GetStr(doc.RootElement, "name") ?? "").Trim();
                         customUrl = (JsonElementExtensions.GetStr(doc.RootElement, "url") ?? "").Trim();
                     }
@@ -473,6 +509,46 @@ public class WebServerService : IDisposable
                     var (ok, msg) = await CockpitRadio.PlayAsync(stationId);
                     await BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = ok, message = msg, status = CockpitRadio.GetStatus() }, camelCase: true);
+                }
+                else if (action == "next")
+                {
+                    var (ok, msg) = await CockpitRadio.PlayNextAsync();
+                    await BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = ok, message = msg, status = CockpitRadio.GetStatus() }, camelCase: true);
+                }
+                else if (action == "prev")
+                {
+                    var (ok, msg) = await CockpitRadio.PlayPreviousAsync();
+                    await BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = ok, message = msg, status = CockpitRadio.GetStatus() }, camelCase: true);
+                }
+                else if (action == "favorite")
+                {
+                    bool isFav = CockpitRadio.ToggleFavorite(stationId);
+                    await BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = true, isFavorite = isFav, status = CockpitRadio.GetStatus(), presets = CockpitRadio.GetPresetStations() }, camelCase: true);
+                }
+                else if (action == "dsp" && !string.IsNullOrWhiteSpace(dspMode))
+                {
+                    CockpitRadio.SetDspMode(dspMode);
+                    await BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
+                }
+                else if (action == "sleep" && sleepMinutes.HasValue)
+                {
+                    CockpitRadio.SetSleepTimerMinutes(sleepMinutes.Value);
+                    await BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
+                }
+                else if (action == "options")
+                {
+                    if (optAutoDuck.HasValue) _configService.Current.RadioAutoDuckEnabled = optAutoDuck.Value;
+                    if (optSquelch.HasValue) _configService.Current.RadioSquelchEnabled = optSquelch.Value;
+                    if (optCombatDuck.HasValue) _configService.Current.RadioCombatDuckEnabled = optCombatDuck.Value;
+                    if (optWitchspace.HasValue) _configService.Current.RadioWitchspaceStaticEnabled = optWitchspace.Value;
+                    _configService.Save();
+                    await BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "volume" && volume.HasValue)
                 {
@@ -503,6 +579,31 @@ public class WebServerService : IDisposable
                 }
             });
 
+            app.MapPost("/api/audio/mixer", async (HttpContext context) =>
+            {
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is not null)
+                {
+                    var root = doc.RootElement;
+                    var cfg = _configService.Current;
+                    if (JsonElementExtensions.GetInt(root, "masterVolume") is int mv) cfg.AudioMasterVolumePercent = Math.Clamp(mv, 0, 100);
+                    if (JsonElementExtensions.GetInt(root, "voiceVolume") is int vv) cfg.AudioVoiceVolumePercent = Math.Clamp(vv, 0, 100);
+                    if (JsonElementExtensions.GetInt(root, "alertsVolume") is int av) cfg.AlertSoundVolumePercent = Math.Clamp(av, 0, 100);
+                    if (JsonElementExtensions.GetInt(root, "radioVolume") is int rv) cfg.RadioVolumePercent = Math.Clamp(rv, 0, 100);
+                    if (root.TryGetProperty("masterMuted", out var mm) && (mm.ValueKind == JsonValueKind.True || mm.ValueKind == JsonValueKind.False)) cfg.AudioMasterMuted = mm.GetBoolean();
+                    if (root.TryGetProperty("voiceMuted", out var vm) && (vm.ValueKind == JsonValueKind.True || vm.ValueKind == JsonValueKind.False)) cfg.AudioVoiceMuted = vm.GetBoolean();
+                    if (root.TryGetProperty("alertsMuted", out var am) && (am.ValueKind == JsonValueKind.True || am.ValueKind == JsonValueKind.False)) cfg.AudioAlertsMuted = am.GetBoolean();
+                    if (root.TryGetProperty("radioMuted", out var rm) && (rm.ValueKind == JsonValueKind.True || rm.ValueKind == JsonValueKind.False)) cfg.AudioRadioMuted = rm.GetBoolean();
+                    if (JsonElementExtensions.GetStr(root, "voiceDspMode") is string vd && !string.IsNullOrWhiteSpace(vd)) cfg.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(vd);
+                    if (root.TryGetProperty("rogerBeep", out var rb) && (rb.ValueKind == JsonValueKind.True || rb.ValueKind == JsonValueKind.False)) cfg.AudioRogerBeepEnabled = rb.GetBoolean();
+                    if (root.TryGetProperty("deckClick", out var dc) && (dc.ValueKind == JsonValueKind.True || dc.ValueKind == JsonValueKind.False)) cfg.AudioDeckClickEnabled = dc.GetBoolean();
+                    _configService.Save();
+                    CockpitRadio?.RefreshMixerGain();
+                    await BroadcastStateAsync();
+                }
+                await WriteJsonAsync(context, new { success = true }, camelCase: true);
+            });
+
             app.MapGet("/api/state", async context =>
             {
                 context.Response.ContentType = "application/json; charset=utf-8";
@@ -512,7 +613,19 @@ public class WebServerService : IDisposable
 
             app.MapPost("/api/command/{actionId}", async (HttpContext context, string actionId) =>
             {
+                if (CockpitRadio is not null)
+                {
+                    var radioRes = await CockpitRadio.TryHandleDeckActionAsync(actionId);
+                    if (radioRes.Handled)
+                    {
+                        await BroadcastStateAsync();
+                        await WriteJsonAsync(context, new { success = radioRes.Success, message = radioRes.Message });
+                        return;
+                    }
+                }
                 var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId);
+                if (!string.IsNullOrWhiteSpace(message))
+                    SetStatusBarMessage(success ? $"✓ {message}" : $"⚠ {message}", notifyDesktop: true);
                 context.Response.ContentType = "application/json; charset=utf-8";
                 var state = _fileWatcher.State;
                 string language = _configService.Current.InterfaceLanguage;
@@ -593,6 +706,51 @@ public class WebServerService : IDisposable
                 await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = ok, message = msg, count = items.Count }));
             });
 
+            app.MapPost("/api/services/refresh", async (HttpContext context) =>
+            {
+                var cfg = _configService.Current;
+                var s = _fileWatcher.State;
+                var tasks = new List<Task>();
+
+                if (cfg.EnableFrontierCapi && _frontierCapi is not null && _frontierCapi.IsConnected)
+                    tasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: s.Docked));
+
+                if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
+                    tasks.Add(_eliteBgsWatchlist.RefreshAsync());
+
+                if (cfg.EnableEdsmSync && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
+                {
+                    tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem));
+                    tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem));
+                }
+
+                if (cfg.EnableInaraSync && _communitySync is not null)
+                {
+                    tasks.Add(_communitySync.FetchInaraCommanderProfileAsync());
+                    if (s.CommunityGoals.Count == 0)
+                        tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync());
+                    if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
+                        tasks.Add(_communitySync.SyncCommanderAsync());
+                }
+
+                if (cfg.EnableEdastroDssa && _edastroCanonn is not null)
+                    tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos));
+
+                if (cfg.EnableDiscord && _discord is not null)
+                    tasks.Add(_discord.RefreshPresenceAsync());
+
+                tasks.Add(_galnetService.RefreshAsync(cfg.InterfaceLanguage));
+
+                if (tasks.Count > 0)
+                {
+                    try { await Task.WhenAll(tasks); } catch { }
+                }
+
+                SetStatusBarMessage("✓ External services synced.", notifyDesktop: true);
+                await BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = true });
+            });
+
             app.MapGet("/api/edsm/intel", async (HttpContext context) =>
             {
                 if (_communitySync is null || !_configService.Current.EnableEdsmSync)
@@ -603,6 +761,47 @@ public class WebServerService : IDisposable
                 string sys = _fileWatcher.State.CurrentSystem;
                 var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys);
                 await WriteJsonAsync(context, new { success = intel is not null, intel }, camelCase: true);
+            });
+
+            app.MapGet("/api/route/system-intel", async (HttpContext context) =>
+            {
+                string systemName = context.Request.Query["system"].ToString().Trim();
+                if (string.IsNullOrWhiteSpace(systemName))
+                {
+                    await WriteJsonAsync(context, new { success = false, fields = Array.Empty<object>(), sources = new[] { "NavRoute.json" } });
+                    return;
+                }
+
+                var (localFields, allSources) = UnifiedDataMerger.BuildRouteSystemLocalFields(
+                    systemName,
+                    _fileWatcher.State,
+                    _configService.Current);
+
+                var spanshTask = _spanshSystemDataService.LookupRouteSystemSpanshAsync(systemName, context.RequestAborted);
+                var edsmTask = _communitySync is not null
+                    ? _communitySync.LookupRouteSystemEdsmAsync(systemName, context.RequestAborted)
+                    : Task.FromResult<RouteSystemEdsmSummary?>(null);
+
+                await Task.WhenAll(spanshTask, edsmTask);
+                var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(await spanshTask, await edsmTask);
+
+                foreach (var src in remoteSources)
+                {
+                    if (!allSources.Contains(src, StringComparer.OrdinalIgnoreCase))
+                        allSources.Add(src);
+                }
+
+                var combined = localFields.Concat(remoteFields)
+                    .Select(static f => new { label = f.Label, value = f.Value })
+                    .ToArray();
+
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    system = systemName,
+                    fields = combined,
+                    sources = allSources
+                });
             });
 
             app.MapPost("/api/system-note", async (HttpContext context) =>
@@ -1031,6 +1230,56 @@ public class WebServerService : IDisposable
                 await WriteJsonAsync(context, new { ok, message, count = _galnetService.Articles.Count });
             });
 
+            app.MapPost("/api/galpedia/lookup", async (HttpContext context) =>
+            {
+                if (Galpedia is null || !_configService.Current.EnableGalpedia)
+                {
+                    await WriteJsonAsync(context, new { ok = false, message = "Galpedia is disabled in Settings" });
+                    return;
+                }
+                if (!_galpediaSubscribed)
+                {
+                    _galpediaSubscribed = true;
+                    Galpedia.EntryUpdated += OnBroadcastRequested;
+                }
+                using var doc = await TryReadJsonBodyAsync(context);
+                string station = "";
+                if (doc is not null && doc.RootElement.TryGetProperty("station", out var stEl))
+                    station = stEl.GetString()?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(station))
+                    station = _fileWatcher.State.StationName;
+                var entry = await Galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage);
+                await WriteJsonAsync(context, new { ok = true, entry });
+            });
+
+            app.MapPost("/api/galpedia/speak", async (HttpContext context) =>
+            {
+                if (_alertSpeech is null)
+                {
+                    await WriteJsonAsync(context, new { ok = false, speaking = false });
+                    return;
+                }
+                using var doc = await TryReadJsonBodyAsync(context);
+                bool stop = doc is not null && doc.RootElement.TryGetProperty("stop", out var sEl) && sEl.ValueKind == JsonValueKind.True;
+                if (stop)
+                {
+                    _alertSpeech.StopSpeaking();
+                    await WriteJsonAsync(context, new { ok = true, speaking = false });
+                    return;
+                }
+                var entry = Galpedia?.CurrentEntry;
+                if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary))
+                {
+                    await WriteJsonAsync(context, new { ok = false, speaking = false });
+                    return;
+                }
+                string spoken = string.IsNullOrWhiteSpace(entry.Subtitle)
+                    ? $"{entry.Title}. {entry.Summary}"
+                    : $"{entry.Title}, {entry.Subtitle}. {entry.Summary}";
+                _alertSpeech.SpeakCustomText(spoken);
+                await WriteJsonAsync(context, new { ok = true, speaking = true });
+            });
+
             app.MapPost("/api/galaxy-status/refresh", async (HttpContext context) =>
             {
                 var snap = await _galaxyStatus.RefreshAsync();
@@ -1153,6 +1402,7 @@ public class WebServerService : IDisposable
 
             await _app.StartAsync(_cts.Token);
             IsRunning = true;
+            StartRadioSpectrumTimer();
             StatusMessage = $"Activo en puerto {port}";
             ServerStatusChanged?.Invoke();
         }
@@ -1177,6 +1427,7 @@ public class WebServerService : IDisposable
 
     public async Task StopAsync()
     {
+        StopRadioSpectrumTimer();
         if (!IsRunning || _app == null) return;
         try
         {
@@ -1321,6 +1572,10 @@ public class WebServerService : IDisposable
             operationsView = BuildOperationsView(state, language),
             spanshView = GetSpanshView(language),
             spanshEnabled = _configService.Current.EnableSpanshSystemData,
+            unifiedFactions = UnifiedDataMerger.BuildUnifiedFactions(state, state.WatchedBgsFactions, includeRemoteWatchlist: true),
+            unifiedStations = UnifiedDataMerger.BuildUnifiedStations(state, _spanshSystemDataService.State.Snapshot),
+            unifiedOnFoot = UnifiedDataMerger.BuildUnifiedOnFootInventory(state.BackpackInventory, state.ShipLockerInventory),
+            unifiedCarrierInventory = UnifiedDataMerger.BuildUnifiedCarrierInventory(state.CarrierCargo, state.CarrierMarketOrders),
             enabledIntegrations = new
             {
                 frontierCapi = _configService.Current.EnableFrontierCapi,
@@ -1331,6 +1586,7 @@ public class WebServerService : IDisposable
                 eliteBgsWatchlist = _configService.Current.EnableEliteBgsWatchlist,
                 ardentMarketApi = _configService.Current.EnableArdentMarketApi,
                 edastroDssa = _configService.Current.EnableEdastroDssa,
+                galpedia = _configService.Current.EnableGalpedia,
                 canonnUpload = _configService.Current.EnableCanonnUpload,
                 discord = _configService.Current.EnableDiscord
             },
@@ -1343,7 +1599,23 @@ public class WebServerService : IDisposable
                 eliteBgs: _eliteBgsWatchlist,
                 ardent: _ardentMarket,
                 edastroCanonn: _edastroCanonn,
-                discord: _discord),
+                discord: _discord,
+                galpedia: Galpedia,
+                language: language),
+            statusBarText = !string.IsNullOrWhiteSpace(_statusBarMessage)
+                ? _statusBarMessage
+                : SettingsTranslations.ForLanguage(language)["readyStatus"],
+            diagnosticIssues = AppDiagnosticsLogger.GetRecentIssuesSnapshot()
+                .Select(static i => new
+                {
+                    i.TimestampUtc,
+                    i.Level,
+                    i.Category,
+                    i.Message,
+                    i.Details,
+                    i.Occurrences
+                })
+                .ToArray(),
             inaraSystemUrl = _configService.Current.EnableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
                 ? CommunitySyncService.BuildInaraDeepLink("system", state.CurrentSystem)
                 : "",
@@ -1354,6 +1626,28 @@ public class WebServerService : IDisposable
             deckTabs = DeckLayoutService.BuildResolvedTabs(_configService.Current, _bindingsService, state, language, _configService.Current.HideUnassignedBindings),
             radioStatus = CockpitRadio?.GetStatus(),
             radioStations = CockpitRadio?.GetAllStations(),
+            radioPresets = CockpitRadio?.GetPresetStations(),
+            radioOptions = new
+            {
+                autoDuck = _configService.Current.RadioAutoDuckEnabled,
+                squelch = _configService.Current.RadioSquelchEnabled,
+                combatDuck = _configService.Current.RadioCombatDuckEnabled,
+                witchspaceStatic = _configService.Current.RadioWitchspaceStaticEnabled
+            },
+            audioMixer = new
+            {
+                masterVolume = _configService.Current.AudioMasterVolumePercent,
+                masterMuted = _configService.Current.AudioMasterMuted,
+                voiceVolume = _configService.Current.AudioVoiceVolumePercent,
+                voiceMuted = _configService.Current.AudioVoiceMuted,
+                alertsVolume = _configService.Current.AlertSoundVolumePercent,
+                alertsMuted = _configService.Current.AudioAlertsMuted,
+                radioVolume = _configService.Current.RadioVolumePercent,
+                radioMuted = _configService.Current.AudioRadioMuted,
+                voiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(_configService.Current.AudioVoiceDspMode),
+                rogerBeep = _configService.Current.AudioRogerBeepEnabled,
+                deckClick = _configService.Current.AudioDeckClickEnabled
+            },
             engineeringCatalog = StaticEngineeringCatalog,
             engineeringWishlistBlueprints = blueprints,
             carrierView = GetCarrierView(state.Carrier, language),
@@ -1369,6 +1663,11 @@ public class WebServerService : IDisposable
             loadoutLinks = GetCachedLoadoutLinks(state.LastLoadoutJson),
             engineeringWishlist = GetCachedEngineeringWishlist(blueprints, state),
             galnetArticles = GetCachedGalnetArticles(),
+            galpedia = Galpedia is null ? null : new
+            {
+                isLoading = Galpedia.IsLoading,
+                entry = Galpedia.CurrentEntry
+            },
             appVersion = HttpClientHeaderDefaults.ProductVersion
         };
     }
@@ -1637,6 +1936,75 @@ public class WebServerService : IDisposable
         }
     }
 
+    private void OnRadioStatusChanged(RadioStatusSnapshot status) => _ = BroadcastStateAsync();
+
+    private void StartRadioSpectrumTimer()
+    {
+        if (CockpitRadio is not null && !_radioSubscribed)
+        {
+            _radioSubscribed = true;
+            CockpitRadio.StatusChanged += OnRadioStatusChanged;
+        }
+        _radioSpectrumTimer?.Dispose();
+        _radioSpectrumTimer = new System.Threading.Timer(
+            _ => _ = BroadcastRadioSpectrumFrameAsync(),
+            null,
+            TimeSpan.FromMilliseconds(250),
+            TimeSpan.FromMilliseconds(85));
+    }
+
+    private void StopRadioSpectrumTimer()
+    {
+        if (CockpitRadio is not null && _radioSubscribed)
+        {
+            _radioSubscribed = false;
+            CockpitRadio.StatusChanged -= OnRadioStatusChanged;
+        }
+        _radioSpectrumTimer?.Dispose();
+        _radioSpectrumTimer = null;
+    }
+
+    private async Task BroadcastRadioSpectrumFrameAsync()
+    {
+        if (!IsRunning || _sockets.IsEmpty)
+            return;
+        float[]? radioBands = CockpitRadio?.GetSpectrumBands();
+        float[]? aiBands = _alertSpeech?.GetVoiceSpectrumBands();
+        if ((radioBands is null || radioBands.Length == 0) && (aiBands is null || aiBands.Length == 0))
+            return;
+        if (Interlocked.CompareExchange(ref _spectrumBroadcastBusy, 1, 0) != 0)
+            return;
+        try
+        {
+            var snapshot = _sockets.ToArray();
+            if (snapshot.Length == 0)
+                return;
+
+            if (radioBands is { Length: > 0 })
+            {
+                int[] pct = new int[radioBands.Length];
+                for (int i = 0; i < radioBands.Length; i++)
+                    pct[i] = Math.Clamp((int)Math.Round(radioBands[i] * 100f), 0, 100);
+                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new { type = "radio_spectrum", bands = pct });
+                await Task.WhenAll(snapshot.Select(kv => SendBytesToClientAsync(kv.Key, kv.Value, bytes)));
+            }
+
+            if (aiBands is { Length: > 0 })
+            {
+                int[] pct = new int[aiBands.Length];
+                for (int i = 0; i < aiBands.Length; i++)
+                    pct[i] = Math.Clamp((int)Math.Round(aiBands[i] * 100f), 0, 100);
+                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new { type = "ai_spectrum", bands = pct });
+                await Task.WhenAll(snapshot.Select(kv => SendBytesToClientAsync(kv.Key, kv.Value, bytes)));
+            }
+        }
+        catch { /* non-fatal visualizer tick */ }
+        finally
+        {
+            Interlocked.Exchange(ref _spectrumBroadcastBusy, 0);
+        }
+    }
+
     private async Task SendBytesToClientAsync(Guid id, WebSocketClient client, byte[] bytes)
     {
         if (client.Socket.State != WebSocketState.Open)
@@ -1745,6 +2113,7 @@ public class WebServerService : IDisposable
 
     public void Dispose()
     {
+        StopRadioSpectrumTimer();
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _bindingsService.BindingsUpdated -= OnBindingsUpdated;
         _alertService.AlertsChanged -= OnBroadcastRequested;
@@ -1752,6 +2121,8 @@ public class WebServerService : IDisposable
         _configService.ConfigChanged -= OnConfigChanged;
         _galaxyStatus.StatusUpdated -= OnGalaxyStatusUpdated;
         _galnetService.ArticlesUpdated -= OnBroadcastRequested;
+        if (Galpedia is not null && _galpediaSubscribed)
+            Galpedia.EntryUpdated -= OnBroadcastRequested;
         if (_eliteBgsWatchlist is not null)
             _eliteBgsWatchlist.WatchlistUpdated -= OnBgsWatchlistUpdated;
         if (_edastroCanonn is not null)

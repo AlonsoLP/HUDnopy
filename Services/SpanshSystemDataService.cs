@@ -1470,6 +1470,104 @@ public sealed class SpanshSystemDataService : IDisposable
 
         return list;
     }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RouteSystemSpanshSummary> _routeSpanshCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Side-effect-free, cached Spansh system lookup for a route jump (stations, bodies, economy, security, Powerplay).
+    /// Respects AppConfig.EnableSpanshSystemData and never mutates the active system snapshot.
+    /// </summary>
+    public async Task<RouteSystemSpanshSummary?> LookupRouteSystemSpanshAsync(string systemName, CancellationToken ct = default)
+    {
+        if (!_configService.Current.EnableSpanshSystemData || string.IsNullOrWhiteSpace(systemName) || systemName == "---")
+            return null;
+
+        string key = systemName.Trim();
+        if (_routeSpanshCache.TryGetValue(key, out var cached))
+            return cached;
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            var token = timeoutCts.Token;
+
+            var payload = new
+            {
+                filters = new { name = new { value = key } },
+                size = 1,
+                page = 0
+            };
+            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var resp = await _httpClient.PostAsync("https://spansh.co.uk/api/systems/search", content, token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+            if (!doc.RootElement.TryGetProperty("results", out var results) ||
+                results.ValueKind != JsonValueKind.Array ||
+                results.GetArrayLength() == 0)
+            {
+                return null;
+            }
+
+            var sys = results[0];
+            string matchedName = sys.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() ?? "" : "";
+            if (!string.Equals(matchedName.Trim(), key, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            int bodyCount = sys.TryGetProperty("body_count", out var bcEl) && bcEl.ValueKind == JsonValueKind.Number ? bcEl.GetInt32() : 0;
+            string allegiance = sys.TryGetProperty("allegiance", out var alEl) && alEl.ValueKind == JsonValueKind.String ? alEl.GetString() ?? "" : "";
+            string government = sys.TryGetProperty("government", out var gvEl) && gvEl.ValueKind == JsonValueKind.String ? gvEl.GetString() ?? "" : "";
+            string economy = sys.TryGetProperty("primary_economy", out var ecEl) && ecEl.ValueKind == JsonValueKind.String ? ecEl.GetString() ?? "" : "";
+            string security = sys.TryGetProperty("security", out var scEl) && scEl.ValueKind == JsonValueKind.String ? scEl.GetString() ?? "" : "";
+            long population = sys.TryGetProperty("population", out var popEl) && popEl.ValueKind == JsonValueKind.Number ? popEl.GetInt64() : 0;
+
+            string power = sys.TryGetProperty("controlling_power", out var cpEl) && cpEl.ValueKind == JsonValueKind.String ? cpEl.GetString() ?? "" : "";
+            string powerState = sys.TryGetProperty("power_state", out var psEl) && psEl.ValueKind == JsonValueKind.String ? psEl.GetString() ?? "" : "";
+            string powerInfo = !string.IsNullOrWhiteSpace(power)
+                ? (!string.IsNullOrWhiteSpace(powerState) ? $"{power} ({powerState})" : power)
+                : "";
+
+            int stationCount = 0;
+            var topStations = new List<string>();
+            if (sys.TryGetProperty("stations", out var stArr) && stArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var st in stArr.EnumerateArray())
+                {
+                    string stType = st.TryGetProperty("type", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    if (stType.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    stationCount++;
+                    if (topStations.Count < 4)
+                    {
+                        string sn = st.TryGetProperty("name", out var snEl) && snEl.ValueKind == JsonValueKind.String ? snEl.GetString() ?? "" : "";
+                        if (!string.IsNullOrWhiteSpace(sn))
+                            topStations.Add(sn);
+                    }
+                }
+            }
+
+            var summary = new RouteSystemSpanshSummary(
+                key,
+                bodyCount,
+                stationCount,
+                string.Join(", ", topStations),
+                allegiance,
+                government,
+                economy,
+                security,
+                population,
+                powerInfo);
+            _routeSpanshCache[key] = summary;
+            return summary;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }
 
 public sealed record SpanshServiceStationItem(

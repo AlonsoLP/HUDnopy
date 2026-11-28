@@ -70,6 +70,57 @@ internal static class AlertSpeechTranslations
             "carrier-activity" => string.Format(culture, text["carrierRequestDest"], "Colonia"),
             "exploration-activity" => string.Format(culture, text["fssBodies"], 24),
             "copilot-safety" => string.Format(culture, text["jumpHazard"], "Jackson's Lighthouse"),
+            "odyssey-vitals" => ActivityAlertTranslations.Format(language, "odysseyVitals", "O2 25%"),
+            "cargo-full" => ActivityAlertTranslations.Format(language, "cargoFull", Math.Clamp(config.CargoFullThresholdPercent, 50, 100), 64, 64),
+            "fuel-scoop-full" => ActivityAlertTranslations.Format(language, "fuelScoopFull"),
+            "exobio-sample-ready" => string.Format(culture, text["exoDistance"], text["organicSpecies"]),
+            "fsd-health-low" => string.Format(culture, text["fsdWear"], Math.Max(10, Math.Clamp(config.FsdHealthThresholdPercent, 20, 95) - 5)),
+            "high-gravity" => string.Format(culture, text["highGravity"], Math.Round(Math.Clamp(config.HighGravityThresholdG, 0.5, 5.0), 1)),
+            "sco-warning" => text["scoWarning"],
+            "module-damage" => string.Format(culture, text["moduleDamage"], "Thrusters", 65),
+            "under-attack" => text["underAttack"],
+            "ship-scanned" => text["shipScanned"],
+            "wanted-target" => string.Format(culture, text["wantedTarget"], "Anaconda", 350000),
+            "route-fuel" => text["routeFuelWarning"],
+            "limpets-reminder" => text["limpetsReminder"],
+            "mining-prospect" => string.Format(culture, text["miningTarget"], "Platinum", 42),
+            "wishlist-material" => string.Format(culture, text["wishlistMaterial"], "Pharmaceutical Isolators"),
+            "silent-running" => ActivityAlertTranslations.Format(language, "silentRunning"),
+            "flight-assist-off" => ActivityAlertTranslations.Format(language, "flightAssistOff"),
+            "heat-damage" => ActivityAlertTranslations.Format(language, "heatDamage"),
+            "carrier-tritium-low" => ActivityAlertTranslations.Format(language, "carrierTritiumLow", 140),
+            "shields-restored" => ActivityAlertTranslations.Format(language, "shieldsRestored"),
+            "fighter-srv-damage" => ActivityAlertTranslations.Format(language, "fighterSrvDamage", "SLF"),
+            "target-shields-down" => ActivityAlertTranslations.Format(language, "targetShieldsDown", "Anaconda"),
+            "scoopable-star" => string.Format(culture, text["jumpScoopable"], "Sol"),
+            "high-value-body" => ActivityAlertTranslations.Format(language, "highValueBody", "Sol 3", "Earth-like world"),
+            "docking-pad" => ActivityAlertTranslations.Format(language, "dockingPad", "Jameson Memorial", "Pad 24"),
+            "docking-denied" => ActivityAlertTranslations.Format(language, "dockingDenied", "Jameson Memorial", "NoSpace"),
+            "route-complete" => ActivityAlertTranslations.Format(language, "routeComplete", "Colonia"),
+            "jet-cone-boost" => ActivityAlertTranslations.Format(language, "jetConeBoost", "4.0"),
+            "material-full" => ActivityAlertTranslations.Format(language, "materialFull", "Iron", 300),
+            "community-goal-update" => ActivityAlertTranslations.Format(language, "cgUpdate", "Galactic Initiative", "Top 25%"),
+            "player-message" => ActivityAlertTranslations.Format(language, "playerMessage", "CMDR Jameson", "o7"),
+            "emergency-drop" => ActivityAlertTranslations.Format(language, "emergencyDrop", "Heat Warning"),
+            "afmu-repairs" => ActivityAlertTranslations.Format(language, "afmuRepairs", "Frame Shift Drive"),
+            "odyssey-temp-warn" => ActivityAlertTranslations.Format(language, "odysseyTempWarn", "HOT"),
+            "mission-redirected" => ActivityAlertTranslations.Format(language, "missionRedirected", "Jameson Memorial"),
+            "hostile-system" => ActivityAlertTranslations.Format(language, "hostileSystem", "Shinrarta Dezhra", "Anarchy"),
+            "rank-promotion" => ActivityAlertTranslations.Format(language, "rankPromotion", "Elite"),
+            "first-discovery" => ActivityAlertTranslations.Format(language, "firstDiscovery", "Colonia 4 A"),
+            "mining-hotspot" => ActivityAlertTranslations.Format(language, "miningHotspot", "Omicron Capricorni B 1 A Ring", "Platinum"),
+            "carrier-jump-countdown" => ActivityAlertTranslations.Format(language, "carrierCountdown", "Colonia", 5),
+            "transfer-complete" => ActivityAlertTranslations.Format(language, "transferComplete", "Imperial Cutter", "Jameson Memorial"),
+            "synthesis-complete" => ActivityAlertTranslations.Format(language, "synthesisComplete", "FSD Injection"),
+            "passenger-alert" => ActivityAlertTranslations.Format(language, "passengerAlert", "VIP Passenger"),
+            "thargoid-contact" => ActivityAlertTranslations.Format(language, "thargoidContact", "Thargoid Interceptor"),
+            "notoriety-increase" => ActivityAlertTranslations.Format(language, "notorietyIncrease", "Murder"),
+            "combat-gear-reminder" => ActivityAlertTranslations.Format(language, "combatGearReminder", "Landing Gear"),
+            "supercruise-assist-off" => ActivityAlertTranslations.Format(language, "supercruiseAssistOff"),
+            "surface-touchdown" => ActivityAlertTranslations.Format(language, "surfaceTouchdown", "Sol 3 A"),
+            "odyssey-combat-alert" => ActivityAlertTranslations.Format(language, "odysseyCombat", "Suit shields down"),
+            "external-service-error" => ActivityAlertTranslations.Format(language, "externalServiceError", "Frontier cAPI", "Token expired"),
+            "galnet-news" => ActivityAlertTranslations.Format(language, "galnetNews", "Galactic Summit Report"),
             _ => $"{definition.Name}. {definition.Description}"
         };
     }
@@ -315,6 +366,47 @@ internal static class AlertSpeechTranslations
 
             case "underAttackTitle":
                 return text["underAttack"];
+
+            case "odysseyVitalsTitle":
+            case "cargoFullTitle":
+            case "fuelScoopFullTitle":
+            case "silentRunningTitle":
+            case "flightAssistOffTitle":
+            case "heatDamageTitle":
+            case "moduleMalfunctionTitle":
+            case "carrierTritiumLowTitle":
+            case "shieldsRestoredTitle":
+            case "fighterSrvDamageTitle":
+            case "targetShieldsDownTitle":
+            case "highValueBodyTitle":
+            case "dockingPadTitle":
+            case "dockingDeniedTitle":
+            case "routeCompleteTitle":
+            case "jetConeBoostTitle":
+            case "materialFullTitle":
+            case "cgUpdateTitle":
+            case "playerMessageTitle":
+            case "emergencyDropTitle":
+            case "afmuRepairsTitle":
+            case "odysseyTempWarnTitle":
+            case "missionRedirectedTitle":
+            case "hostileSystemTitle":
+            case "rankPromotionTitle":
+            case "firstDiscoveryTitle":
+            case "miningHotspotTitle":
+            case "carrierCountdownTitle":
+            case "transferCompleteTitle":
+            case "synthesisCompleteTitle":
+            case "passengerAlertTitle":
+            case "thargoidContactTitle":
+            case "notorietyIncreaseTitle":
+            case "combatGearReminderTitle":
+            case "supercruiseAssistOffTitle":
+            case "surfaceTouchdownTitle":
+            case "odysseyCombatTitle":
+            case "externalServiceErrorTitle":
+            case "galnetNewsTitle":
+                return ActivityAlertTranslations.Format(culture.Name, localization.MessageKey, localization.Arguments);
 
             default:
                 return text["fssComplete"];

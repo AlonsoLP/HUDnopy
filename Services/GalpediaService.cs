@@ -1,0 +1,533 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/GalpediaService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Historical and lore lookup service ("Galpedia") for Elite Dangerous
+//              stations combining curated in-game lore with the Wikimedia REST API
+//              across all 6 HUDnopy languages and a local disk cache.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Immutable historical/lore entry displayed in the Galpedia panel.
+/// </summary>
+public sealed record GalpediaEntry(
+    string StationName,
+    string QueryName,
+    string Title,
+    string Subtitle,
+    string Summary,
+    string Source,
+    string ArticleUrl,
+    string InaraUrl,
+    string ThumbnailUrl,
+    string Language,
+    bool Found);
+
+/// <summary>
+/// Resolves historical and lore background ("Galpedia") for Elite Dangerous stations
+/// using curated Elite lore + the official Wikipedia REST API in the active HUD language,
+/// backed by an in-memory and local JSON disk cache.
+/// </summary>
+public sealed class GalpediaService : IDisposable
+{
+    private const int MaxCacheEntries = 250;
+    private static readonly Regex CarrierCallsignRegex = new(@"^[A-Z0-9]{3}-[A-Z0-9]{3}$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex TrailingDigitsRegex = new(@"\s+\d+$", RegexOptions.Compiled);
+
+    private static readonly string[] StationSuffixes =
+    [
+        "Research Facility", "Research Station", "Research Base", "Research Outpost",
+        "Mining Outpost", "Mining Station", "Mining Facility", "Mining Base",
+        "Science Facility", "Science Station", "Science Outpost",
+        "Military Outpost", "Military Base", "Military Installation",
+        "Starport", "Station", "Orbital", "Terminal", "Enterprise", "Settlement",
+        "Installation", "Observatory", "Laboratory", "Sanctuary", "Refinery",
+        "Outpost", "Gateway", "Landing", "Prospect", "Citadel", "Fortress",
+        "Complex", "Facility", "Barracks", "Campsite", "Holdings", "Shipyard",
+        "Memorial", "Foundry", "Arsenal", "Bastion", "Retreat", "Heights",
+        "Crossing", "Platform", "Exchange", "Colony", "Beacon", "Survey",
+        "Vision", "Resort", "Legacy", "Market", "Bazaar", "Square", "Fields",
+        "Portal", "Anchor", "Haven", "Relay", "Depot", "Works", "Plant",
+        "Mines", "Point", "Plaza", "Court", "Tower", "Spire", "Vault",
+        "Bridge", "Grove", "Ranch", "Forge", "Folly", "Crest", "Reach",
+        "Port", "Ring", "Dock", "Base", "City", "Keep", "Mine", "Park",
+        "Hold", "Rest", "Silo", "Camp", "View", "Farm", "Mill", "Hall",
+        "Dome", "Arch", "Pass", "Hub", "Lab"
+    ];
+
+    private static readonly Dictionary<string, (string Title, string Subtitle, string Summary, string WikiUrl)> CuratedLore =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Jameson Memorial"] = (
+                "Jameson Memorial",
+                "Pilots' Federation HQ · Shinrarta Dezhra",
+                "Headquarters of the Pilots' Federation in Shinrarta Dezhra, named in honour of Commander John Jameson—the legendary pilot who deployed the Mycoid weapon against the Thargoids in 3151. Access requires at least one Elite rank and grants a permanent 10% discount on every ship and standard module in the galaxy.",
+                "https://elite-dangerous.fandom.com/wiki/Jameson_Memorial"),
+            ["Hutton Orbital"] = (
+                "Hutton Orbital",
+                "Alpha Centauri · 0.22 LY Supercruise Pilgrimage",
+                "An iconic outpost orbiting Eden around Proxima Centauri, located 0.22 light-years (~6.78 million Ls) from the Alpha Centauri arrival star. Reaching it requires roughly 90 minutes in supercruise and is famous across the galaxy for the rare Hutton Mug and Centauri Mega Gin—and the classic 'free Anaconda' pilot prank.",
+                "https://elite-dangerous.fandom.com/wiki/Hutton_Orbital"),
+            ["Jaques Station"] = (
+                "Jaques Station",
+                "Colonia · Mobile Orbis Starport",
+                "Owned and operated by Jaques, a centuries-old cyborg bartender, this modified Orbis starport was fitted with massive engines to attempt a jump to Beagle Point in 3302. A misjump stranded it 22,000 light-years from Sol, sparking the foundation of the Colonia bubble.",
+                "https://elite-dangerous.fandom.com/wiki/Jaques_Station"),
+            ["Explorer's Anchorage"] = (
+                "Explorer's Anchorage",
+                "Stuemeae FG-Y d7561 · Sagittarius A*",
+                "An Ocellus starport constructed in 3305 just 3.6 light-years from the supermassive black hole Sagittarius A* through the massive Distant Worlds 2 community expedition, serving as humanity's primary deep-space haven at the galactic core.",
+                "https://elite-dangerous.fandom.com/wiki/Explorer%27s_Anchorage"),
+            ["Darnielle's Progress"] = (
+                "Darnielle's Progress",
+                "Maia · Pleiades Nebula",
+                "One of the earliest planetary ports established in the Pleiades Nebula, historically famous as the primary commercial source of Meta-Alloys required to unlock engineer Felicity Farseer and repair stations damaged by Thargoid Sensor interference.",
+                "https://elite-dangerous.fandom.com/wiki/Darnielle%27s_Progress"),
+            ["Rackham's Peak"] = (
+                "Rackham's Peak",
+                "HIP 58832 · Roof of the Galaxy",
+                "An outpost perched over 5,000 light-years above the galactic plane—reachable only by Fleet Carrier—built by trillionaire Zachary Rackham as an exclusive luxury bar overlooking the entire Milky Way.",
+                "https://elite-dangerous.fandom.com/wiki/Rackham%27s_Peak"),
+            ["Abraham Lincoln"] = (
+                "Abraham Lincoln",
+                "Sol · Earth Orbit Starport",
+                "A grand Federation Orbis starport orbiting Earth in the Sol system, named after Abraham Lincoln (1809–1865), the 16th President of the United States. It serves as a prestigious diplomatic and commercial gateway to humanity's cradle.",
+                "https://en.wikipedia.org/wiki/Abraham_Lincoln"),
+            ["Galileo"] = (
+                "Galileo",
+                "Sol · Lunar Orbit Starport",
+                "An Orbis starport orbiting the Moon in the Sol system, named after Italian astronomer and physicist Galileo Galilei (1564–1642), whose telescopic observations revolutionized astronomy.",
+                "https://en.wikipedia.org/wiki/Galileo_Galilei"),
+            ["M. Gorbachev"] = (
+                "M. Gorbachev",
+                "Sol · Earth Orbit Starport",
+                "A Federation Orbis starport orbiting Earth in the Sol system, named after Mikhail Gorbachev (1931–2022), the final leader of the Soviet Union and Nobel Peace Prize laureate.",
+                "https://en.wikipedia.org/wiki/Mikhail_Gorbachev")
+        };
+
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+    private readonly string _cachePath;
+    private readonly ConcurrentDictionary<string, GalpediaEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _stateLock = new();
+    private readonly object _fileLock = new();
+    private GalpediaEntry? _currentEntry;
+    private bool _isLoading;
+    private string _lastAutoKey = "";
+    private bool _disposed;
+
+    public event Action? EntryUpdated;
+
+    public GalpediaEntry? CurrentEntry
+    {
+        get { lock (_stateLock) return _currentEntry; }
+    }
+
+    public bool IsLoading
+    {
+        get { lock (_stateLock) return _isLoading; }
+    }
+
+    public GalpediaService(HttpClient? httpClient = null, string? customCachePath = null)
+    {
+        _ownsHttp = httpClient is null;
+        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        if (_ownsHttp)
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("HUDnopy/0.5 (Elite Dangerous Telemetry HUD; https://github.com/AlonsoLP/HUDnopy)");
+
+        _cachePath = customCachePath ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "HUDnopy",
+            "galpedia_cache.json");
+
+        LoadCacheFromDisk();
+    }
+
+    /// <summary>
+    /// Extracts the searchable historical/biographical subject name from an Elite Dangerous station name.
+    /// Returns an empty string for Fleet Carrier callsigns or empty inputs.
+    /// </summary>
+    public static string ExtractSubjectName(string? stationName)
+    {
+        if (string.IsNullOrWhiteSpace(stationName))
+            return "";
+
+        string clean = stationName.Trim();
+        if (CarrierCallsignRegex.IsMatch(clean))
+            return "";
+
+        // Strip trailing Fleet Carrier callsign if formatted like "My Carrier (ABC-123)"
+        int paren = clean.LastIndexOf('(');
+        if (paren > 0 && clean.EndsWith(')') && CarrierCallsignRegex.IsMatch(clean[(paren + 1)..^1].Trim()))
+            return "";
+
+        // Keep curated lore titles intact
+        if (CuratedLore.ContainsKey(clean))
+            return clean;
+
+        // Strip trailing numbers like "Hub 2"
+        string subject = TrailingDigitsRegex.Replace(clean, "").Trim();
+
+        // Iteratively strip known Elite station suffixes (up to 2 passes for compound suffixes like "Mining Outpost")
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool stripped = false;
+            foreach (string suffix in StationSuffixes)
+            {
+                if (subject.Length > suffix.Length + 2 &&
+                    subject.EndsWith(" " + suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    subject = subject[..^(suffix.Length + 1)].Trim();
+                    stripped = true;
+                    break;
+                }
+            }
+            if (!stripped)
+                break;
+        }
+
+        // Remove trailing possessive "'s" or "’s" (e.g. "Galileo's" -> "Galileo")
+        if (subject.EndsWith("'s", StringComparison.OrdinalIgnoreCase) || subject.EndsWith("’s", StringComparison.OrdinalIgnoreCase))
+            subject = subject[..^2].Trim();
+
+        subject = subject.Trim(' ', '-', '·', ',');
+        return subject.Length >= 3 ? subject : "";
+    }
+
+    /// <summary>
+    /// Builds the direct Inara station search URL for a station name.
+    /// </summary>
+    public static string BuildInaraStationUrl(string? stationName)
+    {
+        string clean = (stationName ?? "").Trim();
+        return string.IsNullOrWhiteSpace(clean)
+            ? "https://inara.cz/elite/stations/"
+            : $"https://inara.cz/elite/station/?search={Uri.EscapeDataString(clean)}";
+    }
+
+    /// <summary>
+    /// Automatically resolves Galpedia once per (station, language) pair when docked.
+    /// </summary>
+    public void RequestAutoLookup(string? stationName, string language)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(stationName))
+            return;
+
+        string clean = stationName.Trim();
+        if (CarrierCallsignRegex.IsMatch(clean))
+            return;
+
+        string lang = NormalizeWikiLanguage(language);
+        string key = $"{lang}|{clean}";
+        lock (_stateLock)
+        {
+            if (string.Equals(_lastAutoKey, key, StringComparison.OrdinalIgnoreCase))
+                return;
+            _lastAutoKey = key;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try { await LookupStationAsync(clean, language).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppDiagnosticsLogger.Warn("Galpedia", $"Background station lookup failed for '{clean}': {ex.Message}");
+            }
+        });
+    }
+
+    /// <summary>
+    /// Looks up historical/lore information for the specified station name in the requested HUD language.
+    /// </summary>
+    public async Task<GalpediaEntry> LookupStationAsync(string stationName, string language, CancellationToken cancellationToken = default)
+    {
+        string cleanStation = (stationName ?? "").Trim();
+        string inaraUrl = BuildInaraStationUrl(cleanStation);
+        string wikiLang = NormalizeWikiLanguage(language);
+
+        if (string.IsNullOrWhiteSpace(cleanStation))
+        {
+            var empty = new GalpediaEntry("", "", "", "", "", "", "", inaraUrl, "", language, false);
+            SetCurrentEntry(empty, false);
+            return empty;
+        }
+
+        string cacheKey = $"{wikiLang}|{cleanStation}";
+        if (_cache.TryGetValue(cacheKey, out var cached))
+        {
+            SetCurrentEntry(cached, false);
+            return cached;
+        }
+
+        // 1. Check curated Elite Dangerous iconic lore first
+        if (CuratedLore.TryGetValue(cleanStation, out var lore))
+        {
+            var loreEntry = new GalpediaEntry(
+                cleanStation,
+                cleanStation,
+                lore.Title,
+                lore.Subtitle,
+                lore.Summary,
+                "Elite Lore",
+                lore.WikiUrl,
+                inaraUrl,
+                "",
+                language,
+                true);
+            SaveToCache(cacheKey, loreEntry);
+            SetCurrentEntry(loreEntry, false);
+            return loreEntry;
+        }
+
+        string subject = ExtractSubjectName(cleanStation);
+        if (string.IsNullOrWhiteSpace(subject))
+        {
+            var notFound = new GalpediaEntry(cleanStation, "", cleanStation, "", "", "", "", inaraUrl, "", language, false);
+            SetCurrentEntry(notFound, false);
+            return notFound;
+        }
+
+        lock (_stateLock)
+            _isLoading = true;
+        EntryUpdated?.Invoke();
+
+        try
+        {
+            // 2. Try Wikipedia in active HUD language first, then fallback to English if needed
+            GalpediaEntry? resolved = await FetchFromWikipediaAsync(cleanStation, subject, wikiLang, language, inaraUrl, cancellationToken).ConfigureAwait(false);
+            if (resolved is null && !string.Equals(wikiLang, "en", StringComparison.OrdinalIgnoreCase))
+                resolved = await FetchFromWikipediaAsync(cleanStation, subject, "en", language, inaraUrl, cancellationToken).ConfigureAwait(false);
+
+            resolved ??= new GalpediaEntry(cleanStation, subject, cleanStation, "", "", "", "", inaraUrl, "", language, false);
+            SaveToCache(cacheKey, resolved);
+            SetCurrentEntry(resolved, false);
+            return resolved;
+        }
+        catch (OperationCanceledException)
+        {
+            SetLoading(false);
+            throw;
+        }
+        catch
+        {
+            var failed = new GalpediaEntry(cleanStation, subject, cleanStation, "", "", "", "", inaraUrl, "", language, false);
+            SetCurrentEntry(failed, false);
+            return failed;
+        }
+    }
+
+    private async Task<GalpediaEntry?> FetchFromWikipediaAsync(
+        string stationName,
+        string subject,
+        string wikiLang,
+        string hudLanguage,
+        string inaraUrl,
+        CancellationToken ct)
+    {
+        // Step A: Direct REST summary lookup
+        var direct = await TryGetSummaryAsync(stationName, subject, subject, wikiLang, hudLanguage, inaraUrl, ct).ConfigureAwait(false);
+        if (direct is not null)
+            return direct;
+
+        // Step B: Search API fallback (prioritizing historical/scientific/astronomy figures for single-word names)
+        bool isSingleWord = !subject.Contains(' ', StringComparison.Ordinal);
+        string searchQuery = isSingleWord
+            ? $"{subject} astronomer OR scientist OR astronaut OR explorer OR author"
+            : subject;
+
+        string searchUrl = $"https://{wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={Uri.EscapeDataString(searchQuery)}&srlimit=3&format=json";
+        using var searchResp = await _http.GetAsync(searchUrl, ct).ConfigureAwait(false);
+        if (!searchResp.IsSuccessStatusCode)
+            return null;
+
+        string searchJson = await searchResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using var searchDoc = JsonDocument.Parse(searchJson);
+        if (!searchDoc.RootElement.TryGetProperty("query", out var queryEl) ||
+            !queryEl.TryGetProperty("search", out var resultsEl) ||
+            resultsEl.ValueKind != JsonValueKind.Array)
+            return null;
+
+        foreach (var item in resultsEl.EnumerateArray())
+        {
+            string title = item.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "" : "";
+            if (string.IsNullOrWhiteSpace(title))
+                continue;
+
+            // Ensure the candidate title actually relates to our subject token
+            if (!title.Contains(subject, StringComparison.OrdinalIgnoreCase) &&
+                !subject.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(tok => tok.Length < 3 || title.Contains(tok, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            var candidate = await TryGetSummaryAsync(stationName, subject, title, wikiLang, hudLanguage, inaraUrl, ct).ConfigureAwait(false);
+            if (candidate is not null)
+                return candidate;
+        }
+
+        return null;
+    }
+
+    private async Task<GalpediaEntry?> TryGetSummaryAsync(
+        string stationName,
+        string subject,
+        string pageTitle,
+        string wikiLang,
+        string hudLanguage,
+        string inaraUrl,
+        CancellationToken ct)
+    {
+        string url = $"https://{wikiLang}.wikipedia.org/api/rest_v1/page/summary/{Uri.EscapeDataString(pageTitle.Replace(' ', '_'))}";
+        using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+            return null;
+
+        string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        string type = root.TryGetProperty("type", out var typeEl) ? typeEl.GetString() ?? "" : "";
+        if (!string.Equals(type, "standard", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        string title = root.TryGetProperty("title", out var titleEl) ? titleEl.GetString() ?? "" : "";
+        string description = root.TryGetProperty("description", out var descEl) ? descEl.GetString() ?? "" : "";
+        string extract = root.TryGetProperty("extract", out var extEl) ? extEl.GetString() ?? "" : "";
+        if (string.IsNullOrWhiteSpace(extract))
+            return null;
+
+        string articleUrl = "";
+        if (root.TryGetProperty("content_urls", out var cu) &&
+            cu.TryGetProperty("desktop", out var desk) &&
+            desk.TryGetProperty("page", out var pageEl))
+        {
+            articleUrl = pageEl.GetString() ?? "";
+        }
+
+        string thumbUrl = "";
+        if (root.TryGetProperty("thumbnail", out var th) &&
+            th.TryGetProperty("source", out var srcEl))
+        {
+            thumbUrl = srcEl.GetString() ?? "";
+        }
+
+        string trimmedSummary = TrimSummary(extract, 520);
+        return new GalpediaEntry(
+            stationName,
+            subject,
+            string.IsNullOrWhiteSpace(title) ? subject : title,
+            description,
+            trimmedSummary,
+            $"Wikipedia ({wikiLang})",
+            articleUrl,
+            inaraUrl,
+            thumbUrl,
+            hudLanguage,
+            true);
+    }
+
+    private static string TrimSummary(string text, int maxChars)
+    {
+        string clean = Regex.Replace(text.Trim(), @"\s+", " ");
+        if (clean.Length <= maxChars)
+            return clean;
+
+        int cut = clean.LastIndexOf('.', maxChars);
+        if (cut >= maxChars / 2)
+            return clean[..(cut + 1)];
+        return clean[..maxChars].TrimEnd() + "…";
+    }
+
+    private static string NormalizeWikiLanguage(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+            return "en";
+        int dash = language.IndexOf('-');
+        string code = (dash > 0 ? language[..dash] : language).Trim().ToLowerInvariant();
+        return code is "es" or "en" or "fr" or "de" or "ru" or "pt" ? code : "en";
+    }
+
+    private void SetCurrentEntry(GalpediaEntry entry, bool loading)
+    {
+        lock (_stateLock)
+        {
+            _currentEntry = entry;
+            _isLoading = loading;
+        }
+        EntryUpdated?.Invoke();
+    }
+
+    private void SetLoading(bool loading)
+    {
+        lock (_stateLock)
+            _isLoading = loading;
+        EntryUpdated?.Invoke();
+    }
+
+    private void SaveToCache(string key, GalpediaEntry entry)
+    {
+        _cache[key] = entry;
+        if (_cache.Count > MaxCacheEntries)
+        {
+            foreach (string oldKey in _cache.Keys.Take(_cache.Count - MaxCacheEntries).ToList())
+                _cache.TryRemove(oldKey, out _);
+        }
+
+        try
+        {
+            lock (_fileLock)
+            {
+                string? dir = Path.GetDirectoryName(_cachePath);
+                if (!string.IsNullOrWhiteSpace(dir))
+                    Directory.CreateDirectory(dir);
+                string json = JsonSerializer.Serialize(_cache);
+                File.WriteAllText(_cachePath, json);
+            }
+        }
+        catch
+        {
+            // Non-fatal cache persistence failure
+        }
+    }
+
+    private void LoadCacheFromDisk()
+    {
+        try
+        {
+            if (!File.Exists(_cachePath))
+                return;
+            string json = File.ReadAllText(_cachePath);
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, GalpediaEntry>>(json);
+            if (loaded is null)
+                return;
+            foreach (var kv in loaded.Take(MaxCacheEntries))
+                _cache[kv.Key] = kv.Value;
+        }
+        catch
+        {
+            // Ignore corrupt cache
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        if (_ownsHttp)
+            _http.Dispose();
+    }
+}

@@ -117,18 +117,37 @@ internal static class CarrierJournal
             "CarrierDecommission" or "CarrierCancelDecommission"))
             return;
 
+        // Ignore Squadron Carriers (or any non-personal carrier type) so they never overwrite the commander's personal Fleet Carrier
+        string? carrierType = Text(data, "CarrierType");
+        if (!string.IsNullOrWhiteSpace(carrierType) &&
+            !string.Equals(carrierType, "FleetCarrier", StringComparison.OrdinalIgnoreCase))
+            return;
+
         long? id = Long(data, type == "CarrierJump" ? "MarketID" : "CarrierID");
         if (!id.HasValue) return;
 
         if (!CarriersById.TryGetValue(id.Value, out var existing))
         {
-            if (state.Carrier?.Id == id.Value)
+            string? evtCallsign = Text(data, "Callsign");
+            if (state.Carrier is not null &&
+                (state.Carrier.Id == id.Value ||
+                 state.Carrier.Id <= 0 ||
+                 (!string.IsNullOrWhiteSpace(evtCallsign) &&
+                  string.Equals(state.Carrier.Callsign, evtCallsign, StringComparison.OrdinalIgnoreCase))))
             {
                 existing = state.Carrier.Snapshot();
+                existing.Id = id.Value;
             }
             else
             {
                 if (type is not ("CarrierBuy" or "CarrierStats" or "CarrierLocation"))
+                    return;
+                // Never allow a bare CarrierLocation for a different/unknown ID to wipe an already populated Fleet Carrier
+                if (type == "CarrierLocation" && state.Carrier is not null &&
+                    (!string.IsNullOrWhiteSpace(state.Carrier.Name) ||
+                     !string.IsNullOrWhiteSpace(state.Carrier.Callsign) ||
+                     state.Carrier.Fuel.HasValue ||
+                     state.Carrier.Balance.HasValue))
                     return;
                 existing = new CarrierState { Id = id.Value };
             }
@@ -136,6 +155,25 @@ internal static class CarrierJournal
         else
         {
             existing = existing.Snapshot();
+            // If Frontier cAPI already populated richer fields on state.Carrier for this same carrier, preserve them
+            if (state.Carrier is not null &&
+                (state.Carrier.Id == id.Value ||
+                 (!string.IsNullOrWhiteSpace(existing.Callsign) &&
+                  string.Equals(state.Carrier.Callsign, existing.Callsign, StringComparison.OrdinalIgnoreCase))))
+            {
+                if (string.IsNullOrWhiteSpace(existing.Name)) existing.Name = state.Carrier.Name;
+                if (string.IsNullOrWhiteSpace(existing.Callsign)) existing.Callsign = state.Carrier.Callsign;
+                existing.Fuel ??= state.Carrier.Fuel;
+                existing.Balance ??= state.Carrier.Balance;
+                existing.Reserve ??= state.Carrier.Reserve;
+                existing.Available ??= state.Carrier.Available;
+                existing.ReservePercent ??= state.Carrier.ReservePercent;
+                existing.TaxRate ??= state.Carrier.TaxRate;
+                existing.WeeklyUpkeep ??= state.Carrier.WeeklyUpkeep;
+                existing.Capacity ??= state.Carrier.Capacity;
+                existing.FreeSpace ??= state.Carrier.FreeSpace;
+                existing.Cargo ??= state.Carrier.Cargo;
+            }
         }
 
         // If the commander is docked at this carrier and its system is not yet known, fall back to CurrentSystem

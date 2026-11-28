@@ -602,6 +602,48 @@ public sealed partial class AiCopilotService
                         }
                         break;
                     }
+
+                case "RADIO":
+                    if (CockpitRadio is not null && !string.IsNullOrWhiteSpace(param))
+                    {
+                        string radioArg = param.Trim();
+                        if (radioArg.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
+                            radioArg.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                            radioArg.Equals("apagar", StringComparison.OrdinalIgnoreCase))
+                        {
+                            CockpitRadio.Stop();
+                            actionLogs.Add("📻 Radio detenida.");
+                        }
+                        else if (radioArg.StartsWith("volume:", StringComparison.OrdinalIgnoreCase) &&
+                                 int.TryParse(radioArg[7..].Trim(), out int vol))
+                        {
+                            int clamped = Math.Clamp(vol, 0, 100);
+                            CockpitRadio.SetVolumePercent(clamped);
+                            actionLogs.Add($"📻 Volumen de radio ajustado al {clamped}%.");
+                        }
+                        else if (radioArg.Equals("play", StringComparison.OrdinalIgnoreCase) ||
+                                 radioArg.Equals("on", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _ = CockpitRadio.PlayAsync();
+                            actionLogs.Add("📻 Reproduciendo radio de cabina.");
+                        }
+                        else
+                        {
+                            var match = CockpitRadio.GetAllStations().FirstOrDefault(st =>
+                                st.Id.Equals(radioArg, StringComparison.OrdinalIgnoreCase) ||
+                                st.Name.Contains(radioArg, StringComparison.OrdinalIgnoreCase));
+                            if (match is not null)
+                            {
+                                _ = CockpitRadio.PlayAsync(match.Id);
+                                actionLogs.Add($"📻 Sintonizando {match.Name}.");
+                            }
+                            else
+                            {
+                                actionLogs.Add($"⚠ Emisora no encontrada: {radioArg}");
+                            }
+                        }
+                    }
+                    break;
             }
         }
 
@@ -819,54 +861,118 @@ public sealed partial class AiCopilotService
             return (false, "");
 
         var s = _fileWatcher.State;
-        bool isEs = string.Equals(cfg.InterfaceLanguage, "es-ES", StringComparison.OrdinalIgnoreCase);
+        var ops = HUDnopy.Localization.OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
+        var cult = CultureInfo.GetCultureInfo(cfg.InterfaceLanguage);
 
         if (norm is "combustible" or "nivel de combustible" or "cuanto combustible" or "cuanto combustible tengo"
-            or "fuel" or "fuel level" or "how much fuel" or "how much fuel left")
+            or "fuel" or "fuel level" or "how much fuel" or "how much fuel left"
+            or "carburant" or "niveau de carburant" or "treibstoff" or "treibstoffstand"
+            or "топливо" or "сколько топлива" or "combustivel" or "nivel de combustivel")
         {
             if (s.FuelMax <= 0) return (false, "");
             double pct = Math.Clamp((s.FuelMain / s.FuelMax) * 100.0, 0, 100);
-            string msg = isEs
-                ? $"Combustible al {pct:0} por ciento, {s.FuelMain:0.0} de {s.FuelMax:0.0} toneladas."
-                : $"Fuel is at {pct:0} percent, {s.FuelMain:0.0} of {s.FuelMax:0.0} tons.";
-            return (true, msg);
+            return (true, string.Format(cult, ops["covasInstantFuel"], pct.ToString("0", cult), s.FuelMain.ToString("0.0", cult), s.FuelMax.ToString("0.0", cult)));
         }
 
         if (norm is "casco" or "estado del casco" or "como esta el casco" or "integridad del casco"
-            or "hull" or "hull status" or "hull integrity")
+            or "hull" or "hull status" or "hull integrity"
+            or "coque" or "etat de la coque" or "hulle" or "hullenintegritat"
+            or "корпус" or "целостность корпуса" or "integridade do casco")
         {
-            string shields = s.ShieldsUp ? (isEs ? "escudos activos" : "shields online") : (isEs ? "escudos caídos" : "shields offline");
-            string msg = isEs
-                ? $"Casco al {s.HullHealth:0} por ciento, {shields}."
-                : $"Hull integrity at {s.HullHealth:0} percent, {shields}.";
-            return (true, msg);
+            string shields = s.ShieldsUp ? ops["covasInstantShieldsOnline"] : ops["covasInstantShieldsOffline"];
+            return (true, string.Format(cult, ops["covasInstantHull"], s.HullHealth.ToString("0", cult), shields));
         }
 
         if (norm is "plataforma" or "que plataforma" or "que plataforma tengo" or "donde aterrizo"
-            or "landing pad" or "which landing pad" or "where do i land")
+            or "landing pad" or "which landing pad" or "where do i land"
+            or "aire d atterrissage" or "landeplatz" or "площадка" or "посадочная площадка" or "onde pouso")
         {
             if (s.AssignedLandingPad is int pad && pad > 0)
             {
                 var padInfo = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
                 return (true, padInfo.FormatGuidance(cfg.InterfaceLanguage));
             }
-            return (true, isEs ? "No hay plataforma de aterrizaje asignada." : "No landing pad currently assigned.");
+            return (true, ops["covasInstantNoPad"]);
         }
 
         if (norm is "saltos" or "cuantos saltos" or "cuantos saltos quedan" or "saltos restantes"
-            or "jumps" or "jumps left" or "jumps remaining" or "how many jumps left")
+            or "jumps" or "jumps left" or "jumps remaining" or "how many jumps left"
+            or "sauts" or "combien de sauts" or "sprunge" or "wie viele sprunge"
+            or "прыжки" or "сколько прыжков" or "quantos saltos" or "saltos restantes")
         {
             int curIdx = s.NavRoute.FindIndex(static w => w.IsCurrentSystem);
             int rem = Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, curIdx));
             if (rem == 0)
-                return (true, isEs ? "No hay ruta de navegación activa." : "No active navigation route.");
-            string fuelNote = s.RouteHasNoFuelStar
-                ? (isEs ? " Atención: sin estrellas repostables en la ruta." : " Warning: no scoopable stars on route.")
-                : "";
-            string msg = isEs
-                ? $"Quedan {rem} saltos en la ruta.{fuelNote}"
-                : $"{rem} jumps remaining on route.{fuelNote}";
-            return (true, msg);
+                return (true, ops["covasInstantNoRoute"]);
+            string tpl = s.RouteHasNoFuelStar ? ops["covasInstantJumpsNoFuel"] : ops["covasInstantJumps"];
+            return (true, string.Format(cult, tpl, rem));
+        }
+
+        if (norm is "creditos" or "cuantos creditos" or "cuantos creditos tengo" or "saldo" or "mi saldo"
+            or "credits" or "balance" or "how many credits" or "my credits"
+            or "combien de credits" or "wie viele credits" or "кредиты" or "сколько кредитов" or "quantos creditos")
+        {
+            return (true, string.Format(cult, ops["covasInstantCredits"], s.Credits.ToString("N0", cult)));
+        }
+
+        if (norm is "donde estoy" or "en que sistema estoy" or "sistema actual" or "ubicacion" or "mi ubicacion"
+            or "where am i" or "current system" or "my location"
+            or "ou suis je" or "systeme actuel" or "wo bin ich" or "aktuelles system"
+            or "где я" or "текущая система" or "onde estou" or "sistema atual")
+        {
+            string sys = string.IsNullOrWhiteSpace(s.CurrentSystem) ? "---" : s.CurrentSystem;
+            if (!string.IsNullOrWhiteSpace(s.StationName))
+                return (true, string.Format(cult, ops["covasInstantLocationDocked"], sys, s.StationName));
+            if (!string.IsNullOrWhiteSpace(s.BodyName))
+                return (true, string.Format(cult, ops["covasInstantLocationBody"], sys, s.BodyName));
+            return (true, string.Format(cult, ops["covasInstantLocation"], sys));
+        }
+
+        if (norm is "carga" or "cuanta carga" or "cuanta carga llevo" or "bodega" or "estado de la bodega"
+            or "cargo" or "how much cargo" or "cargo hold"
+            or "soute" or "fracht" or "frachtraum" or "груз" or "трюм" or "porao" or "quanta carga")
+        {
+            string amount = s.CargoCapacity > 0 ? $"{s.CargoUsed}/{s.CargoCapacity}" : s.CargoUsed.ToString(cult);
+            return (true, string.Format(cult, ops["covasInstantCargo"], amount));
+        }
+
+        if (norm is "drones" or "cuantos drones" or "cuantos drones llevo"
+            or "limpets" or "how many limpets" or "combien de drones" or "drohnen" or "дроны" or "сколько дронов" or "quantos drones")
+        {
+            return (true, string.Format(cult, ops["covasInstantLimpets"], s.LimpetCount));
+        }
+
+        if (norm is "valor sin vender" or "cuanto llevo en exploracion" or "valor de exploracion" or "exobiologia acumulada"
+            or "unsold exploration" or "exploration value" or "exobiology value"
+            or "donnees non vendues" or "unverkaufte daten" or "непроданные данные" or "dados nao vendidos")
+        {
+            long total = s.UnsoldCartographyCredits + s.UnsoldExobiologyCredits;
+            return (true, string.Format(
+                cult,
+                ops["covasInstantUnsold"],
+                total.ToString("N0", cult),
+                s.UnsoldCartographyCredits.ToString("N0", cult),
+                s.UnsoldExobiologyCredits.ToString("N0", cult)));
+        }
+
+        if (norm is "objetivo" or "a quien apunto" or "quien es mi objetivo" or "estado del objetivo"
+            or "target" or "current target" or "target status"
+            or "cible" or "ziel" or "цель" or "alvo")
+        {
+            if (s.CurrentTarget is null || string.IsNullOrWhiteSpace(s.CurrentTarget.PilotName))
+                return (true, ops["covasInstantNoTarget"]);
+            return (true, QueryCurrentTargetReport());
+        }
+
+        if (norm is "siguiente estrella" or "es repostable" or "estrella repostable"
+            or "next star" or "is next star scoopable"
+            or "prochaine etoile" or "nachster stern" or "следующая звезда" or "proxima estrela")
+        {
+            if (string.IsNullOrWhiteSpace(s.JumpTargetSystem))
+                return (true, ops["covasInstantNoJumpTarget"]);
+            string cls = string.IsNullOrWhiteSpace(s.JumpTargetStarClass) ? "?" : s.JumpTargetStarClass;
+            string tpl = s.JumpTargetIsScoopable ? ops["covasInstantNextStarScoop"] : ops["covasInstantNextStarNoScoop"];
+            return (true, string.Format(cult, tpl, s.JumpTargetSystem, cls));
         }
 
         return (false, "");
@@ -983,6 +1089,12 @@ public sealed partial class AiCopilotService
                 "ODYSSEY_GEAR" => QueryOdysseyGearReport(),
                 "EXOBIO_VALUE" => QueryExobioAndCartoValueReport(),
                 "RECENT_EVENTS" => QueryRecentEventsReport(param),
+                "GALPEDIA" => await QueryGalpediaAsync(param),
+                "LOADOUT" => QueryShipLoadoutModules(param),
+                "TARGET" => QueryCurrentTargetReport(),
+                "SERVICES_HEALTH" => QueryServicesHealthReport(),
+                "RADIO" => QueryRadioStatusReport(),
+                "BOOKMARKS" => QueryBookmarksAndNotesReport(),
                 _ => $"Consulta no soportada: {kind}"
             };
 
@@ -1205,6 +1317,7 @@ public sealed partial class AiCopilotService
             case "dssa":
             case "edastro": cfg.EnableEdastroDssa = enable; break;
             case "canonn": cfg.EnableCanonnUpload = enable; break;
+            case "galpedia": cfg.EnableGalpedia = enable; break;
             case "discord":
                 cfg.EnableDiscord = enable;
                 if (enable) _ = _discord?.RefreshPresenceAsync();
@@ -1997,7 +2110,145 @@ public sealed partial class AiCopilotService
             }
         }
 
+        if (lower is "stats" or "all")
+        {
+            var statsItems = s.CommanderProfile.Skip(12).Take(20).Select(static p => $"{p.Name}: {p.Value}").ToList();
+            if (statsItems.Count > 0)
+                sections.Add($"Estadísticas del Comandante: {string.Join(" | ", statsItems)}");
+            if (s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
+            {
+                string sq = string.IsNullOrWhiteSpace(ip.SquadronName) ? "" : $" · Escuadrón: {ip.SquadronName} ({ip.SquadronRank})";
+                sections.Add($"Inara CMDR: {ip.CommanderName}{sq}");
+            }
+        }
+
         return string.Join("\n", sections);
+    }
+
+    internal async Task<string> QueryGalpediaAsync(string param)
+    {
+        if (Galpedia is null)
+            return "El servicio Galpedia no está disponible.";
+        if (!_configService.Current.EnableGalpedia)
+            return "Galpedia está desactivado en Ajustes → Fuentes externas. Puedes activarlo con [[ACTION:TOGGLE_INTEGRATION|galpedia|on]].";
+
+        string station = string.IsNullOrWhiteSpace(param) || param.Equals("now", StringComparison.OrdinalIgnoreCase)
+            ? _fileWatcher.State.StationName
+            : param.Trim();
+        if (string.IsNullOrWhiteSpace(station))
+            return "Indica el nombre de una estación o atraca en una para consultar Galpedia.";
+
+        var entry = await Galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage);
+        if (!entry.Found)
+            return $"No se encontró reseña histórica ni lore en Galpedia para '{station}'.";
+
+        string sub = string.IsNullOrWhiteSpace(entry.Subtitle) ? "" : $" ({entry.Subtitle})";
+        return $"Galpedia [{entry.Source}] — {entry.Title}{sub}: {entry.Summary}";
+    }
+
+    internal string QueryShipLoadoutModules(string param)
+    {
+        var s = _fileWatcher.State;
+        if (s.ShipModules.Count == 0)
+            return "No hay datos de módulos instalados cargados en esta sesión.";
+
+        string lower = (param ?? "all").Trim().ToLowerInvariant();
+        IEnumerable<ShipModuleItem> query = s.ShipModules;
+        if (lower is "damaged" or "dañados" or "damage")
+            query = query.Where(static m => m.HealthPercent < 99.5).OrderBy(static m => m.HealthPercent);
+        else if (lower is "weapons" or "armas" or "hardpoints")
+            query = query.Where(static m => m.Slot.Contains("Hardpoint", StringComparison.OrdinalIgnoreCase));
+        else if (lower is "core" or "principales")
+            query = query.Where(static m =>
+                m.Slot.Contains("PowerPlant", StringComparison.OrdinalIgnoreCase) ||
+                m.Slot.Contains("MainEngines", StringComparison.OrdinalIgnoreCase) ||
+                m.Slot.Contains("FrameShiftDrive", StringComparison.OrdinalIgnoreCase) ||
+                m.Slot.Contains("PowerDistributor", StringComparison.OrdinalIgnoreCase) ||
+                m.Slot.Contains("Radar", StringComparison.OrdinalIgnoreCase) ||
+                m.Slot.Contains("LifeSupport", StringComparison.OrdinalIgnoreCase));
+        else if (lower is not ("all" or "now" or ""))
+            query = query.Where(m =>
+                m.DisplayName.Contains(lower, StringComparison.OrdinalIgnoreCase) ||
+                m.Slot.Contains(lower, StringComparison.OrdinalIgnoreCase) ||
+                m.Engineering.Contains(lower, StringComparison.OrdinalIgnoreCase));
+
+        var list = query.Take(16).ToList();
+        if (list.Count == 0)
+            return lower is "damaged" or "dañados" or "damage"
+                ? "Todos los módulos instalados están al 100% de integridad."
+                : $"No se encontraron módulos instalados para '{param}'.";
+
+        var lines = list.Select(static m =>
+        {
+            string eng = string.IsNullOrWhiteSpace(m.Engineering) ? "" : $" [{m.Engineering}]";
+            return $"{m.DisplayName} ({m.HealthPercent:0}% · P{m.Priority}{eng})";
+        });
+        return $"Módulos instalados ({list.Count}/{s.ShipModules.Count}): {string.Join(" | ", lines)}";
+    }
+
+    internal string QueryCurrentTargetReport()
+    {
+        var t = _fileWatcher.State.CurrentTarget;
+        if (t is null || string.IsNullOrWhiteSpace(t.PilotName))
+            return "No hay ningún objetivo fijado actualmente.";
+
+        string legal = t.IsWanted ? $"BUSCADO ({t.Bounty:N0} CR)" : (string.IsNullOrWhiteSpace(t.LegalStatus) ? "Limpio" : t.LegalStatus);
+        string shd = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value:0}%" : "---";
+        string hull = t.HullHealth.HasValue ? $"{t.HullHealth.Value:0}%" : "---";
+        string sub = string.IsNullOrWhiteSpace(t.Subsystem) ? "" : $" · Subsistema: {t.Subsystem} ({(t.SubsystemHealth.HasValue ? $"{t.SubsystemHealth.Value:0}%" : "---")})";
+        string fac = string.IsNullOrWhiteSpace(t.Faction) ? "" : $" · Facción: {t.Faction}";
+        return $"Objetivo: {t.PilotName} ({t.Ship}, {t.PilotRank}) · {legal} · Escudos {shd} · Casco {hull}{sub}{fac}";
+    }
+
+    internal string QueryServicesHealthReport()
+    {
+        var items = ExternalServiceHealthEvaluator.Build(
+            _configService.Current,
+            _fileWatcher.State,
+            _spanshService,
+            _communitySync,
+            _frontierCapi,
+            _eliteBgsWatchlist,
+            _ardentMarket,
+            _edastroCanonn,
+            _discord,
+            Galpedia,
+            _configService.Current.InterfaceLanguage);
+        var lines = items.Select(static i => $"{i.Name}: [{(i.Enabled ? i.Status.ToUpperInvariant() : "OFF")}] {i.Detail}");
+        return $"Salud de servicios externos ({items.Count(static i => i.Enabled)}/{items.Count} activos): {string.Join(" | ", lines)}";
+    }
+
+    internal string QueryRadioStatusReport()
+    {
+        if (CockpitRadio is null)
+            return "El servicio de radio de cabina no está disponible.";
+        var st = CockpitRadio.GetStatus();
+        var stations = CockpitRadio.GetAllStations().Select(static s => s.Name).Take(8);
+        string track = string.IsNullOrWhiteSpace(st.NowPlaying) ? "" : $" · Sonando ahora: '{st.NowPlaying}'";
+        string sleep = st.SleepTimerRemainingMinutes > 0 ? $" · Temporizador: {st.SleepTimerRemainingMinutes} min" : "";
+        string playing = st.IsPlaying
+            ? $"Reproduciendo '{st.StationName}' ({st.FrequencyMhz} MHz, DSP {st.DspMode}, vol {st.VolumePercent}%{track}{sleep})"
+            : $"Detenida (última: '{st.StationName}' {st.FrequencyMhz} MHz, vol {st.VolumePercent}%)";
+        return $"Radio de cabina: {playing}. Emisoras disponibles: {string.Join(", ", stations)}.";
+    }
+
+    internal string QueryBookmarksAndNotesReport()
+    {
+        var s = _fileWatcher.State;
+        var cfg = _configService.Current;
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(s.CurrentSystemNote))
+            parts.Add($"Nota de {s.CurrentSystem}: {s.CurrentSystemNote}");
+        if (cfg.SystemNotes is { Count: > 0 })
+            parts.Add($"Total de notas de sistema guardadas: {cfg.SystemNotes.Count}");
+        var bodyMarks = cfg.SurfaceBookmarks?
+            .Where(b => string.IsNullOrWhiteSpace(s.BodyName) || b.BodyName.Equals(s.BodyName, StringComparison.OrdinalIgnoreCase))
+            .Take(8)
+            .Select(static b => $"{b.Label} ({b.BodyName}: {b.Latitude:0.000}, {b.Longitude:0.000})")
+            .ToList() ?? new List<string>();
+        if (bodyMarks.Count > 0)
+            parts.Add($"Marcadores de superficie: {string.Join(" | ", bodyMarks)}");
+        return parts.Count > 0 ? string.Join("\n", parts) : "No hay notas de sistema ni marcadores de superficie guardados.";
     }
 
     private string QueryFleetReport(string param)

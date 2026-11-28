@@ -43,6 +43,11 @@ public class AppConfig
     public int HullCriticalThresholdPercent { get; set; } = 50;
     public int MissionExpiryWarningHours { get; set; } = 24;
     public int MissionExpiryCriticalHours { get; set; } = 1;
+    public int CargoFullThresholdPercent { get; set; } = 90;
+    public int FsdHealthThresholdPercent { get; set; } = 80;
+    public double HighGravityThresholdG { get; set; } = 1.5;
+    public int AlertToastDurationSeconds { get; set; } = 10;
+    public bool SuppressInfoAlertsInCombat { get; set; }
     public int AlertSoundVolumePercent { get => field; set => field = Math.Clamp(value, 0, 100); } = 100;
     public List<string> AlertSoundDirectories { get; set; } = [];
     public string SpeechVoiceName { get; set; } = "";
@@ -78,6 +83,7 @@ public class AppConfig
     public string EliteBgsWatchedFactions { get; set; } = "";
     public bool EnableArdentMarketApi { get; set; }
     public bool EnableEdastroDssa { get; set; }
+    public bool EnableGalpedia { get; set; }
     public bool EnableCanonnUpload { get; set; }
     public bool EnableDiscord { get; set; }
     public string DiscordWebhookUrl { get; set; } = "";
@@ -127,6 +133,28 @@ public class AppConfig
     public int RadioVolumePercent { get; set; } = 45;
     public bool RadioAutoDuckEnabled { get; set; } = true;
     public string RadioLastStationId { get; set; } = "sidewinder";
+    public string RadioDspMode { get; set; } = "hifi"; // "hifi" | "cockpit" | "comms"
+    public bool RadioSquelchEnabled { get; set; } = true;
+    public bool RadioCombatDuckEnabled { get; set; } = true;
+    public bool RadioWitchspaceStaticEnabled { get; set; } = true;
+    // Unified NAudio 3.3 Master Mixer, Device Routing, COVAS Voice DSP & Tactical SFX
+    public int AudioMasterVolumePercent { get; set; } = 100;
+    public bool AudioMasterMuted { get; set; }
+    public int AudioVoiceVolumePercent { get; set; } = 100;
+    public bool AudioVoiceMuted { get; set; }
+    public bool AudioAlertsMuted { get; set; }
+    public bool AudioRadioMuted { get; set; }
+    public string AudioRadioOutputDeviceId { get; set; } = "";
+    public string AudioVoiceOutputDeviceId { get; set; } = "";
+    public string AudioAlertsOutputDeviceId { get; set; } = "";
+    public string AudioMicInputDeviceId { get; set; } = "";
+    public string AudioVoiceDspMode { get; set; } = "natural"; // "natural" | "covas" | "eva"
+    public bool AudioRogerBeepEnabled { get; set; } = true;
+    public bool AudioDeckClickEnabled { get; set; } = true;
+    public List<string> RadioFavoriteIds { get; set; } = new()
+    {
+        "sidewinder", "lave", "hutton", "somafm-missioncontrol", "somafm-deepspaceone", "somafm-spacestation"
+    };
     public List<RadioStationItem> CustomRadioStations { get; set; } = new();
     public Dictionary<string, AlertChannelPreferences> AlertPreferences { get; set; } =
         AlertDefinitions.CreateDefaultPreferences();

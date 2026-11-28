@@ -32,6 +32,7 @@ public sealed class ApplicationServices
     public FrontierCapiService FrontierCapi { get; }
     public GalaxyStatusService GalaxyStatus { get; }
     public GalnetService Galnet { get; }
+    public GalpediaService Galpedia { get; }
     public EliteBgsWatchlistService EliteBgsWatchlist { get; }
     public ArdentMarketService ArdentMarket { get; }
     public EdastroCanonnService EdastroCanonn { get; }
@@ -59,17 +60,21 @@ public sealed class ApplicationServices
         FrontierCapi = new FrontierCapiService(Configuration, ShipState, GameEvents);
         GalaxyStatus = new GalaxyStatusService();
         Galnet = new GalnetService();
+        Galpedia = new GalpediaService();
         EliteBgsWatchlist = new EliteBgsWatchlistService(Configuration, ShipState);
         ArdentMarket = new ArdentMarketService(Configuration, ShipState);
         EdastroCanonn = new EdastroCanonnService(Configuration, ShipState, GameEvents);
         Discord = new DiscordIntegrationService(Configuration, ShipState, GameEvents, EliteBgsWatchlist);
         AiCopilot = new AiCopilotService(Configuration, ShipState, Bindings, InputSimulator, SpanshSystemData, CommunitySync, Galnet, GalaxyStatus, AlertSpeech, GameEvents, EliteBgsWatchlist, ArdentMarket, EdastroCanonn, Discord, FrontierCapi, Alerts)
         {
-            OfflineWhisperStt = WhisperStt
+            OfflineWhisperStt = WhisperStt,
+            Galpedia = Galpedia,
+            CockpitRadio = CockpitRadio
         };
         WebServer = new WebServerService(Configuration, ShipState, Bindings, InputSimulator, Alerts, SpanshSystemData, AiCopilot, GalaxyStatus, Galnet, EliteBgsWatchlist, ArdentMarket, EdastroCanonn, CommunitySync, AlertSpeech, FrontierCapi, Discord)
         {
-            CockpitRadio = CockpitRadio
+            CockpitRadio = CockpitRadio,
+            Galpedia = Galpedia
         };
         AiCopilot.WebHudStatusProvider = () => WebServer.IsRunning
             ? $"Web HUD active on port {WebServer.CurrentPort}. URLs: {string.Join(", ", WebServer.GetAccessUrls())}{(string.IsNullOrWhiteSpace(WebServer.SessionCode) ? "" : $". Session code: {WebServer.SessionCode}")}."

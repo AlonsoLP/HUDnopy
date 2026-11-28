@@ -55,7 +55,7 @@ public partial class MainWindow
         (TextBlock Label, string Key)[] labels =
         {
             (LblDashboardCommander, "commanderAndShip"), (LblDashboardLocation, "currentLocation"),
-            (LblDashboardResources, "flightResources"), (LblDashboardAlerts, "visualAlerts"),
+            (LblDashboardAlerts, "visualAlerts"),
             (LblDashboardRoute, "nextRoute"), (LblDashboardActivity, "recentActivity"),
             (LblSessionStatsTitle, "sessionStatsTitle")
         };
@@ -76,14 +76,14 @@ public partial class MainWindow
             GridNavRoute, GridExplorationBodies, GridCargo, GridMaterials, GridMissions, GridPassengers,
             GridBackpack, GridMarket, GridOutfitting, GridShipyard, GridExplorationEvents, GridJournal,
             GridCommanderProfile, GridColonisationResources, GridUnhandledEvents,
-            GridShipModules, GridShipLocker, GridEngineers,
+            GridShipModules, GridEngineers,
             GridSurfaceBookmarks, GridSurfaceEvents, GridMiningRefined,
             GridCombatFactions, GridMassacreStacks,
             GridSystemFactions, GridCarrierMaterials,
             GridSpanshServices, GridGalnetArticles,
             GridSpanshRoute, GridSpanshTrade, GridSpanshMiningRings, GridColonisationSuppliers,
-            GridCarrierCargo, GridCarrierMarketOrders, GridStoredShips, GridStoredModules, GridCommunityGoals, GridEngineeringWishlist,
-            GridEliteBgsWatchlist, GridSpanshBodiesSearch, GridSupportCarriers, GridArdentMarket
+            GridCarrierCargo, GridStoredShips, GridStoredModules, GridCommunityGoals, GridEngineeringWishlist,
+            GridSpanshBodiesSearch, GridSupportCarriers, GridArdentMarket
         };
         foreach (var column in tables.SelectMany(table => table.Columns))
         {
@@ -243,7 +243,6 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(BtnOpenWebHeader, text["openWeb"]);
         BtnExitHeader.ToolTip = text["exitApp"];
         System.Windows.Automation.AutomationProperties.SetName(BtnExitHeader, text["exit"]);
-        BtnToggleMiniHud.ToolTip = text[_isMiniHud ? "miniHudExit" : "miniHud"];
         BtnToggleFullscreen.ToolTip = text[_isFullscreen ? "windowed" : "fullscreen"];
         System.Windows.Automation.AutomationProperties.SetName(BtnToggleFullscreen, text["fullscreenName"]);
         UpdateThemePresetOptions();
@@ -302,7 +301,6 @@ public partial class MainWindow
         SetColumn(GridPassengers, 0, OperationsValue.PassengerType);
         SetColumn(GridPassengers, 1, OperationsValue.PassengerCount);
         SetColumn(GridPassengers, 4, OperationsValue.PassengerExpiry);
-        SetColumn(GridBackpack, 1, OperationsValue.BackpackType);
         SetColumn(GridMarket, 9, OperationsValue.MarketFlags);
         SetNumberColumn(GridMarket, 2, nameof(MarketCommodityItem.BuyPrice), true);
         SetNumberColumn(GridMarket, 3, nameof(MarketCommodityItem.SellPrice), true);
@@ -315,6 +313,16 @@ public partial class MainWindow
         UpdateExplorationUi(_fileWatcher.State);
         UpdateProfileUi(_fileWatcher.State);
         UpdateMarketUi(_fileWatcher.State);
+        RefreshGalpediaUi();
+        var flHealth = FlightTranslations.ForLanguage(_uiLanguage);
+        if (TxtServiceHealthTitle is not null)
+            TxtServiceHealthTitle.Text = flHealth["svcHealthTitle"];
+        if (BtnRefreshServicesHealth is not null)
+            BtnRefreshServicesHealth.ToolTip = flHealth["svcHealthSyncTooltip"];
+        RefreshServiceHealthUi(forceOverlay: ServiceHealthOverlay?.Visibility == Visibility.Visible);
+        if (_cockpitRadio is not null)
+            RefreshCockpitRadioUi(_cockpitRadio.GetStatus());
+        RefreshAudioMixerUi();
     }
 
     private void UpdateProfileUi(ShipState state)
@@ -499,7 +507,7 @@ public partial class MainWindow
             _suppressEvents = true;
             CmbUiLanguage.SelectedValue = _uiLanguage;
             _suppressEvents = false;
-            TxtStatusBarLeft.Text = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["languageSaveError"], ex.Message);
+            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["languageSaveError"], ex.Message)}");
             return;
         }
 
@@ -525,6 +533,10 @@ public partial class MainWindow
         _cockpitCardsKey = null;
         UpdateFlightUi(_fileWatcher.State);
         UpdateCarrierUi(_fileWatcher.State);
+        UpdateAvionicsVisuals(_fileWatcher.State);
+        UpdateSurfaceNavigationUi(_fileWatcher.State);
+        RefreshCockpitRadioUi(_cockpitRadio.GetStatus());
+        UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
         BuildSectionNavigation(7, preserveSelection: true);
         BuildAlertSettingsGrid();
         ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);

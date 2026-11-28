@@ -264,6 +264,39 @@ internal static partial class Program
             alerts.DismissAllActiveAlerts();
             Assert(alerts.ActiveAlerts.Count == 0,
                 $"Expected all active alerts dismissed, got remaining={alerts.ActiveAlerts.Count}.");
+
+            // 3. Verify all 43 newly exposed/added native alerts, speech previews, and threshold defaults across all 6 languages
+            string[] newAlertIds = [
+                "odyssey-vitals", "cargo-full", "fuel-scoop-full", "exobio-sample-ready", "fsd-health-low",
+                "high-gravity", "sco-warning", "module-damage", "under-attack", "ship-scanned",
+                "wanted-target", "route-fuel", "limpets-reminder", "mining-prospect", "wishlist-material",
+                "silent-running", "flight-assist-off", "heat-damage", "carrier-tritium-low",
+                "shields-restored", "fighter-srv-damage", "target-shields-down",
+                "scoopable-star", "high-value-body", "docking-pad", "docking-denied", "route-complete", "jet-cone-boost",
+                "material-full", "community-goal-update", "player-message",
+                "emergency-drop", "afmu-repairs", "odyssey-temp-warn",
+                "mission-redirected", "hostile-system", "rank-promotion",
+                "first-discovery", "mining-hotspot", "carrier-jump-countdown",
+                "transfer-complete", "synthesis-complete", "passenger-alert",
+                "thargoid-contact", "notoriety-increase", "combat-gear-reminder",
+                "supercruise-assist-off", "surface-touchdown", "odyssey-combat-alert",
+                "external-service-error", "galnet-news"
+            ];
+            Assert(cfgSvc.Current.CargoFullThresholdPercent is >= 50 and <= 100, "CargoFullThresholdPercent out of range.");
+            Assert(cfgSvc.Current.FsdHealthThresholdPercent is >= 20 and <= 95, "FsdHealthThresholdPercent out of range.");
+            Assert(cfgSvc.Current.HighGravityThresholdG is >= 0.5 and <= 5.0, "HighGravityThresholdG out of range.");
+            Assert(cfgSvc.Current.AlertToastDurationSeconds is >= 3 and <= 15, "AlertToastDurationSeconds out of range.");
+            foreach (string lang in LanguageCatalog.Languages)
+            {
+                var defs = AlertDefinitions.ForLanguage(lang);
+                foreach (string id in newAlertIds)
+                {
+                    var def = defs.FirstOrDefault(d => d.Id == id);
+                    Assert(def is not null, $"Missing alert definition '{id}' in {lang}.");
+                    string preview = AlertSpeechTranslations.FormatPreview(def!, cfgSvc.Current, lang);
+                    Assert(!string.IsNullOrWhiteSpace(preview), $"Empty speech preview for '{id}' in {lang}.");
+                }
+            }
         }
         finally
         {

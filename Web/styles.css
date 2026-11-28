@@ -602,18 +602,18 @@
     table.hud-table th, table.hud-table td { padding: 11px 9px; }
   }
   /* Hide secondary detail columns in touch-friendly Web HUD tables (all fields appear in #webRowDetailOverlay when a row is tapped) */
+  table.hud-table th.col-detail-only,
+  table.hud-table td.col-detail-only,
   table.hud-table:has(#shipModulesTableBody) tr > :nth-child(1):not(:only-child),
   table.hud-table:has(#shipModulesTableBody) tr > :nth-child(6),
   table.hud-table:has(#shipModulesTableBody) tr > :nth-child(7),
   table.hud-table:has(#massacreStacksTableBody) tr > :nth-child(1):not(:only-child),
   table.hud-table:has(#massacreStacksTableBody) tr > :nth-child(3),
-  table.hud-table:has(#webSystemFactionsTableBody) tr > :nth-child(4),
-  table.hud-table:has(#webSystemFactionsTableBody) tr > :nth-child(5),
+  table.hud-table:has(#webSystemFactionsTableBody) tr > :nth-child(n+4),
   table.hud-table:has(#spanshStationsTableBody) tr > :nth-child(3),
-  table.hud-table:has(#spanshStationsTableBody) tr > :nth-child(5),
-  table.hud-table:has(#webEliteBgsTableBody) tr > :nth-child(4),
-  table.hud-table:has(#webEliteBgsTableBody) tr > :nth-child(5),
-  table.hud-table:has(#webEliteBgsTableBody) tr > :nth-child(6),
+  table.hud-table:has(#spanshStationsTableBody) tr > :nth-child(n+5),
+  table.hud-table:has(#webCarrierCargoTableBody) tr > :nth-child(n+4),
+  table.hud-table:has(#backpackTableBody) tr > :nth-child(n+4),
   table.hud-table:has(#routeTableBody) tr > :nth-child(6),
   table.hud-table:has(#webSpanshRouteTableBody) tr > :nth-child(2),
   table.hud-table:has(#webSpanshRouteTableBody) tr > :nth-child(5),
@@ -914,4 +914,429 @@
     font-weight: 600;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
+  }
+
+  /* Bottom Status Bar & Service Health / Issues Popups (100% Desktop Parity) */
+  .bottom-status-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    padding: 4px 16px;
+    min-height: 44px;
+    background: #05070A;
+    border-top: 1px solid rgba(255,255,255,0.14);
+    flex-shrink: 0;
+    position: sticky;
+    bottom: 0;
+    z-index: 40;
+  }
+  .bottom-status-left {
+    flex: 1 1 220px;
+    min-width: 0;
+    font-size: 0.78rem;
+    color: var(--hud-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bottom-status-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .service-health-strip {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    min-height: 38px;
+    padding: 2px 0;
+  }
+  .service-health-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 9px;
+    border-radius: 4px;
+    border: 1px solid var(--hud-muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--hud-text);
+    line-height: 1.2;
+    user-select: none;
+  }
+  .service-health-pill.status-ok {
+    border-color: var(--hud-ok);
+    background: color-mix(in srgb, var(--hud-ok) 23%, transparent);
+  }
+  .service-health-pill.status-warn {
+    border-color: var(--hud-secondary);
+    background: color-mix(in srgb, var(--hud-secondary) 23%, transparent);
+  }
+  .service-health-pill.status-error {
+    border-color: var(--hud-danger);
+    background: color-mix(in srgb, var(--hud-danger) 25%, transparent);
+  }
+  .service-health-pill.status-off {
+    border-color: color-mix(in srgb, var(--hud-muted) 65%, transparent);
+    background: color-mix(in srgb, var(--hud-muted) 14%, transparent);
+    color: var(--hud-muted);
+    font-weight: 600;
+  }
+  .status-issues-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 38px;
+    min-width: 38px;
+    padding: 4px 10px;
+    background: var(--hud-panel-alt);
+    border: 1px solid var(--hud-danger);
+    color: var(--hud-danger);
+    border-radius: 4px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .status-issues-pill[hidden] {
+    display: none;
+  }
+  .status-issues-pill.level-warn {
+    border-color: var(--hud-secondary);
+    color: var(--hud-secondary);
+  }
+  .bottom-popup-overlay {
+    position: fixed;
+    right: 16px;
+    bottom: 54px;
+    z-index: 60;
+    width: min(760px, calc(100vw - 32px));
+    max-height: min(70vh, 560px);
+    overflow-y: auto;
+    padding: 14px;
+    background: var(--hud-panel-alt);
+    border: 1.5px solid var(--hud-accent);
+    box-shadow: 0 12px 36px rgba(0,0,0,0.82);
+  }
+  .bottom-popup-overlay[hidden] {
+    display: none;
+  }
+  .bottom-popup-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .bottom-popup-title {
+    color: var(--hud-accent);
+    font-size: 0.82rem;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+  }
+  .bottom-popup-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .bottom-popup-actions button {
+    min-width: 38px;
+    min-height: 38px;
+    padding: 0 8px;
+  }
+  .service-health-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+    gap: 8px;
+  }
+  .service-health-card {
+    padding: 8px 10px;
+    border-radius: 4px;
+    border: 1.2px solid var(--hud-muted);
+    background: color-mix(in srgb, var(--hud-muted) 10%, transparent);
+  }
+  .service-health-card.status-ok {
+    border-color: var(--hud-ok);
+    background: color-mix(in srgb, var(--hud-ok) 19%, transparent);
+  }
+  .service-health-card.status-warn {
+    border-color: var(--hud-secondary);
+    background: color-mix(in srgb, var(--hud-secondary) 19%, transparent);
+  }
+  .service-health-card.status-error {
+    border-color: var(--hud-danger);
+    background: color-mix(in srgb, var(--hud-danger) 21%, transparent);
+  }
+  .service-health-card.status-off {
+    border-color: color-mix(in srgb, var(--hud-muted) 35%, transparent);
+    background: color-mix(in srgb, var(--hud-muted) 9%, transparent);
+    opacity: 0.62;
+  }
+  .service-health-card-name {
+    color: var(--hud-text);
+    font-weight: 700;
+    font-size: 0.8rem;
+  }
+  .service-health-card-detail {
+    color: var(--hud-text);
+    opacity: 0.85;
+    font-size: 0.74rem;
+    margin-top: 3px;
+    overflow-wrap: anywhere;
+  }
+  .web-issues-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .web-issue-row {
+    padding: 8px 10px;
+    border-radius: 4px;
+    border-left: 3px solid var(--hud-danger);
+    background: rgba(8,10,14,0.65);
+    font-size: 0.78rem;
+  }
+  .web-issue-row.level-warn {
+    border-left-color: var(--hud-secondary);
+  }
+  .web-issue-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.72rem;
+    color: var(--hud-muted);
+    margin-bottom: 3px;
+  }
+  .web-issue-msg {
+    color: var(--hud-text);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  /* Avionics Glass Cockpit Gauges, Annunciator, HSI, Flight Strip & Audio Spectrum Visualizer */
+  .avionics-vitals-host {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    overflow-x: auto;
+  }
+  .annunciator-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+    margin-top: 10px;
+  }
+  @media (max-width: 480px) {
+    .annunciator-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .annunciator-tile {
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    padding: 0 4px;
+    border-radius: 3px;
+    border: 1px solid color-mix(in srgb, var(--hud-muted) 26%, transparent);
+    background: color-mix(in srgb, var(--hud-muted) 8%, transparent);
+    color: color-mix(in srgb, var(--hud-muted) 65%, transparent);
+    font-family: Consolas, monospace;
+    font-size: 0.66rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    letter-spacing: 0.4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .annunciator-tile.active-ok {
+    border-color: var(--hud-ok);
+    background: color-mix(in srgb, var(--hud-ok) 24%, transparent);
+    color: var(--hud-text);
+  }
+  .annunciator-tile.active-warn {
+    border-color: var(--hud-accent);
+    background: color-mix(in srgb, var(--hud-accent) 26%, transparent);
+    color: var(--hud-text);
+  }
+  .annunciator-tile.active-danger {
+    border-color: var(--hud-danger);
+    background: color-mix(in srgb, var(--hud-danger) 28%, transparent);
+    color: var(--hud-text);
+  }
+  .surface-hsi-host {
+    flex-shrink: 0;
+  }
+  .route-flight-strip {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    overflow-x: auto;
+    padding: 6px 4px 10px 4px;
+    margin-bottom: 8px;
+  }
+  .route-node-wrap {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .route-node-line {
+    width: 24px;
+    height: 2px;
+    background: color-mix(in srgb, var(--hud-muted) 45%, transparent);
+  }
+  .route-node-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    min-width: 34px;
+  }
+  .route-node-dot {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: Consolas, monospace;
+    font-size: 0.68rem;
+    font-weight: 900;
+    color: #05070A;
+    border: 2px solid var(--hud-ok);
+  }
+  .route-node-dot.non-scoop {
+    border-color: var(--hud-danger);
+  }
+  .route-node-dot.current {
+    box-shadow: 0 0 0 3px var(--hud-accent);
+  }
+  .route-node-lbl {
+    font-family: Consolas, monospace;
+    font-size: 0.65rem;
+    color: var(--hud-muted);
+  }
+  .seg-bar-host {
+    margin-bottom: 10px;
+  }
+  .seg-bar-track {
+    display: flex;
+    width: 100%;
+    height: 12px;
+    border-radius: 3px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--hud-muted) 32%, transparent);
+    background: color-mix(in srgb, var(--hud-muted) 12%, transparent);
+    margin-bottom: 5px;
+  }
+  .seg-bar-slice {
+    height: 100%;
+    border-right: 1px solid #080A0E;
+  }
+  .seg-bar-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    font-family: Consolas, monospace;
+    font-size: 0.72rem;
+    color: var(--hud-text);
+  }
+  .seg-bar-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .seg-bar-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .audio-viz-box {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    border-radius: 4px;
+    background: #070A0F;
+    border: 1px solid color-mix(in srgb, var(--hud-muted) 30%, transparent);
+  }
+  .audio-viz-box.active {
+    border-color: var(--hud-accent);
+  }
+  .audio-viz-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 112px;
+    max-width: 180px;
+  }
+  .audio-viz-beacon {
+    font-family: Consolas, monospace;
+    font-size: 0.74rem;
+    font-weight: 900;
+    color: var(--hud-muted);
+  }
+  .audio-viz-box.active .audio-viz-beacon {
+    color: var(--hud-ok);
+  }
+  .audio-viz-box.ducked .audio-viz-beacon {
+    color: var(--hud-secondary);
+  }
+  .audio-viz-sub {
+    font-size: 0.72rem;
+    color: var(--hud-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .audio-viz-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 32px;
+    flex: 1;
+    min-width: 120px;
+  }
+  .audio-viz-bar {
+    flex: 1;
+    max-width: 7px;
+    height: 4px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--hud-muted) 35%, transparent);
+    transition: height 0.14s ease;
+  }
+  .audio-viz-box.active .audio-viz-bar {
+    background: linear-gradient(to top, var(--hud-ok), var(--hud-secondary), var(--hud-accent));
+    animation: hudEqPulse 0.9s ease-in-out infinite alternate;
+  }
+  .audio-viz-box.live-fft .audio-viz-bar {
+    animation: none !important;
+    transition: height 0.08s linear;
+  }
+  input[type="range"]:disabled,
+  .deck-button:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+    filter: grayscale(0.75);
+  }
+  .deck-button.muted-active {
+    border-color: var(--hud-danger) !important;
+    color: var(--hud-danger) !important;
+  }
+  .audio-viz-box.ducked .audio-viz-bar {
+    opacity: 0.45;
+  }
+  @keyframes hudEqPulse {
+    0% { height: 5px; }
+    100% { height: var(--eq-peak, 28px); }
   }

@@ -9,6 +9,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using HUDnopy.Localization;
 using HUDnopy.Services;
 using HUDnopy.Services.Integrations;
 
@@ -39,9 +41,20 @@ public static class ExternalServiceHealthEvaluator
         EliteBgsWatchlistService? eliteBgs = null,
         ArdentMarketService? ardent = null,
         EdastroCanonnService? edastroCanonn = null,
-        DiscordIntegrationService? discord = null)
+        DiscordIntegrationService? discord = null,
+        GalpediaService? galpedia = null,
+        string? language = null)
     {
-        var items = new List<ExternalServiceHealthItem>(9);
+        string rawLang = string.IsNullOrWhiteSpace(language) ? cfg.InterfaceLanguage : language;
+        string lang = LanguageCatalog.TryNormalize(rawLang, out var normalizedLang) ? normalizedLang : "en-GB";
+        var fl = FlightTranslations.ForLanguage(lang);
+        var culture = CultureInfo.GetCultureInfo(lang);
+        string T(string key, string fallback) => fl.TryGetValue(key, out var v) ? v : fallback;
+        string F(string key, string fallback, params object[] args) => string.Format(culture, T(key, fallback), args);
+
+        string disabled = T("svcHealthDisabled", "Disabled");
+        string ready = T("svcHealthReady", "Ready");
+        var items = new List<ExternalServiceHealthItem>(10);
 
         // 1. Frontier cAPI
         if (cfg.EnableFrontierCapi)
@@ -50,10 +63,10 @@ public static class ExternalServiceHealthEvaluator
                 : HasError(frontierCapi?.LastStatus) ? "error" : "warn";
             string detail = !string.IsNullOrWhiteSpace(frontierCapi?.LastStatus)
                 ? frontierCapi!.LastStatus
-                : (frontierCapi?.IsConnected == true ? "Connected" : "Awaiting sign-in");
+                : (frontierCapi?.IsConnected == true ? T("svcHealthConnected", "Connected") : T("svcHealthAwaitingSignIn", "Awaiting sign-in"));
             items.Add(new("capi", "cAPI", true, st, detail));
         }
-        else items.Add(new("capi", "cAPI", false, "off", "Disabled"));
+        else items.Add(new("capi", "cAPI", false, "off", disabled));
 
         // 2. EDDN
         if (cfg.EnableEddnUpload)
@@ -61,10 +74,11 @@ public static class ExternalServiceHealthEvaluator
             string raw = communitySync?.LastEddnStatus ?? "";
             int count = communitySync?.EddnUploadedCount ?? 0;
             string st = HasError(raw) ? "error" : (count > 0 || raw.Contains("OK", StringComparison.OrdinalIgnoreCase) ? "ok" : "warn");
-            string detail = count > 0 ? $"{count} sent" : (string.IsNullOrWhiteSpace(raw) ? "Ready (waiting events)" : raw);
+            string detail = count > 0 ? F("svcHealthSentCount", "{0} sent", count)
+                : (string.IsNullOrWhiteSpace(raw) ? T("svcHealthWaitingEvents", "Ready (waiting events)") : raw);
             items.Add(new("eddn", "EDDN", true, st, detail));
         }
-        else items.Add(new("eddn", "EDDN", false, "off", "Disabled"));
+        else items.Add(new("eddn", "EDDN", false, "off", disabled));
 
         // 3. EDSM
         if (cfg.EnableEdsmSync)
@@ -73,11 +87,11 @@ public static class ExternalServiceHealthEvaluator
             bool hasIntel = state.EdsmDiscoveryIntel is not null;
             string st = HasError(syncSt) && syncSt.Contains("EDSM", StringComparison.OrdinalIgnoreCase) ? "error"
                 : (hasIntel || syncSt.Contains("EDSM OK", StringComparison.OrdinalIgnoreCase) ? "ok" : "warn");
-            string detail = hasIntel ? $"{state.EdsmDiscoveryIntel!.SystemName} ({state.EdsmDiscoveryIntel.KnownBodiesCount} bodies)"
-                : (string.IsNullOrWhiteSpace(cfg.EdsmApiKey) ? "Read-only (no API key)" : "Ready");
+            string detail = hasIntel ? F("svcHealthBodiesCount", "{0} ({1} bodies)", state.EdsmDiscoveryIntel!.SystemName, state.EdsmDiscoveryIntel.KnownBodiesCount)
+                : (string.IsNullOrWhiteSpace(cfg.EdsmApiKey) ? T("svcHealthReadOnlyNoKey", "Read-only (no API key)") : ready);
             items.Add(new("edsm", "EDSM", true, st, detail));
         }
-        else items.Add(new("edsm", "EDSM", false, "off", "Disabled"));
+        else items.Add(new("edsm", "EDSM", false, "off", disabled));
 
         // 4. Inara
         if (cfg.EnableInaraSync)
@@ -87,12 +101,12 @@ public static class ExternalServiceHealthEvaluator
             bool hasProfile = state.InaraProfile is not null;
             string st = HasError(syncSt) && syncSt.Contains("Inara", StringComparison.OrdinalIgnoreCase) ? "error"
                 : (sent > 0 || hasProfile || syncSt.Contains("Inara OK", StringComparison.OrdinalIgnoreCase) ? "ok" : "warn");
-            string detail = sent > 0 ? $"{sent} ev sent"
+            string detail = sent > 0 ? F("svcHealthSentCount", "{0} sent", sent)
                 : hasProfile ? $"CMDR {state.InaraProfile!.CommanderName}"
-                : (string.IsNullOrWhiteSpace(cfg.InaraApiKey) ? "Read-only (no API key)" : "Ready");
+                : (string.IsNullOrWhiteSpace(cfg.InaraApiKey) ? T("svcHealthReadOnlyNoKey", "Read-only (no API key)") : ready);
             items.Add(new("inara", "Inara", true, st, detail));
         }
-        else items.Add(new("inara", "Inara", false, "off", "Disabled"));
+        else items.Add(new("inara", "Inara", false, "off", disabled));
 
         // 5. Spansh
         if (cfg.EnableSpanshSystemData)
@@ -105,11 +119,11 @@ public static class ExternalServiceHealthEvaluator
                 _ => "warn"
             };
             string detail = spState?.Snapshot is { } snap
-                ? $"{snap.Name} ({snap.BodyCount} bodies)"
-                : (spState?.Status.ToString() ?? "Waiting system");
+                ? F("svcHealthBodiesCount", "{0} ({1} bodies)", snap.Name, snap.BodyCount)
+                : T("svcHealthWaitingSystem", "Waiting system");
             items.Add(new("spansh", "Spansh", true, st, detail));
         }
-        else items.Add(new("spansh", "Spansh", false, "off", "Disabled"));
+        else items.Add(new("spansh", "Spansh", false, "off", disabled));
 
         // 6. EliteBGS
         if (cfg.EnableEliteBgsWatchlist)
@@ -117,20 +131,21 @@ public static class ExternalServiceHealthEvaluator
             string raw = eliteBgs?.LastStatus ?? "";
             int cnt = state.WatchedBgsFactions.Count;
             string st = HasError(raw) ? "error" : (cnt > 0 ? "ok" : "warn");
-            string detail = cnt > 0 ? $"{cnt} tracked" : (string.IsNullOrWhiteSpace(raw) ? "Waiting refresh" : raw);
+            string detail = cnt > 0 ? F("svcHealthTrackedCount", "{0} tracked", cnt)
+                : (string.IsNullOrWhiteSpace(raw) ? T("svcHealthWaitingRefresh", "Waiting refresh") : raw);
             items.Add(new("bgs", "BGS", true, st, detail));
         }
-        else items.Add(new("bgs", "BGS", false, "off", "Disabled"));
+        else items.Add(new("bgs", "BGS", false, "off", disabled));
 
         // 7. Ardent Market
         if (cfg.EnableArdentMarketApi)
         {
             string raw = ardent?.LastStatus ?? "";
             string st = HasError(raw) ? "error" : (state.ArdentMarketOffers.Count > 0 ? "ok" : "warn");
-            string detail = string.IsNullOrWhiteSpace(raw) ? "On-demand ready" : raw;
+            string detail = string.IsNullOrWhiteSpace(raw) ? T("svcHealthOnDemandReady", "On-demand ready") : raw;
             items.Add(new("ardent", "Ardent", true, st, detail));
         }
-        else items.Add(new("ardent", "Ardent", false, "off", "Disabled"));
+        else items.Add(new("ardent", "Ardent", false, "off", disabled));
 
         // 8. EDAstro DSSA / Canonn
         if (cfg.EnableEdastroDssa || cfg.EnableCanonnUpload)
@@ -138,22 +153,37 @@ public static class ExternalServiceHealthEvaluator
             int dssa = state.NearestDssaCarriers.Count;
             int canonn = edastroCanonn?.CanonnUploadedCount ?? 0;
             string st = (dssa > 0 || canonn > 0) ? "ok" : "warn";
-            string detail = dssa > 0 ? $"DSSA: {dssa} cached" : (canonn > 0 ? $"Canonn: {canonn} sent" : "Ready");
+            string detail = dssa > 0 ? F("svcHealthDssaCached", "DSSA: {0} cached", dssa)
+                : (canonn > 0 ? F("svcHealthCanonnSent", "Canonn: {0} sent", canonn) : ready);
             items.Add(new("dssa", "DSSA", true, st, detail));
         }
-        else items.Add(new("dssa", "DSSA", false, "off", "Disabled"));
+        else items.Add(new("dssa", "DSSA", false, "off", disabled));
 
-        // 9. Discord
+        // 9. Galpedia
+        if (cfg.EnableGalpedia)
+        {
+            var gEntry = galpedia?.CurrentEntry;
+            string st = gEntry is { Found: true } ? "ok" : "warn";
+            string detail = gEntry is { Found: true }
+                ? $"{gEntry.Title} ({gEntry.Source})"
+                : T("svcHealthOnDemandReady", "On-demand ready");
+            items.Add(new("galpedia", "Galpedia", true, st, detail));
+        }
+        else items.Add(new("galpedia", "Galpedia", false, "off", disabled));
+
+        // 10. Discord
         if (cfg.EnableDiscord)
         {
             string raw = discord?.LastStatus ?? "";
             bool ipcOk = discord?.IsIpcConnected == true;
             bool hasWebhook = !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl);
             string st = HasError(raw) ? "error" : (ipcOk || hasWebhook ? "ok" : "warn");
-            string detail = ipcOk ? "Rich Presence OK" : (hasWebhook ? "Webhook ready" : (string.IsNullOrWhiteSpace(raw) ? "Waiting Discord" : raw));
+            string detail = ipcOk ? "Rich Presence OK"
+                : (hasWebhook ? T("svcHealthWebhookReady", "Webhook ready")
+                : (string.IsNullOrWhiteSpace(raw) ? T("svcHealthWaitingDiscord", "Waiting Discord") : raw));
             items.Add(new("discord", "Discord", true, st, detail));
         }
-        else items.Add(new("discord", "Discord", false, "off", "Disabled"));
+        else items.Add(new("discord", "Discord", false, "off", disabled));
 
         return items;
     }

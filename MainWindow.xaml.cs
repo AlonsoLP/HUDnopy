@@ -54,6 +54,7 @@ public partial class MainWindow : Window
     private readonly FrontierCapiService _frontierCapi;
     private readonly GalaxyStatusService _galaxyStatus;
     private readonly GalnetService _galnetService;
+    private readonly GalpediaService _galpedia;
     private readonly EliteBgsWatchlistService _eliteBgsWatchlist;
     private readonly ArdentMarketService _ardentMarket;
     private readonly EdastroCanonnService _edastroCanonn;
@@ -126,11 +127,7 @@ public partial class MainWindow : Window
     private bool _materialFilterControlsReady;
     private bool _updatingTableFilters;
     private bool _isFullscreen;
-    private bool _isMiniHud;
-    private Rect _miniHudBounds;
-    private WindowState _miniHudState;
-    private bool _miniHudTopmost;
-    private double _miniHudOpacity = 1.0;
+    private bool _wasInFsdJump;
     private string? _selectedBindingCategory;
     private Rect _windowedBounds;
     private WindowState _windowedState;
@@ -178,6 +175,7 @@ public partial class MainWindow : Window
         _frontierCapi = services.FrontierCapi;
         _galaxyStatus = services.GalaxyStatus;
         _galnetService = services.Galnet;
+        _galpedia = services.Galpedia;
         _eliteBgsWatchlist = services.EliteBgsWatchlist;
         _ardentMarket = services.ArdentMarket;
         _edastroCanonn = services.EdastroCanonn;
@@ -192,12 +190,14 @@ public partial class MainWindow : Window
         AddHandler(DataGridRow.MouseLeftButtonUpEvent, new System.Windows.Input.MouseButtonEventHandler(OnAnyDataGridRowTapped), handledEventsToo: true);
         InitializeTrayIcon();
         _alertSpeechService.SpeechFailed += message => Dispatcher.BeginInvoke(() => SetStatusBarMessage($"⚠ {message}"));
+        _alertSpeechService.SpeakingStateChanged += speaking => Dispatcher.BeginInvoke(() => UpdateAiAudioVisualizer(speaking));
         _communitySync.SyncStatusChanged += () => Dispatcher.BeginInvoke(RefreshCommunitySyncStatus);
         _communitySync.EdsmSystemIntelUpdated += intel => Dispatcher.BeginInvoke(() => ApplyEdsmSystemIntel(intel));
         _communitySync.EdsmDiscoveryUpdated += intel => Dispatcher.BeginInvoke(() => ApplyEdsmDiscoveryIntel(intel));
         _frontierCapi.StatusChanged += () => Dispatcher.BeginInvoke(RefreshFrontierCapiUi);
         _galaxyStatus.StatusUpdated += snap => Dispatcher.BeginInvoke(() => UpdateGalaxyStatusUi(snap));
         _galnetService.ArticlesUpdated += () => Dispatcher.BeginInvoke(RefreshGalnetUi);
+        _galpedia.EntryUpdated += () => Dispatcher.BeginInvoke(RefreshGalpediaUi);
         _eliteBgsWatchlist.WatchlistUpdated += items => Dispatcher.BeginInvoke(() => UpdateEliteBgsWatchlistUi(items));
         _discord.StatusChanged += () => Dispatcher.BeginInvoke(RefreshV3IntegrationsStatus);
         _aiCopilot.CopilotMessageAdded += (speaker, msg) => Dispatcher.BeginInvoke(() => AppendAiChatLine(speaker, msg));
@@ -248,6 +248,15 @@ public partial class MainWindow : Window
         _alertSoundService.PlaybackFailed += message => Dispatcher.BeginInvoke(() => SetStatusBarMessage($"⚠ {message}"));
         _bindingsService.BindingsUpdated += _ => Dispatcher.BeginInvoke(RefreshBindingsUi);
         _webServer.ServerStatusChanged += () => Dispatcher.BeginInvoke(RefreshWebServerUi);
+        _webServer.StatusBarMessageReceived += msg => Dispatcher.BeginInvoke(() => SetStatusBarMessage(msg, mirrorToWeb: false));
+        services.GameEvents.JournalEventReceived += ev =>
+        {
+            if (!ev.IsHistorical && string.Equals(ev.EventType, "LoadGame", StringComparison.OrdinalIgnoreCase))
+            {
+                Dispatcher.BeginInvoke(() =>
+                    ObserveBackgroundTask("LoadGame Integrations Sync", TriggerStartupIntegrationsSyncAsync(forceOverlay: false, allowDelayedRetry: true)));
+            }
+        };
         _configService.ConfigChanged += _ => Dispatcher.BeginInvoke(() =>
         {
             RefreshHeaderOptions();
@@ -269,6 +278,7 @@ public partial class MainWindow : Window
 
         Loaded += async (_, _) => await RunUiAsync("MainWindow Loaded", async () =>
         {
+            ObserveBackgroundTask("Startup Integrations Sync", TriggerStartupIntegrationsSyncAsync());
             Task loadVoicesTask = LoadAlertSpeechVoicesAsync(_configService.Current.SpeechVoiceName);
             if (_configService.Current.AutoStartWebServer)
             {
@@ -294,7 +304,6 @@ public partial class MainWindow : Window
 
             RefreshWebServerUi();
             ApplyDesktopFontScale(_configService.Current.DesktopFontScalePercent / 100d);
-            ObserveBackgroundTask("Startup Integrations Sync", TriggerStartupIntegrationsSyncAsync());
             if (_configService.Current.StartMinimizedToTray)
             {
                 MinimizeToTray();
@@ -428,6 +437,7 @@ public partial class MainWindow : Window
             _frontierCapi.Dispose();
             _galaxyStatus.Dispose();
             _galnetService.Dispose();
+            _galpedia.Dispose();
             _eliteBgsWatchlist.Dispose();
             _ardentMarket.Dispose();
             _edastroCanonn.Dispose();
@@ -572,6 +582,21 @@ public partial class MainWindow : Window
         TxtHullCriticalThreshold.Text = cfg.HullCriticalThresholdPercent.ToString();
         TxtMissionExpiryWarningHours.Text = cfg.MissionExpiryWarningHours.ToString();
         TxtMissionExpiryCriticalHours.Text = cfg.MissionExpiryCriticalHours.ToString();
+        if (TxtCargoFullThreshold is not null) TxtCargoFullThreshold.Text = Math.Clamp(cfg.CargoFullThresholdPercent, 50, 100).ToString();
+        if (TxtFsdHealthThreshold is not null) TxtFsdHealthThreshold.Text = Math.Clamp(cfg.FsdHealthThresholdPercent, 20, 95).ToString();
+        if (SldHighGravityThreshold is not null)
+        {
+            double grav = Math.Round(Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0), 1);
+            SldHighGravityThreshold.Value = grav;
+            if (TxtHighGravityThresholdVal is not null) TxtHighGravityThresholdVal.Text = $"{grav:F1} G";
+        }
+        if (SldAlertToastDuration is not null)
+        {
+            int toastSec = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15);
+            SldAlertToastDuration.Value = toastSec;
+            if (TxtAlertToastDurationVal is not null) TxtAlertToastDurationVal.Text = $"{toastSec} s";
+        }
+        if (ChkSuppressInfoAlertsInCombat is not null) ChkSuppressInfoAlertsInCombat.IsChecked = cfg.SuppressInfoAlertsInCombat;
         SldAlertSoundVolume.Value = Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100);
         int speechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
         if (speechRate != cfg.SpeechRate)
@@ -1064,7 +1089,7 @@ public partial class MainWindow : Window
         UpdateTargetAndCombatUi(s);
         UpdateCarrierAdvancedUi(s);
         UpdateLandingPadUi(s);
-        UpdateMiniHudContextUi(s);
+        UpdateOverlayAndDeckLiveUi(s);
         UpdateCarrierCountdownAndRunway(s);
         UpdateMissionsGroupedSummary(s);
         UpdateCargoTradeProfitUi(s);
@@ -1074,6 +1099,13 @@ public partial class MainWindow : Window
         UpdateSessionStatsUi(s);
         AdvanceSpanshRouteOnSystemChange(s);
         UpdateSurfaceNavigationUi(s);
+        UpdateAvionicsVisuals(s);
+        _cockpitRadio.SetCombatDucked(s.IsInDanger || s.BeingInterdicted);
+        if (s.FsdJump && !_wasInFsdJump)
+            _cockpitRadio.TriggerWitchspaceStatic();
+        _wasInFsdJump = s.FsdJump;
+        if (_configService.Current.EnableGalpedia && s.Docked && !string.IsNullOrWhiteSpace(s.StationName))
+            _galpedia.RequestAutoLookup(s.StationName, _uiLanguage);
         UpdateMaterialsStatus(s);
 
         int currentMinute = DateTimeOffset.Now.Minute;
@@ -1090,8 +1122,6 @@ public partial class MainWindow : Window
 
         if (!ReferenceEquals(GridPassengers.ItemsSource, s.PassengerManifest))
             GridPassengers.ItemsSource = s.PassengerManifest;
-        if (!ReferenceEquals(GridBackpack.ItemsSource, s.BackpackInventory))
-            GridBackpack.ItemsSource = s.BackpackInventory;
         if (!ReferenceEquals(GridMarket.ItemsSource, s.Market.Items))
             UpdateMarketUi(s);
         if (!ReferenceEquals(GridOutfitting.ItemsSource, s.Outfitting.Items))

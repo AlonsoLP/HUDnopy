@@ -1116,13 +1116,13 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Switches the active HUDnopy tab or toggles the floating Mini-HUD from a COVAS command.
+    /// Switches the active HUDnopy tab or toggles the Click-Through Overlay from a COVAS command.
     /// </summary>
     private void HandleAiUiNavigation(string target)
     {
-        if (target is "minihud" or "mini-hud" or "mini")
+        if (target is "overlay" or "minihud" or "mini-hud" or "mini")
         {
-            ToggleMiniHud();
+            BtnToggleOverlay_Click(this, new RoutedEventArgs());
             return;
         }
         if (target is "fullscreen" or "pantalla completa")
@@ -1133,9 +1133,7 @@ public partial class MainWindow
         }
         if (target is "normal" or "windowed" or "ventana")
         {
-            if (_isMiniHud)
-                ToggleMiniHud();
-            else if (_isFullscreen)
+            if (_isFullscreen)
                 ToggleFullscreen();
             return;
         }

@@ -164,17 +164,43 @@ public sealed class CommunitySyncService : IDisposable
                     !string.Equals(_lastAutoEdsmSystem, arrivedSys, StringComparison.OrdinalIgnoreCase))
                 {
                     _lastAutoEdsmSystem = arrivedSys;
-                    _ = FetchEdsmDiscoveryAndFactionsAsync(arrivedSys);
-                    _ = FetchEdsmSystemIntelAsync(arrivedSys);
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var disc = await FetchEdsmDiscoveryAndFactionsAsync(arrivedSys).ConfigureAwait(false);
+                            await FetchEdsmSystemIntelAsync(arrivedSys).ConfigureAwait(false);
+                            if (disc is null && string.Equals(_lastAutoEdsmSystem, arrivedSys, StringComparison.OrdinalIgnoreCase))
+                                _lastAutoEdsmSystem = "";
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            AppDiagnosticsLogger.Warn("CommunitySync.EDSM", $"Background EDSM auto-fetch failed for '{arrivedSys}': {ex.Message}");
+                        }
+                    });
                 }
             }
 
             if (cfg.EnableInaraSync && !_inaraStartupLoaded && gameEvent.EventType is "LoadGame" or "Location")
             {
                 _inaraStartupLoaded = true;
-                _ = FetchInaraCommanderProfileAsync();
-                if (state.CommunityGoals.Count == 0)
-                    _ = FetchInaraCommunityGoalsAsync();
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var (profOk, _, _) = await FetchInaraCommanderProfileAsync().ConfigureAwait(false);
+                        bool cgOk = true;
+                        if (state.CommunityGoals.Count == 0)
+                            (cgOk, _, _) = await FetchInaraCommunityGoalsAsync().ConfigureAwait(false);
+                        if (!profOk && !cgOk)
+                            _inaraStartupLoaded = false;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _inaraStartupLoaded = false;
+                        AppDiagnosticsLogger.Warn("CommunitySync.Inara", $"Background Inara startup fetch failed: {ex.Message}");
+                    }
+                });
             }
         }
 
@@ -1569,6 +1595,141 @@ public sealed class CommunitySyncService : IDisposable
         }
         _httpClient.Dispose();
         _flushGate.Dispose();
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RouteSystemEdsmSummary> _routeEdsmCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Side-effect-free, cached EDSM lookup for a route jump system (discovery status, bodies, stations, economy, security).
+    /// Respects AppConfig.EnableEdsmSync and never mutates current-system ShipState.
+    /// </summary>
+    public async Task<RouteSystemEdsmSummary?> LookupRouteSystemEdsmAsync(string systemName, CancellationToken ct = default)
+    {
+        if (!_configService.Current.EnableEdsmSync || string.IsNullOrWhiteSpace(systemName) || systemName == "---")
+            return null;
+
+        string key = systemName.Trim();
+        if (_routeEdsmCache.TryGetValue(key, out var cached))
+            return cached;
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            var token = timeoutCts.Token;
+
+            string encSys = Uri.EscapeDataString(key);
+            var sysTask = _httpClient.GetAsync($"https://www.edsm.net/api-v1/system?systemName={encSys}&showInformation=1", token);
+            var bodiesTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/bodies?systemName={encSys}", token);
+            var stationsTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/stations?systemName={encSys}", token);
+            await Task.WhenAll(sysTask, bodiesTask, stationsTask).ConfigureAwait(false);
+
+            bool isKnown = false;
+            string allegiance = "", government = "", economy = "", security = "", faction = "";
+            long population = 0;
+
+            using (var sResp = await sysTask)
+            {
+                if (sResp.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(await sResp.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("name", out var np) &&
+                        np.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(np.GetString()))
+                    {
+                        isKnown = true;
+                        if (doc.RootElement.TryGetProperty("information", out var info) && info.ValueKind == JsonValueKind.Object)
+                        {
+                            allegiance = GetString(info, "allegiance") ?? "";
+                            government = GetString(info, "government") ?? "";
+                            economy = GetString(info, "economy") ?? "";
+                            security = GetString(info, "security") ?? "";
+                            faction = GetString(info, "faction") ?? "";
+                            if (info.TryGetProperty("population", out var popEl) && popEl.ValueKind == JsonValueKind.Number)
+                                popEl.TryGetInt64(out population);
+                        }
+                    }
+                }
+            }
+
+            int bodyCount = 0;
+            var notables = new List<string>();
+            using (var bResp = await bodiesTask)
+            {
+                if (bResp.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(await bResp.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("bodies", out var bArr) &&
+                        bArr.ValueKind == JsonValueKind.Array)
+                    {
+                        bodyCount = bArr.GetArrayLength();
+                        foreach (var b in bArr.EnumerateArray())
+                        {
+                            string sub = GetString(b, "subType") ?? "";
+                            if (sub.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
+                                sub.Contains("Water world", StringComparison.OrdinalIgnoreCase) ||
+                                sub.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string bn = GetString(b, "name") ?? "";
+                                if (!string.IsNullOrWhiteSpace(bn))
+                                    notables.Add($"{bn} ({sub})");
+                            }
+                        }
+                    }
+                }
+            }
+
+            int stationCount = 0;
+            var topStations = new List<string>();
+            using (var stResp = await stationsTask)
+            {
+                if (stResp.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(await stResp.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("stations", out var stArr) &&
+                        stArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var st in stArr.EnumerateArray())
+                        {
+                            string stType = GetString(st, "type") ?? "";
+                            if (stType.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            stationCount++;
+                            if (topStations.Count < 4)
+                            {
+                                string sn = GetString(st, "name") ?? "";
+                                if (!string.IsNullOrWhiteSpace(sn))
+                                    topStations.Add(sn);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var summary = new RouteSystemEdsmSummary(
+                key,
+                isKnown,
+                allegiance,
+                government,
+                economy,
+                security,
+                population,
+                faction,
+                bodyCount,
+                stationCount,
+                string.Join(", ", topStations),
+                string.Join(", ", notables.Take(4)));
+            _routeEdsmCache[key] = summary;
+            return summary;
+        }
+        catch
+        {
+            return null;
+        }
     }
 }
 

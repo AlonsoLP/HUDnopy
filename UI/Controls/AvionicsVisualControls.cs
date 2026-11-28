@@ -1,0 +1,801 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        UI/Controls/AvionicsVisualControls.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Theme-adaptive vector avionics instruments (Glass Cockpit vitals,
+//              Master Caution annunciator, Surface HSI compass, Route flight
+//              strip, segmented proportional charts, and live audio spectrum
+//              visualizer for Cockpit Streaming Radio & COVAS AI).
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using HUDnopy.Models;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using FontFamily = System.Windows.Media.FontFamily;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Orientation = System.Windows.Controls.Orientation;
+using Point = System.Windows.Point;
+using Rectangle = System.Windows.Shapes.Rectangle;
+using Size = System.Windows.Size;
+
+namespace HUDnopy.UI.Controls;
+
+internal static class AvionicsBrushHelper
+{
+    public static Color ResolveColor(FrameworkElement el, string resourceKey, Color fallback)
+    {
+        if (el.TryFindResource(resourceKey) is SolidColorBrush scb)
+            return scb.Color;
+        return fallback;
+    }
+
+    public static SolidColorBrush AlphaBrush(Color c, byte alpha)
+    {
+        var b = new SolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+        b.Freeze();
+        return b;
+    }
+
+    public static Path BuildArcPath(double cx, double cy, double radius, double startDeg, double sweepDeg, Brush stroke, double thickness)
+    {
+        double clampedSweep = Math.Clamp(sweepDeg, 0, 359.5);
+        double startRad = (startDeg - 90) * Math.PI / 180.0;
+        double endRad = (startDeg + clampedSweep - 90) * Math.PI / 180.0;
+        var p1 = new Point(cx + radius * Math.Cos(startRad), cy + radius * Math.Sin(startRad));
+        var p2 = new Point(cx + radius * Math.Cos(endRad), cy + radius * Math.Sin(endRad));
+        bool largeArc = clampedSweep > 180.0;
+
+        var fig = new PathFigure { StartPoint = p1, IsClosed = false };
+        fig.Segments.Add(new ArcSegment(p2, new Size(radius, radius), 0, largeArc, SweepDirection.Clockwise, true));
+        var geo = new PathGeometry();
+        geo.Figures.Add(fig);
+        return new Path
+        {
+            Data = geo,
+            Stroke = stroke,
+            StrokeThickness = thickness,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round
+        };
+    }
+}
+
+/// <summary>
+/// Concentric Glass Cockpit vitals instrument: Shield + Hull arcs with tactical mode silhouette
+/// (Ship / SRV / On-Foot) alongside a Fuel + Cargo radial gauge pair.
+/// </summary>
+public sealed class ShipVitalsGaugeControl : Canvas
+{
+    private string _lastSig = "";
+
+    public ShipVitalsGaugeControl()
+    {
+        Width = 320;
+        Height = 116;
+        ClipToBounds = false;
+    }
+
+    public void Update(
+        double hullPct,
+        bool shieldsUp,
+        double fuelPct,
+        double cargoPct,
+        string modeTag,
+        string fuelLabel,
+        string cargoLabel,
+        IReadOnlyDictionary<string, string>? labels = null)
+    {
+        string shdOn = labels is not null && labels.TryGetValue("gaugeShieldOn", out var sOn) ? sOn : "SHD ON";
+        string fuelTitle = labels is not null && labels.TryGetValue("gaugeFuel", out var fLbl) ? fLbl : "FUEL";
+        string cargoTitle = labels is not null && labels.TryGetValue("gaugeCargo", out var cLbl) ? cLbl : "CARGO";
+        string sig = $"{hullPct:0.0}|{shieldsUp}|{fuelPct:0.0}|{cargoPct:0.0}|{modeTag}|{fuelLabel}|{cargoLabel}|{shdOn}|{fuelTitle}|{cargoTitle}";
+        if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
+            return;
+        _lastSig = sig;
+
+        Children.Clear();
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
+        Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
+        Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
+        Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
+
+        // 1. Primary concentric Shield + Hull gauge (center at 60, 58)
+        double cx1 = 60, cy = 58;
+        Children.Add(AvionicsBrushHelper.BuildArcPath(cx1, cy, 46, 0, 359.5, AvionicsBrushHelper.AlphaBrush(muted, 42), 5));
+        Children.Add(AvionicsBrushHelper.BuildArcPath(cx1, cy, 37, 0, 359.5, AvionicsBrushHelper.AlphaBrush(muted, 42), 6));
+
+        var shieldBrush = shieldsUp ? AvionicsBrushHelper.AlphaBrush(secondary, 235) : AvionicsBrushHelper.AlphaBrush(danger, 140);
+        var shieldArc = AvionicsBrushHelper.BuildArcPath(cx1, cy, 46, 210, shieldsUp ? 300 : 300, shieldBrush, shieldsUp ? 5 : 3);
+        if (!shieldsUp)
+            shieldArc.StrokeDashArray = new DoubleCollection { 3, 3 };
+        Children.Add(shieldArc);
+
+        Color hullCol = hullPct <= 30 ? danger : (hullPct <= 65 ? accent : ok);
+        if (hullPct > 0.5)
+            Children.Add(AvionicsBrushHelper.BuildArcPath(cx1, cy, 37, 210, 300 * Math.Clamp(hullPct, 0, 100) / 100.0, AvionicsBrushHelper.AlphaBrush(hullCol, 240), 6));
+
+        // Tactical vector silhouette (Ship delta-wing / SRV / CMDR)
+        var silPath = new Path
+        {
+            Fill = AvionicsBrushHelper.AlphaBrush(accent, 190),
+            Stroke = AvionicsBrushHelper.AlphaBrush(text, 160),
+            StrokeThickness = 0.8,
+            Data = Geometry.Parse(modeTag switch
+            {
+                "SRV" => "M 48,62 L 54,50 L 66,50 L 72,62 Z M 46,64 L 52,64 L 52,68 L 46,68 Z M 68,64 L 74,64 L 74,68 L 68,68 Z",
+                "FOOT" => "M 60,44 A 6,6 0 1 1 59.9,44 Z M 51,68 C 51,57 69,57 69,68 Z",
+                _ => "M 60,39 L 76,65 L 65,62 L 60,67 L 55,62 L 44,65 Z"
+            })
+        };
+        Children.Add(silPath);
+
+        AddCenteredLabel(cx1, 76, $"{hullPct:0}%", 11, FontWeights.Bold, AvionicsBrushHelper.AlphaBrush(hullCol, 255));
+        if (shieldsUp)
+            AddCenteredLabel(cx1, 95, shdOn, 8.5, FontWeights.Bold, shieldBrush);
+
+        // 2. Fuel radial gauge (center at 166, 58)
+        double cx2 = 166;
+        Children.Add(AvionicsBrushHelper.BuildArcPath(cx2, cy, 38, 210, 300, AvionicsBrushHelper.AlphaBrush(muted, 45), 6));
+        Color fuelCol = fuelPct <= 15 ? danger : (fuelPct <= 35 ? accent : secondary);
+        if (fuelPct > 0.5)
+            Children.Add(AvionicsBrushHelper.BuildArcPath(cx2, cy, 38, 210, 300 * Math.Clamp(fuelPct, 0, 100) / 100.0, AvionicsBrushHelper.AlphaBrush(fuelCol, 235), 6));
+        AddCenteredLabel(cx2, 46, $"{fuelPct:0}%", 13, FontWeights.Black, AvionicsBrushHelper.AlphaBrush(text, 255));
+        AddCenteredLabel(cx2, 65, fuelTitle, 8.5, FontWeights.Bold, AvionicsBrushHelper.AlphaBrush(muted, 230));
+        AddCenteredLabel(cx2, 95, fuelLabel, 8.5, FontWeights.SemiBold, AvionicsBrushHelper.AlphaBrush(fuelCol, 230));
+
+        // 3. Cargo radial gauge (center at 262, 58)
+        double cx3 = 262;
+        Children.Add(AvionicsBrushHelper.BuildArcPath(cx3, cy, 38, 210, 300, AvionicsBrushHelper.AlphaBrush(muted, 45), 6));
+        Color cargoCol = cargoPct >= 95 ? accent : ok;
+        if (cargoPct > 0.5)
+            Children.Add(AvionicsBrushHelper.BuildArcPath(cx3, cy, 38, 210, 300 * Math.Clamp(cargoPct, 0, 100) / 100.0, AvionicsBrushHelper.AlphaBrush(cargoCol, 225), 6));
+        AddCenteredLabel(cx3, 46, $"{cargoPct:0}%", 13, FontWeights.Black, AvionicsBrushHelper.AlphaBrush(text, 255));
+        AddCenteredLabel(cx3, 65, cargoTitle, 8.5, FontWeights.Bold, AvionicsBrushHelper.AlphaBrush(muted, 230));
+        AddCenteredLabel(cx3, 95, cargoLabel, 8.5, FontWeights.SemiBold, AvionicsBrushHelper.AlphaBrush(muted, 230));
+    }
+
+    private void AddCenteredLabel(double cx, double top, string text, double fontSize, FontWeight weight, Brush fg)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontSize = fontSize,
+            FontWeight = weight,
+            Foreground = fg,
+            FontFamily = new FontFamily("Consolas"),
+            TextAlignment = TextAlignment.Center,
+            Width = 88
+        };
+        SetLeft(tb, cx - 44);
+        SetTop(tb, top);
+        Children.Add(tb);
+    }
+}
+
+/// <summary>
+/// Real-avionics Master Caution / Annunciator illuminated tile matrix driven by Status.json flags.
+/// </summary>
+public sealed class AnnunciatorPanelControl : System.Windows.Controls.Primitives.UniformGrid
+{
+    private uint _lastFlags = uint.MaxValue;
+    private string _lastLangKey = "";
+    private bool _initialized;
+
+    public AnnunciatorPanelControl()
+    {
+        Columns = 5;
+        HorizontalAlignment = HorizontalAlignment.Stretch;
+    }
+
+    public void Update(ShipState s, IReadOnlyDictionary<string, string>? labels = null, string langKey = "")
+    {
+        if (_initialized && s.RawFlags == _lastFlags && string.Equals(langKey, _lastLangKey, StringComparison.Ordinal))
+            return;
+        _initialized = true;
+        _lastFlags = s.RawFlags;
+        _lastLangKey = langKey;
+
+        string T(string key, string fb) => labels is not null && labels.TryGetValue(key, out var v) ? v : fb;
+
+        Children.Clear();
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
+        Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
+        Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
+
+        var tiles = new (string Label, bool Active, Color ActiveColor)[]
+        {
+            (T("annGear", "GEAR"), s.LandingGearDown, ok),
+            (T("annCargo", "CARGO"), s.CargoScoopDeployed, accent),
+            (T("annHardpoints", "HARDPTS"), s.HardpointsDeployed, danger),
+            (T("annSilent", "SILENT"), s.SilentRunning, danger),
+            (T("annFaOff", "FA-OFF"), s.FlightAssistOff, accent),
+            (T("annNight", "NIGHT"), s.NightVision, ok),
+            (T("annLights", "LIGHTS"), s.LightsOn, ok),
+            (T("annScoop", "SCOOP"), s.ScoopingFuel, ok),
+            (T("annMassLock", "MASS LCK"), s.FsdMassLocked, accent),
+            (T("annOverheat", "OVERHEAT"), s.OverHeating, danger)
+        };
+
+        foreach (var (label, active, col) in tiles)
+        {
+            var tile = new Border
+            {
+                Height = 28,
+                Margin = new Thickness(2.5),
+                CornerRadius = new CornerRadius(3),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Background = active ? AvionicsBrushHelper.AlphaBrush(col, 62) : AvionicsBrushHelper.AlphaBrush(muted, 16),
+                BorderBrush = active ? AvionicsBrushHelper.AlphaBrush(col, 220) : AvionicsBrushHelper.AlphaBrush(muted, 55),
+                Child = new TextBlock
+                {
+                    Text = label,
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 9.5,
+                    FontWeight = active ? FontWeights.Black : FontWeights.SemiBold,
+                    Foreground = active ? AvionicsBrushHelper.AlphaBrush(text, 255) : AvionicsBrushHelper.AlphaBrush(muted, 150),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            Children.Add(tile);
+        }
+    }
+}
+
+/// <summary>
+/// Circular Horizontal Situation Indicator (HSI) compass rose for planetary surface navigation.
+/// </summary>
+public sealed class SurfaceHsiCompassControl : Canvas
+{
+    private string _lastSig = "";
+
+    public SurfaceHsiCompassControl()
+    {
+        Width = 148;
+        Height = 148;
+        ClipToBounds = true;
+    }
+
+    public void Update(double? headingDeg, double? targetBearingDeg, string distanceText, IReadOnlyDictionary<string, string>? labels = null)
+    {
+        string cN = labels is not null && labels.TryGetValue("compassNorth", out var vN) ? vN : "N";
+        string cE = labels is not null && labels.TryGetValue("compassEast", out var vE) ? vE : "E";
+        string cS = labels is not null && labels.TryGetValue("compassSouth", out var vS) ? vS : "S";
+        string cW = labels is not null && labels.TryGetValue("compassWest", out var vW) ? vW : "W";
+        string sig = $"{headingDeg:0}|{targetBearingDeg:0}|{distanceText}|{cN}{cE}{cS}{cW}";
+        if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
+            return;
+        _lastSig = sig;
+
+        Children.Clear();
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
+        Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
+        Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
+
+        double cx = 74, cy = 74, r = 62;
+        var ring = new Ellipse
+        {
+            Width = r * 2,
+            Height = r * 2,
+            Stroke = AvionicsBrushHelper.AlphaBrush(accent, 140),
+            StrokeThickness = 1.4,
+            Fill = new SolidColorBrush(Color.FromRgb(7, 10, 15))
+        };
+        SetLeft(ring, cx - r);
+        SetTop(ring, cy - r);
+        Children.Add(ring);
+
+        double hdg = headingDeg ?? 0;
+        for (int deg = 0; deg < 360; deg += 30)
+        {
+            double relRad = (deg - hdg - 90) * Math.PI / 180.0;
+            bool major = deg % 90 == 0;
+            double r1 = r - (major ? 10 : 6);
+            Children.Add(new Line
+            {
+                X1 = cx + r1 * Math.Cos(relRad),
+                Y1 = cy + r1 * Math.Sin(relRad),
+                X2 = cx + r * Math.Cos(relRad),
+                Y2 = cy + r * Math.Sin(relRad),
+                Stroke = AvionicsBrushHelper.AlphaBrush(major ? accent : muted, major ? (byte)220 : (byte)130),
+                StrokeThickness = major ? 1.6 : 1.0
+            });
+            if (major)
+            {
+                string card = deg switch { 0 => cN, 90 => cE, 180 => cS, _ => cW };
+                var lbl = new TextBlock
+                {
+                    Text = card,
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 10,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = AvionicsBrushHelper.AlphaBrush(deg == 0 ? accent : text, 230),
+                    Width = 14,
+                    TextAlignment = TextAlignment.Center
+                };
+                SetLeft(lbl, cx + (r - 19) * Math.Cos(relRad) - 7);
+                SetTop(lbl, cy + (r - 19) * Math.Sin(relRad) - 7);
+                Children.Add(lbl);
+            }
+        }
+
+        // Fixed top lubber triangle (ship nose)
+        Children.Add(new Polygon
+        {
+            Points = new PointCollection { new(cx, cy - r - 3), new(cx - 5, cy - r + 5), new(cx + 5, cy - r + 5) },
+            Fill = AvionicsBrushHelper.AlphaBrush(secondary, 255)
+        });
+
+        // Target bearing arrow needle
+        if (targetBearingDeg.HasValue)
+        {
+            double brgRad = (targetBearingDeg.Value - hdg - 90) * Math.PI / 180.0;
+            double tipX = cx + (r - 14) * Math.Cos(brgRad);
+            double tipY = cy + (r - 14) * Math.Sin(brgRad);
+            Children.Add(new Line
+            {
+                X1 = cx,
+                Y1 = cy,
+                X2 = tipX,
+                Y2 = tipY,
+                Stroke = AvionicsBrushHelper.AlphaBrush(ok, 240),
+                StrokeThickness = 2.2
+            });
+            var dot = new Ellipse { Width = 7, Height = 7, Fill = AvionicsBrushHelper.AlphaBrush(ok, 255) };
+            SetLeft(dot, tipX - 3.5);
+            SetTop(dot, tipY - 3.5);
+            Children.Add(dot);
+        }
+
+        // Center readout
+        var hdgTb = new TextBlock
+        {
+            Text = headingDeg.HasValue ? $"{headingDeg.Value:000}°" : "---°",
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12,
+            FontWeight = FontWeights.Black,
+            Foreground = AvionicsBrushHelper.AlphaBrush(text, 255),
+            Width = 64,
+            TextAlignment = TextAlignment.Center
+        };
+        SetLeft(hdgTb, cx - 32);
+        SetTop(hdgTb, cy - 11);
+        Children.Add(hdgTb);
+
+        if (!string.IsNullOrWhiteSpace(distanceText))
+        {
+            var dTb = new TextBlock
+            {
+                Text = distanceText,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 9,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = AvionicsBrushHelper.AlphaBrush(ok, 235),
+                Width = 76,
+                TextAlignment = TextAlignment.Center
+            };
+            SetLeft(dTb, cx - 38);
+            SetTop(dTb, cy + 5);
+            Children.Add(dTb);
+        }
+    }
+}
+
+/// <summary>
+/// Horizontal spectral Flight Plan timeline for NavRoute.json jumps showing scoopable fuel stars and neutrons.
+/// </summary>
+public sealed class RouteFlightStripControl : Canvas
+{
+    private string _lastSig = "";
+
+    public RouteFlightStripControl()
+    {
+        Height = 58;
+        ClipToBounds = true;
+    }
+
+    public void Update(IReadOnlyList<RouteWaypoint>? route, IReadOnlyDictionary<string, string>? labels = null)
+    {
+        if (route is null || route.Count == 0)
+        {
+            if (_lastSig != "")
+            {
+                _lastSig = "";
+                Children.Clear();
+            }
+            Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string fuelTip = labels is not null && labels.TryGetValue("routeFuelStar", out var fTip) ? fTip : "Fuel star";
+        string noFuelTip = labels is not null && labels.TryGetValue("routeNonScoopable", out var nfTip) ? nfTip : "Non-scoopable";
+        Visibility = Visibility.Visible;
+        var slice = route.Count > 14 ? route.Take(14).ToList() : route.ToList();
+        string sig = $"{fuelTip}|" + string.Join("|", slice.Select(static r => $"{r.Index}:{r.StarClass}:{r.IsCurrentSystem}"));
+        if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
+            return;
+        _lastSig = sig;
+
+        Children.Clear();
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
+        Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
+        Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
+
+        double stepX = 56;
+        Width = Math.Max(320, slice.Count * stepX + 24);
+        double cy = 24;
+
+        for (int i = 0; i < slice.Count; i++)
+        {
+            var wp = slice[i];
+            double cx = 24 + i * stepX;
+
+            if (i > 0)
+            {
+                Children.Add(new Line
+                {
+                    X1 = cx - stepX + 10,
+                    Y1 = cy,
+                    X2 = cx - 10,
+                    Y2 = cy,
+                    Stroke = AvionicsBrushHelper.AlphaBrush(muted, 110),
+                    StrokeThickness = 1.5
+                });
+            }
+
+            Color starCol = wp.StarClass switch
+            {
+                "O" or "B" => Color.FromRgb(130, 195, 255),
+                "A" => Color.FromRgb(225, 240, 255),
+                "F" => Color.FromRgb(255, 246, 190),
+                "G" => Color.FromRgb(255, 214, 92),
+                "K" => Color.FromRgb(255, 154, 56),
+                "M" => Color.FromRgb(255, 92, 64),
+                "N" or "D" => Color.FromRgb(0, 229, 255),
+                _ => Color.FromRgb(150, 95, 125)
+            };
+
+            if (wp.IsCurrentSystem)
+            {
+                var halo = new Ellipse
+                {
+                    Width = 26,
+                    Height = 26,
+                    Stroke = AvionicsBrushHelper.AlphaBrush(accent, 230),
+                    StrokeThickness = 2
+                };
+                SetLeft(halo, cx - 13);
+                SetTop(halo, cy - 13);
+                Children.Add(halo);
+            }
+
+            var node = new Ellipse
+            {
+                Width = 18,
+                Height = 18,
+                Fill = AvionicsBrushHelper.AlphaBrush(starCol, 225),
+                Stroke = AvionicsBrushHelper.AlphaBrush(wp.IsFuelStar ? ok : danger, 220),
+                StrokeThickness = 1.5,
+                ToolTip = $"#{wp.Index} {wp.StarSystem} ({wp.StarClass}) · {(wp.IsFuelStar ? fuelTip : noFuelTip)}"
+            };
+            SetLeft(node, cx - 9);
+            SetTop(node, cy - 9);
+            Children.Add(node);
+
+            var clsTb = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(wp.StarClass) ? "?" : wp.StarClass,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 9,
+                FontWeight = FontWeights.Black,
+                Foreground = Brushes.Black,
+                Width = 18,
+                TextAlignment = TextAlignment.Center
+            };
+            SetLeft(clsTb, cx - 9);
+            SetTop(clsTb, cy - 6);
+            Children.Add(clsTb);
+
+            var idxTb = new TextBlock
+            {
+                Text = wp.IsFuelStar ? $"#{wp.Index}⛽" : $"#{wp.Index}",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 8.5,
+                Foreground = AvionicsBrushHelper.AlphaBrush(wp.IsFuelStar ? text : muted, 215),
+                Width = 44,
+                TextAlignment = TextAlignment.Center
+            };
+            SetLeft(idxTb, cx - 22);
+            SetTop(idxTb, cy + 14);
+            Children.Add(idxTb);
+        }
+    }
+}
+
+/// <summary>
+/// Reusable theme-adaptive horizontal segmented proportional bar with compact legend
+/// (used for BGS influence, Carrier space, Mining refined, Cargo hold, and Colonisation progress).
+/// </summary>
+public sealed class SegmentedBarControl : StackPanel
+{
+    private string _lastSig = "";
+
+    public void Update(IReadOnlyList<(string Label, double Value, Color? CustomColor)> segments, double? totalOverride = null)
+    {
+        if (segments is null || segments.Count == 0)
+        {
+            Visibility = Visibility.Collapsed;
+            _lastSig = "";
+            return;
+        }
+
+        double sum = segments.Sum(static s => Math.Max(0, s.Value));
+        double total = totalOverride.HasValue && totalOverride.Value > sum ? totalOverride.Value : sum;
+        if (total <= 0)
+        {
+            Visibility = Visibility.Collapsed;
+            _lastSig = "";
+            return;
+        }
+
+        string sig = $"{total:0.##}|" + string.Join("|", segments.Select(static s => $"{s.Label}:{s.Value:0.##}"));
+        if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
+            return;
+        _lastSig = sig;
+        Visibility = Visibility.Visible;
+        Children.Clear();
+
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
+        Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
+        Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
+        Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
+
+        Color[] palette =
+        {
+            accent,
+            secondary,
+            ok,
+            Color.FromRgb(255, 204, 0),
+            Color.FromRgb(186, 104, 200),
+            danger,
+            muted
+        };
+
+        var barGrid = new Grid { Height = 12, Margin = new Thickness(0, 0, 0, 5) };
+        var legend = new WrapPanel { Orientation = Orientation.Horizontal };
+
+        int idx = 0;
+        foreach (var seg in segments.Where(static s => s.Value > 0))
+        {
+            Color col = seg.CustomColor ?? palette[idx % palette.Length];
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(seg.Value, GridUnitType.Star) });
+            var rect = new Border
+            {
+                Background = AvionicsBrushHelper.AlphaBrush(col, 220),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(8, 10, 14)),
+                BorderThickness = new Thickness(0, 0, 1, 0),
+                ToolTip = $"{seg.Label}: {seg.Value:0.#} ({seg.Value / total * 100:0.#}%)"
+            };
+            Grid.SetColumn(rect, idx);
+            barGrid.Children.Add(rect);
+
+            if (idx < 6)
+            {
+                var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 2) };
+                item.Children.Add(new Border
+                {
+                    Width = 8,
+                    Height = 8,
+                    CornerRadius = new CornerRadius(2),
+                    Background = AvionicsBrushHelper.AlphaBrush(col, 230),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 4, 0)
+                });
+                item.Children.Add(new TextBlock
+                {
+                    Text = $"{seg.Label} ({seg.Value / total * 100:0}%)",
+                    FontSize = 10,
+                    Foreground = AvionicsBrushHelper.AlphaBrush(text, 220),
+                    FontFamily = new FontFamily("Consolas")
+                });
+                legend.Children.Add(item);
+            }
+            idx++;
+        }
+
+        if (total > sum)
+        {
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(total - sum, GridUnitType.Star) });
+            var rem = new Border { Background = AvionicsBrushHelper.AlphaBrush(muted, 35) };
+            Grid.SetColumn(rem, idx);
+            barGrid.Children.Add(rem);
+        }
+
+        Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(3),
+            ClipToBounds = true,
+            BorderBrush = AvionicsBrushHelper.AlphaBrush(muted, 70),
+            BorderThickness = new Thickness(1),
+            Child = barGrid
+        });
+        Children.Add(legend);
+    }
+}
+
+/// <summary>
+/// Live animated multi-bar spectrum equalizer & on-air beacon for Cockpit Streaming Radio and COVAS AI.
+/// Runs its DispatcherTimer only while active (0% CPU when idle/stopped).
+/// </summary>
+public sealed class AudioSpectrumVisualizerControl : Border
+{
+    private readonly Canvas _canvas;
+    private readonly TextBlock _beaconText;
+    private readonly TextBlock _subText;
+    private readonly Rectangle[] _bars;
+    private readonly double[] _phases;
+    private readonly DispatcherTimer _timer;
+    private readonly int _barCount;
+    private bool _active;
+    private bool _ducked;
+    private double _gain = 0.75;
+    private double _tick;
+
+    /// <summary>
+    /// Optional real-time spectrum band provider (24 values in 0..1 from NAudio FFT).
+    /// When provided and non-null, bars render the live PCM spectrum instead of synthetic waves.
+    /// </summary>
+    public Func<float[]?>? LiveBandsProvider { get; set; }
+
+    public AudioSpectrumVisualizerControl() : this(24) { }
+
+    public AudioSpectrumVisualizerControl(int barCount)
+    {
+        _barCount = Math.Clamp(barCount, 12, 36);
+        _bars = new Rectangle[_barCount];
+        _phases = new double[_barCount];
+        for (int i = 0; i < _barCount; i++)
+            _phases[i] = i * 0.48;
+
+        CornerRadius = new CornerRadius(4);
+        BorderThickness = new Thickness(1);
+        Padding = new Thickness(10, 6, 10, 6);
+        Background = new SolidColorBrush(Color.FromRgb(7, 10, 15));
+        BorderBrush = new SolidColorBrush(Color.FromArgb(60, 255, 255, 255));
+
+        var root = new DockPanel();
+        var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), MinWidth = 110 };
+        _beaconText = new TextBlock
+        {
+            Text = "● STANDBY",
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 10.5,
+            FontWeight = FontWeights.Black,
+            Foreground = Brushes.Gray
+        };
+        _subText = new TextBlock
+        {
+            Text = "No active stream",
+            FontSize = 10,
+            Foreground = Brushes.Gray,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 170
+        };
+        meta.Children.Add(_beaconText);
+        meta.Children.Add(_subText);
+        DockPanel.SetDock(meta, Dock.Left);
+        root.Children.Add(meta);
+
+        _canvas = new Canvas { Height = 34, MinWidth = _barCount * 7, ClipToBounds = true };
+        for (int i = 0; i < _barCount; i++)
+        {
+            var bar = new Rectangle
+            {
+                Width = 4.5,
+                Height = 4,
+                RadiusX = 1.5,
+                RadiusY = 1.5,
+                Fill = Brushes.DimGray
+            };
+            Canvas.SetLeft(bar, i * 7);
+            Canvas.SetTop(bar, 30);
+            _bars[i] = bar;
+            _canvas.Children.Add(bar);
+        }
+        root.Children.Add(_canvas);
+        Child = root;
+
+        _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(75) };
+        _timer.Tick += (_, _) => StepAnimation();
+        Unloaded += (_, _) => _timer.Stop();
+    }
+
+    public void SetState(bool isActive, bool isDucked, string beaconLabel, string subtitle, double volume01 = 0.75)
+    {
+        _active = isActive;
+        _ducked = isDucked;
+        _gain = Math.Clamp(volume01, 0.15, 1.0);
+        _beaconText.Text = beaconLabel;
+        _subText.Text = subtitle;
+
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
+        Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
+
+        Color activeCol = isDucked ? secondary : (isActive ? ok : muted);
+        _beaconText.Foreground = AvionicsBrushHelper.AlphaBrush(activeCol, 245);
+        _subText.Foreground = AvionicsBrushHelper.AlphaBrush(muted, 220);
+        BorderBrush = AvionicsBrushHelper.AlphaBrush(isActive ? accent : muted, isActive ? (byte)160 : (byte)55);
+
+        if (_active)
+        {
+            if (!_timer.IsEnabled)
+                _timer.Start();
+            StepAnimation();
+        }
+        else
+        {
+            _timer.Stop();
+            for (int i = 0; i < _barCount; i++)
+            {
+                _bars[i].Height = 4;
+                Canvas.SetTop(_bars[i], 30);
+                _bars[i].Fill = AvionicsBrushHelper.AlphaBrush(muted, 80);
+            }
+        }
+    }
+
+    private void StepAnimation()
+    {
+        _tick += 0.34;
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
+        Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        double duckScale = _ducked ? 0.38 : 1.0;
+        float[]? liveBands = LiveBandsProvider?.Invoke();
+
+        for (int i = 0; i < _barCount; i++)
+        {
+            double h;
+            if (liveBands is not null && liveBands.Length > 0)
+            {
+                float bandVal = liveBands[i * liveBands.Length / _barCount];
+                h = Math.Clamp(4 + 28 * Math.Clamp(bandVal, 0f, 1f), 4, 32);
+            }
+            else
+            {
+                double env = 1.0 - Math.Abs((i - (_barCount - 1) / 2.0) / ((_barCount + 1) / 2.0)) * 0.45;
+                double wave = 0.5 + 0.32 * Math.Sin(_tick * 1.4 + _phases[i]) + 0.18 * Math.Cos(_tick * 2.7 - _phases[i] * 1.3);
+                h = Math.Clamp(4 + 28 * wave * env * _gain * duckScale, 4, 32);
+            }
+            _bars[i].Height = h;
+            Canvas.SetTop(_bars[i], 34 - h);
+            Color col = h > 23 ? accent : (h > 14 ? secondary : ok);
+            _bars[i].Fill = AvionicsBrushHelper.AlphaBrush(col, 230);
+        }
+    }
+}

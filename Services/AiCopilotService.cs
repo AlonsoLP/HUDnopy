@@ -50,6 +50,8 @@ public sealed partial class AiCopilotService : IDisposable
     private string _announcedPvpWarningSystem = "";
 
     public Func<string>? WebHudStatusProvider { get; set; }
+    public GalpediaService? Galpedia { get; set; }
+    public CockpitRadioService? CockpitRadio { get; set; }
     private readonly HttpClient _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(75));
     private readonly Lock _historyLock = new();
     private readonly List<(string Role, string Content)> _history = new();
@@ -138,7 +140,8 @@ public sealed partial class AiCopilotService : IDisposable
         if (!cfg.EnableAiCopilot)
             return;
 
-        bool isEs = string.Equals(cfg.InterfaceLanguage, "es-ES", StringComparison.OrdinalIgnoreCase);
+        var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
+        var cult = CultureInfo.GetCultureInfo(cfg.InterfaceLanguage);
 
         // 1. Observatory BioInsights-style genetic sample distance reached alert (0 tokens)
         if (state.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } exo &&
@@ -149,9 +152,7 @@ public sealed partial class AiCopilotService : IDisposable
             if (!string.Equals(_announcedExoDistanceKey, key, StringComparison.OrdinalIgnoreCase))
             {
                 _announcedExoDistanceKey = key;
-                string msg = isEs
-                    ? $"Distancia genética alcanzada para {exo.Species} ({exo.CurrentDistanceMeters:0} metros): ya puedes tomar la muestra {exo.SamplesCollected + 1} de 3."
-                    : $"Genetic diversity distance reached for {exo.Species} ({exo.CurrentDistanceMeters:0} meters): ready for sample {exo.SamplesCollected + 1} of 3.";
+                string msg = string.Format(cult, ops["covasExoDistanceReady"], exo.Species, exo.CurrentDistanceMeters.ToString("0", cult), exo.SamplesCollected + 1);
                 CopilotMessageAdded?.Invoke("COVAS (Exobio)", msg);
                 if (cfg.AiSpeakReplies)
                     _speechService.SpeakCustomText(NormalizeTextForSpeech(msg, cfg.InterfaceLanguage));
@@ -168,7 +169,7 @@ public sealed partial class AiCopilotService : IDisposable
             else if (state.ScoopingFuel && state.FuelMain >= state.FuelMax * 0.995 && !_announcedFuelScoopFull)
             {
                 _announcedFuelScoopFull = true;
-                string msg = isEs ? "Depósito de combustible al cien por cien." : "Fuel tank at one hundred percent.";
+                string msg = ops["covasFuelTankFull"];
                 CopilotMessageAdded?.Invoke("COVAS (Fuel)", msg);
                 if (cfg.AiSpeakReplies)
                     _speechService.SpeakCustomText(NormalizeTextForSpeech(msg, cfg.InterfaceLanguage));
@@ -831,6 +832,21 @@ public sealed partial class AiCopilotService : IDisposable
              userPrompt.Contains("news", StringComparison.OrdinalIgnoreCase)))
         {
             await _galnetService.RefreshAsync(cfg.InterfaceLanguage);
+        }
+
+        // If the user asks about station history / Galpedia while docked, resolve on the fly
+        if (cfg.EnableGalpedia && Galpedia is not null &&
+            !string.IsNullOrWhiteSpace(_fileWatcher.State.StationName) &&
+            (userPrompt.Contains("galpedia", StringComparison.OrdinalIgnoreCase) ||
+             userPrompt.Contains("historia", StringComparison.OrdinalIgnoreCase) ||
+             userPrompt.Contains("history", StringComparison.OrdinalIgnoreCase) ||
+             userPrompt.Contains("quien era", StringComparison.OrdinalIgnoreCase) ||
+             userPrompt.Contains("quién era", StringComparison.OrdinalIgnoreCase) ||
+             userPrompt.Contains("named after", StringComparison.OrdinalIgnoreCase)))
+        {
+            var gEntry = await Galpedia.LookupStationAsync(_fileWatcher.State.StationName, cfg.InterfaceLanguage);
+            if (gEntry.Found)
+                userPrompt = $"{userPrompt}\n\n[GALPEDIA ({gEntry.Source}) — {gEntry.Title} ({gEntry.Subtitle}): {gEntry.Summary}]";
         }
 
         using var reqCts = CreateRequestScope(cancelPrevious);

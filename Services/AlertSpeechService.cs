@@ -71,6 +71,18 @@ public sealed class AlertSpeechService
     public event Action<string>? SpeechFailed;
     public event Action<bool>? SpeakingStateChanged;
 
+    private readonly object _voiceVizLock = new();
+    private AudioPlaybackHelper.VoiceDspSampleProvider? _activeVoiceProvider;
+
+    /// <summary>
+    /// Returns the latest 18 real-time FFT spectrum bands (0..1) while COVAS/TTS is speaking, or null if idle.
+    /// </summary>
+    public float[]? GetVoiceSpectrumBands()
+    {
+        lock (_voiceVizLock)
+            return _activeVoiceProvider?.GetSpectrumSnapshot();
+    }
+
     public bool IsSpeaking
     {
         get
@@ -488,8 +500,18 @@ public sealed class AlertSpeechService
                 return;
 
             audioStream.Position = 0;
+            float voiceGain = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
+            if (voiceGain <= 0.001f)
+                return;
+
             using var reader = new WaveFileReader(audioStream);
-            using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80);
+            var voiceDsp = new AudioPlaybackHelper.VoiceDspSampleProvider(
+                reader.ToSampleProvider(),
+                _configService.Current.AudioVoiceDspMode,
+                voiceGain,
+                _configService.Current.AudioRogerBeepEnabled);
+
+            using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80, deviceId: _configService.Current.AudioVoiceOutputDeviceId);
 
             var tcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             output.PlaybackStopped += (_, e) => tcs.TrySetResult(e.Exception);
@@ -509,12 +531,25 @@ public sealed class AlertSpeechService
             if (request.IsCancellationRequested)
                 return;
 
-            output.Init(reader);
-            output.Play();
+            lock (_voiceVizLock)
+                _activeVoiceProvider = voiceDsp;
+            try
+            {
+                output.Init(voiceDsp);
+                output.Play();
 
-            Exception? playError = await tcs.Task.ConfigureAwait(false);
-            if (playError != null && !request.IsCancellationRequested)
-                throw playError;
+                Exception? playError = await tcs.Task.ConfigureAwait(false);
+                if (playError != null && !request.IsCancellationRequested)
+                    throw playError;
+            }
+            finally
+            {
+                lock (_voiceVizLock)
+                {
+                    if (ReferenceEquals(_activeVoiceProvider, voiceDsp))
+                        _activeVoiceProvider = null;
+                }
+            }
         }
         catch (OperationCanceledException)
         {
