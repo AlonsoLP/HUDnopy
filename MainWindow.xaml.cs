@@ -183,6 +183,7 @@ public partial class MainWindow : Window
         _aiCopilot = services.AiCopilot;
         _webServer = services.WebServer;
         InitializeTableHeaderKeys();
+        AddHandler(System.Windows.Controls.Expander.ExpandedEvent, new RoutedEventHandler(OnExpanderExpanded));
 
         SldDesktopFontScale.ValueChanged += SldDesktopFontScale_ValueChanged;
         if (SystemMapControl is not null)
@@ -566,8 +567,11 @@ public partial class MainWindow : Window
         if (BtnAboutGitHub is not null) BtnAboutGitHub.Tag = HttpClientHeaderDefaults.RepositoryUrl;
         if (BtnAboutWiki is not null) BtnAboutWiki.Tag = HttpClientHeaderDefaults.WikiUrl;
         if (BtnAboutReleases is not null) BtnAboutReleases.Tag = HttpClientHeaderDefaults.ReleasesUrl;
+        if (BtnAboutVersion is not null) BtnAboutVersion.Tag = HttpClientHeaderDefaults.ReleasesUrl;
         if (BtnAboutIssues is not null) BtnAboutIssues.Tag = HttpClientHeaderDefaults.IssuesUrl;
         if (ChkEnableAutoUpdateCheck is not null) ChkEnableAutoUpdateCheck.IsChecked = cfg.EnableAutoUpdateCheck;
+        if (ChkAboutVisualEffects is not null) ChkAboutVisualEffects.IsChecked = cfg.EnableUiVisualEffects;
+        RefreshAboutRuntimeInfo();
         if (CmbAiSttEngine is not null) CmbAiSttEngine.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiSttEngine) ? "auto" : cfg.AiSttEngine;
         if (CmbWhisperModel is not null) CmbWhisperModel.SelectedValue = string.IsNullOrWhiteSpace(cfg.WhisperModelId) ? "tiny" : cfg.WhisperModelId;
         if (SldRadioVolume is not null) SldRadioVolume.Value = Math.Clamp(cfg.RadioVolumePercent, 0, 100);
@@ -785,6 +789,19 @@ public partial class MainWindow : Window
     private void ApplyDesktopFontScale(double scale)
     {
         ApplyDesktopFontScale(scale, this);
+    }
+
+    private void ScheduleDesktopFontScale(DependencyObject root)
+    {
+        Dispatcher.BeginInvoke(
+            new Action(() => ApplyDesktopFontScale(_desktopFontScale, root)),
+            System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void OnExpanderExpanded(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject expander)
+            ScheduleDesktopFontScale(expander);
     }
 
     private void ApplyDesktopFontScale(double scale, DependencyObject root)

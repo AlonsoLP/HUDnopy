@@ -156,6 +156,7 @@ public class AppConfig
         "sidewinder", "lave", "hutton", "somafm-missioncontrol", "somafm-deepspaceone", "somafm-spacestation"
     };
     public List<RadioStationItem> CustomRadioStations { get; set; } = new();
+    public bool EnableUiVisualEffects { get; set; } = true;
     public Dictionary<string, AlertChannelPreferences> AlertPreferences { get; set; } =
         AlertDefinitions.CreateDefaultPreferences();
 

@@ -227,7 +227,7 @@ public partial class MainWindow
                 MinHeight = 38,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
-                FontSize = 11,
+                FontSize = 12.5,
                 FontWeight = FontWeights.Bold,
                 Cursor = System.Windows.Input.Cursors.Hand,
                 Tag = categoryKey
@@ -276,7 +276,7 @@ public partial class MainWindow
                     Text = definition.Description,
                     Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
                     Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
-                    FontSize = 10,
+                    FontSize = 11.5,
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(44, 2, 0, 2),
                     Visibility = expanded.Contains(definition.Id) ? Visibility.Visible : Visibility.Collapsed
@@ -456,7 +456,7 @@ public partial class MainWindow
         {
             Content = label,
             IsChecked = allOn,
-            FontSize = 10,
+            FontSize = 11.5,
             Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(10, 0, 0, 0),
@@ -522,7 +522,7 @@ public partial class MainWindow
         {
             Text = text,
             Foreground = (System.Windows.Media.Brush)FindResource("HudAccentBrush"),
-            FontSize = 9,
+            FontSize = 11.5,
             FontWeight = FontWeights.Bold,
             HorizontalAlignment = column == 0 ? System.Windows.HorizontalAlignment.Left : System.Windows.HorizontalAlignment.Center,
             TextAlignment = column == 0 ? TextAlignment.Left : TextAlignment.Center,
@@ -995,6 +995,8 @@ public partial class MainWindow
         SpeechExpirationPanel.Visibility = string.Equals(mode, "tactical", StringComparison.Ordinal)
             ? Visibility.Visible
             : Visibility.Collapsed;
+        if (SpeechExpirationPanel.Visibility == Visibility.Visible)
+            ScheduleDesktopFontScale(SpeechExpirationPanel);
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         TxtSpeechExpiration.Text = string.Format(text["voiceSecondsFormat"], (int)SldSpeechExpiration.Value);
         SizeComboBoxToLongestItem(CmbSpeechQueueMode,
@@ -1476,6 +1478,10 @@ public partial class MainWindow
         PiperVoicePanel.Visibility = isPiper ? Visibility.Visible : Visibility.Collapsed;
         if (SapiVoiceRow is not null)
             SapiVoiceRow.Visibility = isPiper ? Visibility.Collapsed : Visibility.Visible;
+        if (isPiper)
+            ScheduleDesktopFontScale(PiperVoicePanel);
+        else if (SapiVoiceRow is not null)
+            ScheduleDesktopFontScale(SapiVoiceRow);
 
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         var options = new List<FilterOption> { new("auto", text["piperVoiceAuto"]) };

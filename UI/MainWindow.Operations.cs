@@ -1145,6 +1145,10 @@ public partial class MainWindow
             if (isSelected && button.ToolTip is string title)
                 TxtActiveSectionTitle.Text = title.ToUpper(UiCulture);
         }
+
+        // Apply the active desktop font scale to the newly visible sub-section because
+        // EnumerateVisualElements skips collapsed subtrees during startup and zoom updates.
+        ScheduleDesktopFontScale(selectedSection);
     }
 
     private void TxtSearchBinds_TextChanged(object sender, TextChangedEventArgs e) =>
@@ -1296,6 +1300,8 @@ public partial class MainWindow
     private void BtnWebServerInfo_Click(object sender, RoutedEventArgs e)
     {
         WebServerInfoPanel.Visibility = WebServerInfoPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (WebServerInfoPanel.Visibility == Visibility.Visible)
+            ScheduleDesktopFontScale(WebServerInfoPanel);
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         string label = text[WebServerInfoPanel.Visibility == Visibility.Visible ? "hideWebInfo" : "showWebInfo"];
         BtnWebServerInfo.ToolTip = label;
@@ -2181,6 +2187,165 @@ public partial class MainWindow
         AppDiagnosticsLogger.ClearRecentIssues();
         RefreshDiagnosticIssuesUi();
         SetStatusBarMessage("✓ Registro de incidencias recientes limpiado.");
+    }
+
+    // =========================================================================
+    // Settings -> About (Holographic Hero, Low-CPU 24 FPS Animations & Accordions)
+    // =========================================================================
+
+    private System.Windows.Media.Animation.Storyboard? _aboutOrbitalStoryboard;
+    private bool _aboutOrbitalRunning;
+
+    private void RefreshAboutRuntimeInfo()
+    {
+        if (TxtAboutRuntime is not null)
+            TxtAboutRuntime.Text = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+        if (TxtAboutOs is not null)
+            TxtAboutOs.Text = $"{System.Runtime.InteropServices.RuntimeInformation.OSDescription} ({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})";
+        if (TxtAboutFontScale is not null)
+            TxtAboutFontScale.Text = $"{_configService.Current.DesktopFontScalePercent}%";
+        if (TxtAboutConfigPath is not null)
+            TxtAboutConfigPath.Text = AppDiagnosticsLogger.SanitizeText(Path.Combine(AppContext.BaseDirectory, "config.json"));
+    }
+
+    private void ConfigAboutSection_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        bool visible = ConfigAboutSection?.IsVisible == true;
+        if (visible)
+        {
+            RefreshAboutRuntimeInfo();
+            UpdateAboutVisualEffectsState(playEntrance: true);
+        }
+        else
+        {
+            StopAboutOrbitalAnimation();
+        }
+    }
+
+    private void ChkAboutVisualEffects_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || ChkAboutVisualEffects is null)
+            return;
+        _configService.Current.EnableUiVisualEffects = ChkAboutVisualEffects.IsChecked == true;
+        _configService.Save();
+        UpdateAboutVisualEffectsState(playEntrance: false);
+    }
+
+    private void UpdateAboutVisualEffectsState(bool playEntrance)
+    {
+        bool enabled = _configService.Current.EnableUiVisualEffects && ConfigAboutSection?.IsVisible == true;
+        if (!enabled)
+        {
+            StopAboutOrbitalAnimation();
+            return;
+        }
+
+        if (_aboutOrbitalStoryboard is null &&
+            AboutOuterRingRotate is not null &&
+            AboutInnerRingRotate is not null &&
+            AboutPulseHalo is not null)
+        {
+            var sb = new System.Windows.Media.Animation.Storyboard
+            {
+                RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever
+            };
+            System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(sb, 24);
+
+            var outerAnim = new System.Windows.Media.Animation.DoubleAnimation(0, 360, TimeSpan.FromSeconds(28));
+            System.Windows.Media.Animation.Storyboard.SetTarget(outerAnim, AboutOuterRing);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(outerAnim,
+                new PropertyPath("(UIElement.RenderTransform).(RotateTransform.Angle)"));
+            sb.Children.Add(outerAnim);
+
+            var innerAnim = new System.Windows.Media.Animation.DoubleAnimation(360, 0, TimeSpan.FromSeconds(42));
+            System.Windows.Media.Animation.Storyboard.SetTarget(innerAnim, AboutInnerRing);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(innerAnim,
+                new PropertyPath("(UIElement.RenderTransform).(RotateTransform.Angle)"));
+            sb.Children.Add(innerAnim);
+
+            var haloAnim = new System.Windows.Media.Animation.DoubleAnimation(0.28, 0.58, TimeSpan.FromSeconds(3.6))
+            {
+                AutoReverse = true,
+                EasingFunction = new System.Windows.Media.Animation.SineEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut }
+            };
+            System.Windows.Media.Animation.Storyboard.SetTarget(haloAnim, AboutPulseHalo);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(haloAnim, new PropertyPath(UIElement.OpacityProperty));
+            sb.Children.Add(haloAnim);
+
+            _aboutOrbitalStoryboard = sb;
+        }
+
+        if (_aboutOrbitalStoryboard is not null && !_aboutOrbitalRunning)
+        {
+            _aboutOrbitalStoryboard.Begin(this, isControllable: true);
+            _aboutOrbitalRunning = true;
+        }
+
+        if (playEntrance && ConfigAboutSection is not null && AboutEntranceTransform is not null)
+        {
+            var fade = new System.Windows.Media.Animation.DoubleAnimation(0.75, 1.0, TimeSpan.FromMilliseconds(180));
+            System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(fade, 30);
+            ConfigAboutSection.BeginAnimation(UIElement.OpacityProperty, fade);
+
+            var slide = new System.Windows.Media.Animation.DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(180))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(slide, 30);
+            AboutEntranceTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+        }
+    }
+
+    private void StopAboutOrbitalAnimation()
+    {
+        if (_aboutOrbitalStoryboard is not null && _aboutOrbitalRunning)
+        {
+            _aboutOrbitalStoryboard.Stop(this);
+            _aboutOrbitalRunning = false;
+        }
+        if (AboutOuterRingRotate is not null) AboutOuterRingRotate.Angle = 0;
+        if (AboutInnerRingRotate is not null) AboutInnerRingRotate.Angle = 0;
+        if (AboutPulseHalo is not null) AboutPulseHalo.Opacity = 0.45;
+    }
+
+    private void BtnAboutTogglePanel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: string panelName } btn)
+            return;
+        if (FindName(panelName) is not FrameworkElement panel)
+            return;
+
+        bool willExpand = panel.Visibility != Visibility.Visible;
+        panel.Visibility = willExpand ? Visibility.Visible : Visibility.Collapsed;
+        if (willExpand)
+            ScheduleDesktopFontScale(panel);
+
+        if (btn.Content is TextBlock tb)
+        {
+            string raw = tb.Text ?? "";
+            if (raw.StartsWith("▾  ", StringComparison.Ordinal) || raw.StartsWith("▸  ", StringComparison.Ordinal))
+                raw = raw[3..];
+            tb.Text = $"{(willExpand ? "▾" : "▸")}  {raw}";
+        }
+    }
+
+    private void BtnAboutCopyEnv_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string info =
+                $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} ({HttpClientHeaderDefaults.License})\n" +
+                $"Runtime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}\n" +
+                $"OS: {System.Runtime.InteropServices.RuntimeInformation.OSDescription} ({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})\n" +
+                $"Language: {_uiLanguage} | UI Scale: {_configService.Current.DesktopFontScalePercent}%";
+            System.Windows.Clipboard.SetText(info);
+            SetStatusBarMessage("✓ System info copied to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("About", $"Failed to copy environment info: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
     }
 
 }
