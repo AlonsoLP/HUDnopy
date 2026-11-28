@@ -17,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.4.0)'
+        description: 'Release tag (e.g. v0.5.0)'
         required: true
-        default: 'v0.4.0'
+        default: 'v0.5.0'
 
 permissions:
   contents: write
@@ -120,21 +120,32 @@ jobs:
           }
 
           $notes = @'
-          ## HUDnopy __TAG__ — Touch-First Cockpit UI, Adaptive Layouts & Full Parity
+          ## HUDnopy __TAG__ — 2D System Map, Subspace Audio, 69 Alerts & Touch-First Immersion
 
           __BANNER__### Highlights
-          - **Icon-Only Sub-Tabs & Action Toolbars:** Compact icon sub-tabs with right-aligned active section titles and localized hover tooltips across Desktop WPF and Web HUD, plus numbered (`1`, `2`, `3`, …) Control Deck category tabs.
-          - **Font-Scale-Aware Adaptive 2↔1 Column Layouts:** Automatic 2-column ↔ 1-column reflow across Dashboard, 8 telemetry sub-sections, and Settings — scaling seamlessly with `DesktopFontScalePercent` (`70%`–`200%`) on Desktop and `rem`-based CSS Grid on mobile/tablet/landscape screens in Web HUD.
-          - **100% Desktop ↔ Web Feature Parity:** Added historical Journal viewer, CSV/JSON/Markdown exports, expedition analytics, Spansh CSV import & auto-copy, Material wishlist toggles, Hands-Free AI toggle, and Auto-Context Control Deck toggle to the Web HUD; removed legacy Split MFD dead code.
-          - **Touch-First Settings Overhaul:** Custom 24px-knob cockpit sliders, `−`/`+` touch steppers on numeric fields, instant auto-save across Theme HEX colors, Game Paths/Controls, AI Copilot, and Alert Thresholds, collapsible Integration cards, and a 4-category zebra-striped Alert matrix.
-          - **Strict Input Validation (`InputConstraint` + Web sanitizer):** Blocks invalid characters on typing, paste, drag-drop, and mobile/touch keyboards across all numeric, coordinate, HEX color, URL, and API key fields.
-          - **Theme-Matched QR Pairing & About Tab:** Dark-cockpit QR code tinted with the active HUD accent color (with automatic contrast boost), a new **Settings → About (`ℹ️`)** tab with project and Elite Dangerous community links, unified project metadata in `HUDnopy.csproj`, and modularized `docs/` (`index.html`, `styles.css`, `i18n.js`, `app.js`).
-          - **6 Languages (English Default) & CI:** English (`en-GB`, default), Spanish (`es-ES`), French (`fr-FR`), German (`de-DE`), Russian (`ru-RU`), and Portuguese (`pt-BR`) with 100% key and placeholder parity, verified by **30 automated CI test suites**.
+          - **Interactive 2D Orbital System Map & 2D Exobiology Radar (Desktop + Web Parity):**
+            - True orbital tree layout (`Parents`, binary brackets, moons, L-shaped sub-moons), realistic Elite Dangerous planet/star palettes, atmosphere halos, tilted planetary rings, and unified Journal + Spansh + EDSM bodies without duplicates.
+            - Heading-up **2D Exobiology Sample Radar** displaying collected sample points and red/green genetic diversity radius circles.
+            - Integrated frameless **Row Detail HUD Popup** with previous/next row navigation (`◀`/`▶` + arrow keys) and 1-tap copy across Desktop and Web tables.
+          - **69 Native Alerts in 7 Collapsible Role-Based Groups (`Settings → Alerts`):**
+            - Reorganized into 7 collapsible groups (*Survival & ship*, *Combat & threats*, *Flight & navigation*, *Exploration & Odyssey*, *Mining, cargo & materials*, *Docking & carrier*, *Missions & operations*) with active/total counters, per-category master toggles, compact single-row Preset & Group dropdown toolbar, visual banner preview (`👁`), disabled sound-row dimming, combat info-alert suppression, configurable toast duration (`3–15 s`), and configurable Cargo %, FSD Wear %, and High-G thresholds.
+            - Added 51 newly exposed and native alerts including Odyssey on-foot vitals/temp/combat, Thargoid contact, high-value bodies, first discovery, landing pad guidance, Fleet Carrier jump countdowns, automatic ship/module transfer arrival timers, mining hotspots, and external service errors.
+          - **Subspace Cockpit Radio & Unified NAudio 3.3 WASAPI Audio System:**
+            - 22 curated space/ambient/synthwave/community stations in **Activity → Cockpit Radio** with real pre-fader 24-band FFT spectrum equalizer synced live over WebSocket to Web HUD, live ICY `NowPlaying` metadata, 3 BiQuadFilter DSP modes, synthesized squelch & Witchspace static, 6 quick presets, sleep timer, and automatic COVAS/combat ducking.
+            - **4-Channel Master Audio Mixer** (*Master*, *Radio*, *COVAS Voice*, *Alerts / SFX*) with per-channel WASAPI output device routing, touch-friendly `−`/`+` sliders, mute-lock at `0%` with visual dimming, COVAS Voice DSP (`Natural`, `Ship COVAS`, `EVA Helmet`), Roger Beep, and tactile Control Deck click SFX.
+          - **Touch-First Control Deck Editor, Galpedia, Click-Through Overlay & PWA:**
+            - Dedicated **Settings → Deck** editor with custom tabs, automatic `★ Favorites`, multi-step macros (`DELAY:<ms>`), touch size stepper (`0.5×`–`4.0×`), color swatches, double-tap confirmation, auto-context tabs, and JSON Export/Import synced to Desktop and Web.
+            - **Galpedia** opt-in station history & Elite Dangerous lore panel (Desktop + Web + COVAS AI).
+            - **Click-Through Tactical Overlay** (`Ctrl+Alt+O`), **Installable PWA** with 1-click local HTTPS certificate trust, **Game HUD / EDHM Theme Importer**, **First-Run Wizard**, **Resident Offline Whisper STT** (`whisper-server.exe` ~120–250 ms), and **External Services LED Health Monitor**.
+          - **Performance, Diagnostics & 35 Automated CI Test Suites:**
+            - Global WPF DataGrid virtualization, fluid 60 FPS font zoom, debounced search filters, and hot-path telemetry caching.
+            - Unified themed crash/exception dialog with automatic path/secret redaction, Support ZIP with `crash-report.txt`, and live session issues table in **Settings → Diagnostics**.
+            - 100% 6-language parity (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`), verified by **35 automated CI test suites** (including WPF STA layout smoke-test).
 
-          ### Bug Fixes
-          - **DataGrid Vertical Scrolling:** Fixed global `DataGrid` style (`ScrollViewer.VerticalScrollBarVisibility="Auto"`) so `GridEngineers` and all other `MaxHeight`-bounded tables scroll smoothly instead of clipping rows.
-          - **COVAS AI Material Grade Queries:** Extended material grade detection to all 5 grades (`G1`–`G5`) in both digits and words (e.g., *"grado tres"* / *"grade three"*) with average fill % and scarcity summary.
-          - **COVAS AI Ship Lookup by Name:** Prioritized exact ship-name matching (stored and active ships, accent-insensitive) before falling back to the full fleet list (cap raised from 15 to 40 ships).
+          ### Bug Fixes & Hardening
+          - **External Data Reconciliation & Toggle-Off Hygiene:** Unified Spansh/EDSM/Local bodies, cAPI/Inara Community Goal precedence, Fleet Carrier startup history restoration from recent Journals, immediate startup sync for all enabled integrations, and automatic external data purge on toggle-off.
+          - **Exception Handling Hardening:** Protected all `async void` UI handlers, `PeriodicTimer` loops, background `Task.Run` tasks, and `AlertService` callbacks with unified `AppDiagnosticsLogger` issue logging.
+          - **COVAS AI Copilot Turn-1 Accuracy:** Expanded Turn-1 pre-injection analytics across 880+ audited queries, added 7 instant 0 ms queries, radio actions, and fixed numeric formatting strings.
 
           ### Downloads
           - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required) with Start Menu and optional Desktop shortcuts.

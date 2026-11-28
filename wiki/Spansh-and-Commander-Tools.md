@@ -2,6 +2,15 @@
 
 HUDnopy integrates directly with the **Spansh** API (`https://spansh.co.uk/api/`) and includes local calculators to streamline exploration, trading, mining, colonisation, and Fleet Carrier logistics.
 
+## Interactive 2D Orbital System Map & 2D Exobiology Radar (**Navigation → Exploration**)
+
+- **2D Orbital System Map (`🗺`):** Collapsible true-hierarchy orbital diagram on both Desktop WPF (`SystemMap2DControl`) and Web HUD (SVG), driven by unified Journal + Spansh + EDSM bodies (`DataSource` column: `Local`, `Spansh`, `EDSM`, `Local+Spansh`):
+  - Renders primary/secondary stars stacked vertically on the left with horizontal planetary rows, `Null`-barycentre binary planet brackets, moons hanging directly beneath their parent, and L-shaped sub-moon connectors.
+  - Features realistic Elite Dangerous spectral star & planet palettes (ELW ocean/continent gradients, Water/Ammonia/Terraformable worlds, Gas Giants Class I–V, magenta `Y`-class brown dwarfs), gas-based atmosphere halos, biological halos, High-G indicators, and tilted double-band planetary rings.
+  - Clicking any body opens the integrated **Row Detail HUD Popup** with full orbital, atmosphere, ring, and payout details.
+- **2D Exobiology Sample Radar:** Heading-up tangent-plane radar (`ExobiologyRadarControl` / `#webExoRadarCanvas`) inside the Exobiology Tracker card displaying collected sample coordinates and red/green minimum genetic diversity radius circles.
+- **Integrated Row Detail HUD Popup:** Tapping any table row across Desktop or Web opens a frameless detail overlay displaying all visible and hidden columns, with `◀`/`▶` navigation buttons, arrow-key navigation, and 1-tap `📋` Copy.
+
 ## Spansh Route Plotters (**Navigation → Route**)
 
 - **Supported Plotters:**
@@ -37,7 +46,7 @@ HUDnopy integrates directly with the **Spansh** API (`https://spansh.co.uk/api/`
 - Live `T-MM:SS` Fleet Carrier jump countdown with automatic TTS alerts at 10 min, 3 min (lockdown), and 1 min before jump, plus weekly/monthly upkeep runway calculation.
 - Calculates estimated tritium consumption over any target distance in light-years, accounting for your carrier's **total live loaded mass** (`Capacity - FreeSpace + Fuel` depot tritium) and deducting burned fuel step-by-step across each 500 LY jump.
 
-## GalNet News (**Activity → GalNet**)
+## GalNet News & Galpedia (**Activity → GalNet** / **Activity → Galpedia**)
 
-- Fetches official multi-language GalNet articles from Frontier's CMS matching your selected UI language.
-- Supports one-click read-aloud playback through your configured speech engine (Piper Neural TTS or Windows SAPI) and AI summarization via COVAS.
+- **GalNet News:** Fetches official multi-language GalNet articles from Frontier's CMS matching your selected UI language, with one-click read-aloud playback (Piper Neural TTS or Windows SAPI) and AI summarization via COVAS.
+- **Galpedia (Opt-In):** Displays localized historical biographies (Wikipedia) and curated Elite Dangerous lore for your current or searched starport on both Desktop and Web HUD, with 1-click read-aloud, Wikipedia/Inara quick links, and COVAS AI integration.

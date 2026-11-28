@@ -49,20 +49,26 @@ Each community service has an independent toggle and collapsible configuration p
 
 ---
 
-## Additional Opt-In Integrations (`v0.3.0`)
+## Additional Opt-In Integrations & External Data Hygiene
 
-All new integrations are strictly opt-in (zero background network calls when disabled):
+All external integrations are strictly opt-in (zero background network calls when disabled), synchronize immediately on startup when enabled, and automatically purge their external data from `ShipState`, Web HUD, and COVAS when toggled off without affecting local Journal telemetry.
+
+### Live External Services LED Health Monitor
+- A clickable LED strip in the Desktop bottom status bar (and mirrored on the Web Dashboard) shows live status (`ok` / `warn` / `error` / `off`) for all enabled integrations (**cAPI**, **EDDN**, **EDSM**, **Inara**, **Spansh**, **BGS**, **Ardent**, **DSSA**, **Discord**, **Galpedia**) with an expandable detail popup, on-demand `🔄` sync, and automatic `external-service-error` alerts when a service enters an error state.
+
+### Galpedia (Station History & Elite Dangerous Lore)
+- Opt-in toggle (`Settings → Integrations → Galpedia`) that automatically enriches docked or searched stations with historical biographies (via localized Wikipedia REST API) and curated Elite Dangerous lore across all 6 languages, available in **Activity → Galpedia** (Desktop & Web) and via COVAS AI (`[[QUERY:GALPEDIA|...]]`).
 
 ### Discord (Rich Presence & Webhooks)
 - **Contextual Rich Presence:** Connects asynchronously to the local Discord client over Named Pipe IPC (`discord-ipc-*`) and displays live flight activity (Docked, Supercruise, Surface/SRV, On-Foot, Combat, Fleet Carrier) with session elapsed time.
 - **Webhook Embeds:** Optional rich embeds for **Earth-Like World** scans, completed **3/3 Exobiology** analyses, **Fleet Carrier jumps** (with dynamic `<t:UNIX:R>` Discord countdowns and cancellation alerts), **EliteBGS conflict** alerts, plus on-demand **COVAS AI** sharing (`[[ACTION:DISCORD_SCREENSHOT]]`, `[[ACTION:DISCORD_CARRIER]]`, `[[ACTION:DISCORD_BUILD]]`).
 
 ### EliteBGS v5 Watchlist
-- Polls up to 8 user-configured minor factions every 15 minutes (`PeriodicTimer`) and displays live system presence, influence %, and active states (Desktop & Web HUD), raising alerts on new wars/elections/retreats.
+- Polls up to 8 user-configured minor factions every 15 minutes (`PeriodicTimer`), marks watched factions with `★` in the unified System Factions table (Desktop & Web HUD), and raises alerts on new wars/elections/retreats.
 
 ### Ardent Insight Market API
 - Live commodity buy/sell market search with automatic fallback handling and integration with COVAS AI (`[[QUERY:ARDENT|...]]`).
 
 ### EDAstro DSSA & Canonn R&D
-- **EDAstro DSSA:** Locates the nearest operational Deep Space Support Array Fleet Carriers sorted by exact 3D galactic distance from your live `StarPos`.
+- **EDAstro DSSA:** Locates the nearest operational Deep Space Support Array Fleet Carriers sorted by exact 3D galactic distance from your live `StarPos` (merged into the unified Support Carriers table).
 - **Canonn R&D:** Opt-in scientific telemetry upload for `CodexEntry`, `ScanOrganic`, `FSSSignalDiscovered`, and `SAASignalsFound` (Live galaxy only).
