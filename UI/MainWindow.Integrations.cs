@@ -51,16 +51,225 @@ public partial class MainWindow
         WebServerOptionsPanel.Visibility = _configService.Current.AutoStartWebServer ? Visibility.Visible : Visibility.Collapsed;
         BtnOpenWebConfig.IsEnabled = _webServer.IsRunning;
         BtnCopyWebUrl.IsEnabled = _webServer.IsRunning;
-        TxtWebServerStatus.Text = _webServer.IsRunning ? text["webRunning"]
-            : _configService.Current.AutoStartWebServer && _webServer.StatusMessage.StartsWith("Error", StringComparison.Ordinal)
-                ? string.Format(text["webError"], _webServer.StatusMessage)
-                : text["webStopped"];
+
+        var connectedClients = _webServer.GetConnectedClients();
+        bool hasError = !_webServer.IsRunning &&
+                        _configService.Current.AutoStartWebServer &&
+                        _webServer.StatusMessage.StartsWith("Error", StringComparison.Ordinal);
+
+        if (_webServer.IsRunning)
+        {
+            TxtWebServerStatus.Text = text["webStatusActive"];
+            TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
+            WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudOkBrush");
+            WebStatusPill.ToolTip = null;
+        }
+        else if (hasError)
+        {
+            TxtWebServerStatus.Text = text["webStatusError"];
+            TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudDangerBrush");
+            WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudDangerBrush");
+            WebStatusPill.ToolTip = string.Format(text["webError"], _webServer.StatusMessage);
+        }
+        else
+        {
+            TxtWebServerStatus.Text = text["webStatusStopped"];
+            TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+            WebStatusPill.ToolTip = null;
+        }
+
+        var blockedIps = _webServer.GetBlockedIps();
+        if (LblExpWebClients is not null)
+        {
+            LblExpWebClients.Text = blockedIps.Count > 0
+                ? $"{text["webGroupClients"]} ({connectedClients.Count} · {string.Format(text["webBlockedIpsTitle"], blockedIps.Count)})"
+                : $"{text["webGroupClients"]} ({connectedClients.Count})";
+        }
+        if (BtnDisconnectWebClients is not null)
+            BtnDisconnectWebClients.Visibility = _webServer.IsRunning && connectedClients.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (TxtWebNoClients is not null)
+            TxtWebNoClients.Visibility = connectedClients.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (WebClientsListPanel is not null)
+        {
+            WebClientsListPanel.Children.Clear();
+            var buttonStyle = TryFindResource("HudButtonStyle") as Style;
+            foreach (var client in connectedClients)
+            {
+                var rowBorder = new Border
+                {
+                    Background = (System.Windows.Media.Brush)FindResource("HudPanelAltBrush"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(0, 0, 0, 6)
+                };
+                rowBorder.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+
+                var dock = new DockPanel();
+                var actionsWrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+                var kickBtn = new System.Windows.Controls.Button
+                {
+                    Content = text["webDisconnectClient"],
+                    Tag = client.Id,
+                    Style = buttonStyle,
+                    MinHeight = 38,
+                    Padding = new Thickness(12, 5, 12, 5),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                kickBtn.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty, "HudAccentBrush");
+                kickBtn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "HudAccentBrush");
+                kickBtn.Click += BtnDisconnectSingleWebClient_Click;
+                actionsWrap.Children.Add(kickBtn);
+
+                // Never allow blocking loopback (127.0.0.1 / ::1) so the user cannot lock themselves out locally
+                if (!WebServerService.IsLoopbackIp(client.RemoteAddress))
+                {
+                    var blockBtn = new System.Windows.Controls.Button
+                    {
+                        Content = text["webBlockIp"],
+                        Tag = client.RemoteAddress,
+                        Style = buttonStyle,
+                        MinHeight = 38,
+                        Padding = new Thickness(12, 5, 12, 5),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    blockBtn.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty, "HudDangerBrush");
+                    blockBtn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "HudDangerBrush");
+                    blockBtn.Click += BtnBlockWebIp_Click;
+                    actionsWrap.Children.Add(blockBtn);
+                }
+
+                DockPanel.SetDock(actionsWrap, Dock.Right);
+                dock.Children.Add(actionsWrap);
+
+                var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                infoStack.Children.Add(new TextBlock
+                {
+                    Text = $"{client.RemoteAddress} · {client.DeviceLabel}",
+                    Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
+                    FontWeight = FontWeights.SemiBold,
+                    FontSize = 12.5,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                infoStack.Children.Add(new TextBlock
+                {
+                    Text = client.ConnectedAtUtc.ToLocalTime().ToString("HH:mm:ss"),
+                    Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
+                    FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                    FontSize = 11.5
+                });
+                dock.Children.Add(infoStack);
+
+                rowBorder.Child = dock;
+                WebClientsListPanel.Children.Add(rowBorder);
+            }
+            if (ExpWebClients?.IsExpanded == true)
+                ScheduleDesktopFontScale(WebClientsListPanel);
+        }
+
+        if (WebBlockedIpsSection is not null && WebBlockedIpsPanel is not null)
+        {
+            WebBlockedIpsSection.Visibility = blockedIps.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (TxtWebBlockedIpsTitle is not null)
+                TxtWebBlockedIpsTitle.Text = string.Format(text["webBlockedIpsTitle"], blockedIps.Count);
+            if (BtnUnblockAllWebIps is not null)
+                BtnUnblockAllWebIps.Visibility = blockedIps.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+
+            WebBlockedIpsPanel.Children.Clear();
+            var buttonStyle = TryFindResource("HudButtonStyle") as Style;
+            foreach (string ip in blockedIps)
+            {
+                var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+                var unblockBtn = new System.Windows.Controls.Button
+                {
+                    Content = text["webUnblockIp"],
+                    Tag = ip,
+                    Style = buttonStyle,
+                    MinHeight = 38,
+                    Padding = new Thickness(12, 5, 12, 5),
+                    Margin = new Thickness(10, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                unblockBtn.Click += BtnUnblockWebIp_Click;
+                DockPanel.SetDock(unblockBtn, Dock.Right);
+                row.Children.Add(unblockBtn);
+                row.Children.Add(new TextBlock
+                {
+                    Text = ip,
+                    Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
+                    FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                    FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                WebBlockedIpsPanel.Children.Add(row);
+            }
+            if (ExpWebClients?.IsExpanded == true && blockedIps.Count > 0)
+                ScheduleDesktopFontScale(WebBlockedIpsSection);
+        }
+
+        bool hasCode = _webServer.SessionCode is not null;
         BtnCopyWebSessionCode.Content = _webServer.SessionCode is string code ? string.Format(text["webSessionCode"], code) : "";
-        BtnCopyWebSessionCode.Visibility = _webServer.SessionCode is null ? Visibility.Collapsed : Visibility.Visible;
+        if (WebSessionCodeRow is not null)
+            WebSessionCodeRow.Visibility = hasCode ? Visibility.Visible : Visibility.Collapsed;
+
+        bool isLocalMode = string.Equals(_configService.Current.WebAccessMode, "local", StringComparison.Ordinal);
+
+        if (TxtWebLocalOnlyHint is not null)
+            TxtWebLocalOnlyHint.Visibility = isLocalMode ? Visibility.Visible : Visibility.Collapsed;
+
         TxtWebCertificateFingerprint.Text = _webServer.CertificateFingerprint is string fingerprint
             ? string.Format(text["webFingerprint"], fingerprint) : "";
         TxtWebCertificateFingerprint.Visibility = _webServer.CertificateFingerprint is null ? Visibility.Collapsed : Visibility.Visible;
+        if (BtnExportWebCertificate is not null)
+        {
+            BtnExportWebCertificate.Visibility = isLocalMode ? Visibility.Collapsed : Visibility.Visible;
+            BtnExportWebCertificate.IsEnabled = _webServer.CertificateFingerprint is not null;
+        }
+        if (ConfigAccessSection is not null)
+            ConfigAccessSection.Visibility = isLocalMode ? Visibility.Collapsed : Visibility.Visible;
+
+        // Live summaries in the 3 collapsible accordion headers
+        if (LblExpWebConnect is not null)
+        {
+            string connectTitle = text[isLocalMode ? "webGroupConnectLocal" : "webGroupConnect"];
+            string preferredUrl = urls.FirstOrDefault(static u => !IsLoopbackUrl(u)) ?? urls.FirstOrDefault() ?? "";
+            LblExpWebConnect.Text = string.IsNullOrEmpty(preferredUrl)
+                ? connectTitle
+                : $"{connectTitle} ({preferredUrl})";
+        }
+        if (LblExpWebNetwork is not null)
+        {
+            string modeKey = _configService.Current.WebAccessMode switch
+            {
+                "open" => "webModeOpen",
+                "code" => "webModeCode",
+                "vpn" => "webModeVpn",
+                _ => "webModeLocal"
+            };
+            LblExpWebNetwork.Text = $"{text["webGroupNetwork"]} (:{_configService.Current.WebServerPort} · {text[modeKey]})";
+        }
+        if (LblExpWebSecurity is not null)
+        {
+            string certState = _webServer.IsCertificateTrusted ? text["webCertTrusted"] : text["webCertSelfSigned"];
+            LblExpWebSecurity.Text = $"{text["webGroupSecurity"]} ({certState})";
+        }
+
+        UpdatePendingPortIndicator();
         UpdateWebQrCode(urls);
+    }
+
+    private void UpdatePendingPortIndicator()
+    {
+        if (BtnApplyWebPort is null || TxtConfigPort is null)
+            return;
+
+        bool changed = _webServer.IsRunning &&
+                       int.TryParse(TxtConfigPort.Text.Trim(), out int editedPort) &&
+                       editedPort >= 1024 && editedPort <= 65535 &&
+                       editedPort != _webServer.CurrentPort;
+        BtnApplyWebPort.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void LstWebUrls_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -71,21 +280,34 @@ public partial class MainWindow
             UpdateWebQrCode(new[] { selectedUrl });
     }
 
+    private static bool IsLoopbackUrl(string url) =>
+        url.Contains("localhost", StringComparison.OrdinalIgnoreCase) ||
+        url.Contains("127.0.0.1", StringComparison.Ordinal) ||
+        url.Contains("[::1]", StringComparison.Ordinal);
+
     private void UpdateWebQrCode(string[] urls)
     {
         if (ImgWebQrCode is null || WebQrContainer is null)
             return;
 
-        if (!_webServer.IsRunning || urls.Length == 0)
+        bool isLocalMode = string.Equals(_configService.Current.WebAccessMode, "local", StringComparison.Ordinal);
+        if (isLocalMode || !_webServer.IsRunning || urls.Length == 0)
         {
             ImgWebQrCode.Source = null;
             WebQrContainer.Visibility = Visibility.Collapsed;
             return;
         }
 
-        string preferred = LstWebUrls.SelectedItem as string
-            ?? urls.FirstOrDefault(static u => !u.Contains("localhost", StringComparison.OrdinalIgnoreCase) && !u.Contains("127.0.0.1", StringComparison.Ordinal))
-            ?? urls[0];
+        // Only generate a QR code for reachable LAN/VPN URLs (never for localhost/loopback)
+        string? preferred = LstWebUrls.SelectedItem as string
+            ?? urls.FirstOrDefault(static u => !IsLoopbackUrl(u));
+
+        if (string.IsNullOrWhiteSpace(preferred) || IsLoopbackUrl(preferred))
+        {
+            ImgWebQrCode.Source = null;
+            WebQrContainer.Visibility = Visibility.Collapsed;
+            return;
+        }
 
         string qrPayload = _webServer.SessionCode is string code && !string.IsNullOrWhiteSpace(code)
             ? $"{preferred.TrimEnd('/')}/?code={Uri.EscapeDataString(code)}"

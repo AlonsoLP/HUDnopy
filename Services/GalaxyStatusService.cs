@@ -76,7 +76,7 @@ public sealed class GalaxyStatusService : IDisposable
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    AppDiagnosticsLogger.Warn("GalaxyStatus", $"Initial galaxy status refresh failed: {ex.Message}");
+                    AppDiagnosticsLogger.ExternalFailure("GalaxyStatus", "Initial galaxy status refresh failed", ex);
                 }
             }
 
@@ -88,7 +88,7 @@ public sealed class GalaxyStatusService : IDisposable
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    AppDiagnosticsLogger.Warn("GalaxyStatus", $"Galaxy status loop iteration failed: {ex.Message}");
+                    AppDiagnosticsLogger.ExternalFailure("GalaxyStatus", "Galaxy status loop iteration failed", ex);
                 }
             }
         }
@@ -103,7 +103,19 @@ public sealed class GalaxyStatusService : IDisposable
     /// </summary>
     public async Task<GalaxyStatusSnapshot> RefreshAsync(CancellationToken ct = default)
     {
-        if (_disposed || !await _refreshLock.WaitAsync(0, ct))
+        if (_disposed)
+            return _current;
+
+        bool acquired;
+        try
+        {
+            acquired = await _refreshLock.WaitAsync(0, ct);
+        }
+        catch (ObjectDisposedException)
+        {
+            return _current;
+        }
+        if (!acquired)
             return _current;
 
         try

@@ -252,6 +252,30 @@ public partial class MainWindow
             AiCustomPersonalityPanel.Visibility = enabled && personality == "custom" ? Visibility.Visible : Visibility.Collapsed;
         if (TxtAiProviderBadge is not null && _aiCopilot is not null)
             TxtAiProviderBadge.Text = _aiCopilot.GetActiveProviderSummary();
+        UpdateAiStatusBadge();
+    }
+
+    /// <summary>
+    /// Updates the live active/inactive status pill in the AI Copilot settings header.
+    /// </summary>
+    private void UpdateAiStatusBadge()
+    {
+        if (TxtAiStatusBadge is null || AiStatusPill is null)
+            return;
+
+        bool enabled = ChkEnableAiCopilot?.IsChecked == true;
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        TxtAiStatusBadge.Text = (enabled ? t["statusOn"] : t["statusOff"]).ToUpper(UiCulture);
+        if (enabled)
+        {
+            TxtAiStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
+            AiStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudOkBrush");
+        }
+        else
+        {
+            TxtAiStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            AiStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+        }
     }
 
     private static void SetAiModelComboInitial(System.Windows.Controls.ComboBox combo, string model)

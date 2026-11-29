@@ -246,7 +246,7 @@ public sealed class GalpediaService : IDisposable
             try { await LookupStationAsync(clean, language).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                AppDiagnosticsLogger.Warn("Galpedia", $"Background station lookup failed for '{clean}': {ex.Message}");
+                AppDiagnosticsLogger.ExternalFailure("Galpedia", $"Background station lookup failed for '{clean}'", ex);
             }
         });
     }

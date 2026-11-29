@@ -26,7 +26,11 @@ internal static class DashboardTranslations
         "headerModules", "headerSaveError", "currentSystem", "credits", "commanderAndShip", "currentLocation",
         "visualAlerts", "nextRoute", "recentActivity", "noAlerts",
         "noNextJump", "waitingEvents", "unknownCommander", "noSignal", "online", "inactive",
-        "destination", "station", "body", "deepSpace", "hull", "fuel",
+        "destination", "station", "body", "deepSpace", "hull", "hullShield", "fuel",
+        "headerCargo", "headerPips", "headerJumps", "headerTarget",
+        "headerMissions", "headerUnsold", "headerUtcClock", "headerRadio",
+        "headerPresetEssential", "headerPresetAll", "headerPresetNone",
+        "pipSys", "pipEng", "pipWep",
         "capacityUnconfirmed", "lightYears", "remainingJumps", "profile",
         "sessionStatsTitle", "sessionReset", "sessionStatsSummary"
     };

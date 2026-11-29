@@ -35,8 +35,11 @@
   <div id="webLandingPadBanner" hidden></div>
   <p id="languageWarning" role="status" hidden style="padding:6px 12px;color:var(--hud-muted);"></p>
   <div id="activeAlertBanner" class="alert-critical" role="alert" aria-live="assertive" hidden>
-    <div id="activeAlertBannerTitle"></div>
-    <div id="activeAlertBannerMessage"></div>
+    <div class="alert-banner-content">
+      <div id="activeAlertBannerTitle"></div>
+      <div id="activeAlertBannerMessage"></div>
+    </div>
+    <button id="activeAlertBannerDismiss" type="button" class="alert-banner-dismiss" aria-label="Dismiss active alert" onclick="dismissActiveAlertBanner()">×</button>
   </div>
 
   <div class="workspace layout-left" id="workspace">

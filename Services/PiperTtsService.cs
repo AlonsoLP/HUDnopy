@@ -539,11 +539,21 @@ public sealed class PiperTtsService : IDisposable
             Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
             Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
 
-            await proc.StandardInput.WriteAsync(cleanLine + "\n");
-            await proc.StandardInput.FlushAsync(timeoutCts.Token);
-            proc.StandardInput.Close();
+            try
+            {
+                await proc.StandardInput.WriteAsync(cleanLine + "\n");
+                await proc.StandardInput.FlushAsync(timeoutCts.Token);
+                proc.StandardInput.Close();
 
-            await proc.WaitForExitAsync(timeoutCts.Token);
+                await Task.WhenAll(proc.WaitForExitAsync(timeoutCts.Token), stdoutTask, stderrTask);
+            }
+            catch
+            {
+                // Observe any faulted/canceled sibling stream tasks to prevent UnobservedTaskException
+                _ = stdoutTask.Exception;
+                _ = stderrTask.Exception;
+                throw;
+            }
             string stderr = await stderrTask;
             _ = await stdoutTask;
 

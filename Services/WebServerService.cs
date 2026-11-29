@@ -64,10 +64,52 @@ public class WebServerService : IDisposable
     private readonly DiscordIntegrationService? _discord;
     public CockpitRadioService? CockpitRadio { get; set; }
 
-    private sealed class WebSocketClient(WebSocket socket)
+    /// <summary>
+    /// Snapshot of a currently connected Web HUD WebSocket client for management in Settings.
+    /// </summary>
+    public sealed record WebClientInfo(Guid Id, string RemoteAddress, string DeviceLabel, DateTimeOffset ConnectedAtUtc);
+
+    private sealed class WebSocketClient(WebSocket socket, string remoteAddress, string deviceLabel, string? sessionToken)
     {
         public WebSocket Socket { get; } = socket;
         public SemaphoreSlim SendLock { get; } = new(1, 1);
+        public string RemoteAddress { get; } = remoteAddress;
+        public string DeviceLabel { get; } = deviceLabel;
+        public string? SessionToken { get; } = sessionToken;
+        public DateTimeOffset ConnectedAtUtc { get; } = DateTimeOffset.UtcNow;
+    }
+
+    private static string NormalizeRemoteIp(IPAddress? address)
+    {
+        if (address is null)
+            return "unknown";
+        return address.IsIPv4MappedToIPv6 ? address.MapToIPv4().ToString() : address.ToString();
+    }
+
+    public static bool IsLoopbackIp(string? ip) =>
+        !string.IsNullOrWhiteSpace(ip) && IPAddress.TryParse(ip, out var parsed) && IPAddress.IsLoopback(parsed);
+
+    private static string ParseFriendlyDeviceLabel(string? userAgent)
+    {
+        if (string.IsNullOrWhiteSpace(userAgent))
+            return "Web HUD";
+
+        string os = userAgent.Contains("Android", StringComparison.OrdinalIgnoreCase) ? "Android"
+            : userAgent.Contains("iPad", StringComparison.OrdinalIgnoreCase) ? "iPadOS"
+            : userAgent.Contains("iPhone", StringComparison.OrdinalIgnoreCase) ? "iOS"
+            : userAgent.Contains("Windows", StringComparison.OrdinalIgnoreCase) ? "Windows"
+            : userAgent.Contains("Macintosh", StringComparison.OrdinalIgnoreCase) || userAgent.Contains("Mac OS", StringComparison.OrdinalIgnoreCase) ? "macOS"
+            : userAgent.Contains("Linux", StringComparison.OrdinalIgnoreCase) ? "Linux"
+            : "Device";
+
+        string browser = userAgent.Contains("Edg/", StringComparison.OrdinalIgnoreCase) ? "Edge"
+            : userAgent.Contains("OPR/", StringComparison.OrdinalIgnoreCase) ? "Opera"
+            : userAgent.Contains("Firefox/", StringComparison.OrdinalIgnoreCase) ? "Firefox"
+            : userAgent.Contains("Chrome/", StringComparison.OrdinalIgnoreCase) ? "Chrome"
+            : userAgent.Contains("Safari/", StringComparison.OrdinalIgnoreCase) ? "Safari"
+            : "Browser";
+
+        return $"{os} · {browser}";
     }
 
     private sealed class PrecompressedAsset
@@ -126,6 +168,7 @@ public class WebServerService : IDisposable
     private WebApplication? _app;
     private CancellationTokenSource? _cts;
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _sockets = new();
+    private readonly ConcurrentDictionary<string, byte> _blockedIps = new(StringComparer.OrdinalIgnoreCase);
     private byte[]? _lastBroadcastBytes;
     private int _broadcastRequested;
     private int _broadcastRunning;
@@ -161,6 +204,7 @@ public class WebServerService : IDisposable
     public bool IsRunning { get; private set; }
     public int CurrentPort { get; private set; }
     public string StatusMessage { get; private set; } = "Detenido";
+    public int ConnectedClientsCount => _sockets.Count;
     public string? SessionCode => _accessControl?.Code;
     public string? CertificateFingerprint => _certificate is null ? null : Convert.ToHexString(_certificate.GetCertHash(HashAlgorithmName.SHA256));
     public bool IsCertificateTrusted => WebHttpsCertificate.IsTrustedInCurrentUserRoot(_certificate);
@@ -183,6 +227,158 @@ public class WebServerService : IDisposable
             return false;
         }
         return WebHttpsCertificate.UntrustFromCurrentUserRoot(_certificate, out message);
+    }
+
+    /// <summary>
+    /// Exports only the public X.509 certificate (.cer, no private key) for installation on mobile/tablet devices.
+    /// </summary>
+    public bool TryExportCertificateCer(string destinationPath, out string message)
+    {
+        if (_certificate is null)
+        {
+            message = "No active HTTPS certificate.";
+            return false;
+        }
+        try
+        {
+            byte[] derBytes = _certificate.Export(X509ContentType.Cert);
+            File.WriteAllBytes(destinationPath, derBytes);
+            message = destinationPath;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            message = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Regenerates the 8-digit session code without restarting Kestrel and disconnects active WebSocket clients.
+    /// </summary>
+    public async Task<string?> RegenerateSessionCodeAsync()
+    {
+        if (_accessControl is null)
+            return null;
+
+        string newCode = _accessControl.RegenerateCode();
+        await DisconnectAllClientsAsync().ConfigureAwait(false);
+        ServerStatusChanged?.Invoke();
+        return newCode;
+    }
+
+    /// <summary>
+    /// Returns a snapshot of all currently connected WebSocket HUD clients ordered by connection time.
+    /// </summary>
+    public IReadOnlyList<WebClientInfo> GetConnectedClients() =>
+        _sockets
+            .OrderBy(kv => kv.Value.ConnectedAtUtc)
+            .Select(kv => new WebClientInfo(kv.Key, kv.Value.RemoteAddress, kv.Value.DeviceLabel, kv.Value.ConnectedAtUtc))
+            .ToArray();
+
+    /// <summary>
+    /// Returns all currently blocked IP addresses for this server session.
+    /// </summary>
+    public IReadOnlyList<string> GetBlockedIps() =>
+        _blockedIps.Keys.OrderBy(static ip => ip, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    /// <summary>
+    /// Blocks a non-loopback IP address for the current session and disconnects all active sockets from that IP.
+    /// </summary>
+    public async Task<bool> BlockIpAsync(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip) || IsLoopbackIp(ip))
+            return false;
+
+        _blockedIps[ip.Trim()] = 0;
+        var matching = _sockets
+            .Where(kv => string.Equals(kv.Value.RemoteAddress, ip.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Select(kv => kv.Key)
+            .ToArray();
+        foreach (Guid id in matching)
+            await DisconnectClientAsync(id).ConfigureAwait(false);
+
+        ServerStatusChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Removes a single IP address from the session blocklist.
+    /// </summary>
+    public bool UnblockIp(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip) || !_blockedIps.TryRemove(ip.Trim(), out _))
+            return false;
+        ServerStatusChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Clears all blocked IP addresses for the current session.
+    /// </summary>
+    public int UnblockAllIps()
+    {
+        int count = _blockedIps.Count;
+        if (count == 0)
+            return 0;
+        _blockedIps.Clear();
+        ServerStatusChanged?.Invoke();
+        return count;
+    }
+
+    /// <summary>
+    /// Gracefully disconnects a single WebSocket HUD client by its identifier and revokes its session token.
+    /// </summary>
+    public async Task<bool> DisconnectClientAsync(Guid clientId)
+    {
+        if (!_sockets.TryRemove(clientId, out var client))
+            return false;
+
+        _accessControl?.RevokeToken(client.SessionToken);
+        try
+        {
+            if (client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                await client.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Disconnected by host", cts.Token).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Ignore socket close races
+        }
+
+        ServerStatusChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Gracefully disconnects all currently connected WebSocket HUD clients and revokes all active session tokens.
+    /// </summary>
+    public async Task<int> DisconnectAllClientsAsync()
+    {
+        _accessControl?.RevokeAllSessions();
+        var snapshot = _sockets.ToArray();
+        int closed = 0;
+        foreach (var (id, client) in snapshot)
+        {
+            _sockets.TryRemove(id, out _);
+            try
+            {
+                if (client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                    await client.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Disconnected by host", cts.Token).ConfigureAwait(false);
+                }
+                closed++;
+            }
+            catch
+            {
+                // Ignore socket close races
+            }
+        }
+        ServerStatusChanged?.Invoke();
+        return closed;
     }
 
     public event Action? ServerStatusChanged;
@@ -337,6 +533,12 @@ public class WebServerService : IDisposable
             app.UseWebSockets();
             app.Use(async (context, next) =>
             {
+                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
+                if (!IsLoopbackIp(remoteIp) && _blockedIps.ContainsKey(remoteIp))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
                 string host = context.Request.Host.Host;
                 if (!string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) && !IPAddress.TryParse(host, out _))
                 {
@@ -1311,6 +1513,16 @@ public class WebServerService : IDisposable
                 await WriteJsonAsync(context, new { ok = true });
             });
 
+            app.MapPost("/api/alerts/dismiss", async (HttpContext context) =>
+            {
+                using var doc = await TryReadJsonBodyAsync(context);
+                string? id = doc is not null ? JsonElementExtensions.GetStr(doc.RootElement, "id")?.Trim() : null;
+                bool dismissed = !string.IsNullOrWhiteSpace(id)
+                    ? _alertService.DismissActiveAlert(id)
+                    : _alertService.DismissAllActiveAlerts() > 0;
+                await WriteJsonAsync(context, new { ok = true, dismissed });
+            });
+
             app.MapPost("/api/client-error", async (HttpContext context) =>
             {
                 long currentMinute = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
@@ -1372,8 +1584,12 @@ public class WebServerService : IDisposable
                 }
                 using var ws = await context.WebSockets.AcceptWebSocketAsync();
                 var id = Guid.NewGuid();
-                var client = new WebSocketClient(ws);
+                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
+                string deviceLabel = ParseFriendlyDeviceLabel(context.Request.Headers.UserAgent.ToString());
+                string? sessionToken = context.Request.Cookies["hudnopy-session"];
+                var client = new WebSocketClient(ws, remoteIp, deviceLabel, sessionToken);
                 _sockets[id] = client;
+                ServerStatusChanged?.Invoke();
 
                 try
                 {
@@ -1396,7 +1612,8 @@ public class WebServerService : IDisposable
                 }
                 finally
                 {
-                    _sockets.TryRemove(id, out _);
+                    if (_sockets.TryRemove(id, out _))
+                        ServerStatusChanged?.Invoke();
                 }
             });
 
@@ -1547,10 +1764,12 @@ public class WebServerService : IDisposable
         string language = _configService.Current.InterfaceLanguage;
         var state = _fileWatcher.State;
         var blueprints = _configService.Current.EngineeringWishlistBlueprints ?? new List<string>();
+        var radioStatus = CockpitRadio?.GetStatus();
+        string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
         return new
         {
             state,
-            headerModules = HeaderTelemetry.Present(state, _configService.Current, language),
+            headerModules = HeaderTelemetry.Present(state, _configService.Current, language, radioNow),
             deckTranslations = DeckTranslations.ForLanguage(language),
             hideUnassignedBindings = _configService.Current.HideUnassignedBindings,
             hideNavigationMenuText = _configService.Current.HideNavigationMenuText,
@@ -1655,6 +1874,12 @@ public class WebServerService : IDisposable
             presetName = _bindingsService.UsingDefaultBindings ? DeckTranslations.ForLanguage(language)["defaultProfile"] : _bindingsService.ActivePresetName,
             alerts = _alertService.Alerts,
             activeAlerts = _alertService.ActiveAlerts,
+            alertToastDurationSeconds = Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15),
+            bannerAlertIds = _configService.Current.AlertPreferences
+                .Where(kv => kv.Value.VisualEnabled &&
+                             string.Equals(AlertChannelPreferences.NormalizeVisualStyle(kv.Value.VisualStyle), "banner", StringComparison.Ordinal))
+                .Select(kv => kv.Key)
+                .ToArray(),
             galaxyStatus = _galaxyStatus.Current,
             landingPad = state.AssignedLandingPad is int pad && pad > 0
                 ? BuildLandingPadWebView(pad, state.AssignedLandingStation, state.AssignedLandingStationType, state.CurrentSystem, language)

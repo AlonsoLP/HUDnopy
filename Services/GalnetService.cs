@@ -111,7 +111,7 @@ public sealed partial class GalnetService : IDisposable
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("GalNet", $"Feed fetch failed: {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("GalNet", "Feed fetch failed", ex);
             return (false, new List<GalnetArticle>(), $"GalNet: {ex.Message}");
         }
     }

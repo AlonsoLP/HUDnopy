@@ -191,7 +191,7 @@ public sealed class SpanshSystemDataService : IDisposable
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or
                                    JsonException or IOException or InvalidDataException)
         {
-            AppDiagnosticsLogger.Warn("Spansh", $"System lookup failed for {id64}: {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("Spansh", $"System lookup failed for {id64}", ex);
             SpanshSystemDataState current = State;
             SpanshSystemDataState failedState = current.Snapshot is { } snapshot && snapshot.Id64 == id64
                 ? new(SpanshSystemDataStatus.Ready, snapshot, true)

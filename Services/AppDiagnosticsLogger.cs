@@ -347,6 +347,29 @@ public static partial class AppDiagnosticsLogger
     public static void Warn(string category, string message) => Write("WARN", category, message, null);
 
     /// <summary>
+    /// Logs an external API/network failure: transient HTTP, DNS, socket, and timeout exceptions are
+    /// recorded at INFO level (preserving them in the daily log without falsely incrementing the bug badge),
+    /// while unexpected parse or logic errors are recorded at WARN level.
+    /// </summary>
+    public static void ExternalFailure(string category, string message, Exception ex)
+    {
+        if (IsTransientNetworkException(ex))
+            Info(category, $"{message}: {ex.Message}");
+        else
+            Warn(category, $"{message}: {ex.Message}");
+    }
+
+    private static bool IsTransientNetworkException(Exception ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is System.Net.Http.HttpRequestException or TaskCanceledException or TimeoutException or System.Net.Sockets.SocketException)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Logs an error and optional exception stack trace (with HResult, flattened inner exceptions, and recent breadcrumbs).
     /// </summary>
     public static void Error(string category, string message, Exception? ex = null) => Write("ERROR", category, message, ex);

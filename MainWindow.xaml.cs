@@ -184,6 +184,7 @@ public partial class MainWindow : Window
         _webServer = services.WebServer;
         InitializeTableHeaderKeys();
         AddHandler(System.Windows.Controls.Expander.ExpandedEvent, new RoutedEventHandler(OnExpanderExpanded));
+        AddHandler(System.Windows.Controls.Expander.CollapsedEvent, new RoutedEventHandler(OnExpanderCollapsed));
 
         SldDesktopFontScale.ValueChanged += SldDesktopFontScale_ValueChanged;
         if (SystemMapControl is not null)
@@ -218,7 +219,19 @@ public partial class MainWindow : Window
         _aiCopilot.TritiumCalcRequested += ly => Dispatcher.BeginInvoke(() => HandleAiTritiumCalc(ly));
         _aiCopilot.VoiceRateAdjustRequested += delta => Dispatcher.BeginInvoke(() => HandleAiVoiceRateAdjust(delta));
         _aiCopilot.MemoryChanged += () => Dispatcher.BeginInvoke(RefreshAiMemoryPreview);
-        _cockpitRadio.StatusChanged += status => Dispatcher.BeginInvoke(() => RefreshCockpitRadioUi(status));
+        _cockpitRadio.StatusChanged += status => Dispatcher.BeginInvoke(() =>
+        {
+            RefreshCockpitRadioUi(status);
+            RefreshHeaderModules(_fileWatcher.State);
+        });
+        var headerClockTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        headerClockTimer.Tick += (_, _) =>
+        {
+            if (_configService.Current.HeaderModules.Contains("utcClock", StringComparer.Ordinal))
+                RefreshHeaderModules(_fileWatcher.State);
+        };
+        headerClockTimer.Start();
+        Closed += (_, _) => headerClockTimer.Stop();
         SourceInitialized += (_, _) => RegisterGlobalPttHotkey();
         LoadConfigToUi();
         RefreshJournalHistoryList();
@@ -639,6 +652,7 @@ public partial class MainWindow : Window
         UpdateThemePresetOptions();
 
         _suppressEvents = false;
+        RestoreSettingsExpandedPanels();
         ApplyNavigationMenuPosition(cfg.NavigationMenuPosition);
         ApplyNavigationMenuTextVisibility(cfg.HideNavigationMenuText);
         ApplyDesktopFontScale(SldDesktopFontScale.Value / 100);
@@ -798,10 +812,118 @@ public partial class MainWindow : Window
             System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
+    private bool _collapsingSettingsAccordion;
+    private bool _restoringSettingsAccordion;
+
     private void OnExpanderExpanded(object sender, RoutedEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject expander)
-            ScheduleDesktopFontScale(expander);
+        if (e.OriginalSource is not System.Windows.Controls.Expander expanded)
+            return;
+
+        FrameworkElement? ownerSection = CollapseSiblingSettingsExpanders(expanded);
+        if (!_restoringSettingsAccordion && ownerSection is not null && !string.IsNullOrEmpty(expanded.Name))
+            _configService?.SetSettingsExpandedPanel(ownerSection.Name, expanded.Name);
+
+        ScheduleDesktopFontScale(expanded);
+    }
+
+    private void OnExpanderCollapsed(object sender, RoutedEventArgs e)
+    {
+        if (_collapsingSettingsAccordion || _restoringSettingsAccordion || _configService is null)
+            return;
+        if (e.OriginalSource is not System.Windows.Controls.Expander collapsed || string.IsNullOrEmpty(collapsed.Name))
+            return;
+
+        FrameworkElement? ownerSection = FindSettingsOwnerSection(collapsed, out _);
+        if (ownerSection is not null &&
+            _configService.Current.SettingsExpandedPanels is { } saved &&
+            saved.TryGetValue(ownerSection.Name, out string? current) &&
+            string.Equals(current, collapsed.Name, StringComparison.Ordinal))
+        {
+            _configService.SetSettingsExpandedPanel(ownerSection.Name, null);
+        }
+    }
+
+    private void RestoreSettingsExpandedPanels()
+    {
+        var saved = _configService?.Current.SettingsExpandedPanels;
+        if (saved is null || saved.Count == 0)
+            return;
+
+        _restoringSettingsAccordion = true;
+        try
+        {
+            foreach (var (_, panelName) in saved)
+            {
+                if (!string.IsNullOrWhiteSpace(panelName) &&
+                    FindName(panelName) is System.Windows.Controls.Expander exp)
+                {
+                    exp.IsExpanded = true;
+                }
+            }
+        }
+        finally
+        {
+            _restoringSettingsAccordion = false;
+        }
+    }
+
+    private FrameworkElement? FindSettingsOwnerSection(DependencyObject element, out HashSet<DependencyObject> ancestors)
+    {
+        ancestors = new HashSet<DependencyObject>();
+        if (ViewConfig is null)
+            return null;
+
+        FrameworkElement?[] sections =
+        [
+            ConfigInterfaceSection, ConfigPathsSection, ConfigWebSection, ConfigIntegrationsSection,
+            ConfigAiSection, ConfigVoiceSection, ConfigAlertsSection, ConfigDeckEditorSection,
+            ConfigDiagnosticsSection, ConfigAboutSection
+        ];
+
+        DependencyObject? cur = element;
+        while (cur is not null)
+        {
+            ancestors.Add(cur);
+            if (cur is FrameworkElement fe && sections.Contains(fe))
+                return fe;
+            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+        }
+        return null;
+    }
+
+    private FrameworkElement? CollapseSiblingSettingsExpanders(System.Windows.Controls.Expander expanded)
+    {
+        FrameworkElement? ownerSection = FindSettingsOwnerSection(expanded, out var ancestors);
+        if (_collapsingSettingsAccordion || ownerSection is null)
+            return ownerSection;
+
+        _collapsingSettingsAccordion = true;
+        try
+        {
+            foreach (var other in EnumerateExpanders(ownerSection))
+            {
+                if (!ReferenceEquals(other, expanded) && !ancestors.Contains(other) && other.IsExpanded)
+                    other.IsExpanded = false;
+            }
+        }
+        finally
+        {
+            _collapsingSettingsAccordion = false;
+        }
+        return ownerSection;
+    }
+
+    private static IEnumerable<System.Windows.Controls.Expander> EnumerateExpanders(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is System.Windows.Controls.Expander exp)
+                yield return exp;
+            foreach (var nested in EnumerateExpanders(child))
+                yield return nested;
+        }
     }
 
     private void ApplyDesktopFontScale(double scale, DependencyObject root)
@@ -817,22 +939,31 @@ public partial class MainWindow : Window
                 continue;
             }
 
-            double currentSize = TextElement.GetFontSize(element);
             var source = DependencyPropertyHelper.GetValueSource(element, TextElement.FontSizeProperty);
-            double baseSize = source.BaseValueSource == BaseValueSource.Inherited
-                ? currentSize / _desktopFontScale
-                : currentSize;
             double? lineHeight = element is TextBlock block && !double.IsNaN(block.LineHeight)
                 ? block.LineHeight
                 : null;
-            _desktopFontBaseSizes.Add(element, new FontSizeBaseline(baseSize, lineHeight));
+
+            // Let elements with inherited FontSize keep inheriting from their scaled ancestor.
+            // Recording/overwriting them with a local value causes double-division when an ancestor
+            // sets a local FontSize and has not been scaled yet (e.g. inside a collapsed Expander).
+            if (source.BaseValueSource == BaseValueSource.Inherited)
+            {
+                if (lineHeight is double lh)
+                    _desktopFontBaseSizes.Add(element, new FontSizeBaseline(double.NaN, lh));
+                continue;
+            }
+
+            double currentSize = TextElement.GetFontSize(element);
+            _desktopFontBaseSizes.Add(element, new FontSizeBaseline(currentSize, lineHeight));
         }
 
         foreach (FrameworkElement element in elements)
         {
             if (_desktopFontBaseSizes.TryGetValue(element, out FontSizeBaseline? baseline))
             {
-                TextElement.SetFontSize(element, baseline.BaseSize * newScale);
+                if (!double.IsNaN(baseline.BaseSize))
+                    TextElement.SetFontSize(element, baseline.BaseSize * newScale);
                 if (element is TextBlock block && baseline.LineHeight is double lineHeight)
                     block.LineHeight = lineHeight * newScale;
             }
@@ -893,7 +1024,15 @@ public partial class MainWindow : Window
             yield return element;
         }
 
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+        int childCount = VisualTreeHelper.GetChildrenCount(node);
+        if (childCount == 0 && node is HeaderedContentControl { Header: DependencyObject headerObj })
+        {
+            foreach (FrameworkElement child in EnumerateVisualElements(headerObj))
+                yield return child;
+            yield break;
+        }
+
+        for (int i = 0; i < childCount; i++)
         {
             foreach (FrameworkElement child in EnumerateVisualElements(VisualTreeHelper.GetChild(node, i)))
                 yield return child;
@@ -1014,26 +1153,6 @@ public partial class MainWindow : Window
         node is Visual or System.Windows.Media.Media3D.Visual3D
             ? VisualTreeHelper.GetParent(node)
             : (node as FrameworkContentElement)?.Parent;
-
-    private void AlertSettings_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        DependencyObject? source = e.OriginalSource as DependencyObject;
-        while (source != null && source != sender)
-        {
-            if (source is ScrollViewer { VerticalScrollBarVisibility: not ScrollBarVisibility.Disabled })
-                return;
-
-            source = source is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
-                ? VisualTreeHelper.GetParent(source)
-                : (source as FrameworkContentElement)?.Parent;
-        }
-
-        e.Handled = true;
-        ViewConfig.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
-        {
-            RoutedEvent = Mouse.MouseWheelEvent
-        });
-    }
 
     private async void CmbNavigationMenuPosition_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         await RunUiAsync("Nav Menu Position", async () =>

@@ -1297,15 +1297,88 @@ public partial class MainWindow
         }
     }
 
-    private void BtnWebServerInfo_Click(object sender, RoutedEventArgs e)
+    private void TxtConfigPort_TextChanged(object sender, TextChangedEventArgs e) =>
+        UpdatePendingPortIndicator();
+
+    private async void BtnRegenerateWebCode_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Regenerate Web Session Code", async () =>
+        {
+            string? newCode = await _webServer.RegenerateSessionCodeAsync();
+            if (!string.IsNullOrEmpty(newCode))
+            {
+                RefreshWebServerUi();
+                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webCodeRegenerated"], newCode)}");
+            }
+        });
+
+    private async void BtnDisconnectWebClients_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Disconnect Web Clients", async () =>
+        {
+            int closed = await _webServer.DisconnectAllClientsAsync();
+            RefreshWebServerUi();
+            SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webDisconnectedCount"], closed)}");
+        });
+
+    private async void BtnDisconnectSingleWebClient_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Disconnect Web Client", async () =>
+        {
+            if (sender is not System.Windows.Controls.Button { Tag: Guid clientId })
+                return;
+            if (await _webServer.DisconnectClientAsync(clientId))
+            {
+                RefreshWebServerUi();
+                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webDisconnectedCount"], 1)}");
+            }
+        });
+
+    private async void BtnBlockWebIp_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Block Web Client IP", async () =>
+        {
+            if (sender is not System.Windows.Controls.Button { Tag: string ip })
+                return;
+            if (await _webServer.BlockIpAsync(ip))
+            {
+                RefreshWebServerUi();
+                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webIpBlockedMsg"], ip)}");
+            }
+        });
+
+    private void BtnUnblockWebIp_Click(object sender, RoutedEventArgs e)
     {
-        WebServerInfoPanel.Visibility = WebServerInfoPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        if (WebServerInfoPanel.Visibility == Visibility.Visible)
-            ScheduleDesktopFontScale(WebServerInfoPanel);
-        var text = SettingsTranslations.ForLanguage(_uiLanguage);
-        string label = text[WebServerInfoPanel.Visibility == Visibility.Visible ? "hideWebInfo" : "showWebInfo"];
-        BtnWebServerInfo.ToolTip = label;
-        System.Windows.Automation.AutomationProperties.SetName(BtnWebServerInfo, label);
+        if (sender is not System.Windows.Controls.Button { Tag: string ip })
+            return;
+        if (_webServer.UnblockIp(ip))
+        {
+            RefreshWebServerUi();
+            SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webIpUnblockedMsg"], ip)}");
+        }
+    }
+
+    private void BtnUnblockAllWebIps_Click(object sender, RoutedEventArgs e)
+    {
+        int count = _webServer.UnblockAllIps();
+        if (count > 0)
+        {
+            RefreshWebServerUi();
+            SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["webUnblockAll"]} ({count})");
+        }
+    }
+
+    private void BtnExportWebCertificate_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = "HUDnopy-WebHUD.cer",
+            DefaultExt = ".cer",
+            Filter = "X.509 Certificate (*.cer)|*.cer|All files (*.*)|*.*"
+        };
+        if (dialog.ShowDialog() != true)
+            return;
+
+        if (_webServer.TryExportCertificateCer(dialog.FileName, out string result))
+            SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webCertExported"], result)}");
+        else
+            SetStatusBarMessage($"⚠ {result}");
     }
 
     private async void BtnRestartWebServer_Click(object sender, RoutedEventArgs e) =>
@@ -2306,27 +2379,6 @@ public partial class MainWindow
         if (AboutOuterRingRotate is not null) AboutOuterRingRotate.Angle = 0;
         if (AboutInnerRingRotate is not null) AboutInnerRingRotate.Angle = 0;
         if (AboutPulseHalo is not null) AboutPulseHalo.Opacity = 0.45;
-    }
-
-    private void BtnAboutTogglePanel_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not System.Windows.Controls.Button { Tag: string panelName } btn)
-            return;
-        if (FindName(panelName) is not FrameworkElement panel)
-            return;
-
-        bool willExpand = panel.Visibility != Visibility.Visible;
-        panel.Visibility = willExpand ? Visibility.Visible : Visibility.Collapsed;
-        if (willExpand)
-            ScheduleDesktopFontScale(panel);
-
-        if (btn.Content is TextBlock tb)
-        {
-            string raw = tb.Text ?? "";
-            if (raw.StartsWith("▾  ", StringComparison.Ordinal) || raw.StartsWith("▸  ", StringComparison.Ordinal))
-                raw = raw[3..];
-            tb.Text = $"{(willExpand ? "▾" : "▸")}  {raw}";
-        }
     }
 
     private void BtnAboutCopyEnv_Click(object sender, RoutedEventArgs e)

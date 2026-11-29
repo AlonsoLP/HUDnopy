@@ -85,7 +85,7 @@ public sealed class AlertService
             {
                 string language = _configService.Current.InterfaceLanguage;
                 return _activeAlerts.Values
-                    .Where(alert => IsVisualEnabled(alert.AlertId))
+                    .Where(alert => IsBannerVisualEnabled(alert.AlertId))
                     .OrderByDescending(alert => alert.Severity)
                     .ThenByDescending(alert => alert.Timestamp)
                     .Select(alert => CoreAlertTranslations.Translate(alert, language))
@@ -138,16 +138,24 @@ public sealed class AlertService
             _configService.Current.AlertPreferences = configured = AlertDefinitions.CreateDefaultPreferences();
         configured.Remove("material-low");
 
+        var defaults = AlertDefinitions.CreateDefaultPreferences();
         foreach (var definition in AlertDefinitions.All)
         {
-            if (!configured.ContainsKey(definition.Id) || configured[definition.Id] == null)
-                configured[definition.Id] = new AlertChannelPreferences();
+            if (!configured.TryGetValue(definition.Id, out var pref) || pref is null)
+            {
+                configured[definition.Id] = defaults[definition.Id];
+            }
+            else
+            {
+                pref.VisualStyle = AlertChannelPreferences.NormalizeVisualStyle(pref.VisualStyle);
+            }
         }
     }
 
-    private bool IsVisualEnabled(string alertId) =>
+    private bool IsBannerVisualEnabled(string alertId) =>
         _configService.Current.AlertPreferences.TryGetValue(alertId, out var preference) &&
-        preference?.VisualEnabled == true;
+        preference?.VisualEnabled == true &&
+        string.Equals(AlertChannelPreferences.NormalizeVisualStyle(preference.VisualStyle), "banner", StringComparison.Ordinal);
 
     public static bool IsConditionAlert(string? alertId) =>
         alertId is "fuel-low" or "fuel-critical" or "overheating" or "hull-critical" or
@@ -164,6 +172,29 @@ public sealed class AlertService
                 (!string.IsNullOrEmpty(notificationId) && string.Equals(active.Id, notificationId, StringComparison.Ordinal)) ||
                 string.Equals(active.AlertId, alertId, StringComparison.OrdinalIgnoreCase));
         }
+    }
+
+    /// <summary>
+    /// Dismisses a single active condition alert by notification ID (e.g. from the top alert banner).
+    /// </summary>
+    public bool DismissActiveAlert(string? notificationId)
+    {
+        if (string.IsNullOrWhiteSpace(notificationId))
+            return false;
+
+        bool removed = false;
+        lock (_alertsLock)
+        {
+            string? keyToRemove = _activeAlerts
+                .FirstOrDefault(kvp => string.Equals(kvp.Value.Id, notificationId, StringComparison.Ordinal))
+                .Key;
+            if (keyToRemove is not null)
+                removed = _activeAlerts.Remove(keyToRemove);
+        }
+
+        if (removed)
+            AlertsChanged?.Invoke();
+        return removed;
     }
 
     /// <summary>
@@ -2313,14 +2344,23 @@ public sealed class AlertService
 
         if (preference.VisualEnabled)
         {
+            bool useBanner = string.Equals(
+                AlertChannelPreferences.NormalizeVisualStyle(preference.VisualStyle),
+                "banner",
+                StringComparison.Ordinal);
+
             lock (_alertsLock)
             {
                 _alerts.Insert(0, alert);
                 if (_alerts.Count > MaximumHistory)
                     _alerts.RemoveRange(MaximumHistory, _alerts.Count - MaximumHistory);
+
+                if (useBanner && !_activeAlerts.Values.Any(a => string.Equals(a.Id, alert.Id, StringComparison.Ordinal)))
+                    _activeAlerts[alert.AlertId] = alert;
             }
 
-            AlertRaised?.Invoke(translated);
+            if (!useBanner)
+                AlertRaised?.Invoke(translated);
         }
 
         if (preference.SoundEnabled || preference.VoiceEnabled)

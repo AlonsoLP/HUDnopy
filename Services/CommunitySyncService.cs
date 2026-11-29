@@ -138,7 +138,7 @@ public sealed class CommunitySyncService : IDisposable
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    AppDiagnosticsLogger.Warn("CommunitySync", $"Flush loop iteration failed: {ex.Message}");
+                    AppDiagnosticsLogger.ExternalFailure("CommunitySync", "Flush loop iteration failed", ex);
                 }
             }
         }
@@ -175,7 +175,7 @@ public sealed class CommunitySyncService : IDisposable
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
-                            AppDiagnosticsLogger.Warn("CommunitySync.EDSM", $"Background EDSM auto-fetch failed for '{arrivedSys}': {ex.Message}");
+                            AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"Background EDSM auto-fetch failed for '{arrivedSys}'", ex);
                         }
                     });
                 }
@@ -198,7 +198,7 @@ public sealed class CommunitySyncService : IDisposable
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         _inaraStartupLoaded = false;
-                        AppDiagnosticsLogger.Warn("CommunitySync.Inara", $"Background Inara startup fetch failed: {ex.Message}");
+                        AppDiagnosticsLogger.ExternalFailure("CommunitySync.Inara", "Background Inara startup fetch failed", ex);
                     }
                 });
             }
@@ -293,7 +293,7 @@ public sealed class CommunitySyncService : IDisposable
         catch (Exception ex)
         {
             LastEddnStatus = $"Error: {ex.Message}";
-            AppDiagnosticsLogger.Warn("EDDN", $"Upload failed for '{gameEvent.EventType}': {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("EDDN", $"Upload failed for '{gameEvent.EventType}'", ex);
             UpdateStatus($"EDDN: {ex.Message}", increment: false);
         }
     }
@@ -349,7 +349,7 @@ public sealed class CommunitySyncService : IDisposable
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("EDDN", $"Snapshot upload failed for '{snapshotName}': {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("EDDN", $"Snapshot upload failed for '{snapshotName}'", ex);
             UpdateStatus($"EDDN ({snapshotName}): {ex.Message}", increment: false);
         }
     }
@@ -690,10 +690,28 @@ public sealed class CommunitySyncService : IDisposable
                     commentTask = _httpClient.GetAsync($"{EdsmGetCommentEndpoint}?commanderName={Uri.EscapeDataString(cmdr)}&apiKey={Uri.EscapeDataString(cfg.EdsmApiKey)}&systemName={encSys}");
             }
 
+            Task<HttpResponseMessage>[] pending = commentTask is not null
+                ? [trafficTask, deathsTask, commentTask]
+                : [trafficTask, deathsTask];
+
+            try
+            {
+                await Task.WhenAll(pending).ConfigureAwait(false);
+            }
+            catch
+            {
+                foreach (var task in pending)
+                {
+                    if (task.IsCompletedSuccessfully)
+                        task.Result.Dispose();
+                }
+                throw;
+            }
+
             using var tResp = await trafficTask;
             if (tResp.IsSuccessStatusCode)
             {
-                using var doc = JsonDocument.Parse(await tResp.Content.ReadAsStringAsync());
+                using var doc = JsonDocument.Parse(await tResp.Content.ReadAsStringAsync().ConfigureAwait(false));
                 if (doc.RootElement.TryGetProperty("traffic", out var tr) && tr.ValueKind == JsonValueKind.Object)
                 {
                     trafficDay = GetInt(tr, "day") ?? 0;
@@ -704,7 +722,7 @@ public sealed class CommunitySyncService : IDisposable
             using var dResp = await deathsTask;
             if (dResp.IsSuccessStatusCode)
             {
-                using var doc = JsonDocument.Parse(await dResp.Content.ReadAsStringAsync());
+                using var doc = JsonDocument.Parse(await dResp.Content.ReadAsStringAsync().ConfigureAwait(false));
                 if (doc.RootElement.TryGetProperty("deaths", out var dt) && dt.ValueKind == JsonValueKind.Object)
                 {
                     deathsDay = GetInt(dt, "day") ?? 0;
@@ -717,7 +735,7 @@ public sealed class CommunitySyncService : IDisposable
                 using var cResp = await commentTask;
                 if (cResp.IsSuccessStatusCode)
                 {
-                    using var doc = JsonDocument.Parse(await cResp.Content.ReadAsStringAsync());
+                    using var doc = JsonDocument.Parse(await cResp.Content.ReadAsStringAsync().ConfigureAwait(false));
                     remoteComment = GetString(doc.RootElement, "comment") ?? "";
                 }
             }
@@ -726,8 +744,9 @@ public sealed class CommunitySyncService : IDisposable
             EdsmSystemIntelUpdated?.Invoke(intel);
             return intel;
         }
-        catch
+        catch (Exception ex)
         {
+            AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"EDSM system intel query failed for '{systemName}'", ex);
             return null;
         }
     }
@@ -750,7 +769,20 @@ public sealed class CommunitySyncService : IDisposable
             var bodiesTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/bodies?systemName={encSys}", ct);
             var factionsTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/factions?systemName={encSys}", ct);
 
-            await Task.WhenAll(sysTask, bodiesTask, factionsTask);
+            Task<HttpResponseMessage>[] pending = [sysTask, bodiesTask, factionsTask];
+            try
+            {
+                await Task.WhenAll(pending).ConfigureAwait(false);
+            }
+            catch
+            {
+                foreach (var task in pending)
+                {
+                    if (task.IsCompletedSuccessfully)
+                        task.Result.Dispose();
+                }
+                throw;
+            }
 
             bool isKnown = false;
             string controllingFaction = "";
@@ -1623,7 +1655,20 @@ public sealed class CommunitySyncService : IDisposable
             var sysTask = _httpClient.GetAsync($"https://www.edsm.net/api-v1/system?systemName={encSys}&showInformation=1", token);
             var bodiesTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/bodies?systemName={encSys}", token);
             var stationsTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/stations?systemName={encSys}", token);
-            await Task.WhenAll(sysTask, bodiesTask, stationsTask).ConfigureAwait(false);
+            Task<HttpResponseMessage>[] pending = [sysTask, bodiesTask, stationsTask];
+            try
+            {
+                await Task.WhenAll(pending).ConfigureAwait(false);
+            }
+            catch
+            {
+                foreach (var task in pending)
+                {
+                    if (task.IsCompletedSuccessfully)
+                        task.Result.Dispose();
+                }
+                throw;
+            }
 
             bool isKnown = false;
             string allegiance = "", government = "", economy = "", security = "", faction = "";

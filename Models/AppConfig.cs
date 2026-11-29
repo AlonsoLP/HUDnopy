@@ -157,6 +157,7 @@ public class AppConfig
     };
     public List<RadioStationItem> CustomRadioStations { get; set; } = new();
     public bool EnableUiVisualEffects { get; set; } = true;
+    public Dictionary<string, string> SettingsExpandedPanels { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, AlertChannelPreferences> AlertPreferences { get; set; } =
         AlertDefinitions.CreateDefaultPreferences();
 

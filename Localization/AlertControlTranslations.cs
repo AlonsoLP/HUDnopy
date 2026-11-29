@@ -33,7 +33,8 @@ internal static class AlertControlTranslations
         "fsdHealthThreshold", "highGravityThreshold", "categoryToggleTip",
         "catExploration", "catMining", "catDockingCarrier",
         "presetMining", "presetTrade", "expandCollapseAll",
-        "presetLabel", "applyPreset", "categoryLabel"
+        "presetLabel", "applyPreset", "categoryLabel",
+        "visualStyleTooltip", "visualStylePopup", "visualStyleBanner", "dismissBannerTip"
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();

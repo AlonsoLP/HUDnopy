@@ -37,10 +37,16 @@ namespace HUDnopy;
 /// </summary>
 public partial class MainWindow
 {
-    private string _alertCategoryFilter = "all";
     private string _alertSearchText = string.Empty;
-    private readonly HashSet<string> _collapsedAlertCategories = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (System.Windows.Controls.ComboBox Profile, System.Windows.Controls.Button Preview)> _alertSoundRowControls = new(StringComparer.OrdinalIgnoreCase);
+    private string? _alertBannerTopId;
+    private bool _isPreviewingAlertBanner;
+    private System.Windows.Threading.DispatcherTimer? _alertBannerPreviewTimer;
+    private readonly HashSet<string> _expandedAlertDescriptions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _expandedAlertVisualStyles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _expandedAlertSoundProfiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FrameworkElement> _alertVisualRowControls = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FrameworkElement> _alertSoundRowControls = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (TextBlock HeaderLabel, string Title, string[] Ids)> _alertCategoryHeaders = new(StringComparer.OrdinalIgnoreCase);
 
     private void ApplyAlertToolbarLocalization(IReadOnlyDictionary<string, string> text)
     {
@@ -49,11 +55,14 @@ public partial class MainWindow
         if (LblHighGravityThreshold is not null) LblHighGravityThreshold.Text = text["highGravityThreshold"];
         if (LblAlertToastDuration is not null) LblAlertToastDuration.Text = text["toastDurationTitle"];
         if (ChkSuppressInfoAlertsInCombat is not null) ChkSuppressInfoAlertsInCombat.Content = text["suppressInfoCombat"];
+        if (BtnDismissAlertBanner is not null)
+        {
+            BtnDismissAlertBanner.ToolTip = text["dismissBannerTip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnDismissAlertBanner, text["dismissBannerTip"]);
+        }
 
         if (LblAlertPreset is not null) LblAlertPreset.Text = text["presetLabel"];
         if (BtnApplyAlertPreset is not null) BtnApplyAlertPreset.Content = text["applyPreset"];
-        if (LblAlertCategoryFilter is not null) LblAlertCategoryFilter.Text = text["categoryLabel"];
-        if (BtnAlertExpandCollapseAll is not null) BtnAlertExpandCollapseAll.Content = text["expandCollapseAll"];
         if (TxtAlertSearch is not null) TxtAlertSearch.ToolTip = text["searchPlaceholder"];
 
         bool prevSuppress = _suppressEvents;
@@ -77,24 +86,6 @@ public partial class MainWindow
                 CmbAlertPreset.SelectedValue = selectedPreset;
                 SizeComboBoxToLongestItem(CmbAlertPreset, presets.Select(p => p.Label));
             }
-
-            if (CmbAlertCategoryFilter is not null)
-            {
-                var filterOptions = new FilterOption[]
-                {
-                    new("all", text["filterAll"]),
-                    new("catSurvival", text["catSurvival"]),
-                    new("catCombat", text["catCombat"]),
-                    new("catNavigation", text["catNavigation"]),
-                    new("catExploration", text["catExploration"]),
-                    new("catMining", text["catMining"]),
-                    new("catDockingCarrier", text["catDockingCarrier"]),
-                    new("catOperations", text["catOperations"])
-                };
-                CmbAlertCategoryFilter.ItemsSource = filterOptions;
-                CmbAlertCategoryFilter.SelectedValue = _alertCategoryFilter;
-                SizeComboBoxToLongestItem(CmbAlertCategoryFilter, filterOptions.Select(o => o.Label));
-            }
         }
         finally
         {
@@ -106,33 +97,21 @@ public partial class MainWindow
     {
         var text = AlertControlTranslations.ForLanguage(_uiLanguage);
         ApplyAlertToolbarLocalization(text);
+        _alertVisualRowControls.Clear();
         _alertSoundRowControls.Clear();
+        _alertCategoryHeaders.Clear();
+
+        var visualStyleOptions = new FilterOption[]
+        {
+            new("popup", text["visualStylePopup"]),
+            new("banner", text["visualStyleBanner"])
+        };
 
         var soundProfiles = _alertSoundService.Profiles
             .Select(profile => new AlertSoundProfileOption(profile.Id, SoundProfileTranslations.Name(profile.Id, profile.Name, _uiLanguage)))
             .ToList();
-        var expanded = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var details in AlertSettingsGrid.Children.OfType<StackPanel>())
-        {
-            if (details.Children.Count == 2 && details.Children[0] is DockPanel title &&
-                title.Children.Count > 0 && title.Children[0] is System.Windows.Controls.Button { Tag: string id } &&
-                details.Children[1] is TextBlock { Visibility: Visibility.Visible })
-                expanded.Add(id);
-        }
 
         AlertSettingsGrid.Children.Clear();
-        AlertSettingsGrid.ColumnDefinitions.Clear();
-        AlertSettingsGrid.RowDefinitions.Clear();
-        Grid.SetIsSharedSizeScope(AlertSettingsGrid, true);
-        AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4, GridUnitType.Star) });
-        AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        AlertSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        AddAlertGridHeader(text["alert"], 0);
-        AddAlertGridHeader(text["visual"], 1);
-        AddAlertGridHeader(text["sound"], 2);
-        AddAlertGridHeader(text["voice"], 3);
 
         var allDefinitions = AlertDefinitions.ForLanguage(_uiLanguage);
         var categories = new (string Key, HashSet<string> Ids)[]
@@ -147,300 +126,355 @@ public partial class MainWindow
         };
 
         string query = _alertSearchText.Trim();
+        bool isSearching = !string.IsNullOrEmpty(query);
         var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var orderedGroups = new List<(string CategoryKey, List<AlertDefinition> Items)>();
         foreach (var (catKey, ids) in categories)
         {
             var items = allDefinitions
                 .Where(d => ids.Contains(d.Id))
-                .Where(d => string.IsNullOrEmpty(query) ||
+                .Where(d => !isSearching ||
                             d.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                             d.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
                 .ToList();
             foreach (var item in allDefinitions.Where(d => ids.Contains(d.Id))) placed.Add(item.Id);
-            if (!string.Equals(_alertCategoryFilter, "all", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(_alertCategoryFilter, catKey, StringComparison.OrdinalIgnoreCase))
-                continue;
             if (items.Count > 0)
                 orderedGroups.Add((catKey, items));
         }
         var remaining = allDefinitions
             .Where(d => !placed.Contains(d.Id))
-            .Where(d => string.IsNullOrEmpty(query) ||
+            .Where(d => !isSearching ||
                         d.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                         d.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        if (remaining.Count > 0 &&
-            (string.Equals(_alertCategoryFilter, "all", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(_alertCategoryFilter, "catOperations", StringComparison.OrdinalIgnoreCase)))
+        if (remaining.Count > 0)
             orderedGroups.Add(("catOperations", remaining));
 
-        var rowBrushEven = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0B, 0x0F, 0x15));
-        var rowBrushOdd = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x17, 0x20));
-        var rowBorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
-        rowBrushEven.Freeze();
-        rowBrushOdd.Freeze();
-        rowBorderBrush.Freeze();
-
-        int row = 1;
-        bool measuredFirstProfile = false;
-        foreach (var (categoryKey, items) in orderedGroups)
+        if (orderedGroups.Count == 0)
         {
-            AlertSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var catHeader = new Border
+            AlertSettingsGrid.Children.Add(new TextBlock
             {
-                Padding = new Thickness(10, 6, 10, 6),
-                Margin = new Thickness(0, row == 1 ? 4 : 10, 0, 2),
-                BorderThickness = new Thickness(3, 0, 0, 0)
-            };
-            catHeader.SetResourceReference(Border.BackgroundProperty, "HudPanelAltBrush");
-            catHeader.SetResourceReference(Border.BorderBrushProperty, "HudAccentBrush");
-
-            var catHeaderDock = new DockPanel { LastChildFill = true };
-            var catToggles = new StackPanel
-            {
-                Orientation = System.Windows.Controls.Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            DockPanel.SetDock(catToggles, Dock.Right);
-
-            string[] groupIds = items.Select(i => i.Id).ToArray();
-            int activeCount = groupIds.Count(id =>
-            {
-                var p = _configService.Current.AlertPreferences[id];
-                return p.VisualEnabled || p.SoundEnabled || p.VoiceEnabled;
+                Text = "🔍 —",
+                Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
+                FontSize = 13,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                Margin = new Thickness(0, 14, 0, 6)
             });
-            bool isCollapsed = string.IsNullOrEmpty(query) && _collapsedAlertCategories.Contains(categoryKey);
+            return;
+        }
 
-            catToggles.Children.Add(CreateCategoryChannelToggle(groupIds, "VisualEnabled", text["visual"], text["categoryToggleTip"]));
-            catToggles.Children.Add(CreateCategoryChannelToggle(groupIds, "SoundEnabled", text["sound"], text["categoryToggleTip"]));
-            catToggles.Children.Add(CreateCategoryChannelToggle(groupIds, "VoiceEnabled", text["voice"], text["categoryToggleTip"]));
-            catHeaderDock.Children.Add(catToggles);
+        string? savedExpandedPanel = null;
+        _configService.Current.SettingsExpandedPanels?.TryGetValue("ConfigAlertsSection", out savedExpandedPanel);
 
-            string catTitleText = text.TryGetValue(categoryKey, out string? catTitle) ? catTitle : categoryKey;
-            var catCollapseBtn = new System.Windows.Controls.Button
+        var cardBrushEven = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0B, 0x0F, 0x15));
+        var cardBrushOdd = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x17, 0x20));
+        var cardBorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
+        var bulkBarBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x08, 0x0C, 0x12));
+        cardBrushEven.Freeze();
+        cardBrushOdd.Freeze();
+        cardBorderBrush.Freeze();
+        bulkBarBrush.Freeze();
+
+        bool prevRestoring = _restoringSettingsAccordion;
+        _restoringSettingsAccordion = true;
+        try
+        {
+            for (int groupIdx = 0; groupIdx < orderedGroups.Count; groupIdx++)
             {
-                Content = $"{(isCollapsed ? "▸" : "▾")}  {catTitleText} ({activeCount}/{groupIds.Length})",
-                Background = System.Windows.Media.Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(2, 4, 8, 4),
-                MinHeight = 38,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Center,
-                FontSize = 12.5,
-                FontWeight = FontWeights.Bold,
-                Cursor = System.Windows.Input.Cursors.Hand,
-                Tag = categoryKey
-            };
-            catCollapseBtn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "HudAccentBrush");
-            catCollapseBtn.Click += (_, _) =>
-            {
-                if (!_collapsedAlertCategories.Add(categoryKey))
-                    _collapsedAlertCategories.Remove(categoryKey);
-                BuildAlertSettingsGrid();
-                ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
-            };
-            catHeaderDock.Children.Add(catCollapseBtn);
-            catHeader.Child = catHeaderDock;
+                var (categoryKey, items) = orderedGroups[groupIdx];
+                string[] groupIds = items.Select(i => i.Id).ToArray();
+                int activeCount = CountActiveAlerts(groupIds);
+                string catTitleText = text.TryGetValue(categoryKey, out string? catTitle) ? catTitle : categoryKey;
+                string expanderName = $"ExpAlertCat_{categoryKey}";
 
-            Grid.SetRow(catHeader, row);
-            Grid.SetColumn(catHeader, 0);
-            Grid.SetColumnSpan(catHeader, 4);
-            AlertSettingsGrid.Children.Add(catHeader);
-            row++;
-
-            if (isCollapsed)
-                continue;
-
-            int rowIndexInGroup = 0;
-            foreach (var definition in items)
-            {
-                AlertSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 46 });
-                var rowBg = new Border
+                var headerLabel = new TextBlock
                 {
-                    Background = (rowIndexInGroup % 2 == 0) ? rowBrushEven : rowBrushOdd,
-                    BorderBrush = rowBorderBrush,
-                    BorderThickness = new Thickness(0, 0, 0, 1)
-                };
-                Grid.SetRow(rowBg, row);
-                Grid.SetColumn(rowBg, 0);
-                Grid.SetColumnSpan(rowBg, 4);
-                AlertSettingsGrid.Children.Add(rowBg);
-                rowIndexInGroup++;
-
-                var preference = _configService.Current.AlertPreferences[definition.Id];
-                var details = new StackPanel { Margin = new Thickness(6, 4, 8, 4), VerticalAlignment = VerticalAlignment.Center };
-                var title = new DockPanel();
-                var description = new TextBlock
-                {
-                    Text = definition.Description,
-                    Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
-                    FontSize = 11.5,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(44, 2, 0, 2),
-                    Visibility = expanded.Contains(definition.Id) ? Visibility.Visible : Visibility.Collapsed
-                };
-                var infoButton = new System.Windows.Controls.Button
-                {
-                    Content = "ⓘ",
-                    Tag = definition.Id,
-                    Style = (Style)FindResource("HudIconButtonStyle"),
-                    FontFamily = new System.Windows.Media.FontFamily("Segoe UI Symbol"),
-                    MinWidth = 38,
-                    MinHeight = 38,
-                    Padding = new Thickness(6),
-                    Margin = new Thickness(0, 0, 6, 0),
-                    ToolTip = text[expanded.Contains(definition.Id) ? "hideInfo" : "showInfo"]
-                };
-                System.Windows.Automation.AutomationProperties.SetName(infoButton,
-                    string.Format(text[expanded.Contains(definition.Id) ? "hideInfoName" : "showInfoName"], definition.Name));
-                infoButton.Click += (_, _) =>
-                {
-                    bool show = description.Visibility != Visibility.Visible;
-                    description.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                    infoButton.ToolTip = text[show ? "hideInfo" : "showInfo"];
-                    System.Windows.Automation.AutomationProperties.SetName(infoButton,
-                        string.Format(text[show ? "hideInfoName" : "showInfoName"], definition.Name));
-                };
-                DockPanel.SetDock(infoButton, Dock.Left);
-                title.Children.Add(infoButton);
-                title.Children.Add(new TextBlock
-                {
-                    Text = definition.Name,
-                    Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
+                    Text = $"{catTitleText} ({activeCount}/{groupIds.Length})",
                     FontWeight = FontWeights.Bold,
-                    TextWrapping = TextWrapping.Wrap,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                details.Children.Add(title);
-                details.Children.Add(description);
-                Grid.SetRow(details, row);
-                AlertSettingsGrid.Children.Add(details);
-
-                // Visual channel + preview banner button
-                var visualCheckbox = CreateAlertChannelCheckbox(definition.Id, "VisualEnabled", preference.VisualEnabled,
-                    text["visualTooltip"]);
-                var visualPreviewBtn = CreateAlertPreviewButton(
-                    definition,
-                    text["visualPreview"],
-                    string.Format(text["testVisual"], definition.Name),
-                    PreviewAlertVisual_Click,
-                    content: "👁");
-                var visualControls = new StackPanel
-                {
-                    Orientation = System.Windows.Controls.Orientation.Horizontal,
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                    Margin = new Thickness(4, 0, 6, 0)
+                    FontSize = 12.5,
+                    TextWrapping = TextWrapping.Wrap
                 };
-                visualControls.Children.Add(visualCheckbox);
-                visualControls.Children.Add(visualPreviewBtn);
-                Grid.SetRow(visualControls, row);
-                Grid.SetColumn(visualControls, 1);
-                AlertSettingsGrid.Children.Add(visualControls);
+                headerLabel.SetResourceReference(TextBlock.ForegroundProperty, "HudAccentBrush");
+                _alertCategoryHeaders[categoryKey] = (headerLabel, catTitleText, groupIds);
 
-                var soundCheckbox = CreateAlertChannelCheckbox(definition.Id, "SoundEnabled", preference.SoundEnabled,
-                    text["soundTooltip"]);
-                soundCheckbox.Margin = new Thickness(4, 0, 8, 0);
-                var rowProfiles = soundProfiles;
-                if (!soundProfiles.Any(option => string.Equals(option.Id, preference.SoundProfile, StringComparison.OrdinalIgnoreCase)))
+                var expanderContent = new StackPanel { Margin = new Thickness(0, 8, 0, 2) };
+
+                // Category-wide bulk toggles bar (touch-friendly)
+                var bulkBar = new Border
                 {
-                    rowProfiles = soundProfiles.ToList();
-                    string missingName = preference.SoundProfile.StartsWith(AlertSoundService.FileProfilePrefix, StringComparison.OrdinalIgnoreCase)
-                        ? preference.SoundProfile[AlertSoundService.FileProfilePrefix.Length..]
-                        : preference.SoundProfile;
-                    rowProfiles.Add(new AlertSoundProfileOption(preference.SoundProfile,
-                        string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundMissing"], missingName)));
-                }
-                var soundProfile = new System.Windows.Controls.ComboBox
-                {
-                    ItemsSource = rowProfiles,
-                    DisplayMemberPath = nameof(AlertSoundProfileOption.Name),
-                    SelectedValuePath = nameof(AlertSoundProfileOption.Id),
-                    SelectedValue = rowProfiles.First(option =>
-                        string.Equals(option.Id, preference.SoundProfile, StringComparison.OrdinalIgnoreCase)).Id,
-                    Tag = new AlertPreferenceTag(definition.Id, "SoundProfile"),
-                    ToolTip = text["profileTooltip"],
-                    MinWidth = 0,
-                    MinHeight = 38,
-                    MaxWidth = 300,
-                    Margin = new Thickness(2, 4, 4, 4),
-                    VerticalAlignment = VerticalAlignment.Center
+                    Background = bulkBarBrush,
+                    BorderBrush = cardBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(10, 4, 10, 4),
+                    Margin = new Thickness(0, 0, 0, 8)
                 };
-                soundProfile.SelectionChanged += AlertSoundProfile_SelectionChanged;
+                var bulkWrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                bulkWrap.Children.Add(CreateCategoryChannelToggle(groupIds, "VisualEnabled", $"👁 {text["visual"]}", text["categoryToggleTip"]));
+                bulkWrap.Children.Add(CreateCategoryChannelToggle(groupIds, "SoundEnabled", $"🔊 {text["sound"]}", text["categoryToggleTip"]));
+                bulkWrap.Children.Add(CreateCategoryChannelToggle(groupIds, "VoiceEnabled", $"🗣 {text["voice"]}", text["categoryToggleTip"]));
+                bulkBar.Child = bulkWrap;
+                expanderContent.Children.Add(bulkBar);
 
-                var previewButton = CreateAlertPreviewButton(
-                    new AlertSoundPreviewTag(definition.Id, soundProfile),
-                    text["soundPreview"],
-                    string.Format(text["testSound"], definition.Name),
-                    PreviewAlertSound_Click);
-                _alertSoundRowControls[definition.Id] = (soundProfile, previewButton);
-                ApplyAlertSoundRowVisualState(definition.Id, preference.SoundEnabled);
-
-                var profileControls = new Grid { HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(4, 0, 4, 0) };
-                profileControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                profileControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "AlertSoundProfile" });
-                profileControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                profileControls.Children.Add(soundCheckbox);
-                Grid.SetColumn(soundProfile, 1);
-                profileControls.Children.Add(soundProfile);
-                Grid.SetColumn(previewButton, 2);
-                profileControls.Children.Add(previewButton);
-
-                if (!measuredFirstProfile)
+                // Touch-friendly alert cards (zero horizontal scrolling)
+                for (int i = 0; i < items.Count; i++)
                 {
-                    measuredFirstProfile = true;
-                    // Measure all names with the selector's font, reserving room for its dropdown arrow.
-                    foreach (var profile in soundProfiles)
+                    var definition = items[i];
+                    var preference = _configService.Current.AlertPreferences[definition.Id];
+                    bool descOpen = _expandedAlertDescriptions.Contains(definition.Id);
+
+                    var card = new Border
                     {
-                        var measure = new StackPanel
-                        {
-                            Orientation = System.Windows.Controls.Orientation.Horizontal,
-                            Visibility = Visibility.Hidden,
-                            MaxWidth = 300,
-                            Margin = new Thickness(9, 0, 11, 0)
-                        };
-                        foreach (string sample in new[] { profile.Name, "▾" })
-                        {
-                            var textBlock = new TextBlock { Text = sample };
-                            if (sample == "▾")
-                                textBlock.Margin = new Thickness(8, 0, 0, 0);
-                            textBlock.SetBinding(TextElement.FontFamilyProperty, new WpfBinding(nameof(WpfControl.FontFamily)) { Source = soundProfile });
-                            textBlock.SetBinding(TextElement.FontSizeProperty, new WpfBinding(nameof(WpfControl.FontSize)) { Source = soundProfile });
-                            textBlock.SetBinding(TextElement.FontStyleProperty, new WpfBinding(nameof(WpfControl.FontStyle)) { Source = soundProfile });
-                            textBlock.SetBinding(TextElement.FontWeightProperty, new WpfBinding(nameof(WpfControl.FontWeight)) { Source = soundProfile });
-                            textBlock.SetBinding(TextElement.FontStretchProperty, new WpfBinding(nameof(WpfControl.FontStretch)) { Source = soundProfile });
-                            measure.Children.Add(textBlock);
-                        }
-                        Grid.SetColumn(measure, 1);
-                        profileControls.Children.Add(measure);
-                    }
-                }
-                Grid.SetRow(profileControls, row);
-                Grid.SetColumn(profileControls, 2);
-                AlertSettingsGrid.Children.Add(profileControls);
+                        Background = (i % 2 == 0) ? cardBrushEven : cardBrushOdd,
+                        BorderBrush = cardBorderBrush,
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(10, 6, 10, 6),
+                        Margin = new Thickness(0, 0, 0, i == items.Count - 1 ? 0 : 6)
+                    };
+                    var cardStack = new StackPanel();
 
-                var voiceCheckbox = CreateAlertChannelCheckbox(definition.Id, "VoiceEnabled", preference.VoiceEnabled,
-                    text["voiceTooltip"]);
-                var voiceButton = CreateAlertPreviewButton(
-                    definition,
-                    text["voicePreview"],
-                    string.Format(text["testVoice"], definition.Name),
-                    PreviewAlertVoice_Click);
-                var voiceControls = new StackPanel
+                    // Single-line header: Info + Alert Title on the left, Touch Channel Controls on the right
+                    var mainRow = new DockPanel { LastChildFill = true };
+
+                    var channelsWrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                    DockPanel.SetDock(channelsWrap, Dock.Right);
+
+                    // Visual channel: checkbox toggles enabled; clicking "👁 Visual" expands/collapses [Popup/Banner + ▶] (hidden by default)
+                    var visualGroup = new WrapPanel
+                    {
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 12, 0)
+                    };
+                    var visualCheckbox = CreateAlertChannelCheckbox(
+                        definition.Id, "VisualEnabled", preference.VisualEnabled, text["visualTooltip"]);
+                    visualGroup.Children.Add(visualCheckbox);
+
+                    var visualStyleCombo = new System.Windows.Controls.ComboBox
+                    {
+                        ItemsSource = visualStyleOptions,
+                        DisplayMemberPath = nameof(FilterOption.Label),
+                        SelectedValuePath = nameof(FilterOption.Key),
+                        SelectedValue = AlertChannelPreferences.NormalizeVisualStyle(preference.VisualStyle),
+                        Tag = new AlertPreferenceTag(definition.Id, "VisualStyle"),
+                        ToolTip = text["visualStyleTooltip"],
+                        MinWidth = 104,
+                        MinHeight = 38,
+                        MaxWidth = 145,
+                        Margin = new Thickness(4, 0, 4, 0),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    visualStyleCombo.SelectionChanged += AlertVisualStyle_SelectionChanged;
+
+                    var visualPreviewBtn = CreateAlertPreviewButton(
+                        definition, text["visualPreview"], string.Format(text["testVisual"], definition.Name),
+                        PreviewAlertVisual_Click);
+
+                    bool visualExpanded = _expandedAlertVisualStyles.Contains(definition.Id);
+                    var visualExtras = new WrapPanel
+                    {
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Visibility = visualExpanded ? Visibility.Visible : Visibility.Collapsed
+                    };
+                    visualExtras.Children.Add(visualStyleCombo);
+                    visualExtras.Children.Add(visualPreviewBtn);
+                    _alertVisualRowControls[definition.Id] = visualExtras;
+
+                    var visualLabelBtn = CreateAlertChannelLabelButton($"👁 {text["visual"]}", text["visualStyleTooltip"]);
+                    visualLabelBtn.Click += (_, _) =>
+                    {
+                        bool show = visualExtras.Visibility != Visibility.Visible;
+                        visualExtras.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                        if (show) _expandedAlertVisualStyles.Add(definition.Id);
+                        else _expandedAlertVisualStyles.Remove(definition.Id);
+                    };
+
+                    visualGroup.Children.Add(visualLabelBtn);
+                    visualGroup.Children.Add(visualExtras);
+                    channelsWrap.Children.Add(visualGroup);
+
+                    // Voice channel: checkbox square toggles enabled; clicking "🗣 Voice" text does NOT toggle the switch
+                    var voiceGroup = new StackPanel
+                    {
+                        Orientation = System.Windows.Controls.Orientation.Horizontal,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 12, 0)
+                    };
+                    voiceGroup.Children.Add(CreateAlertChannelCheckbox(
+                        definition.Id, "VoiceEnabled", preference.VoiceEnabled, text["voiceTooltip"]));
+                    voiceGroup.Children.Add(new TextBlock
+                    {
+                        Text = $"🗣 {text["voice"]}",
+                        Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(2, 0, 4, 0)
+                    });
+                    voiceGroup.Children.Add(CreateAlertPreviewButton(
+                        definition, text["voicePreview"], string.Format(text["testVoice"], definition.Name),
+                        PreviewAlertVoice_Click));
+                    channelsWrap.Children.Add(voiceGroup);
+
+                    // Sound channel: checkbox toggles enabled; clicking "🔊 Sound" expands/collapses [Tone + ▶]
+                    var soundGroup = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                    var soundCheckbox = CreateAlertChannelCheckbox(
+                        definition.Id, "SoundEnabled", preference.SoundEnabled, text["soundTooltip"]);
+                    soundGroup.Children.Add(soundCheckbox);
+
+                    var rowProfiles = soundProfiles;
+                    if (!soundProfiles.Any(option => string.Equals(option.Id, preference.SoundProfile, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        rowProfiles = soundProfiles.ToList();
+                        string missingName = preference.SoundProfile.StartsWith(AlertSoundService.FileProfilePrefix, StringComparison.OrdinalIgnoreCase)
+                            ? preference.SoundProfile[AlertSoundService.FileProfilePrefix.Length..]
+                            : preference.SoundProfile;
+                        rowProfiles.Add(new AlertSoundProfileOption(preference.SoundProfile,
+                            string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundMissing"], missingName)));
+                    }
+                    var soundProfile = new System.Windows.Controls.ComboBox
+                    {
+                        ItemsSource = rowProfiles,
+                        DisplayMemberPath = nameof(AlertSoundProfileOption.Name),
+                        SelectedValuePath = nameof(AlertSoundProfileOption.Id),
+                        SelectedValue = rowProfiles.First(option =>
+                            string.Equals(option.Id, preference.SoundProfile, StringComparison.OrdinalIgnoreCase)).Id,
+                        Tag = new AlertPreferenceTag(definition.Id, "SoundProfile"),
+                        ToolTip = text["profileTooltip"],
+                        MinWidth = 145,
+                        MinHeight = 38,
+                        MaxWidth = 220,
+                        Margin = new Thickness(4, 0, 4, 0),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    soundProfile.SelectionChanged += AlertSoundProfile_SelectionChanged;
+
+                    var previewButton = CreateAlertPreviewButton(
+                        new AlertSoundPreviewTag(definition.Id, soundProfile),
+                        text["soundPreview"],
+                        string.Format(text["testSound"], definition.Name),
+                        PreviewAlertSound_Click);
+
+                    bool soundExpanded = preference.SoundEnabled || _expandedAlertSoundProfiles.Contains(definition.Id);
+                    var soundExtras = new WrapPanel
+                    {
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Visibility = soundExpanded ? Visibility.Visible : Visibility.Collapsed
+                    };
+                    soundExtras.Children.Add(soundProfile);
+                    soundExtras.Children.Add(previewButton);
+                    _alertSoundRowControls[definition.Id] = soundExtras;
+
+                    var soundLabelBtn = CreateAlertChannelLabelButton($"🔊 {text["sound"]}", text["profileTooltip"]);
+                    soundLabelBtn.Click += (_, _) =>
+                    {
+                        bool show = soundExtras.Visibility != Visibility.Visible;
+                        soundExtras.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                        if (show) _expandedAlertSoundProfiles.Add(definition.Id);
+                        else _expandedAlertSoundProfiles.Remove(definition.Id);
+                    };
+
+                    soundGroup.Children.Add(soundLabelBtn);
+                    soundGroup.Children.Add(soundExtras);
+                    channelsWrap.Children.Add(soundGroup);
+
+                    var description = new TextBlock
+                    {
+                        Text = definition.Description,
+                        Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
+                        Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
+                        FontSize = 11.5,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(46, 4, 0, 2),
+                        Visibility = descOpen ? Visibility.Visible : Visibility.Collapsed
+                    };
+                    var infoButton = new System.Windows.Controls.Button
+                    {
+                        Content = "ⓘ",
+                        Tag = definition.Id,
+                        Style = (Style)FindResource("HudIconButtonStyle"),
+                        FontFamily = new System.Windows.Media.FontFamily("Segoe UI Symbol"),
+                        MinWidth = 38,
+                        MinHeight = 38,
+                        Padding = new Thickness(6),
+                        Margin = new Thickness(0, 0, 8, 0),
+                        ToolTip = text[descOpen ? "hideInfo" : "showInfo"]
+                    };
+                    System.Windows.Automation.AutomationProperties.SetName(infoButton,
+                        string.Format(text[descOpen ? "hideInfoName" : "showInfoName"], definition.Name));
+                    infoButton.Click += (_, _) =>
+                    {
+                        bool show = description.Visibility != Visibility.Visible;
+                        description.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                        if (show) _expandedAlertDescriptions.Add(definition.Id);
+                        else _expandedAlertDescriptions.Remove(definition.Id);
+                        infoButton.ToolTip = text[show ? "hideInfo" : "showInfo"];
+                        System.Windows.Automation.AutomationProperties.SetName(infoButton,
+                            string.Format(text[show ? "hideInfoName" : "showInfoName"], definition.Name));
+                    };
+
+                    var titleDock = new DockPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+                    DockPanel.SetDock(infoButton, Dock.Left);
+                    titleDock.Children.Add(infoButton);
+                    titleDock.Children.Add(new TextBlock
+                    {
+                        Text = definition.Name,
+                        Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
+                        Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
+                        FontWeight = FontWeights.Bold,
+                        TextWrapping = TextWrapping.Wrap,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+
+                    mainRow.Children.Add(channelsWrap);
+                    mainRow.Children.Add(titleDock);
+
+                    cardStack.Children.Add(mainRow);
+                    cardStack.Children.Add(description);
+                    card.Child = cardStack;
+                    expanderContent.Children.Add(card);
+                }
+
+                var expander = new System.Windows.Controls.Expander
                 {
-                    Orientation = System.Windows.Controls.Orientation.Horizontal,
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                    Margin = new Thickness(4, 0, 6, 0)
+                    Name = expanderName,
+                    Header = headerLabel,
+                    Content = expanderContent,
+                    IsExpanded = isSearching || string.Equals(savedExpandedPanel, expanderName, StringComparison.Ordinal)
                 };
-                voiceControls.Children.Add(voiceCheckbox);
-                voiceControls.Children.Add(voiceButton);
-                Grid.SetRow(voiceControls, row);
-                Grid.SetColumn(voiceControls, 3);
-                AlertSettingsGrid.Children.Add(voiceControls);
-                row++;
+                expander.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "HudAccentBrush");
+
+                var catBorder = new Border
+                {
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, groupIdx == orderedGroups.Count - 1 ? 0 : 10),
+                    Child = expander
+                };
+                catBorder.SetResourceReference(Border.BackgroundProperty, "HudPanelAltBrush");
+                catBorder.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+                AlertSettingsGrid.Children.Add(catBorder);
             }
+        }
+        finally
+        {
+            _restoringSettingsAccordion = prevRestoring;
+        }
+
+        ScheduleDesktopFontScale(AlertSettingsGrid);
+    }
+
+    private int CountActiveAlerts(IEnumerable<string> alertIds) =>
+        alertIds.Count(id =>
+        {
+            var p = _configService.Current.AlertPreferences[id];
+            return p.VisualEnabled || p.SoundEnabled || p.VoiceEnabled;
+        });
+
+    private void RefreshAlertCategoryHeaderCounts()
+    {
+        foreach (var (_, entry) in _alertCategoryHeaders)
+        {
+            int activeCount = CountActiveAlerts(entry.Ids);
+            entry.HeaderLabel.Text = $"{entry.Title} ({activeCount}/{entry.Ids.Length})";
         }
     }
 
@@ -456,10 +490,11 @@ public partial class MainWindow
         {
             Content = label,
             IsChecked = allOn,
-            FontSize = 11.5,
+            MinHeight = 38,
+            VerticalContentAlignment = VerticalAlignment.Center,
             Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0),
+            Margin = new Thickness(0, 0, 16, 0),
             ToolTip = tooltip
         };
         checkBox.Click += (_, _) =>
@@ -482,14 +517,44 @@ public partial class MainWindow
         return checkBox;
     }
 
+    private System.Windows.Controls.Button CreateAlertChannelLabelButton(string content, string tooltip)
+    {
+        var button = new System.Windows.Controls.Button
+        {
+            Content = content,
+            Style = (Style)FindResource("HudIconButtonStyle"),
+            Background = System.Windows.Media.Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
+            MinHeight = 38,
+            Padding = new Thickness(4, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = tooltip
+        };
+        return button;
+    }
+
+    private void ApplyAlertVisualRowVisualState(string alertId, bool visualEnabled)
+    {
+        if (!visualEnabled)
+            _expandedAlertVisualStyles.Remove(alertId);
+        if (!_alertVisualRowControls.TryGetValue(alertId, out var extras))
+            return;
+        extras.Visibility = visualEnabled && _expandedAlertVisualStyles.Contains(alertId)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
     private void ApplyAlertSoundRowVisualState(string alertId, bool soundEnabled)
     {
-        if (!_alertSoundRowControls.TryGetValue(alertId, out var pair))
+        if (soundEnabled)
+            _expandedAlertSoundProfiles.Add(alertId);
+        else
+            _expandedAlertSoundProfiles.Remove(alertId);
+        if (!_alertSoundRowControls.TryGetValue(alertId, out var extras))
             return;
-        pair.Profile.IsEnabled = soundEnabled;
-        pair.Profile.Opacity = soundEnabled ? 1.0 : 0.35;
-        pair.Preview.IsEnabled = soundEnabled;
-        pair.Preview.Opacity = soundEnabled ? 1.0 : 0.35;
+        extras.Visibility = soundEnabled ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private System.Windows.Controls.Button CreateAlertPreviewButton(
@@ -500,7 +565,7 @@ public partial class MainWindow
             Content = content,
             Style = (Style)FindResource("HudIconButtonStyle"),
             Padding = new Thickness(6),
-            Margin = new Thickness(4, 3, 0, 3),
+            Margin = new Thickness(4, 0, 0, 0),
             MinWidth = 38,
             MinHeight = 38,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
@@ -513,43 +578,17 @@ public partial class MainWindow
         return button;
     }
 
-    private void AddAlertGridHeader(string text, int column)
-    {
-        if (column == 0)
-            AlertSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        var header = new TextBlock
-        {
-            Text = text,
-            Foreground = (System.Windows.Media.Brush)FindResource("HudAccentBrush"),
-            FontSize = 11.5,
-            FontWeight = FontWeights.Bold,
-            HorizontalAlignment = column == 0 ? System.Windows.HorizontalAlignment.Left : System.Windows.HorizontalAlignment.Center,
-            TextAlignment = column == 0 ? TextAlignment.Left : TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 2, 0, 4)
-        };
-        Grid.SetRow(header, 0);
-        Grid.SetColumn(header, column);
-        AlertSettingsGrid.Children.Add(header);
-    }
-
-    private void AddAlertChannelCheckbox(string alertId, string channel, bool isChecked, int row, int column, string tooltip)
-    {
-        var checkBox = CreateAlertChannelCheckbox(alertId, channel, isChecked, tooltip);
-        Grid.SetRow(checkBox, row);
-        Grid.SetColumn(checkBox, column);
-        AlertSettingsGrid.Children.Add(checkBox);
-    }
-
     private System.Windows.Controls.CheckBox CreateAlertChannelCheckbox(string alertId, string channel, bool isChecked, string tooltip)
     {
         var checkBox = new System.Windows.Controls.CheckBox
         {
             IsChecked = isChecked,
+            MinWidth = 22,
+            MinHeight = 38,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = System.Windows.HorizontalAlignment.Center,
             Tag = new AlertPreferenceTag(alertId, channel),
             ToolTip = tooltip,
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         System.Windows.Automation.AutomationProperties.SetName(checkBox, tooltip);
@@ -567,6 +606,7 @@ public partial class MainWindow
         {
             case "VisualEnabled":
                 preference.VisualEnabled = checkBox.IsChecked == true;
+                ApplyAlertVisualRowVisualState(tag.AlertId, preference.VisualEnabled);
                 break;
             case "SoundEnabled":
                 preference.SoundEnabled = checkBox.IsChecked == true;
@@ -578,6 +618,25 @@ public partial class MainWindow
         }
 
         _configService.Save();
+        RefreshAlertCategoryHeaderCounts();
+        if (tag.Channel == "VisualEnabled")
+        {
+            RefreshAlertsUi();
+            _ = _webServer.BroadcastStateAsync();
+        }
+    }
+
+    private void AlertVisualStyle_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || sender is not System.Windows.Controls.ComboBox
+            { Tag: AlertPreferenceTag tag, SelectedValue: string style })
+            return;
+
+        var preference = _configService.Current.AlertPreferences[tag.AlertId];
+        preference.VisualStyle = AlertChannelPreferences.NormalizeVisualStyle(style);
+        _configService.Save();
+        RefreshAlertsUi();
+        _ = _webServer.BroadcastStateAsync();
     }
 
     private void AlertSoundProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -752,7 +811,14 @@ public partial class MainWindow
             sampleMessage,
             severity,
             DateTimeOffset.UtcNow);
-        ShowAlertToast(previewNotification);
+        var pref = _configService.Current.AlertPreferences.TryGetValue(definition.Id, out var existing)
+            ? existing
+            : null;
+        string style = AlertChannelPreferences.NormalizeVisualStyle(pref?.VisualStyle);
+        if (string.Equals(style, "banner", StringComparison.Ordinal))
+            ShowPreviewAlertBanner(previewNotification);
+        else
+            ShowAlertToast(previewNotification);
     }
 
     private void BtnApplyAlertPreset_Click(object sender, RoutedEventArgs e)
@@ -845,44 +911,26 @@ public partial class MainWindow
         ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
     }
 
-    private void BtnAlertExpandCollapseAll_Click(object sender, RoutedEventArgs e)
-    {
-        string[] allCats =
-        [
-            "catSurvival", "catCombat", "catNavigation", "catExploration",
-            "catMining", "catDockingCarrier", "catOperations"
-        ];
-        if (_collapsedAlertCategories.Count == 0)
-        {
-            foreach (string c in allCats) _collapsedAlertCategories.Add(c);
-        }
-        else
-        {
-            _collapsedAlertCategories.Clear();
-        }
-        BuildAlertSettingsGrid();
-        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
-    }
-
-    private void CmbAlertCategoryFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressEvents || CmbAlertCategoryFilter?.SelectedValue is not string filter)
-            return;
-        _alertCategoryFilter = filter;
-        BuildAlertSettingsGrid();
-        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
-    }
-
     private void TxtAlertSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_suppressEvents || TxtAlertSearch is null)
             return;
         _alertSearchText = TxtAlertSearch.Text ?? string.Empty;
+        if (BtnClearAlertSearch is not null)
+            BtnClearAlertSearch.Visibility = string.IsNullOrEmpty(_alertSearchText) ? Visibility.Collapsed : Visibility.Visible;
         DebounceSearch(() =>
         {
             BuildAlertSettingsGrid();
             ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
         });
+    }
+
+    private void BtnClearAlertSearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (TxtAlertSearch is null)
+            return;
+        TxtAlertSearch.Text = string.Empty;
+        TxtAlertSearch.Focus();
     }
 
     private void ChkSuppressInfoAlertsInCombat_Click(object sender, RoutedEventArgs e)
@@ -891,6 +939,20 @@ public partial class MainWindow
             return;
         _configService.Current.SuppressInfoAlertsInCombat = ChkSuppressInfoAlertsInCombat.IsChecked == true;
         _configService.Save();
+    }
+
+    private void BtnDismissAlertBanner_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isPreviewingAlertBanner)
+        {
+            _alertBannerPreviewTimer?.Stop();
+            _isPreviewingAlertBanner = false;
+            RefreshAlertsUi();
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_alertBannerTopId))
+            return;
+        _alertService.DismissActiveAlert(_alertBannerTopId);
     }
 
     private void SldHighGravityThreshold_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1035,26 +1097,31 @@ public partial class MainWindow
         var activeAlerts = _alertService.ActiveAlerts;
         var alerts = _alertService.Alerts;
         var text = CoreAlertTranslations.ForLanguage(_uiLanguage);
-        if (activeAlerts.Count == 0)
+        if (!_isPreviewingAlertBanner)
         {
-            AlertStatusBanner.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            var highestPriority = activeAlerts[0];
-            var bannerBrush = (System.Windows.Media.Brush)FindResource(
-                highestPriority.Severity switch
-                {
-                    AlertSeverity.Critical => "HudDangerBrush",
-                    AlertSeverity.Warning => "HudSecondaryBrush",
-                    _ => "HudAccentBrush"
-                });
-            AlertStatusBanner.Background = bannerBrush;
-            TxtAlertStatusBannerTitle.Text = activeAlerts.Count == 1
-                ? string.Format(text["activeOne"], highestPriority.Title)
-                : string.Format(text["activeMany"], activeAlerts.Count, highestPriority.Title);
-            TxtAlertStatusBannerMessage.Text = highestPriority.Message;
-            AlertStatusBanner.Visibility = Visibility.Visible;
+            if (activeAlerts.Count == 0)
+            {
+                _alertBannerTopId = null;
+                AlertStatusBanner.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                var highestPriority = activeAlerts[0];
+                _alertBannerTopId = highestPriority.Id;
+                var bannerBrush = (System.Windows.Media.Brush)FindResource(
+                    highestPriority.Severity switch
+                    {
+                        AlertSeverity.Critical => "HudDangerBrush",
+                        AlertSeverity.Warning => "HudSecondaryBrush",
+                        _ => "HudAccentBrush"
+                    });
+                AlertStatusBanner.Background = bannerBrush;
+                TxtAlertStatusBannerTitle.Text = activeAlerts.Count == 1
+                    ? string.Format(text["activeOne"], highestPriority.Title)
+                    : string.Format(text["activeMany"], activeAlerts.Count, highestPriority.Title);
+                TxtAlertStatusBannerMessage.Text = highestPriority.Message;
+                AlertStatusBanner.Visibility = Visibility.Visible;
+            }
         }
 
         TxtDashboardAlerts.Text = alerts.Count == 0
@@ -1067,6 +1134,39 @@ public partial class MainWindow
             TxtAlertToastTitle.Text = currentToast.Title;
             TxtAlertToastMessage.Text = currentToast.Message;
         }
+    }
+
+    private void ShowPreviewAlertBanner(AlertNotification alert)
+    {
+        _isPreviewingAlertBanner = true;
+        _alertBannerTopId = alert.Id;
+        var bannerBrush = (System.Windows.Media.Brush)FindResource(
+            alert.Severity switch
+            {
+                AlertSeverity.Critical => "HudDangerBrush",
+                AlertSeverity.Warning => "HudSecondaryBrush",
+                _ => "HudAccentBrush"
+            });
+        AlertStatusBanner.Background = bannerBrush;
+        var text = CoreAlertTranslations.ForLanguage(_uiLanguage);
+        TxtAlertStatusBannerTitle.Text = string.Format(text["activeOne"], alert.Title);
+        TxtAlertStatusBannerMessage.Text = alert.Message;
+        AlertStatusBanner.Visibility = Visibility.Visible;
+
+        int previewSeconds = Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15);
+        _alertBannerPreviewTimer ??= new System.Windows.Threading.DispatcherTimer();
+        _alertBannerPreviewTimer.Interval = TimeSpan.FromSeconds(previewSeconds);
+        _alertBannerPreviewTimer.Stop();
+        _alertBannerPreviewTimer.Tick -= AlertBannerPreviewTimer_Tick;
+        _alertBannerPreviewTimer.Tick += AlertBannerPreviewTimer_Tick;
+        _alertBannerPreviewTimer.Start();
+    }
+
+    private void AlertBannerPreviewTimer_Tick(object? sender, EventArgs e)
+    {
+        _alertBannerPreviewTimer?.Stop();
+        _isPreviewingAlertBanner = false;
+        RefreshAlertsUi();
     }
 
     private void ShowAlertToast(AlertNotification alert)
@@ -1199,7 +1299,14 @@ public partial class MainWindow
             Grid.SetRow(second, 1);
             Grid.SetColumn(second, 0);
             Grid.SetColumnSpan(second, 3);
-            second.Margin = new Thickness(0, 12, 0, 0);
+            // Keep a consistent 10 px vertical gap between stacked sections without doubling existing bottom margins
+            double existingBottom = first.Margin.Bottom;
+            if (first is System.Windows.Controls.Panel panel && panel.Children.Count > 0 &&
+                panel.Children[^1] is FrameworkElement lastChild)
+            {
+                existingBottom += lastChild.Margin.Bottom;
+            }
+            second.Margin = new Thickness(0, Math.Max(0, 10 - existingBottom), 0, 0);
         }
     }
 
@@ -1250,50 +1357,176 @@ public partial class MainWindow
 
     private void RefreshHeaderModules(ShipState state)
     {
-        var modules = HeaderTelemetry.Present(state, _configService.Current, _uiLanguage)
+        var radioStatus = _cockpitRadio?.GetStatus();
+        string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
+        var modules = HeaderTelemetry.Present(state, _configService.Current, _uiLanguage, radioNow)
             .Where(module => module.Enabled).ToArray();
         if (HeaderModules.ItemsSource is not IReadOnlyList<HeaderModule> current || !current.SequenceEqual(modules))
             HeaderModules.ItemsSource = modules;
     }
 
+    private static readonly Dictionary<string, string> HeaderModuleIcons = new(StringComparer.Ordinal)
+    {
+        ["system"] = "🌌",
+        ["credits"] = "💰",
+        ["hullShield"] = "🛡",
+        ["fuel"] = "⛽",
+        ["cargo"] = "📦",
+        ["pips"] = "⚡",
+        ["location"] = "📍",
+        ["route"] = "🧭",
+        ["jumps"] = "🚀",
+        ["target"] = "🎯",
+        ["missions"] = "📜",
+        ["unsold"] = "🔭",
+        ["utcClock"] = "🕒",
+        ["radio"] = "📻"
+    };
+
+    private static readonly string[] EssentialHeaderModules = ["system", "credits", "hullShield", "fuel"];
+
     private void RefreshHeaderOptions()
     {
-        LblHeaderModules.Text = DashboardTranslations.ForLanguage(_uiLanguage)["headerModules"];
+        var dashboard = DashboardTranslations.ForLanguage(_uiLanguage);
+        var allModules = HeaderTelemetry.Present(_fileWatcher.State, _configService.Current, _uiLanguage);
+        int enabledCount = allModules.Count(m => m.Enabled);
+        LblHeaderModules.Text = $"{dashboard["headerModules"]} ({enabledCount}/{allModules.Count})";
+
+        if (BtnHeaderPresetEssential is not null) BtnHeaderPresetEssential.Content = dashboard["headerPresetEssential"];
+        if (BtnHeaderPresetAll is not null) BtnHeaderPresetAll.Content = dashboard["headerPresetAll"];
+        if (BtnHeaderPresetNone is not null) BtnHeaderPresetNone.Content = dashboard["headerPresetNone"];
+
+        var chipStyle = ExpHeaderModules.TryFindResource("HeaderModuleChipStyle") as Style;
         HeaderModuleOptions.Children.Clear();
-        foreach (var module in HeaderTelemetry.Present(_fileWatcher.State, _configService.Current, _uiLanguage))
+        foreach (var module in allModules)
         {
-            string label = module.Label;
-            if (module.Id == "shield" && label.Length > 0)
+            string icon = HeaderModuleIcons.TryGetValue(module.Id, out string? glyph) ? $"{glyph} " : "";
+            var chip = new System.Windows.Controls.Primitives.ToggleButton
             {
-                var casing = UiCulture.TextInfo;
-                label = casing.ToUpper(label[..1]) + casing.ToLower(label[1..]);
-            }
-            var check = new System.Windows.Controls.CheckBox
-            {
-                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+                Style = chipStyle,
+                Content = new TextBlock
+                {
+                    Text = $"{(module.Enabled ? "✓ " : "")}{icon}{module.Label}",
+                    TextWrapping = TextWrapping.Wrap
+                },
                 Tag = module.Id,
                 IsChecked = module.Enabled,
-                Margin = new Thickness(0, 0, 16, 8),
-                MaxWidth = Math.Max(0, HeaderModuleOptions.ActualWidth - 16),
-                Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush")
+                ToolTip = module.Label,
+                MaxWidth = Math.Max(140, HeaderModuleOptions.ActualWidth - 8)
             };
-            check.Click += HeaderModule_Click;
-            HeaderModuleOptions.Children.Add(check);
+            chip.Click += HeaderModule_Click;
+            HeaderModuleOptions.Children.Add(chip);
         }
+
+        if (ExpHeaderModules.IsExpanded)
+            ScheduleDesktopFontScale(HeaderModuleOptions);
+
+        RefreshSettingsExpanderSummaries();
+    }
+
+    private void RefreshSettingsExpanderSummaries()
+    {
+        if (_configService is null)
+            return;
+
+        var cfg = _configService.Current;
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        string on = t["statusOn"];
+        string off = t["statusOff"];
+
+        if (LblExpIntFrontier is not null)
+            LblExpIntFrontier.Text = $"{t["extGroupFrontierTitle"]} ({(cfg.EnableFrontierCapi ? on : off)})";
+        if (LblExpIntEdsm is not null)
+            LblExpIntEdsm.Text = $"EDSM ({(cfg.EnableEdsmSync ? on : off)})";
+        if (LblExpIntInara is not null)
+            LblExpIntInara.Text = $"Inara ({(cfg.EnableInaraSync ? on : off)})";
+        if (LblExpIntCommunity is not null)
+        {
+            int count = (cfg.EnableEddnUpload ? 1 : 0) + (cfg.EnableCanonnUpload ? 1 : 0);
+            LblExpIntCommunity.Text = $"{t["extGroupCommunityTitle"]} ({count}/2)";
+        }
+        if (LblExpIntSpansh is not null)
+        {
+            int count = (cfg.EnableSpanshSystemData ? 1 : 0) + (cfg.EnableEdastroDssa ? 1 : 0) +
+                        (cfg.EnableArdentMarketApi ? 1 : 0) + (cfg.EnableGalpedia ? 1 : 0);
+            LblExpIntSpansh.Text = $"{t["extGroupSpanshTitle"]} ({count}/4)";
+        }
+        if (LblExpIntBgs is not null)
+            LblExpIntBgs.Text = $"{t["extGroupBgsTitle"]} ({(cfg.EnableEliteBgsWatchlist ? on : off)})";
+        if (LblExpIntDiscord is not null)
+            LblExpIntDiscord.Text = $"Discord ({(cfg.EnableDiscord ? on : off)})";
+
+        if (LblExpAiProvider is not null)
+        {
+            string prov = cfg.AiActiveProvider switch
+            {
+                "gemini" => "Gemini",
+                "openai" => "OpenAI",
+                _ => "Ollama"
+            };
+            LblExpAiProvider.Text = $"{t["aiGroupProvider"]} ({prov})";
+        }
+        UpdateAiStatusBadge();
+        if (LblExpAiBehavior is not null)
+        {
+            int count = (cfg.AiSpeakReplies ? 1 : 0) + (cfg.AiAllowActions ? 1 : 0) +
+                        (cfg.AiDynamicEvents ? 1 : 0) + (cfg.AiSystemArrivalBriefing ? 1 : 0);
+            LblExpAiBehavior.Text = $"{t["aiGroupBehavior"]} ({count}/4)";
+        }
+        if (LblExpAiTactical is not null)
+        {
+            int count = (cfg.AiTacticalHighGravity ? 1 : 0) + (cfg.AiTacticalValuableSignals ? 1 : 0) +
+                        (cfg.AiTacticalMiningProspector ? 1 : 0) + (cfg.AiTacticalRadioChatter ? 1 : 0) +
+                        (cfg.AiVoiceMacrosEnabled ? 1 : 0);
+            LblExpAiTactical.Text = $"{t["aiGroupTactical"]} ({count}/5)";
+        }
+        if (LblExpAiSpeechInput is not null)
+        {
+            string stt = string.Equals(cfg.AiSttEngine, "whisper_local", StringComparison.OrdinalIgnoreCase) ? "Whisper" : "Auto";
+            LblExpAiSpeechInput.Text = $"{t["aiGroupSpeechInput"]} ({stt})";
+        }
+        if (LblExpVoiceEngine is not null)
+        {
+            string eng = string.Equals(cfg.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase) ? "Piper" : "SAPI";
+            LblExpVoiceEngine.Text = $"{t["voiceGroupEngine"]} ({eng})";
+        }
+        if (LblExpVoiceSounds is not null)
+            LblExpVoiceSounds.Text = $"{t["voiceGroupSounds"]} ({cfg.AlertSoundVolumePercent}%)";
     }
 
     private void HeaderModuleOptions_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        foreach (var check in HeaderModuleOptions.Children.OfType<System.Windows.Controls.CheckBox>())
-            check.MaxWidth = Math.Max(0, e.NewSize.Width - check.Margin.Left - check.Margin.Right);
+        foreach (var chip in HeaderModuleOptions.Children.OfType<System.Windows.Controls.Primitives.ToggleButton>())
+            chip.MaxWidth = Math.Max(140, e.NewSize.Width - chip.Margin.Left - chip.Margin.Right);
     }
 
     private void HeaderModule_Click(object sender, RoutedEventArgs e)
     {
+        SaveHeaderModulesSelection(HeaderModuleOptions.Children
+            .OfType<System.Windows.Controls.Primitives.ToggleButton>()
+            .Where(chip => chip.IsChecked == true)
+            .Select(chip => (string)chip.Tag));
+    }
+
+    private void BtnHeaderPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: string preset })
+            return;
+
+        IEnumerable<string> selection = preset switch
+        {
+            "essential" => EssentialHeaderModules,
+            "all" => HeaderTelemetry.Ids,
+            _ => []
+        };
+        SaveHeaderModulesSelection(selection);
+    }
+
+    private void SaveHeaderModulesSelection(IEnumerable<string> selectedIds)
+    {
         try
         {
-            _configService.SetHeaderModules(HeaderModuleOptions.Children.OfType<System.Windows.Controls.CheckBox>()
-                .Where(check => check.IsChecked == true).Select(check => (string)check.Tag));
+            _configService.SetHeaderModules(selectedIds);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {

@@ -23,7 +23,46 @@ internal sealed class WebAccessControl
     private int _failures;
     private DateTimeOffset _blockedUntil;
 
-    public string Code { get; } = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+    public string Code { get; private set; } = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Generates a new 8-digit session code and invalidates all existing session tokens.
+    /// </summary>
+    public string RegenerateCode()
+    {
+        lock (_gate)
+        {
+            Code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+            _sessions.Clear();
+            _failures = 0;
+            _blockedUntil = DateTimeOffset.MinValue;
+            return Code;
+        }
+    }
+
+    /// <summary>
+    /// Revokes a single session token so the disconnected client must authenticate again.
+    /// </summary>
+    public void RevokeToken(string? token)
+    {
+        if (string.IsNullOrEmpty(token))
+            return;
+        lock (_gate)
+        {
+            _sessions.Remove(token);
+        }
+    }
+
+    /// <summary>
+    /// Revokes all active session tokens without changing the current session code.
+    /// </summary>
+    public void RevokeAllSessions()
+    {
+        lock (_gate)
+        {
+            _sessions.Clear();
+        }
+    }
 
     public bool TryLogin(string code, out string? token, out bool blocked)
     {

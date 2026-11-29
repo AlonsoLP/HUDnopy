@@ -94,7 +94,18 @@ public sealed class FrontierCapiService : IDisposable
         if (gameEvent.EventType is "LoadGame" or "Docked" &&
             (needsCarrierRetry || DateTimeOffset.UtcNow - _lastAutoSyncUtc >= AutoSyncCooldown))
         {
-            _ = SyncAllAsync(includeDockedEndpoints: gameEvent.EventType == "Docked");
+            bool includeDocked = gameEvent.EventType == "Docked";
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await SyncAllAsync(includeDockedEndpoints: includeDocked).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    AppDiagnosticsLogger.ExternalFailure("FrontierCapi", "Auto-sync failed", ex);
+                }
+            });
         }
     }
 

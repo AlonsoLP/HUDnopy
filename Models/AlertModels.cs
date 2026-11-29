@@ -26,9 +26,15 @@ public enum AlertSeverity
 public sealed class AlertChannelPreferences
 {
     public bool VisualEnabled { get; set; } = true;
+    public string VisualStyle { get; set; } = "popup"; // "popup" | "banner"
     public bool SoundEnabled { get; set; }
     public string SoundProfile { get; set; } = "Auto";
     public bool VoiceEnabled { get; set; }
+
+    public static string NormalizeVisualStyle(string? style) =>
+        string.Equals(style?.Trim(), "banner", StringComparison.OrdinalIgnoreCase)
+            ? "banner"
+            : "popup";
 }
 
 public sealed record AlertDefinition(string Id, string Name, string Description);
@@ -51,11 +57,23 @@ public static class AlertDefinitions
     public static IReadOnlyList<AlertDefinition> ForLanguage(string language) =>
         AlertTranslations.ForLanguage(language);
 
+    private static readonly HashSet<string> DefaultBannerAlertIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "fuel-low", "fuel-critical", "overheating", "heat-damage", "hull-critical",
+        "shields-down", "cockpit-breach", "interdiction", "under-attack", "high-gravity",
+        "silent-running", "mission-expiry", "carrier-jump-countdown", "carrier-tritium-low"
+    };
+
     public static Dictionary<string, AlertChannelPreferences> CreateDefaultPreferences()
     {
         var preferences = new Dictionary<string, AlertChannelPreferences>(StringComparer.OrdinalIgnoreCase);
         foreach (var definition in All)
-            preferences[definition.Id] = new AlertChannelPreferences();
+        {
+            preferences[definition.Id] = new AlertChannelPreferences
+            {
+                VisualStyle = DefaultBannerAlertIds.Contains(definition.Id) ? "banner" : "popup"
+            };
+        }
         return preferences;
     }
 }

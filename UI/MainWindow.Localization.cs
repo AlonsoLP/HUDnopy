@@ -211,7 +211,6 @@ public partial class MainWindow
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         ApplyTextTree(ViewConfig, text);
         TxtConfigPathsTitle.Text = text["pathsTitle"];
-        TxtConfigWebTitle.Text = text["webTitle"];
         TxtBindsProfileLabel.Text = text["profileShort"];
         TxtConfigSelectedBindsFile.ToolTip = text["profilePathTip"];
         BtnBrowseJournalFolder.ToolTip = text["browseJournal"];
@@ -223,9 +222,8 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(BtnRestartWebServer, text["restart"]);
         System.Windows.Automation.AutomationProperties.SetName(BtnOpenWebConfig, text["openBrowser"]);
         System.Windows.Automation.AutomationProperties.SetName(BtnCopyWebUrl, text["copyUrl"]);
+        System.Windows.Automation.AutomationProperties.SetName(BtnDisconnectWebClients, text["webDisconnectAll"]);
         BtnCopyWebSessionCode.ToolTip = text["copySessionCode"];
-        BtnWebServerInfo.ToolTip = text[WebServerInfoPanel.Visibility == Visibility.Visible ? "hideWebInfo" : "showWebInfo"];
-        System.Windows.Automation.AutomationProperties.SetName(BtnWebServerInfo, (string)BtnWebServerInfo.ToolTip);
         System.Windows.Automation.AutomationProperties.SetName(BtnTestAlertVoice, text["testVoice"]);
         System.Windows.Automation.AutomationProperties.SetName(BtnPickCustomColor, text["pickColor"]);
         System.Windows.Automation.AutomationProperties.SetName(TxtUnhandledSearch, text["unhandledSearch"]);
@@ -241,6 +239,8 @@ public partial class MainWindow
         }
         BtnOpenWebHeader.ToolTip = text["openWeb"];
         System.Windows.Automation.AutomationProperties.SetName(BtnOpenWebHeader, text["openWeb"]);
+        BtnToggleOverlay.ToolTip = text["overlayTip"];
+        System.Windows.Automation.AutomationProperties.SetName(BtnToggleOverlay, text["overlayName"]);
         BtnExitHeader.ToolTip = text["exitApp"];
         System.Windows.Automation.AutomationProperties.SetName(BtnExitHeader, text["exit"]);
         BtnToggleFullscreen.ToolTip = text[_isFullscreen ? "windowed" : "fullscreen"];

@@ -25,6 +25,8 @@ const activeSectionByTab = new Map();
 const seenAlertIds = new Set();
 let alertToastTimer = null;
 let alertToastId = null;
+let activeAlertBannerTopId = null;
+let webAlertToastDurationMs = 10000;
 let lastSpanshRenderKey = null;
 let lastCarrierRenderKey = null;
 let lastHeaderModulesKey = null;
@@ -378,6 +380,72 @@ async function sendCmd(actionId) {
   }
 }
 
+function buildHeaderMiniGaugeSvg(module) {
+  const pct = Math.min(100, Math.max(0, Number(module.Percent) || 0));
+  const track = 'rgba(138,150,168,0.22)';
+  const pctHalo = 'paint-order="stroke" stroke="rgba(4,8,14,0.94)" stroke-width="2.6" stroke-linejoin="round"';
+  if (module.GaugeKind === 'pips') {
+    const rawParts = String(module.ModeTag || '0|0|0|SYS|ENG|WEP').split('|');
+    const vals = rawParts.slice(0, 3).map(v => Math.min(4, Math.max(0, parseFloat(v) || 0)));
+    const cols = [
+      { lbl: rawParts[3] || 'SYS', val: vals[0] || 0, col: 'var(--hud-secondary)' },
+      { lbl: rawParts[4] || 'ENG', val: vals[1] || 0, col: 'var(--hud-ok)' },
+      { lbl: rawParts[5] || 'WEP', val: vals[2] || 0, col: 'var(--hud-accent)' }
+    ];
+    let bars = '';
+    cols.forEach((col, c) => {
+      const colX = 4 + c * 20;
+      for (let slot = 0; slot < 4; slot++) {
+        const fill = Math.min(1, Math.max(0, col.val - slot));
+        const sy = 25.5 - slot * 7.5;
+        bars += `<rect x="${colX}" y="${sy}" width="14" height="5.5" rx="1.2" fill="rgba(138,150,168,0.16)" stroke="rgba(138,150,168,0.3)" stroke-width="0.6" />`;
+        if (fill > 0.05) {
+          const fillH = 5.5 * fill;
+          const fillY = sy + (5.5 - fillH);
+          bars += `<rect x="${colX}" y="${fillY.toFixed(1)}" width="14" height="${fillH.toFixed(1)}" rx="1.2" fill="${col.col}" fill-opacity="0.92" />`;
+        }
+      }
+      bars += `<text x="${colX + 7}" y="41.5" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="7.5" font-weight="700">${escapeHtml(col.lbl)}</text>`;
+    });
+    return `<svg viewBox="0 0 62 44" width="62" height="44" aria-hidden="true" style="display:block;">${bars}</svg>`;
+  }
+  let inner = '';
+  if (module.GaugeKind === 'hullShield') {
+    const shdUp = Boolean(module.SecondaryActive);
+    const shdCol = shdUp ? 'var(--hud-secondary)' : 'var(--hud-danger)';
+    const hullCol = pct <= 30 ? 'var(--hud-danger)' : (pct <= 65 ? 'var(--hud-accent)' : 'var(--hud-ok)');
+    const silD = module.ModeTag === 'SRV'
+      ? 'M 15,25 L 18,18 L 26,18 L 29,25 Z M 14,26 L 17,26 L 17,28 L 14,28 Z M 27,26 L 30,26 L 30,28 L 27,28 Z'
+      : module.ModeTag === 'FOOT'
+        ? 'M 22,15 A 3,3 0 1 1 21.9,15 Z M 17,28 C 17,22 27,22 27,28 Z'
+        : 'M 22,13 L 30,27 L 24.5,25.5 L 22,28 L 19.5,25.5 L 14,27 Z';
+    inner =
+      `<circle cx="22" cy="22" r="19.5" fill="none" stroke="${track}" stroke-width="2.5" />` +
+      `<circle cx="22" cy="22" r="15.2" fill="none" stroke="${track}" stroke-width="3" />` +
+      `<path d="${buildAvionicsArcPath(22, 22, 19.5, 210, 300)}" fill="none" stroke="${shdCol}" stroke-width="${shdUp ? 2.5 : 1.8}" stroke-linecap="round" ${shdUp ? '' : 'stroke-dasharray="2 2"'} />` +
+      (pct > 0.5 ? `<path d="${buildAvionicsArcPath(22, 22, 15.2, 210, 300 * pct / 100)}" fill="none" stroke="${hullCol}" stroke-width="3" stroke-linecap="round" />` : '') +
+      `<path d="${silD}" fill="var(--hud-accent)" fill-opacity="0.20" stroke="var(--hud-text)" stroke-opacity="0.28" stroke-width="0.65" />`;
+  } else if (module.GaugeKind === 'fuel') {
+    const fuelCol = pct <= 15 ? 'var(--hud-danger)' : (pct <= 35 ? 'var(--hud-accent)' : 'var(--hud-secondary)');
+    const fuelIconD = 'M 22,12 C 22,12 29,19.5 29,23.5 A 7,7 0 1 1 15,23.5 C 15,19.5 22,12 22,12 Z';
+    inner =
+      `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300)}" fill="none" stroke="${track}" stroke-width="3.2" stroke-linecap="round" />` +
+      (pct > 0.5 ? `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300 * pct / 100)}" fill="none" stroke="${fuelCol}" stroke-width="3.2" stroke-linecap="round" />` : '') +
+      `<path d="${fuelIconD}" fill="${fuelCol}" fill-opacity="0.18" stroke="var(--hud-text)" stroke-opacity="0.26" stroke-width="0.65" />`;
+  } else if (module.GaugeKind === 'cargo') {
+    const cargoCol = pct >= 95 ? 'var(--hud-accent)' : 'var(--hud-ok)';
+    const cargoIconD = 'M 22,13 L 29.5,17 L 29.5,26 L 22,30 L 14.5,26 L 14.5,17 Z M 14.5,17 L 22,21.5 L 29.5,17 M 22,21.5 L 22,30';
+    inner =
+      `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300)}" fill="none" stroke="${track}" stroke-width="3.2" stroke-linecap="round" />` +
+      (pct > 0.5 ? `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300 * pct / 100)}" fill="none" stroke="${cargoCol}" stroke-width="3.2" stroke-linecap="round" />` : '') +
+      `<path d="${cargoIconD}" fill="${cargoCol}" fill-opacity="0.18" stroke="var(--hud-text)" stroke-opacity="0.26" stroke-width="0.65" />`;
+  }
+  return `<svg viewBox="0 0 44 44" width="44" height="44" aria-hidden="true" style="display:block;">` +
+    inner +
+    `<text x="22" y="25.5" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="9.5" font-weight="900">${Math.round(pct)}%</text>` +
+    `</svg>`;
+}
+
 function renderHeaderModules(modules) {
   const enabledModules = modules.filter(item => item.Enabled);
   const renderKey = JSON.stringify(enabledModules);
@@ -386,6 +454,15 @@ function renderHeaderModules(modules) {
   const telemetry = document.getElementById('headerTelemetry');
   telemetry.replaceChildren();
   for (const module of enabledModules) {
+    if (module.GaugeKind === 'hullShield' || module.GaugeKind === 'fuel' || module.GaugeKind === 'cargo' || module.GaugeKind === 'pips') {
+      const pill = document.createElement('div');
+      pill.className = 'telemetry-pill telemetry-gauge-pill';
+      pill.title = `${module.Label}: ${module.Value}`;
+      pill.setAttribute('aria-label', `${module.Label}: ${module.Value}`);
+      pill.innerHTML = buildHeaderMiniGaugeSvg(module);
+      telemetry.append(pill);
+      continue;
+    }
     const pill = document.createElement('div');
     pill.className = 'telemetry-pill';
     const label = document.createElement('span');
@@ -1120,9 +1197,14 @@ function renderState(payload) {
   function renderAlerts(payload) {
     const alerts = payload.alerts || [];
     const activeAlerts = payload.activeAlerts || [];
+    const bannerAlertIds = new Set(payload.bannerAlertIds || []);
+    const toastSec = Number(payload.alertToastDurationSeconds);
+    webAlertToastDurationMs = (Number.isFinite(toastSec) ? Math.min(15, Math.max(3, toastSec)) : 10) * 1000;
+
     const activeBanner = document.getElementById('activeAlertBanner');
     if (activeAlerts.length > 0) {
       const current = activeAlerts[0];
+      activeAlertBannerTopId = current.Id || null;
       const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
       activeBanner.className = `alert-${severityName}`;
       const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
@@ -1131,6 +1213,7 @@ function renderState(payload) {
       document.getElementById('activeAlertBannerMessage').textContent = current.Message || '';
       activeBanner.hidden = false;
     } else {
+      activeAlertBannerTopId = null;
       activeBanner.hidden = true;
     }
 
@@ -1166,7 +1249,7 @@ function renderState(payload) {
 
       if (!seenAlertIds.has(alert.Id)) {
         seenAlertIds.add(alert.Id);
-        if (hasAlertSnapshot && alerts[0].Id === alert.Id)
+        if (hasAlertSnapshot && alerts[0].Id === alert.Id && !bannerAlertIds.has(alert.AlertId))
           showAlertToast(alert);
       }
     });
@@ -1182,8 +1265,18 @@ function renderState(payload) {
     toast.className = `alert-${severity}`;
     toast.classList.add('show');
     clearTimeout(alertToastTimer);
-    alertToastTimer = setTimeout(() => { toast.classList.remove('show'); alertToastId = null; }, 12000);
+    alertToastTimer = setTimeout(() => { toast.classList.remove('show'); alertToastId = null; }, webAlertToastDurationMs);
   }
+
+  window.dismissActiveAlertBanner = function dismissActiveAlertBanner() {
+    if (!activeAlertBannerTopId) return;
+    const id = activeAlertBannerTopId;
+    fetch('/api/alerts/dismiss', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    }).catch(() => {});
+  };
 
   if (s.ThemeSecondaryHex) {
     document.documentElement.style.setProperty('--hud-secondary', s.ThemeSecondaryHex);
@@ -2037,11 +2130,26 @@ function connectWs() {
       document.body.classList.add('localized');
     }
   };
-  ws.onclose = () => {
-    connectionKey = 'reconnecting';
-    badge.textContent = inputTranslations ? inputTranslations[connectionKey] : 'RECONECTANDO';
+  ws.onclose = (ev) => {
     badge.style.color = 'var(--hud-danger)';
     badge.style.borderColor = 'var(--hud-danger)';
+    // Code 1008 (PolicyViolation) means the desktop host explicitly disconnected or blocked this client:
+    // stop auto-reconnecting so the disconnect button actually keeps the client offline until manual reconnect.
+    if (ev && ev.code === 1008) {
+      connectionKey = 'disconnected';
+      badge.textContent = 'DISCONNECTED ↻';
+      badge.style.cursor = 'pointer';
+      badge.onclick = () => { badge.onclick = null; badge.style.cursor = ''; connectWs(); };
+      fetch('/api/state', { cache: 'no-store' }).then(response => {
+        if (response.status === 401)
+          location.replace('/login');
+        else if (response.status === 403)
+          badge.textContent = 'BLOCKED';
+      }, () => {});
+      return;
+    }
+    connectionKey = 'reconnecting';
+    badge.textContent = inputTranslations ? inputTranslations[connectionKey] : 'RECONECTANDO';
     fetch('/api/state', { cache: 'no-store' }).then(response => {
       if (response.status === 401)
         location.replace('/login');
@@ -2707,23 +2815,29 @@ function buildWebVitalsSvg(hullPct, shieldsUp, fuelPct, cargoPct, modeTag, fuelL
       ? 'M 60,44 A 6,6 0 1 1 59.9,44 Z M 51,68 C 51,57 69,57 69,68 Z'
       : 'M 60,39 L 76,65 L 65,62 L 60,67 L 55,62 L 44,65 Z';
   const track = 'rgba(138,150,168,0.22)';
+  const pctHalo = 'paint-order="stroke" stroke="rgba(4,8,14,0.94)" stroke-width="3.5" stroke-linejoin="round"';
+  const subHalo = 'paint-order="stroke" stroke="rgba(4,8,14,0.9)" stroke-width="2.4" stroke-linejoin="round"';
+  const fuelIconD = 'M 166,37 C 166,37 179,52 179,60 A 13,13 0 1 1 153,60 C 153,52 166,37 166,37 Z';
+  const cargoIconD = 'M 262,40 L 276,48 L 276,64 L 262,72 L 248,64 L 248,48 Z M 248,48 L 262,56 L 276,48 M 262,56 L 262,72';
   return `<svg viewBox="0 0 320 116" width="640" height="232" style="max-width:100%;height:auto;display:block;">` +
     `<circle cx="60" cy="58" r="46" fill="none" stroke="${track}" stroke-width="5" />` +
     `<circle cx="60" cy="58" r="37" fill="none" stroke="${track}" stroke-width="6" />` +
     `<path d="${buildAvionicsArcPath(60, 58, 46, 210, 300)}" fill="none" stroke="${shdCol}" stroke-width="${shieldsUp ? 5 : 3}" stroke-linecap="round" ${shieldsUp ? '' : 'stroke-dasharray="4 4"'} />` +
     (hullPct > 0.5 ? `<path d="${buildAvionicsArcPath(60, 58, 37, 210, 300 * Math.min(100, Math.max(0, hullPct)) / 100)}" fill="none" stroke="${hullCol}" stroke-width="6" stroke-linecap="round" />` : '') +
-    `<path d="${silD}" fill="var(--hud-accent)" fill-opacity="0.78" stroke="var(--hud-text)" stroke-width="0.8" />` +
-    `<text x="60" y="88" text-anchor="middle" fill="${hullCol}" font-family="Consolas,monospace" font-size="11" font-weight="700">${Math.round(hullPct)}%</text>` +
+    `<path d="${silD}" fill="var(--hud-accent)" fill-opacity="0.20" stroke="var(--hud-text)" stroke-opacity="0.28" stroke-width="0.85" />` +
+    `<text x="60" y="58" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(hullPct)}%</text>` +
     (shieldsUp ? `<text x="60" y="105" text-anchor="middle" fill="${shdCol}" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeShieldOn', 'SHD ON'))}</text>` : '') +
     `<path d="${buildAvionicsArcPath(166, 58, 38, 210, 300)}" fill="none" stroke="${track}" stroke-width="6" stroke-linecap="round" />` +
     (fuelPct > 0.5 ? `<path d="${buildAvionicsArcPath(166, 58, 38, 210, 300 * Math.min(100, Math.max(0, fuelPct)) / 100)}" fill="none" stroke="${fuelCol}" stroke-width="6" stroke-linecap="round" />` : '') +
-    `<text x="166" y="58" text-anchor="middle" fill="var(--hud-text)" font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(fuelPct)}%</text>` +
-    `<text x="166" y="73" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeFuel', 'FUEL'))}</text>` +
+    `<path d="${fuelIconD}" fill="${fuelCol}" fill-opacity="0.18" stroke="var(--hud-text)" stroke-opacity="0.26" stroke-width="0.85" />` +
+    `<text x="166" y="58" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(fuelPct)}%</text>` +
+    `<text x="166" y="74" text-anchor="middle" fill="var(--hud-muted)" ${subHalo} font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeFuel', 'FUEL'))}</text>` +
     `<text x="166" y="105" text-anchor="middle" fill="${fuelCol}" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(fuelLbl)}</text>` +
     `<path d="${buildAvionicsArcPath(262, 58, 38, 210, 300)}" fill="none" stroke="${track}" stroke-width="6" stroke-linecap="round" />` +
     (cargoPct > 0.5 ? `<path d="${buildAvionicsArcPath(262, 58, 38, 210, 300 * Math.min(100, Math.max(0, cargoPct)) / 100)}" fill="none" stroke="${cargoCol}" stroke-width="6" stroke-linecap="round" />` : '') +
-    `<text x="262" y="58" text-anchor="middle" fill="var(--hud-text)" font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(cargoPct)}%</text>` +
-    `<text x="262" y="73" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeCargo', 'CARGO'))}</text>` +
+    `<path d="${cargoIconD}" fill="${cargoCol}" fill-opacity="0.18" stroke="var(--hud-text)" stroke-opacity="0.26" stroke-width="0.85" />` +
+    `<text x="262" y="58" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="13" font-weight="900">${Math.round(cargoPct)}%</text>` +
+    `<text x="262" y="74" text-anchor="middle" fill="var(--hud-muted)" ${subHalo} font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(t('gaugeCargo', 'CARGO'))}</text>` +
     `<text x="262" y="105" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="8.5" font-weight="700">${escapeHtml(cargoLbl)}</text>` +
     `</svg>`;
 }

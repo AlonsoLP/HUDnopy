@@ -149,7 +149,10 @@ public class ConfigService
 
     public void SetHeaderModules(IEnumerable<string> modules)
     {
-        var selected = modules.Distinct(StringComparer.Ordinal).ToList();
+        var selected = modules
+            .Select(id => id is "hull" or "shield" ? "hullShield" : id)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
         if (selected.Any(id => !HeaderTelemetry.Ids.Contains(id, StringComparer.Ordinal)))
             throw new ArgumentException("Invalid header module.");
         var previous = Current.HeaderModules;
@@ -331,6 +334,40 @@ public class ConfigService
                 // Invalid color, keep the current one
                 AppDiagnosticsLogger.Warn("ConfigService", $"Invalid HUD theme color HEX: {ex.Message}");
             }
+        }
+    }
+
+    /// <summary>
+    /// Persists which accordion panel is currently expanded for a given Settings sub-section.
+    /// Pass <see langword="null"/> or empty to record that all panels in that sub-section are collapsed.
+    /// </summary>
+    public void SetSettingsExpandedPanel(string sectionName, string? expandedName)
+    {
+        if (string.IsNullOrWhiteSpace(sectionName))
+            return;
+
+        Current.SettingsExpandedPanels ??= new Dictionary<string, string>(StringComparer.Ordinal);
+        string? previous = Current.SettingsExpandedPanels.TryGetValue(sectionName, out var existing) ? existing : null;
+        string? normalized = string.IsNullOrWhiteSpace(expandedName) ? null : expandedName;
+        if (string.Equals(previous, normalized, StringComparison.Ordinal))
+            return;
+
+        if (normalized is null)
+            Current.SettingsExpandedPanels.Remove(sectionName);
+        else
+            Current.SettingsExpandedPanels[sectionName] = normalized;
+
+        try
+        {
+            WriteConfig();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            if (previous is null)
+                Current.SettingsExpandedPanels.Remove(sectionName);
+            else
+                Current.SettingsExpandedPanels[sectionName] = previous;
+            AppDiagnosticsLogger.Warn("ConfigService", $"Failed to persist expanded Settings panel: {ex.Message}");
         }
     }
 }

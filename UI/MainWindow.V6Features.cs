@@ -266,7 +266,7 @@ public partial class MainWindow
         _suppressEvents = true;
         try
         {
-            if (TxtAudioMixerTitle is not null) TxtAudioMixerTitle.Text = $"🎛 {fl["audioMixerTitle"]}";
+            if (TxtAudioMixerTitle is not null) TxtAudioMixerTitle.Text = fl["audioMixerTitle"];
             if (TxtMixerMaster is not null) TxtMixerMaster.Text = fl["audioMaster"];
             if (TxtMixerRadio is not null) TxtMixerRadio.Text = fl["audioRadio"];
             if (TxtMixerVoice is not null) TxtMixerVoice.Text = fl["audioVoice"];
