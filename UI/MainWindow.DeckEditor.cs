@@ -240,27 +240,149 @@ public partial class MainWindow
     // Settings -> Control Deck Editor (Tabs, Buttons, Macros, Size 0.5x-4.0x)
     // =========================================================================
 
+    private const string DeckCustomMacroTag = "__macro__";
+
     private void InitializeDeckEditorUi()
     {
         if (CmbDeckBtnAction is null || LstDeckEditorTabs is null)
             return;
 
         _suppressDeckEditorEvents = true;
-        CmbDeckBtnAction.Items.Clear();
-        foreach (var b in _bindingsService.Bindings.OrderBy(static x => x.DisplayName))
-        {
-            var view = Localization.DeckTranslations.Present(b, _uiLanguage);
-            CmbDeckBtnAction.Items.Add(new ComboBoxItem { Content = $"{view.DisplayName} ({b.ActionId})", Tag = b });
-        }
-        if (CmbDeckBtnAction.Items.Count > 0)
-            CmbDeckBtnAction.SelectedIndex = 0;
-
+        if (TxtDeckActionSearch is not null) TxtDeckActionSearch.Text = "";
+        if (BtnClearDeckActionSearch is not null) BtnClearDeckActionSearch.Visibility = Visibility.Collapsed;
         _editorSelectedSizeScale = 1.0;
         if (TxtDeckBtnSizeDisplay is not null) TxtDeckBtnSizeDisplay.Text = "1.0×";
         _suppressDeckEditorEvents = false;
 
+        PopulateDeckActionCombo();
         RefreshDeckEditorTabsList(selectIndex: 0);
         UpdateDeckButtonPreview();
+    }
+
+    private void PopulateDeckActionCombo(string? searchQuery = null, string? selectActionId = null)
+    {
+        if (CmbDeckBtnAction is null)
+            return;
+
+        string query = (searchQuery ?? TxtDeckActionSearch?.Text ?? "").Trim();
+        var settingsText = Localization.SettingsTranslations.ForLanguage(_uiLanguage);
+        string macroLabel = settingsText["deckCustomMacroOption"];
+        bool wantMacro = !string.IsNullOrEmpty(selectActionId) &&
+                         (string.Equals(selectActionId, DeckCustomMacroTag, StringComparison.Ordinal) ||
+                          selectActionId.Contains(',', StringComparison.Ordinal) ||
+                          selectActionId.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase));
+
+        bool prevSuppress = _suppressDeckEditorEvents;
+        _suppressDeckEditorEvents = true;
+        try
+        {
+            CmbDeckBtnAction.Items.Clear();
+
+            var macroItem = new ComboBoxItem { Content = macroLabel, Tag = DeckCustomMacroTag };
+            CmbDeckBtnAction.Items.Add(macroItem);
+
+            ComboBoxItem? match = wantMacro ? macroItem : null;
+            foreach (var b in _bindingsService.Bindings.OrderBy(static x => x.DisplayName))
+            {
+                var view = Localization.DeckTranslations.Present(b, _uiLanguage);
+                string display = view.DisplayName;
+                if (!string.IsNullOrEmpty(query) &&
+                    !display.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                    !b.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                    !b.ActionId.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var item = new ComboBoxItem { Content = display, Tag = b, ToolTip = b.ActionId };
+                CmbDeckBtnAction.Items.Add(item);
+                if (match is null && !string.IsNullOrEmpty(selectActionId) &&
+                    string.Equals(b.ActionId, selectActionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    match = item;
+                }
+            }
+
+            if (match is not null)
+                CmbDeckBtnAction.SelectedItem = match;
+            else if (CmbDeckBtnAction.Items.Count > 1)
+                CmbDeckBtnAction.SelectedIndex = 1;
+            else if (CmbDeckBtnAction.Items.Count > 0)
+                CmbDeckBtnAction.SelectedIndex = 0;
+        }
+        finally
+        {
+            _suppressDeckEditorEvents = prevSuppress;
+        }
+
+        UpdateDeckMacroPanelVisibility();
+    }
+
+    private void UpdateDeckMacroPanelVisibility()
+    {
+        if (DeckMacroSeqPanel is null)
+            return;
+        bool isMacro = CmbDeckBtnAction?.SelectedItem is ComboBoxItem { Tag: string tag } &&
+                       string.Equals(tag, DeckCustomMacroTag, StringComparison.Ordinal);
+        DeckMacroSeqPanel.Visibility = isMacro ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RefreshDeckEditorAccordionSummaries()
+    {
+        var t = Localization.SettingsTranslations.ForLanguage(_uiLanguage);
+        var tabs = GetEditableDeckTabs();
+        if (LblExpDeckTabs is not null)
+            LblExpDeckTabs.Text = $"{t["deckTabsTitle"]} ({tabs.Count})";
+
+        var tab = GetSelectedEditorTab();
+        if (LblExpDeckButtons is not null)
+        {
+            LblExpDeckButtons.Text = tab is null
+                ? t["deckButtonsTitle"]
+                : $"{t["deckButtonsTitle"]} — {tab.Name} ({tab.Buttons.Count})";
+        }
+
+        if (LblExpDeckBtnEditor is not null)
+        {
+            int btnIdx = LstDeckEditorButtons?.SelectedIndex ?? -1;
+            var btn = tab is not null && btnIdx >= 0 && btnIdx < tab.Buttons.Count ? tab.Buttons[btnIdx] : null;
+            LblExpDeckBtnEditor.Text = btn is null
+                ? t["deckAddEditBtnTitle"]
+                : $"{t["deckAddEditBtnTitle"]} ({btn.Label})";
+        }
+    }
+
+    private void RefreshDeckMoveTargetTabs()
+    {
+        if (CmbDeckBtnMoveTarget is null)
+            return;
+
+        var tabs = GetEditableDeckTabs();
+        var current = GetSelectedEditorTab();
+        var targets = tabs
+            .Where(t => current is null || !string.Equals(t.Id, current.Id, StringComparison.OrdinalIgnoreCase))
+            .Select(t => new FilterOption(t.Id, $"{t.Icon} {t.Name}"))
+            .ToArray();
+
+        bool prevSuppress = _suppressDeckEditorEvents;
+        _suppressDeckEditorEvents = true;
+        try
+        {
+            string? prev = CmbDeckBtnMoveTarget.SelectedValue as string;
+            CmbDeckBtnMoveTarget.ItemsSource = targets;
+            if (targets.Length > 0)
+            {
+                CmbDeckBtnMoveTarget.SelectedValue = targets.Any(o => string.Equals(o.Key, prev, StringComparison.OrdinalIgnoreCase))
+                    ? prev
+                    : targets[0].Key;
+            }
+            if (BtnDeckBtnMoveToTab is not null)
+                BtnDeckBtnMoveToTab.IsEnabled = targets.Length > 0;
+        }
+        finally
+        {
+            _suppressDeckEditorEvents = prevSuppress;
+        }
     }
 
     private List<DeckTabDefinition> GetEditableDeckTabs() =>
@@ -297,7 +419,9 @@ public partial class MainWindow
         _suppressDeckEditorEvents = false;
 
         PopulateSelectedTabEditorFields();
+        RefreshDeckMoveTargetTabs();
         RefreshDeckEditorButtonsList();
+        RefreshDeckEditorAccordionSummaries();
     }
 
     private void PopulateSelectedTabEditorFields()
@@ -309,6 +433,7 @@ public partial class MainWindow
         if (TxtDeckTabIcon is not null) TxtDeckTabIcon.Text = tab.Icon;
         if (CmbDeckTabAutoContext is not null) CmbDeckTabAutoContext.SelectedValue = tab.AutoContext ?? "";
         _suppressDeckEditorEvents = false;
+        RefreshDeckEditorAccordionSummaries();
     }
 
     private void RefreshDeckEditorButtonsList(int selectIndex = -1)
@@ -336,6 +461,7 @@ public partial class MainWindow
                 LstDeckEditorButtons.SelectedIndex = Math.Clamp(prevIdx, 0, tab.Buttons.Count - 1);
         }
         _suppressDeckEditorEvents = false;
+        RefreshDeckEditorAccordionSummaries();
     }
 
     private async Task CommitDeckEditorChangesAsync(string statusMessage)
@@ -359,7 +485,9 @@ public partial class MainWindow
     {
         if (_suppressDeckEditorEvents) return;
         PopulateSelectedTabEditorFields();
+        RefreshDeckMoveTargetTabs();
         RefreshDeckEditorButtonsList(selectIndex: 0);
+        RefreshDeckEditorAccordionSummaries();
     }
 
     private void LstDeckEditorButtons_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -367,9 +495,16 @@ public partial class MainWindow
         if (_suppressDeckEditorEvents) return;
         var tab = GetSelectedEditorTab();
         int idx = LstDeckEditorButtons?.SelectedIndex ?? -1;
-        if (tab is null || idx < 0 || idx >= tab.Buttons.Count) return;
+        if (tab is null || idx < 0 || idx >= tab.Buttons.Count)
+        {
+            RefreshDeckEditorAccordionSummaries();
+            return;
+        }
 
         var b = tab.Buttons[idx];
+        bool isSeq = b.ActionId.Contains(',', StringComparison.Ordinal) ||
+                     b.ActionId.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase);
+
         _suppressDeckEditorEvents = true;
         if (TxtDeckBtnLabel is not null) TxtDeckBtnLabel.Text = b.Label;
         if (TxtDeckBtnIcon is not null) TxtDeckBtnIcon.Text = b.Icon;
@@ -379,22 +514,51 @@ public partial class MainWindow
         _editorSelectedSizeScale = DeckLayoutService.ClampSizeScale(b.SizeScale);
         if (TxtDeckBtnSizeDisplay is not null)
             TxtDeckBtnSizeDisplay.Text = $"{_editorSelectedSizeScale.ToString("0.##", CultureInfo.InvariantCulture)}×";
-        bool isSeq = b.ActionId.Contains(',', StringComparison.Ordinal) || b.ActionId.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase);
         if (TxtDeckBtnMacroSeq is not null) TxtDeckBtnMacroSeq.Text = isSeq ? b.ActionId : "";
         _suppressDeckEditorEvents = false;
+
+        PopulateDeckActionCombo(searchQuery: "", selectActionId: isSeq ? DeckCustomMacroTag : b.ActionId);
+        if (TxtDeckActionSearch is not null && !string.IsNullOrEmpty(TxtDeckActionSearch.Text))
+        {
+            _suppressDeckEditorEvents = true;
+            TxtDeckActionSearch.Text = "";
+            if (BtnClearDeckActionSearch is not null) BtnClearDeckActionSearch.Visibility = Visibility.Collapsed;
+            _suppressDeckEditorEvents = false;
+        }
         UpdateDeckButtonPreview();
+        RefreshDeckEditorAccordionSummaries();
     }
 
     private void CmbDeckBtnAction_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressDeckEditorEvents) return;
+        UpdateDeckMacroPanelVisibility();
         if (CmbDeckBtnAction?.SelectedItem is ComboBoxItem { Tag: GameBinding gb })
         {
             var view = Localization.DeckTranslations.Present(gb, _uiLanguage);
             if (TxtDeckBtnLabel is not null) TxtDeckBtnLabel.Text = view.DisplayName;
             if (TxtDeckBtnIcon is not null) TxtDeckBtnIcon.Text = string.IsNullOrWhiteSpace(gb.IconGlyph) ? "⚡" : gb.IconGlyph;
+            if (TxtDeckBtnMacroSeq is not null) TxtDeckBtnMacroSeq.Text = "";
             UpdateDeckButtonPreview();
         }
+    }
+
+    private void TxtDeckActionSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressDeckEditorEvents || TxtDeckActionSearch is null)
+            return;
+        string q = TxtDeckActionSearch.Text ?? "";
+        if (BtnClearDeckActionSearch is not null)
+            BtnClearDeckActionSearch.Visibility = string.IsNullOrEmpty(q) ? Visibility.Collapsed : Visibility.Visible;
+        PopulateDeckActionCombo(searchQuery: q);
+    }
+
+    private void BtnClearDeckActionSearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (TxtDeckActionSearch is null)
+            return;
+        TxtDeckActionSearch.Text = "";
+        TxtDeckActionSearch.Focus();
     }
 
     private void BtnDeckQuickIcon_Click(object sender, RoutedEventArgs e)
@@ -543,8 +707,10 @@ public partial class MainWindow
 
     private CustomDeckButtonItem BuildEditorButtonItem(string? existingId = null)
     {
-        string macroSeq = TxtDeckBtnMacroSeq?.Text?.Trim() ?? "";
-        string actionId = !string.IsNullOrWhiteSpace(macroSeq)
+        bool isMacroSelected = CmbDeckBtnAction?.SelectedItem is ComboBoxItem { Tag: string tag } &&
+                               string.Equals(tag, DeckCustomMacroTag, StringComparison.Ordinal);
+        string macroSeq = isMacroSelected ? (TxtDeckBtnMacroSeq?.Text?.Trim() ?? "") : "";
+        string actionId = isMacroSelected
             ? macroSeq
             : (CmbDeckBtnAction?.SelectedItem is ComboBoxItem { Tag: GameBinding gb } ? gb.ActionId : "");
 
@@ -634,6 +800,63 @@ public partial class MainWindow
             RefreshDeckEditorTabsList();
             RefreshDeckEditorButtonsList(idx);
             await CommitDeckEditorChangesAsync($"★ Favorite {(tab.Buttons[idx].IsFavorite ? "enabled" : "removed")} for '{tab.Buttons[idx].Label}'.");
+        });
+
+    private async void BtnDeckBtnDuplicate_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Deck Duplicate Button", async () =>
+        {
+            var tab = GetSelectedEditorTab();
+            int idx = LstDeckEditorButtons?.SelectedIndex ?? -1;
+            if (tab is null || idx < 0 || idx >= tab.Buttons.Count) return;
+
+            var src = tab.Buttons[idx];
+            var clone = new CustomDeckButtonItem
+            {
+                Id = Guid.NewGuid().ToString("N")[..8],
+                Label = src.Label,
+                Icon = src.Icon,
+                ActionId = src.ActionId,
+                AccentHex = src.AccentHex,
+                IsVisible = src.IsVisible,
+                IsFavorite = src.IsFavorite,
+                RequireConfirmation = src.RequireConfirmation,
+                SizeScale = src.SizeScale,
+                Order = idx + 1
+            };
+            tab.Buttons.Insert(idx + 1, clone);
+            RefreshDeckEditorTabsList();
+            RefreshDeckEditorButtonsList(idx + 1);
+            await CommitDeckEditorChangesAsync($"Duplicated '{clone.Label}'.");
+        });
+
+    private void BtnDeckBtnOpenEditor_Click(object sender, RoutedEventArgs e)
+    {
+        if (ExpDeckBtnEditor is not null)
+            ExpDeckBtnEditor.IsExpanded = true;
+    }
+
+    private async void BtnDeckBtnMoveToTab_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Deck Move Button To Tab", async () =>
+        {
+            var sourceTab = GetSelectedEditorTab();
+            int idx = LstDeckEditorButtons?.SelectedIndex ?? -1;
+            string? targetId = CmbDeckBtnMoveTarget?.SelectedValue as string;
+            if (sourceTab is null || idx < 0 || idx >= sourceTab.Buttons.Count || string.IsNullOrWhiteSpace(targetId))
+                return;
+
+            var tabs = GetEditableDeckTabs();
+            var targetTab = tabs.FirstOrDefault(t => string.Equals(t.Id, targetId, StringComparison.OrdinalIgnoreCase));
+            if (targetTab is null || ReferenceEquals(targetTab, sourceTab))
+                return;
+
+            var item = sourceTab.Buttons[idx];
+            sourceTab.Buttons.RemoveAt(idx);
+            item.Order = targetTab.Buttons.Count;
+            targetTab.Buttons.Add(item);
+
+            RefreshDeckEditorTabsList();
+            RefreshDeckEditorButtonsList(Math.Max(0, idx - 1));
+            await CommitDeckEditorChangesAsync($"Moved '{item.Label}' to '{targetTab.Name}'.");
         });
 
     private async void BtnDeckBtnDelete_Click(object sender, RoutedEventArgs e) =>

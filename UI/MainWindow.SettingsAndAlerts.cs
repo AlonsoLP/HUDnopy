@@ -1492,6 +1492,8 @@ public partial class MainWindow
         }
         if (LblExpVoiceSounds is not null)
             LblExpVoiceSounds.Text = $"{t["voiceGroupSounds"]} ({cfg.AlertSoundVolumePercent}%)";
+        RefreshDeckEditorAccordionSummaries();
+        RefreshDiagSystemSummary();
     }
 
     private void HeaderModuleOptions_SizeChanged(object sender, SizeChangedEventArgs e)

@@ -1871,6 +1871,7 @@ public class WebServerService : IDisposable
             engineeringWishlistBlueprints = blueprints,
             carrierView = GetCarrierView(state.Carrier, language),
             languageSettings = LanguageSettingsTranslations.ForLanguage(language),
+            detailPopup = DetailPopupTranslations.ForLanguage(language),
             presetName = _bindingsService.UsingDefaultBindings ? DeckTranslations.ForLanguage(language)["defaultProfile"] : _bindingsService.ActivePresetName,
             alerts = _alertService.Alerts,
             activeAlerts = _alertService.ActiveAlerts,

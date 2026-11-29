@@ -2060,6 +2060,8 @@ public partial class MainWindow
         TxtUnhandledStatus.Text = distinctCount == 0
             ? text["unhandledEmpty"]
             : string.Format(culture, text["unhandledStatus"], distinctCount, totalCount, filtered.Count);
+        if (LblExpDiagUnhandled is not null)
+            LblExpDiagUnhandled.Text = $"{text["diagnosticsTitle"]} ({distinctCount})";
     }
 
     private void ChkCaptureUnhandledEvents_Click(object sender, RoutedEventArgs e)
@@ -2098,8 +2100,20 @@ public partial class MainWindow
         RefreshUnhandledMessagesUi();
     }
 
-    private void TxtUnhandledSearch_TextChanged(object sender, TextChangedEventArgs e) =>
+    private void TxtUnhandledSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (BtnClearUnhandledSearch is not null)
+            BtnClearUnhandledSearch.Visibility = string.IsNullOrEmpty(TxtUnhandledSearch?.Text) ? Visibility.Collapsed : Visibility.Visible;
         DebounceSearch(RefreshUnhandledMessagesUi);
+    }
+
+    private void BtnClearUnhandledSearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (TxtUnhandledSearch is null)
+            return;
+        TxtUnhandledSearch.Text = string.Empty;
+        TxtUnhandledSearch.Focus();
+    }
 
     private void BtnScanUnhandledFiles_Click(object sender, RoutedEventArgs e)
     {
@@ -2237,9 +2251,76 @@ public partial class MainWindow
             return;
 
         GridDiagnosticIssues.ItemsSource = issues;
+        var diagText = SettingsTranslations.ForLanguage(_uiLanguage);
+        if (LblExpDiagIssues is not null)
+            LblExpDiagIssues.Text = $"{diagText["diagIssuesTitle"]} ({issues.Count})";
         TxtDiagnosticIssuesStatus.Text = issues.Count == 0
             ? "✓ 0 incidencias registradas en esta sesión."
-            : $"⚠ {issues.Count} incidencia(s) única(s) ({totalOccurrences} total) en esta sesión (toca cualquier fila para ver la traza completa).";
+            : $"⚠ {issues.Count} incidencia(s) única(s) ({totalOccurrences} total) en esta sesión (doble clic para copiar).";
+        RefreshDiagSystemSummary();
+    }
+
+    private void BtnCopyDiagnosticIssue_Click(object sender, RoutedEventArgs e) =>
+        CopySelectedOrLastDiagnosticIssue();
+
+    private void GridDiagnosticIssues_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (GridDiagnosticIssues?.SelectedItem is DiagnosticIssueEntry)
+            CopySelectedOrLastDiagnosticIssue();
+    }
+
+    private void CopySelectedOrLastDiagnosticIssue()
+    {
+        var entry = GridDiagnosticIssues?.SelectedItem as DiagnosticIssueEntry
+                    ?? AppDiagnosticsLogger.GetRecentIssuesSnapshot().FirstOrDefault();
+        if (entry is null)
+            return;
+
+        string payload = $"[{entry.TimestampUtc}] [{entry.Level}] {entry.Category}: {entry.Message}";
+        if (!string.IsNullOrWhiteSpace(entry.Details))
+            payload += Environment.NewLine + entry.Details;
+
+        try
+        {
+            System.Windows.Clipboard.SetText(payload);
+            SetStatusBarMessage("✓ Incidencia copiada al portapapeles.");
+        }
+        catch (System.Runtime.InteropServices.ExternalException ex)
+        {
+            var text = SettingsTranslations.ForLanguage(_uiLanguage);
+            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
+        }
+    }
+
+    private string BuildDiagnosticEnvironmentSummary()
+    {
+        var cfg = _configService.Current;
+        var state = _fileWatcher.State;
+        return string.Join(Environment.NewLine,
+            $"HUDnopy {HttpClientHeaderDefaults.ProductVersion} · .NET {Environment.Version} · {Environment.OSVersion}",
+            $"Lang: {_uiLanguage} · Scale: {Math.Round(_desktopFontScale * 100):0}% · GameDetected: {state.IsGameDetected}",
+            $"WebHUD: {(_webServer.IsRunning ? "ON" : "OFF")} ({cfg.WebAccessMode}:{cfg.WebServerPort}) · AI: {(cfg.EnableAiCopilot ? cfg.AiActiveProvider : "OFF")}",
+            $"Logs: {AppDiagnosticsLogger.LogsDirectory}");
+    }
+
+    private void RefreshDiagSystemSummary()
+    {
+        if (TxtDiagSystemSummary is not null)
+            TxtDiagSystemSummary.Text = BuildDiagnosticEnvironmentSummary();
+    }
+
+    private void BtnCopyDiagEnvSummary_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText(BuildDiagnosticEnvironmentSummary());
+            SetStatusBarMessage("✓ Resumen del entorno copiado al portapapeles.");
+        }
+        catch (System.Runtime.InteropServices.ExternalException ex)
+        {
+            var text = SettingsTranslations.ForLanguage(_uiLanguage);
+            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
+        }
     }
 
     private void BtnReportLastError_Click(object sender, RoutedEventArgs e)

@@ -75,7 +75,7 @@ public partial class MainWindow
         {
             GridNavRoute, GridExplorationBodies, GridCargo, GridMaterials, GridMissions, GridPassengers,
             GridBackpack, GridMarket, GridOutfitting, GridShipyard, GridExplorationEvents, GridJournal,
-            GridCommanderProfile, GridColonisationResources, GridUnhandledEvents,
+            GridCommanderProfile, GridColonisationResources, GridUnhandledEvents, GridDiagnosticIssues,
             GridShipModules, GridEngineers,
             GridSurfaceBookmarks, GridSurfaceEvents, GridMiningRefined,
             GridCombatFactions, GridMassacreStacks,

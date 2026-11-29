@@ -460,6 +460,7 @@ function renderHeaderModules(modules) {
       pill.title = `${module.Label}: ${module.Value}`;
       pill.setAttribute('aria-label', `${module.Label}: ${module.Value}`);
       pill.innerHTML = buildHeaderMiniGaugeSvg(module);
+      pill.onclick = () => openWebHeaderModuleDetail(module);
       telemetry.append(pill);
       continue;
     }
@@ -472,6 +473,7 @@ function renderHeaderModules(modules) {
     value.className = 'val';
     value.textContent = module.Value;
     pill.append(label, value);
+    pill.onclick = () => openWebHeaderModuleDetail(module);
     telemetry.append(pill);
   }
 }
@@ -655,10 +657,10 @@ function renderState(payload) {
         rarityFilter.options[index].textContent = index >= 1 && index <= 5
           ? `${materialTranslations[key]} (${index})` : materialTranslations[key];
       });
-      document.querySelectorAll('th:not([data-spansh-key]):not([data-carrier-key])').forEach(header => {
+      document.querySelectorAll('th:not([data-spansh-key]):not([data-carrier-key]):not([data-ui-key]):not([data-flight-key]):not([data-ops-key])').forEach(header => {
         if (!header.dataset.translationKey) {
           const original = header.textContent.trim();
-          if (original === '#' || original === 'ID') return;
+          if (!original || original === '#' || original === 'ID') return;
           console.error(`Falta la clave del encabezado de tabla: ${original}`);
           return;
         }
@@ -1174,6 +1176,8 @@ function renderState(payload) {
       articles.forEach((art, idx) => {
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
+        tr.dataset.body = art.Body || '';
+        tr.dataset.title = art.Title || '';
         tr.classList.toggle('current-system', idx === selectedGalnetIndex);
         tr.onclick = () => {
           selectedGalnetIndex = idx;
@@ -2643,6 +2647,17 @@ function renderWebBottomStatusBar(payload) {
     const msg = payload.statusBarText.trim();
     leftEl.textContent = msg;
     leftEl.title = msg;
+    leftEl.style.cursor = 'pointer';
+    leftEl.onclick = () => {
+      const dp = (lastPayload && lastPayload.detailPopup) || {};
+      const statusLabel = dp.statusBar || 'STATUS';
+      openWebStandaloneDetail(
+        statusLabel,
+        statusLabel,
+        [{ label: dp.message || 'Message', value: msg }],
+        [{ label: `📋 ${statusLabel}`, onClick: () => copyWebQuickText(msg) }]
+      );
+    };
     if (msg.startsWith('⚠')) {
       leftEl.style.color = 'var(--hud-danger)';
     } else if (msg.startsWith('✓') || msg.startsWith('⬆')) {
@@ -2681,6 +2696,26 @@ function renderWebBottomStatusBar(payload) {
         items.forEach(item => {
           const card = document.createElement('div');
           card.className = `service-health-card ${statusHealthClass(item.Status, item.Enabled)}`;
+          card.style.cursor = 'pointer';
+          card.onclick = () => {
+            closeWebServiceHealthOverlay();
+            const dp = (lastPayload && lastPayload.detailPopup) || {};
+            const svcFields = [
+              { label: dp.state || 'State', value: item.Enabled ? (dp.serviceEnabled || 'Enabled') : (dp.serviceDisabled || 'Disabled') },
+              { label: dp.details || 'Details', value: item.Detail || '—' }
+            ];
+            const svcActions = [];
+            if (item.Enabled) {
+              svcActions.push({
+                label: `🔄 ${dp.syncNow || 'Sync now'}`,
+                onClick: () => {
+                  closeWebRowDetail();
+                  refreshWebServicesHealth();
+                }
+              });
+            }
+            openWebStandaloneDetail(dp.externalService || 'EXTERNAL SERVICE', item.Name || '—', svcFields, svcActions);
+          };
           const nameEl = document.createElement('div');
           nameEl.className = 'service-health-card-name';
           nameEl.textContent = item.Name || '';
@@ -2727,6 +2762,20 @@ function renderWebBottomStatusBar(payload) {
             const isWarn = String(issue.Level || '').toUpperCase() !== 'ERROR';
             const row = document.createElement('div');
             row.className = isWarn ? 'web-issue-row level-warn' : 'web-issue-row';
+            row.style.cursor = 'pointer';
+            row.onclick = () => {
+              closeWebIssuesOverlay();
+              const dp = (lastPayload && lastPayload.detailPopup) || {};
+              const issueFields = [
+                { label: dp.time || 'Time', value: issue.TimestampUtc || '—' },
+                { label: dp.type || 'Type', value: issue.Level || 'WARN' },
+                { label: dp.source || 'Source', value: issue.Category || 'General' },
+                { label: dp.occurrences || 'Occurrences', value: String(Math.max(1, Number(issue.Occurrences) || 1)) },
+                { label: dp.details || 'Details', value: issue.Message || '—' }
+              ];
+              if (issue.Details) issueFields.push({ label: dp.fullTrace || 'Full trace', value: issue.Details });
+              openWebStandaloneDetail(dp.diagnostics || 'DIAGNOSTICS', `${issue.Level || 'WARN'} · ${issue.Category || 'General'}`, issueFields, []);
+            };
             const meta = document.createElement('div');
             meta.className = 'web-issue-meta';
             const leftMeta = document.createElement('span');
@@ -4120,9 +4169,9 @@ function openWebRowDetailFromTr(tr) {
   const counterEl = document.getElementById('webRowDetailCounter');
   const prevBtn = document.getElementById('btnWebPrevRowDetail');
   const nextBtn = document.getElementById('btnWebNextRowDetail');
-  if (counterEl) counterEl.textContent = `${rowIndex + 1} / ${Math.max(1, rows.length)}`;
-  if (prevBtn) prevBtn.disabled = rowIndex <= 0;
-  if (nextBtn) nextBtn.disabled = rowIndex + 1 >= rows.length;
+  if (counterEl) { counterEl.hidden = false; counterEl.textContent = `${rowIndex + 1} / ${Math.max(1, rows.length)}`; }
+  if (prevBtn) { prevBtn.hidden = false; prevBtn.disabled = rowIndex <= 0; }
+  if (nextBtn) { nextBtn.hidden = false; nextBtn.disabled = rowIndex + 1 >= rows.length; }
 
   const headers = [...table.querySelectorAll('thead th')].map(th => (th.textContent || '').trim());
   const fields = [];
@@ -4170,7 +4219,7 @@ function openWebRowDetailFromTr(tr) {
   window.__webRowDetailArdentCommodity = '';
   if (ardentBtn) {
     const ardentEnabled = !!(lastPayload && lastPayload.enabledIntegrations && lastPayload.enabledIntegrations.ardentMarketApi);
-    if (tbodyId === 'marketTableBody' && ardentEnabled && fields[0] && fields[0].value && fields[0].value !== '—') {
+    if ((tbodyId === 'marketTableBody' || tbodyId === 'cargoTableBody') && ardentEnabled && fields[0] && fields[0].value && fields[0].value !== '—') {
       window.__webRowDetailArdentCommodity = fields[0].value;
       ardentBtn.hidden = false;
     } else {
@@ -4179,7 +4228,9 @@ function openWebRowDetailFromTr(tr) {
   }
 
   let title = fields[0].value;
-  if (fields.length > 1 && (fields[0].label === '#' || /^\d+$/.test(fields[0].value))) {
+  if (tbodyId === 'webGalnetTableBody' && fields.length > 1) {
+    title = fields[1].value;
+  } else if (fields.length > 1 && (fields[0].label === '#' || /^\d+$/.test(fields[0].value))) {
     title = `${fields[0].label}${fields[0].value} · ${fields[1].value}`;
   }
 
@@ -4195,6 +4246,132 @@ function openWebRowDetailFromTr(tr) {
 
   catEl.textContent = category;
   titleEl.textContent = title;
+  const dp = (lastPayload && lastPayload.detailPopup) || {};
+  const rowContextActions = [];
+  const detailTbodyId = tr.parentElement?.id || '';
+  const stateObj = (lastPayload && lastPayload.state) || {};
+  const addWebFieldIfNew = (label, value) => {
+    if (!label || value === null || value === undefined) return;
+    const str = String(value).trim();
+    if (!str || str === '—' || str === '---') return;
+    if (fields.some(f => f.label.toLowerCase() === label.toLowerCase())) return;
+    fields.push({ label, value: str });
+  };
+
+  if (detailTbodyId === 'explorationBodiesTableBody' && Array.isArray(stateObj.ExplorationBodies)) {
+    const rawName = (fields[0]?.value || '').replace(/^[\s└─]+/, '').trim();
+    const body = stateObj.ExplorationBodies.find(b => b.BodyName === rawName || b.HierarchyName === fields[0]?.value);
+    if (body) {
+      if (typeof body.Landable === 'boolean') addWebFieldIfNew(dp.landable || 'Landable', body.Landable ? (dp.yes || 'Yes') : (dp.no || 'No'));
+      if (typeof body.SurfaceGravity === 'number') addWebFieldIfNew(dp.gravity || 'Gravity', `${body.SurfaceGravity.toFixed(2)} G`);
+      if (typeof body.SurfaceTemperatureKelvin === 'number') addWebFieldIfNew(dp.temperature || 'Temperature', `${Math.round(body.SurfaceTemperatureKelvin)} K`);
+      addWebFieldIfNew(dp.atmosphere || 'Atmosphere', body.Atmosphere);
+      addWebFieldIfNew(dp.volcanism || 'Volcanism', body.Volcanism);
+      addWebFieldIfNew(dp.terraforming || 'Terraforming', body.TerraformState);
+      if ((body.BiologicalSignalCount || 0) > 0 || (body.GeologicalSignalCount || 0) > 0)
+        addWebFieldIfNew(dp.signals || 'Signals', `Bio: ${body.BiologicalSignalCount || 0} · Geo: ${body.GeologicalSignalCount || 0}`);
+      if (Array.isArray(body.Genuses) && body.Genuses.length) addWebFieldIfNew(dp.bioGenuses || 'Bio genuses', body.Genuses.join(', '));
+      if (Array.isArray(body.AnalysedSpecies) && body.AnalysedSpecies.length) addWebFieldIfNew(dp.analysedSpecies || 'Analysed species', body.AnalysedSpecies.join(', '));
+      addWebFieldIfNew(dp.predictedExo || 'Predicted exobiology', body.PredictedExobiology);
+      if (body.EstimatedExobiologyCredits > 0) addWebFieldIfNew(dp.exoValue || 'Exobiology value', `${formatNumber(body.EstimatedExobiologyCredits)} CR`);
+      if (Array.isArray(body.Rings) && body.Rings.length)
+        addWebFieldIfNew(dp.rings || 'Rings', body.Rings.map(r => `${r.Name} (${r.RingClass || ''})`).join('\n'));
+      if (Array.isArray(body.Materials) && body.Materials.length)
+        addWebFieldIfNew(dp.materials || 'Materials', [...body.Materials].sort((a, b) => (b.Percent || 0) - (a.Percent || 0)).slice(0, 8).map(m => `${m.Name} ${(m.Percent || 0).toFixed(1)}%`).join(', '));
+      if (Array.isArray(body.Stations) && body.Stations.length) addWebFieldIfNew(dp.stations || 'Stations', body.Stations.join(', '));
+      if (typeof body.WasDiscovered === 'boolean') addWebFieldIfNew(dp.previouslyDiscovered || 'Previously discovered', body.WasDiscovered ? (dp.yes || 'Yes') : (dp.firstDiscovery || 'No'));
+      addWebFieldIfNew(dp.dataSource || 'Data source', body.DataSource);
+      if (body.BodyName) rowContextActions.push({ label: `📋 ${body.BodyName}`, onClick: () => copyWebQuickText(body.BodyName) });
+    }
+  } else if (detailTbodyId === 'shipModulesTableBody' && Array.isArray(stateObj.ShipModules)) {
+    const mod = stateObj.ShipModules.find(m => m.DisplayName === fields[0]?.value || m.Slot === fields[0]?.value);
+    if (mod) {
+      addWebFieldIfNew(dp.slot || 'Slot', mod.Slot);
+      addWebFieldIfNew(dp.state || 'State', mod.On ? (dp.active || 'Active') : (dp.off || 'Off'));
+      addWebFieldIfNew(dp.priority || 'Priority', mod.Priority);
+      if (mod.PowerDrawMw > 0) addWebFieldIfNew(dp.powerDraw || 'Power draw', `${mod.PowerDrawMw.toFixed(2)} MW`);
+      addWebFieldIfNew(dp.health || 'Health', `${Math.round(mod.HealthPercent ?? 100)}%`);
+      if (mod.AmmoInClip != null || mod.AmmoInHopper != null)
+        addWebFieldIfNew(dp.ammo || 'Ammo', `${mod.AmmoInClip ?? 0} / ${mod.AmmoInHopper ?? 0}`);
+      addWebFieldIfNew(dp.engineering || 'Engineering', mod.Engineering);
+    }
+  } else if (detailTbodyId === 'missionsTableBody' && Array.isArray(stateObj.ActiveMissions)) {
+    const m = stateObj.ActiveMissions[rowIndex];
+    if (m) {
+      addWebFieldIfNew(dp.faction || 'Faction', m.Faction);
+      addWebFieldIfNew(dp.destStation || 'Destination station', m.DestinationStation);
+      if (m.Reward > 0) addWebFieldIfNew(dp.reward || 'Reward', `${formatNumber(m.Reward)} CR`);
+      if (m.DestinationSystem) rowContextActions.push({ label: `📋 ${m.DestinationSystem}`, onClick: () => copyWebQuickText(m.DestinationSystem) });
+    }
+  } else if (detailTbodyId === 'cargoTableBody' && Array.isArray(stateObj.CargoInventory)) {
+    const c = stateObj.CargoInventory.find(x => (x.DisplayName || x.Name) === fields[0]?.value || x.Name === fields[0]?.value);
+    if (c) {
+      addWebFieldIfNew(dp.state || 'State', c.Stolen > 0 ? (dp.stolen || 'Stolen') : (dp.legal || 'Legal'));
+      addWebFieldIfNew(dp.vessel || 'Vessel', c.Vessel);
+      if (c.MissionId) addWebFieldIfNew(dp.mission || 'Mission', dp.missionCargo || 'Mission cargo');
+    }
+  } else if (detailTbodyId === 'materialsTableBody' && Array.isArray(stateObj.Materials)) {
+    const mat = stateObj.Materials.find(x => (x.DisplayName || x.Name) === fields[0]?.value || x.Name === fields[0]?.value);
+    if (mat) {
+      if (mat.CountWithCapacityDisplay) addWebFieldIfNew(dp.capacity || 'Capacity', mat.CountWithCapacityDisplay);
+      if (mat.Grade) addWebFieldIfNew(dp.rarity || 'Rarity', `G${mat.Grade}`);
+      if (mat.WishlistTarget > 0) addWebFieldIfNew(dp.wishlist || 'Wishlist', `★ ${mat.Count} / ${mat.WishlistTarget}`);
+      const matName = mat.DisplayName || mat.Name;
+      if (matName) rowContextActions.push({ label: `📋 ${matName}`, onClick: () => copyWebQuickText(matName) });
+    }
+  } else if (detailTbodyId === 'engineersTableBody' && fields[0]?.value && fields[0].value !== '—') {
+    const engName = fields[0].value;
+    rowContextActions.push({ label: `📋 ${engName}`, onClick: () => copyWebQuickText(engName) });
+  } else if (detailTbodyId === 'webStoredShipsTableBody' && Array.isArray(stateObj.StoredShips)) {
+    const sh = stateObj.StoredShips[rowIndex];
+    if (sh && sh.StarSystem) rowContextActions.push({ label: `📋 ${sh.StarSystem}`, onClick: () => copyWebQuickText(sh.StarSystem) });
+  } else if (detailTbodyId === 'webStoredModulesTableBody' && Array.isArray(stateObj.StoredModules)) {
+    const sm = stateObj.StoredModules[rowIndex];
+    if (sm && sm.StarSystem) rowContextActions.push({ label: `📋 ${sm.StarSystem}`, onClick: () => copyWebQuickText(sm.StarSystem) });
+  } else if (detailTbodyId === 'webCommunityGoalsTableBody' && Array.isArray(stateObj.CommunityGoals)) {
+    const cg = stateObj.CommunityGoals[rowIndex];
+    if (cg && cg.StarSystem) rowContextActions.push({ label: `📋 ${cg.StarSystem}`, onClick: () => copyWebQuickText(cg.StarSystem) });
+  } else if (detailTbodyId === 'spanshStationsTableBody' && fields[0]?.value && fields[0].value !== '—') {
+    const stName = fields[0].value;
+    rowContextActions.push({ label: `📋 ${stName}`, onClick: () => copyWebQuickText(stName) });
+  } else if (detailTbodyId === 'webGalnetTableBody') {
+    const articles = (lastPayload && Array.isArray(lastPayload.galnetArticles)) ? lastPayload.galnetArticles : [];
+    const art = articles[rowIndex];
+    const bodyText = (tr.dataset.body || art?.Body || '').trim();
+    if (bodyText) {
+      addWebFieldIfNew(dp.content || 'Content', bodyText);
+      const speakText = `${title}. ${bodyText}`;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        rowContextActions.push({
+          label: dp.readAloud || '🗣 Read',
+          onClick: () => {
+            try {
+              window.speechSynthesis.cancel();
+              const u = new SpeechSynthesisUtterance(speakText);
+              u.lang = sectionLanguage || 'en-GB';
+              window.speechSynthesis.speak(u);
+            } catch { }
+          }
+        });
+      }
+    }
+  } else if (detailTbodyId === 'journalTableBody' || detailTbodyId === 'explorationTableBody' || detailTbodyId === 'surfaceEventsTableBody') {
+    const spoken = fields.map(f => f.value).filter(v => v && v !== '—').join('. ');
+    if (spoken && 'speechSynthesis' in window) {
+      rowContextActions.push({
+        label: `🗣 ${dp.readAloud || 'Read aloud'}`,
+        onClick: () => {
+          try {
+            window.speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(spoken);
+            u.lang = sectionLanguage || 'en-GB';
+            window.speechSynthesis.speak(u);
+          } catch { }
+        }
+      });
+    }
+  }
+
   fieldsEl.innerHTML = fields.map(f => {
     const wide = f.value.length > 48 || f.value.includes('\n') ? ' wide' : '';
     return `<div class="row-detail-field${wide}">` +
@@ -4204,6 +4381,11 @@ function openWebRowDetailFromTr(tr) {
   }).join('');
 
   currentWebRowDetailText = `${category}: ${title}\n` + fields.map(f => `${f.label}: ${f.value}`).join('\n');
+  if (routeSystemNameToEnrich) {
+    const sysCopy = routeSystemNameToEnrich;
+    rowContextActions.push({ label: `📋 ${sysCopy}`, onClick: () => copyWebQuickText(sysCopy) });
+  }
+  renderWebRowDetailContextActions(rowContextActions);
   overlay.hidden = false;
 
   if (routeSystemNameToEnrich && routeBaseFieldsSnapshot) {
@@ -4230,6 +4412,185 @@ function openWebRowDetailFromTr(tr) {
       })
       .catch(() => { });
   }
+}
+
+function renderWebRowDetailContextActions(actions) {
+  const wrap = document.getElementById('webRowDetailContextActions');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  if (!actions || !actions.length) {
+    wrap.hidden = true;
+    return;
+  }
+  for (const act of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'deck-button';
+    btn.textContent = act.label;
+    btn.onclick = act.onClick;
+    wrap.append(btn);
+  }
+  wrap.hidden = false;
+}
+
+function copyWebQuickText(text) {
+  if (!text) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast(`✓ 📋 ${text}`)).catch(() => { });
+  }
+}
+
+function openWebStandaloneDetail(category, title, fields, actions) {
+  currentWebRowDetailTr = null;
+  const prevBtn = document.getElementById('btnWebPrevRowDetail');
+  const nextBtn = document.getElementById('btnWebNextRowDetail');
+  const counterEl = document.getElementById('webRowDetailCounter');
+  const ardentBtn = document.getElementById('btnWebRowDetailArdent');
+  if (prevBtn) prevBtn.hidden = true;
+  if (nextBtn) nextBtn.hidden = true;
+  if (counterEl) counterEl.hidden = true;
+  if (ardentBtn) ardentBtn.hidden = true;
+
+  const overlay = document.getElementById('webRowDetailOverlay');
+  const catEl = document.getElementById('webRowDetailCategory');
+  const titleEl = document.getElementById('webRowDetailTitle');
+  const fieldsEl = document.getElementById('webRowDetailFields');
+  if (!overlay || !catEl || !titleEl || !fieldsEl) return;
+
+  catEl.textContent = category;
+  titleEl.textContent = title;
+  fieldsEl.innerHTML = fields.map(f => {
+    const val = String(f.value ?? '—');
+    const wide = val.length > 48 || val.includes('\n') ? ' wide' : '';
+    return `<div class="row-detail-field${wide}">` +
+      `<div class="row-detail-field-label">${escapeHtml(f.label)}</div>` +
+      `<div class="row-detail-field-value">${escapeHtml(val)}</div>` +
+      `</div>`;
+  }).join('');
+  currentWebRowDetailText = `${category}: ${title}\n` + fields.map(f => `${f.label}: ${f.value}`).join('\n');
+  renderWebRowDetailContextActions(actions || []);
+  overlay.hidden = false;
+}
+
+function openWebHeaderModuleDetail(module) {
+  const dp = (lastPayload && lastPayload.detailPopup) || {};
+  const s = (lastPayload && lastPayload.state) || {};
+  const fields = [];
+  const actions = [];
+  let title = module.Value || module.Label;
+
+  switch (module.Id) {
+    case 'system':
+    case 'location':
+      title = (s.CurrentSystem && s.CurrentSystem !== '---') ? s.CurrentSystem : title;
+      fields.push({ label: dp.system || 'System', value: s.CurrentSystem || '---' });
+      if (s.BodyName) fields.push({ label: dp.body || 'Body', value: s.BodyName });
+      if (s.StationName) fields.push({ label: dp.station || 'Station', value: s.StationName });
+      if (s.Allegiance) fields.push({ label: dp.allegiance || 'Allegiance', value: s.Allegiance });
+      if (s.Economy) fields.push({ label: dp.economy || 'Economy', value: s.Economy });
+      if (s.SecurityLevel) fields.push({ label: dp.security || 'Security', value: s.SecurityLevel });
+      if (s.CurrentSystemNote) fields.push({ label: dp.note || 'Note', value: s.CurrentSystemNote });
+      if (s.CurrentSystem && s.CurrentSystem !== '---') {
+        const sys = s.CurrentSystem;
+        actions.push({ label: `📋 ${sys}`, onClick: () => copyWebQuickText(sys) });
+      }
+      break;
+    case 'route':
+    case 'jumps': {
+      const route = Array.isArray(s.NavRoute) ? s.NavRoute : [];
+      const dest = route.length > 0 ? route[route.length - 1].StarSystem : (s.JumpTargetSystem || '');
+      title = dest || title;
+      fields.push({ label: dp.destination || 'Destination', value: dest || '—' });
+      fields.push({ label: dp.jumpsRemaining || 'Jumps remaining', value: route.length > 0 ? String(Math.max(0, route.length - 1)) : '0' });
+      if (s.JumpTargetSystem) fields.push({ label: dp.nextJump || 'Next jump', value: `${s.JumpTargetSystem} (${s.JumpTargetStarClass || '?'})` });
+      if (typeof s.JumpsToNextFuelStar === 'number') fields.push({ label: dp.nextFuelStar || 'Next scoopable star', value: String(s.JumpsToNextFuelStar) });
+      if (s.RouteHasNoFuelStar) fields.push({ label: dp.fuelWarning || 'Fuel warning', value: dp.noFuelStarWarning || 'No scoopable star on route' });
+      if (dest) actions.push({ label: `📋 ${dest}`, onClick: () => copyWebQuickText(dest) });
+      break;
+    }
+    case 'hullShield': {
+      const mods = Array.isArray(s.ShipModules) ? s.ShipModules : [];
+      const damaged = mods.filter(m => typeof m.HealthPercent === 'number' && m.HealthPercent < 99.5)
+        .sort((a, b) => a.HealthPercent - b.HealthPercent).slice(0, 6)
+        .map(m => `${m.DisplayName}: ${Math.round(m.HealthPercent)}%`);
+      title = `${s.ShipName || ''} (${s.ShipType || ''})`.trim() || title;
+      fields.push({ label: dp.hull || 'Hull', value: `${Math.round((s.HullHealth || 0) * 100)}%` });
+      fields.push({ label: dp.shields || 'Shields', value: s.ShieldsUp ? (dp.shieldsUp || 'Up') : (dp.shieldsDown || 'Down') });
+      fields.push({ label: dp.hardpoints || 'Hardpoints', value: s.HardpointsDeployed ? (dp.yes || 'Yes') : (dp.no || 'No') });
+      fields.push({ label: dp.silentRunning || 'Silent running', value: s.SilentRunning ? (dp.yes || 'Yes') : (dp.no || 'No') });
+      fields.push({ label: dp.overheating || 'Overheating', value: s.OverHeating ? (dp.yes || 'Yes') : (dp.no || 'No') });
+      fields.push({ label: dp.damagedModules || 'Damaged modules', value: damaged.length ? damaged.join('\n') : (dp.allModulesOk || 'All at 100%') });
+      break;
+    }
+    case 'fuel': {
+      const main = Number(s.FuelMain || 0);
+      const max = Number(s.FuelMax || 0);
+      const pct = max > 0 ? Math.round((main / max) * 100) : 0;
+      title = `${main.toFixed(1)} / ${max.toFixed(1)} t (${pct}%)`;
+      fields.push({ label: dp.mainTank || 'Main tank', value: `${main.toFixed(2)} / ${max.toFixed(2)} t (${pct}%)` });
+      fields.push({ label: dp.reservoir || 'Reservoir', value: `${Number(s.FuelReservoir || 0).toFixed(2)} t` });
+      if (s.JumpTargetStarClass) fields.push({ label: dp.targetStar || 'Target star', value: `${s.JumpTargetStarClass} (${s.JumpTargetIsScoopable ? (dp.scoopable || 'Scoopable') : (dp.notScoopable || 'Non-scoopable')})` });
+      if (typeof s.JumpsToNextFuelStar === 'number') fields.push({ label: dp.nextFuelStar || 'Next scoopable star', value: String(s.JumpsToNextFuelStar) });
+      break;
+    }
+    case 'cargo': {
+      const items = Array.isArray(s.CargoInventory) ? s.CargoInventory : [];
+      const top = [...items].sort((a, b) => (b.Count || 0) - (a.Count || 0)).slice(0, 8)
+        .map(c => `${c.Name}: ${c.Count} t`);
+      title = `${s.CargoUsed || 0} / ${s.CargoCapacity || 0} t`;
+      fields.push({ label: dp.occupancy || 'Occupancy', value: title });
+      fields.push({ label: dp.content || 'Content', value: top.length ? top.join('\n') : (dp.cargoEmpty || 'Cargo hold empty') });
+      break;
+    }
+    case 'target': {
+      const t = s.CurrentTarget;
+      if (t && (t.PilotName || t.Ship)) {
+        title = t.PilotName || t.Ship;
+        if (t.Ship) fields.push({ label: dp.ship || 'Ship', value: t.Ship });
+        if (t.Faction) fields.push({ label: dp.faction || 'Faction', value: t.Faction });
+        if (t.LegalStatus) fields.push({ label: dp.legalStatus || 'Legal status', value: t.LegalStatus });
+        if (t.Bounty > 0) fields.push({ label: dp.bounty || 'Bounty', value: `${formatNumber(t.Bounty)} CR` });
+        if (typeof t.HullHealth === 'number') fields.push({ label: dp.targetHull || 'Target hull', value: `${Math.round(t.HullHealth)}%` });
+        if (typeof t.ShieldHealth === 'number') fields.push({ label: dp.targetShield || 'Target shield', value: `${Math.round(t.ShieldHealth)}%` });
+        if (t.Subsystem) fields.push({ label: dp.subsystem || 'Subsystem', value: t.Subsystem });
+      } else {
+        fields.push({ label: module.Label, value: module.Value || '—' });
+      }
+      break;
+    }
+    case 'missions': {
+      const ms = Array.isArray(s.ActiveMissions) ? s.ActiveMissions : [];
+      title = `${ms.length}`;
+      fields.push({ label: dp.activeCount || 'Active', value: String(ms.length) });
+      const totalRew = ms.reduce((acc, m) => acc + (Number(m.Reward) || 0), 0);
+      if (totalRew > 0) fields.push({ label: dp.totalReward || 'Total reward', value: `${formatNumber(totalRew)} CR` });
+      const lines = ms.slice(0, 6).map(m => `${m.Name} → ${m.DestinationSystem || '—'}`);
+      if (lines.length) fields.push({ label: dp.summary || 'Summary', value: lines.join('\n') });
+      break;
+    }
+    case 'unsold': {
+      const totalUnsold = (Number(s.UnsoldCartographyCredits) || 0) + (Number(s.UnsoldExobiologyCredits) || 0);
+      title = `${formatNumber(totalUnsold)} CR`;
+      fields.push({ label: dp.unsoldCarto || 'Unsold cartography', value: `${formatNumber(s.UnsoldCartographyCredits || 0)} CR` });
+      fields.push({ label: dp.unsoldExo || 'Unsold exobiology', value: `${formatNumber(s.UnsoldExobiologyCredits || 0)} CR` });
+      fields.push({ label: dp.bodiesInSystem || 'Bodies in system', value: String(Array.isArray(s.ExplorationBodies) ? s.ExplorationBodies.length : 0) });
+      break;
+    }
+    case 'pips':
+      title = `SYS ${s.PipsSys ?? 0} · ENG ${s.PipsEng ?? 0} · WEP ${s.PipsWep ?? 0}`;
+      fields.push({ label: 'SYS', value: String(s.PipsSys ?? 0) });
+      fields.push({ label: 'ENG', value: String(s.PipsEng ?? 0) });
+      fields.push({ label: 'WEP', value: String(s.PipsWep ?? 0) });
+      break;
+    default:
+      fields.push({ label: module.Label, value: module.Value || '—' });
+      if (module.Id === 'credits' && s.ShipName) {
+        fields.push({ label: dp.currentShip || 'Current ship', value: `${s.ShipName} (${s.ShipType || ''})` });
+      }
+      break;
+  }
+
+  openWebStandaloneDetail((module.Label || 'DETALLE').toUpperCase(), title, fields, actions);
 }
 
 function stepWebRowDetail(delta) {
@@ -4301,4 +4662,30 @@ document.addEventListener('keydown', e => {
     stepWebRowDetail(1);
   }
 });
+
+(() => {
+  const card = document.querySelector('#webRowDetailOverlay .row-detail-card');
+  if (!card) return;
+  let swipeStartX = null;
+  let swipeStartY = null;
+  card.addEventListener('touchstart', e => {
+    if (!currentWebRowDetailTr || !e.changedTouches || e.changedTouches.length !== 1) return;
+    swipeStartX = e.changedTouches[0].clientX;
+    swipeStartY = e.changedTouches[0].clientY;
+  }, { passive: true });
+  card.addEventListener('touchend', e => {
+    if (swipeStartX === null || swipeStartY === null || !currentWebRowDetailTr || !e.changedTouches || e.changedTouches.length !== 1) {
+      swipeStartX = null;
+      swipeStartY = null;
+      return;
+    }
+    const dx = e.changedTouches[0].clientX - swipeStartX;
+    const dy = e.changedTouches[0].clientY - swipeStartY;
+    swipeStartX = null;
+    swipeStartY = null;
+    if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      stepWebRowDetail(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+})();
 connectWs();

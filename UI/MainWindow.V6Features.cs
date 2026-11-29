@@ -856,11 +856,20 @@ public partial class MainWindow
             _currentRowDetailIndex = 0;
 
         if (TxtRowDetailCounter is not null)
+        {
+            TxtRowDetailCounter.Visibility = Visibility.Visible;
             TxtRowDetailCounter.Text = totalItems > 0 ? $"{_currentRowDetailIndex + 1} / {totalItems}" : "1 / 1";
+        }
         if (BtnPrevRowDetail is not null)
+        {
+            BtnPrevRowDetail.Visibility = Visibility.Visible;
             BtnPrevRowDetail.IsEnabled = _currentRowDetailIndex > 0;
+        }
         if (BtnNextRowDetail is not null)
+        {
+            BtnNextRowDetail.Visibility = Visibility.Visible;
             BtnNextRowDetail.IsEnabled = _currentRowDetailIndex + 1 < totalItems;
+        }
 
         var fields = new List<(string Label, string Value)>();
         foreach (var col in grid.Columns)
@@ -875,14 +884,143 @@ public partial class MainWindow
             fields.Add((header, val));
         }
 
-        // Append extra rich detail fields when available on specific models
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        var contextActions = new List<(string Label, Action OnClick)>();
+
+        void AddFieldIfNew(string label, string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            if (fields.Any(f => string.Equals(f.Label, label, StringComparison.OrdinalIgnoreCase))) return;
+            fields.Add((label, value.Trim()));
+        }
+
+        // Append extra rich detail fields & 1-tap contextual touch actions per model
         if (EvaluatePropertyPath(item, "Body") is string bodyText && !string.IsNullOrWhiteSpace(bodyText))
         {
-            fields.Add(("Contenido", bodyText.Trim()));
+            AddFieldIfNew(dp["content"], bodyText);
+            string speakPayload = $"{fields[0].Value}. {bodyText.Trim()}";
+            contextActions.Add((dp["readAloud"], () => _alertSpeechService.SpeakCustomText(speakPayload)));
         }
-        if (item is DiagnosticIssueEntry diagIssue && !string.IsNullOrWhiteSpace(diagIssue.Details))
+        if (item is DiagnosticIssueEntry diagIssue)
         {
-            fields.Add(("Traza completa", diagIssue.Details));
+            AddFieldIfNew(dp["fullTrace"], diagIssue.Details);
+            contextActions.Add((dp["report"], () =>
+            {
+                CloseRowDetailOverlay();
+                var ex = diagIssue.ExceptionObject ?? new InvalidOperationException($"[{diagIssue.Level}] {diagIssue.Category}: {diagIssue.Message}\n\n{diagIssue.Details}");
+                App.ShowExceptionDialog(ex, diagIssue.Category, _configService.Current, isFatal: false);
+            }));
+        }
+        if (item is MissionItem mission)
+        {
+            AddFieldIfNew(dp["faction"], mission.Faction);
+            AddFieldIfNew(dp["destStation"], mission.DestinationStation);
+            AddFieldIfNew(dp["expiry"], mission.ExpiryDisplay);
+            if (mission.Reward is long rew && rew > 0) AddFieldIfNew(dp["reward"], $"{rew:N0} CR");
+            if (!string.IsNullOrWhiteSpace(mission.DestinationSystem))
+            {
+                string sys = mission.DestinationSystem.Trim();
+                contextActions.Add(($"📋 {sys}", () => CopyQuickDetailValue(sys)));
+            }
+        }
+        if (item is ExplorationBodyItem bodyItem)
+        {
+            if (bodyItem.Landable.HasValue) AddFieldIfNew(dp["landable"], bodyItem.Landable.Value ? dp["yes"] : dp["no"]);
+            if (bodyItem.SurfaceGravity is double g) AddFieldIfNew(dp["gravity"], $"{g:F2} G");
+            if (bodyItem.SurfaceTemperatureKelvin is double k) AddFieldIfNew(dp["temperature"], $"{k:F0} K");
+            AddFieldIfNew(dp["atmosphere"], bodyItem.Atmosphere);
+            AddFieldIfNew(dp["volcanism"], bodyItem.Volcanism);
+            AddFieldIfNew(dp["terraforming"], bodyItem.TerraformState);
+            if (bodyItem.BiologicalSignalCount > 0 || bodyItem.GeologicalSignalCount > 0)
+                AddFieldIfNew(dp["signals"], $"Bio: {bodyItem.BiologicalSignalCount} · Geo: {bodyItem.GeologicalSignalCount}");
+            if (bodyItem.Genuses.Count > 0)
+                AddFieldIfNew(dp["bioGenuses"], string.Join(", ", bodyItem.Genuses));
+            if (bodyItem.AnalysedSpecies.Count > 0)
+                AddFieldIfNew(dp["analysedSpecies"], string.Join(", ", bodyItem.AnalysedSpecies));
+            AddFieldIfNew(dp["predictedExo"], bodyItem.PredictedExobiology);
+            if (bodyItem.EstimatedExobiologyCredits is long exoCr && exoCr > 0)
+                AddFieldIfNew(dp["exoValue"], $"{exoCr:N0} CR");
+            if (bodyItem.Rings.Count > 0)
+                AddFieldIfNew(dp["rings"], string.Join(Environment.NewLine, bodyItem.Rings.Select(r => $"{r.Name} ({r.RingClass})")));
+            if (bodyItem.Materials.Count > 0)
+                AddFieldIfNew(dp["materials"], string.Join(", ", bodyItem.Materials.OrderByDescending(m => m.Percent).Take(8).Select(m => $"{m.Name} {m.Percent:F1}%")));
+            if (bodyItem.Stations.Count > 0)
+                AddFieldIfNew(dp["stations"], string.Join(", ", bodyItem.Stations));
+            if (bodyItem.WasDiscovered.HasValue)
+                AddFieldIfNew(dp["previouslyDiscovered"], bodyItem.WasDiscovered.Value ? dp["yes"] : dp["firstDiscovery"]);
+            AddFieldIfNew(dp["dataSource"], bodyItem.DataSource);
+            if (!string.IsNullOrWhiteSpace(bodyItem.BodyName))
+            {
+                string bName = bodyItem.BodyName.Trim();
+                contextActions.Add(($"📋 {bName}", () => CopyQuickDetailValue(bName)));
+            }
+        }
+        if (item is ShipModuleItem modItem)
+        {
+            AddFieldIfNew(dp["slot"], modItem.Slot);
+            AddFieldIfNew(dp["state"], modItem.On ? dp["active"] : dp["off"]);
+            AddFieldIfNew(dp["priority"], modItem.Priority.ToString());
+            if (modItem.PowerDrawMw > 0) AddFieldIfNew(dp["powerDraw"], $"{modItem.PowerDrawMw:F2} MW");
+            AddFieldIfNew(dp["health"], $"{modItem.HealthPercent:F0}%");
+            if (modItem.AmmoInClip.HasValue || modItem.AmmoInHopper.HasValue)
+                AddFieldIfNew(dp["ammo"], $"{modItem.AmmoInClip ?? 0} / {modItem.AmmoInHopper ?? 0}");
+            AddFieldIfNew(dp["engineering"], modItem.Engineering);
+            if (modItem.IsVital) AddFieldIfNew(dp["criticality"], dp["vitalModule"]);
+        }
+        if (item is MaterialItem matItem)
+        {
+            AddFieldIfNew(dp["capacity"], matItem.CountWithCapacityDisplay);
+            AddFieldIfNew(dp["rarity"], matItem.Grade.HasValue ? $"G{matItem.Grade.Value} · {matItem.Rarity}" : matItem.Rarity);
+            if (matItem.WishlistTarget > 0)
+                AddFieldIfNew(dp["wishlist"], matItem.WishlistDisplay);
+            string matName = string.IsNullOrWhiteSpace(matItem.DisplayName) ? matItem.Name : matItem.DisplayName;
+            if (!string.IsNullOrWhiteSpace(matName))
+                contextActions.Add(($"📋 {matName}", () => CopyQuickDetailValue(matName)));
+        }
+        if (item is CargoItem cargoItem)
+        {
+            AddFieldIfNew(dp["state"], cargoItem.Stolen > 0 ? dp["stolen"] : dp["legal"]);
+            AddFieldIfNew(dp["vessel"], cargoItem.Vessel);
+            if (!string.IsNullOrWhiteSpace(cargoItem.MissionId))
+                AddFieldIfNew(dp["mission"], dp["missionCargo"]);
+        }
+        if (item is EngineerProgressItem engItem && !string.IsNullOrWhiteSpace(engItem.Name))
+        {
+            string eName = engItem.Name.Trim();
+            contextActions.Add(($"📋 {eName}", () => CopyQuickDetailValue(eName)));
+        }
+        if (item is StoredShipItem storedShip && !string.IsNullOrWhiteSpace(storedShip.StarSystem))
+        {
+            string sSys = storedShip.StarSystem.Trim();
+            contextActions.Add(($"📋 {sSys}", () => CopyQuickDetailValue(sSys)));
+        }
+        if (item is StoredModuleItem storedMod && !string.IsNullOrWhiteSpace(storedMod.StarSystem))
+        {
+            string smSys = storedMod.StarSystem.Trim();
+            contextActions.Add(($"📋 {smSys}", () => CopyQuickDetailValue(smSys)));
+        }
+        if (item is CommunityGoalItem cgItem && !string.IsNullOrWhiteSpace(cgItem.StarSystem))
+        {
+            string cgSys = cgItem.StarSystem.Trim();
+            contextActions.Add(($"📋 {cgSys}", () => CopyQuickDetailValue(cgSys)));
+        }
+        if (item is SpanshStationDisplay stItem && !string.IsNullOrWhiteSpace(stItem.Name))
+        {
+            string stName = stItem.Name.Trim();
+            contextActions.Add(($"📋 {stName}", () => CopyQuickDetailValue(stName)));
+        }
+        if (item is UnhandledGameMessageItem unhandledItem && !string.IsNullOrWhiteSpace(unhandledItem.RawJson))
+        {
+            string rawJson = unhandledItem.RawJson;
+            contextActions.Add(("📋 JSON", () => CopyQuickDetailValue(rawJson)));
+        }
+        if (ReferenceEquals(grid, GridJournal) || ReferenceEquals(grid, GridExplorationEvents) || ReferenceEquals(grid, GridSurfaceEvents))
+        {
+            string spoken = string.Join(". ", fields
+                .Where(f => !string.IsNullOrWhiteSpace(f.Value) && f.Value != "—")
+                .Select(f => f.Value));
+            if (!string.IsNullOrWhiteSpace(spoken))
+                contextActions.Add(($"🗣 {dp["readAloud"]}", () => _alertSpeechService.SpeakCustomText(spoken)));
         }
         _routeDetailEnrichCts?.Cancel();
         _routeDetailEnrichCts?.Dispose();
@@ -894,6 +1032,11 @@ public partial class MainWindow
 
         if (item is RouteWaypoint routeWp)
         {
+            if (!string.IsNullOrWhiteSpace(routeWp.StarSystem))
+            {
+                string rSys = routeWp.StarSystem.Trim();
+                contextActions.Add(($"📋 {rSys}", () => CopyQuickDetailValue(rSys)));
+            }
             activeRouteWp = routeWp;
             var (localFields, localSources) = UnifiedDataMerger.BuildRouteSystemLocalFields(
                 routeWp.StarSystem,
@@ -912,9 +1055,15 @@ public partial class MainWindow
         _currentRowDetailArdentCommodity = "";
         if (BtnRowDetailArdent is not null)
         {
-            if (item is MarketCommodityItem mktItem && _configService.Current.EnableArdentMarketApi && !string.IsNullOrWhiteSpace(mktItem.DisplayName))
+            string? ardentName = item switch
             {
-                _currentRowDetailArdentCommodity = mktItem.DisplayName;
+                MarketCommodityItem mktItem => mktItem.DisplayName,
+                CargoItem cItem => string.IsNullOrWhiteSpace(cItem.DisplayName) ? cItem.Name : cItem.DisplayName,
+                _ => null
+            };
+            if (_configService.Current.EnableArdentMarketApi && !string.IsNullOrWhiteSpace(ardentName))
+            {
+                _currentRowDetailArdentCommodity = ardentName;
                 BtnRowDetailArdent.Visibility = Visibility.Visible;
             }
             else
@@ -935,7 +1084,8 @@ public partial class MainWindow
             ? TxtActiveSectionTitle.Text.ToUpperInvariant()
             : "DETALLE DEL REGISTRO";
 
-        RenderRowDetailFields(category, title, fields);
+        RenderRowDetailFields(category, title, fields is List<(string Label, string Value)> list ? list : fields.ToList());
+        RenderRowDetailContextActions(contextActions);
         RowDetailOverlay.Visibility = Visibility.Visible;
 
         if (activeRouteWp is not null && routeBaseFields is not null && routeSources is not null &&
@@ -1141,6 +1291,214 @@ public partial class MainWindow
 
     private void BtnNextRowDetail_Click(object sender, RoutedEventArgs e) => StepRowDetail(1);
 
+    private void RenderRowDetailContextActions(IReadOnlyList<(string Label, Action OnClick)>? actions)
+    {
+        if (RowDetailContextActions is null)
+            return;
+        RowDetailContextActions.Children.Clear();
+        if (actions is null || actions.Count == 0)
+        {
+            RowDetailContextActions.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var btnStyle = (Style)FindResource("HudButtonStyle");
+        foreach (var (label, onClick) in actions)
+        {
+            var btn = new System.Windows.Controls.Button
+            {
+                Content = label,
+                Style = btnStyle,
+                MinHeight = 40,
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 4)
+            };
+            btn.Click += (_, _) => onClick();
+            RowDetailContextActions.Children.Add(btn);
+        }
+        RowDetailContextActions.Visibility = Visibility.Visible;
+    }
+
+    private void CopyQuickDetailValue(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return;
+        try
+        {
+            System.Windows.Clipboard.SetText(value);
+            SetStatusBarMessage($"✓ 📋 {value}");
+        }
+        catch { }
+    }
+
+    private void ShowStandaloneDetailOverlay(
+        string category,
+        string title,
+        IReadOnlyList<(string Label, string Value)> fields,
+        IReadOnlyList<(string Label, Action OnClick)>? contextActions = null)
+    {
+        if (RowDetailOverlay is null || RowDetailFieldsPanel is null || fields.Count == 0)
+            return;
+
+        _routeDetailEnrichCts?.Cancel();
+        _routeDetailEnrichCts?.Dispose();
+        _routeDetailEnrichCts = null;
+        _currentRowDetailGrid = null;
+        _currentRowDetailArdentCommodity = "";
+
+        if (BtnPrevRowDetail is not null) BtnPrevRowDetail.Visibility = Visibility.Collapsed;
+        if (TxtRowDetailCounter is not null) TxtRowDetailCounter.Visibility = Visibility.Collapsed;
+        if (BtnNextRowDetail is not null) BtnNextRowDetail.Visibility = Visibility.Collapsed;
+        if (BtnRowDetailArdent is not null) BtnRowDetailArdent.Visibility = Visibility.Collapsed;
+
+        RenderRowDetailFields(category, title, fields is List<(string Label, string Value)> list ? list : fields.ToList());
+        RenderRowDetailContextActions(contextActions);
+        RowDetailOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void HeaderModulePill_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: HeaderModule module } || _fileWatcher is null)
+            return;
+
+        e.Handled = true;
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        var state = _fileWatcher.State;
+        var fields = new List<(string Label, string Value)>();
+        var actions = new List<(string Label, Action OnClick)>();
+        string title = string.IsNullOrWhiteSpace(module.Value) ? module.Label : module.Value;
+
+        switch (module.Id)
+        {
+            case "system":
+            case "location":
+                title = string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---" ? module.Value : state.CurrentSystem;
+                fields.Add((dp["system"], state.CurrentSystem));
+                if (!string.IsNullOrWhiteSpace(state.BodyName)) fields.Add((dp["body"], state.BodyName));
+                if (!string.IsNullOrWhiteSpace(state.StationName)) fields.Add((dp["station"], state.StationName));
+                fields.Add((dp["allegiance"], state.Allegiance));
+                fields.Add((dp["economy"], state.Economy));
+                fields.Add((dp["security"], state.SecurityLevel));
+                if (!string.IsNullOrWhiteSpace(state.CurrentSystemNote)) fields.Add((dp["note"], state.CurrentSystemNote));
+                if (!string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---")
+                {
+                    string sys = state.CurrentSystem;
+                    actions.Add(($"📋 {sys}", () => CopyQuickDetailValue(sys)));
+                }
+                break;
+
+            case "route":
+            case "jumps":
+                string dest = state.NavRoute.Count > 0 ? state.NavRoute[^1].StarSystem : state.JumpTargetSystem;
+                title = string.IsNullOrWhiteSpace(dest) ? module.Value : dest;
+                fields.Add((dp["destination"], string.IsNullOrWhiteSpace(dest) ? "—" : dest));
+                fields.Add((dp["jumpsRemaining"], state.NavRoute.Count > 0 ? Math.Max(0, state.NavRoute.Count - 1).ToString() : "0"));
+                if (!string.IsNullOrWhiteSpace(state.JumpTargetSystem))
+                    fields.Add((dp["nextJump"], $"{state.JumpTargetSystem} ({state.JumpTargetStarClass})"));
+                if (state.JumpsToNextFuelStar is int fuelJumps)
+                    fields.Add((dp["nextFuelStar"], fuelJumps.ToString()));
+                if (state.RouteHasNoFuelStar)
+                    fields.Add((dp["fuelWarning"], dp["noFuelStarWarning"]));
+                if (!string.IsNullOrWhiteSpace(dest))
+                    actions.Add(($"📋 {dest}", () => CopyQuickDetailValue(dest)));
+                break;
+
+            case "hullShield":
+                title = $"{state.ShipName} ({state.ShipType})";
+                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth * 100):0}%"));
+                fields.Add((dp["shields"], state.ShieldsUp ? dp["shieldsUp"] : dp["shieldsDown"]));
+                fields.Add((dp["hardpoints"], state.HardpointsDeployed ? dp["yes"] : dp["no"]));
+                fields.Add((dp["silentRunning"], state.SilentRunning ? dp["yes"] : dp["no"]));
+                fields.Add((dp["overheating"], state.OverHeating ? dp["yes"] : dp["no"]));
+                var damaged = state.ShipModules
+                    .Where(m => m.HealthPercent < 99.5)
+                    .OrderBy(m => m.HealthPercent)
+                    .Take(6)
+                    .Select(m => $"{m.DisplayName}: {Math.Round(m.HealthPercent):0}%")
+                    .ToList();
+                fields.Add((dp["damagedModules"], damaged.Count > 0 ? string.Join(Environment.NewLine, damaged) : dp["allModulesOk"]));
+                break;
+
+            case "fuel":
+                double pct = state.FuelMax > 0 ? (state.FuelMain / state.FuelMax) * 100.0 : 0;
+                title = $"{state.FuelMain:F1} / {state.FuelMax:F1} t ({pct:F0}%)";
+                fields.Add((dp["mainTank"], $"{state.FuelMain:F2} / {state.FuelMax:F2} t ({pct:F1}%)"));
+                fields.Add((dp["reservoir"], $"{state.FuelReservoir:F2} t"));
+                if (!string.IsNullOrWhiteSpace(state.JumpTargetStarClass))
+                    fields.Add((dp["targetStar"], $"{state.JumpTargetStarClass} ({(state.JumpTargetIsScoopable ? dp["scoopable"] : dp["notScoopable"])})"));
+                if (state.JumpsToNextFuelStar is int fj)
+                    fields.Add((dp["nextFuelStar"], fj.ToString()));
+                break;
+
+            case "cargo":
+                title = $"{state.CargoUsed} / {state.CargoCapacity} t";
+                fields.Add((dp["occupancy"], $"{state.CargoUsed} / {state.CargoCapacity} t"));
+                var topCargo = state.CargoInventory
+                    .OrderByDescending(c => c.Count)
+                    .Take(8)
+                    .Select(c => $"{c.Name}: {c.Count} t")
+                    .ToList();
+                fields.Add((dp["content"], topCargo.Count > 0 ? string.Join(Environment.NewLine, topCargo) : dp["cargoEmpty"]));
+                break;
+
+            case "target":
+                var tgt = state.CurrentTarget;
+                if (tgt is not null && (!string.IsNullOrWhiteSpace(tgt.PilotName) || !string.IsNullOrWhiteSpace(tgt.Ship)))
+                {
+                    title = !string.IsNullOrWhiteSpace(tgt.PilotName) ? tgt.PilotName : tgt.Ship;
+                    if (!string.IsNullOrWhiteSpace(tgt.Ship)) fields.Add((dp["ship"], tgt.Ship));
+                    if (!string.IsNullOrWhiteSpace(tgt.Faction)) fields.Add((dp["faction"], tgt.Faction));
+                    if (!string.IsNullOrWhiteSpace(tgt.LegalStatus)) fields.Add((dp["legalStatus"], tgt.LegalStatus));
+                    if (tgt.Bounty > 0) fields.Add((dp["bounty"], $"{tgt.Bounty:N0} CR"));
+                    if (tgt.HullHealth is double th) fields.Add((dp["targetHull"], $"{th:F0}%"));
+                    if (tgt.ShieldHealth is double ts) fields.Add((dp["targetShield"], $"{ts:F0}%"));
+                    if (!string.IsNullOrWhiteSpace(tgt.Subsystem)) fields.Add((dp["subsystem"], tgt.Subsystem));
+                }
+                else
+                {
+                    fields.Add((module.Label, module.Value));
+                }
+                break;
+
+            case "missions":
+                title = state.ActiveMissions.Count.ToString();
+                fields.Add((dp["activeCount"], state.ActiveMissions.Count.ToString()));
+                long totalRew = state.ActiveMissions.Sum(m => m.Reward ?? 0);
+                if (totalRew > 0) fields.Add((dp["totalReward"], $"{totalRew:N0} CR"));
+                var missionLines = state.ActiveMissions
+                    .Take(6)
+                    .Select(m => $"{m.Name} → {(string.IsNullOrWhiteSpace(m.DestinationSystem) ? "—" : m.DestinationSystem)}")
+                    .ToList();
+                if (missionLines.Count > 0)
+                    fields.Add((dp["summary"], string.Join(Environment.NewLine, missionLines)));
+                break;
+
+            case "unsold":
+                long totalUnsold = state.UnsoldCartographyCredits + state.UnsoldExobiologyCredits;
+                title = $"{totalUnsold:N0} CR";
+                fields.Add((dp["unsoldCarto"], $"{state.UnsoldCartographyCredits:N0} CR"));
+                fields.Add((dp["unsoldExo"], $"{state.UnsoldExobiologyCredits:N0} CR"));
+                fields.Add((dp["bodiesInSystem"], state.ExplorationBodies.Count.ToString()));
+                break;
+
+            case "pips":
+                title = $"SYS {state.PipsSys:0.#} · ENG {state.PipsEng:0.#} · WEP {state.PipsWep:0.#}";
+                fields.Add(("SYS", state.PipsSys.ToString("0.#")));
+                fields.Add(("ENG", state.PipsEng.ToString("0.#")));
+                fields.Add(("WEP", state.PipsWep.ToString("0.#")));
+                break;
+
+            default:
+                fields.Add((module.Label, module.Value));
+                if (module.Id == "credits")
+                {
+                    fields.Add((dp["currentShip"], $"{state.ShipName} ({state.ShipType})"));
+                }
+                break;
+        }
+
+        ShowStandaloneDetailOverlay(module.Label.ToUpper(UiCulture), title, fields, actions);
+    }
+
     internal void CloseRowDetailOverlay()
     {
         _lastRowDetailClosedTick = Environment.TickCount64;
@@ -1161,14 +1519,62 @@ public partial class MainWindow
         CloseRowDetailOverlay();
     }
 
+    private System.Windows.Point? _rowDetailSwipeStart;
+
+    private void TryHandleRowDetailHorizontalSwipe(System.Windows.Point endPoint)
+    {
+        if (_rowDetailSwipeStart is not System.Windows.Point start || _currentRowDetailGrid is null)
+        {
+            _rowDetailSwipeStart = null;
+            return;
+        }
+        _rowDetailSwipeStart = null;
+        double dx = endPoint.X - start.X;
+        double dy = endPoint.Y - start.Y;
+        if (Math.Abs(dx) >= 55 && Math.Abs(dx) > Math.Abs(dy) * 1.4)
+        {
+            StepRowDetail(dx < 0 ? 1 : -1);
+        }
+    }
+
     private void RowDetailCard_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        if (RowDetailCard is not null && _currentRowDetailGrid is not null)
+            _rowDetailSwipeStart = e.GetPosition(RowDetailCard);
         e.Handled = true;
     }
 
     private void RowDetailCard_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        if (RowDetailCard is not null)
+            TryHandleRowDetailHorizontalSwipe(e.GetPosition(RowDetailCard));
         e.Handled = true;
+    }
+
+    private void RowDetailCard_PreviewTouchDown(object sender, System.Windows.Input.TouchEventArgs e)
+    {
+        if (RowDetailCard is not null && _currentRowDetailGrid is not null)
+            _rowDetailSwipeStart = e.GetTouchPoint(RowDetailCard).Position;
+    }
+
+    private void RowDetailCard_PreviewTouchUp(object sender, System.Windows.Input.TouchEventArgs e)
+    {
+        if (RowDetailCard is not null)
+            TryHandleRowDetailHorizontalSwipe(e.GetTouchPoint(RowDetailCard).Position);
+    }
+
+    private void StatusBarLeft_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        string msg = TxtStatusBarLeft?.Text?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(msg))
+            return;
+        e.Handled = true;
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        ShowStandaloneDetailOverlay(
+            dp["statusBar"],
+            dp["statusBar"],
+            new List<(string Label, string Value)> { (dp["message"], msg) },
+            new List<(string Label, Action OnClick)> { ($"📋 {dp["statusBar"]}", () => CopyQuickDetailValue(msg)) });
     }
 
     private void BtnCopyRowDetail_Click(object sender, RoutedEventArgs e)

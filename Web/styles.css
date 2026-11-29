@@ -805,6 +805,24 @@
   .channel-enabled { color: var(--hud-ok); font-weight: 700; }
   .channel-disabled { color: var(--hud-muted); }
   .channel-pending { color: var(--hud-secondary); }
+  .telemetry-pill {
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .telemetry-pill:hover { border-color: var(--hud-accent); }
+  .row-detail-context-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #33ffffff;
+  }
+  .row-detail-context-actions[hidden] { display: none; }
+  .row-detail-context-actions button {
+    min-height: 40px;
+    padding: 0 12px;
+  }
   #activeAlertBanner {
     position: sticky;
     top: 0;

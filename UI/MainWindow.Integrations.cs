@@ -1185,7 +1185,30 @@ public partial class MainWindow
                     CornerRadius = new CornerRadius(4),
                     Padding = new Thickness(10, 8, 10, 8),
                     Margin = new Thickness(4),
-                    Opacity = item.Enabled ? 1.0 : 0.62
+                    Opacity = item.Enabled ? 1.0 : 0.62,
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
+                var serviceSnapshot = item;
+                card.MouseLeftButtonUp += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    CloseServiceHealthOverlay_Click(this, new RoutedEventArgs());
+                    var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+                    var svcFields = new List<(string Label, string Value)>
+                    {
+                        (dp["state"], serviceSnapshot.Enabled ? dp["serviceEnabled"] : dp["serviceDisabled"]),
+                        (dp["details"], string.IsNullOrWhiteSpace(serviceSnapshot.Detail) ? "—" : serviceSnapshot.Detail)
+                    };
+                    var svcActions = new List<(string Label, Action OnClick)>();
+                    if (serviceSnapshot.Enabled)
+                    {
+                        svcActions.Add(($"🔄 {dp["syncNow"]}", () =>
+                        {
+                            CloseRowDetailOverlay();
+                            BtnRefreshServicesHealth_Click(this, new RoutedEventArgs());
+                        }));
+                    }
+                    ShowStandaloneDetailOverlay(dp["externalService"], serviceSnapshot.Name, svcFields, svcActions);
                 };
                 var stack = new StackPanel();
                 stack.Children.Add(new TextBlock
