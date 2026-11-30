@@ -204,6 +204,9 @@ public partial class MainWindow : Window
         _discord.StatusChanged += () => Dispatcher.BeginInvoke(RefreshV3IntegrationsStatus);
         _aiCopilot.CopilotMessageAdded += (speaker, msg) => Dispatcher.BeginInvoke(() => AppendAiChatLine(speaker, msg));
         _aiCopilot.CopilotStreamChunk += chunk => Dispatcher.BeginInvoke(() => AppendAiStreamChunk(chunk));
+        _aiCopilot.VoiceTranscriptReady += transcript => Dispatcher.BeginInvoke(() => HandleAiVoiceTranscriptReady(transcript));
+        _aiCopilot.ConfigProposalSuggested += proposal => Dispatcher.BeginInvoke(() => { ShowCovasProposalPopup(proposal); _ = _webServer.BroadcastStateAsync(); });
+        _aiCopilot.ConfigProposalApplied += () => Dispatcher.BeginInvoke(() => { SyncConfigProposalToUi(); _ = _webServer.BroadcastStateAsync(); });
         _aiCopilot.SpanshRouteRequested += (mode, dest) => Dispatcher.BeginInvoke(() => ExecuteSpanshRouteFromAi(mode, dest));
         _aiCopilot.SpanshServiceRequested += svc => Dispatcher.BeginInvoke(() => ExecuteSpanshServiceFromAi(svc));
         _aiCopilot.CopySystemRequested += sys => Dispatcher.BeginInvoke(() => CopySystemToClipboard(sys));
@@ -217,7 +220,6 @@ public partial class MainWindow : Window
         _aiCopilot.ColonisationSupplierRequested += () => Dispatcher.BeginInvoke(() => BtnFindColonisationSupplier_Click(this, new RoutedEventArgs()));
         _aiCopilot.WishlistAddRequested += bpId => Dispatcher.BeginInvoke(() => HandleAiWishlistAdd(bpId));
         _aiCopilot.TritiumCalcRequested += ly => Dispatcher.BeginInvoke(() => HandleAiTritiumCalc(ly));
-        _aiCopilot.VoiceRateAdjustRequested += delta => Dispatcher.BeginInvoke(() => HandleAiVoiceRateAdjust(delta));
         _aiCopilot.MemoryChanged += () => Dispatcher.BeginInvoke(RefreshAiMemoryPreview);
         _cockpitRadio.StatusChanged += status => Dispatcher.BeginInvoke(() =>
         {
@@ -440,33 +442,46 @@ public partial class MainWindow : Window
         _isExplicitExit = true;
         try
         {
+            // Hide window and tray icon immediately so exit feels instantaneous while cleanup finishes safely
+            Hide();
             if (_notifyIcon != null)
             {
                 _notifyIcon.Visible = false;
                 _notifyIcon.Dispose();
                 _notifyIcon = null;
             }
-            _spanshSystemDataService.Dispose();
-            _communitySync.Dispose();
-            _frontierCapi.Dispose();
-            _galaxyStatus.Dispose();
-            _galnetService.Dispose();
-            _galpedia.Dispose();
-            _eliteBgsWatchlist.Dispose();
-            _ardentMarket.Dispose();
-            _edastroCanonn.Dispose();
-            _discord.Dispose();
+
+            // UI-thread-bound cleanup first
             StopAiHandsFree();
+            StopMicrophonePresenceMonitor();
             CleanupAiVoiceRecorder();
             UnregisterGlobalPttHotkey();
             CloseOverlayWindow();
-            _cockpitRadio.Dispose();
-            _whisperStt.Dispose();
-            _aiCopilot.Dispose();
-            _alertSpeechService.StopSpeaking();
-            _piperTts.Dispose();
-            _fileWatcher.Dispose();
-            await _webServer.StopAsync();
+
+            // Run independent service disposals and web server shutdown in parallel
+            var webStopTask = _webServer.StopAsync();
+            var disposeTask = Task.Run(() =>
+            {
+                static void SafeDispose(IDisposable? d) { try { d?.Dispose(); } catch { } }
+                SafeDispose(_spanshSystemDataService);
+                SafeDispose(_communitySync);
+                SafeDispose(_frontierCapi);
+                SafeDispose(_galaxyStatus);
+                SafeDispose(_galnetService);
+                SafeDispose(_galpedia);
+                SafeDispose(_eliteBgsWatchlist);
+                SafeDispose(_ardentMarket);
+                SafeDispose(_edastroCanonn);
+                SafeDispose(_discord);
+                SafeDispose(_cockpitRadio);
+                SafeDispose(_whisperStt);
+                SafeDispose(_aiCopilot);
+                try { _alertSpeechService.StopSpeaking(); } catch { }
+                SafeDispose(_piperTts);
+                SafeDispose(_fileWatcher);
+            });
+
+            await Task.WhenAll(webStopTask, disposeTask);
             _webServer.Dispose();
         }
         catch (Exception ex)
@@ -545,6 +560,21 @@ public partial class MainWindow : Window
         TxtAiCustomPersonality.Text = cfg.AiCustomPersonality ?? "";
         ChkAiRequireWakeWord.IsChecked = cfg.AiRequireWakeWord;
         TxtAiWakeWord.Text = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord;
+        int followUpSecs = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
+        if (ChkAiWakeWordFollowUp is not null)
+            ChkAiWakeWordFollowUp.IsChecked = cfg.AiWakeWordFollowUpEnabled;
+        if (SldAiWakeWordFollowUpSeconds is not null)
+            SldAiWakeWordFollowUpSeconds.Value = followUpSecs;
+        if (TxtAiWakeWordFollowUpValue is not null)
+            TxtAiWakeWordFollowUpValue.Text = $"{followUpSecs} s";
+        if (AiWakeWordFollowUpPanel is not null)
+            AiWakeWordFollowUpPanel.Visibility = cfg.AiWakeWordFollowUpEnabled ? Visibility.Visible : Visibility.Collapsed;
+        if (ChkAiPttAutoStop is not null)
+            ChkAiPttAutoStop.IsChecked = cfg.AiPttAutoStopOnSilence;
+        if (ChkAiAutoDisableWhenNoMic is not null)
+            ChkAiAutoDisableWhenNoMic.IsChecked = cfg.AiAutoDisableWhenNoMic;
+        StartMicrophonePresenceMonitor();
+        RefreshMicrophoneAvailabilityUi();
         ChkAiArrivalBriefing.IsChecked = cfg.AiSystemArrivalBriefing;
         ChkAiTacticalHighGravity.IsChecked = cfg.AiTacticalHighGravity;
         ChkAiTacticalValuableSignals.IsChecked = cfg.AiTacticalValuableSignals;

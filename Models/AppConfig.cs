@@ -107,6 +107,10 @@ public class AppConfig
     public int AiDynamicEventCooldownSeconds { get; set; } = 45;
     public bool AiRequireWakeWord { get; set; }
     public string AiWakeWord { get; set; } = "COVAS";
+    public bool AiWakeWordFollowUpEnabled { get; set; }
+    public int AiWakeWordFollowUpSeconds { get; set; } = 15;
+    public bool AiPttAutoStopOnSilence { get; set; }
+    public bool AiAutoDisableWhenNoMic { get; set; } = true;
     public string AiCustomPersonality { get; set; } = "";
     public string AiVerbosity { get; set; } = "normal";
     public string AiThinkingMode { get; set; } = "auto"; // "no" | "auto" | "yes"

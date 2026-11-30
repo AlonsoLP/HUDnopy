@@ -1918,17 +1918,18 @@
                                 <TextBlock x:Name="TxtAiProviderBadge" DockPanel.Dock="Right" Text="OFF" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
                             </DockPanel>
                             <WrapPanel Margin="0,0,0,8">
-                                <Button x:Name="BtnAiQuickStatus" Content="📊" local:UiText.TooltipKey="aiQuickStatus" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,6,6" Click="BtnAiQuickStatus_Click" />
-                                <Button x:Name="BtnAiPreFlightCheck" Content="✈" local:UiText.TooltipKey="aiPreFlightBtn" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,6,6" Click="BtnAiPreFlightCheck_Click" />
-                                <Button x:Name="BtnAiSummarizeGalnet" Content="📰" local:UiText.TooltipKey="aiSummarizeGalnet" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,6,6" Click="BtnAiSummarizeGalnet_Click" />
-                                <Button x:Name="BtnAiSummarizeSession" Content="📖" local:UiText.TooltipKey="aiSummarizeSession" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,6,6" Click="BtnAiSummarizeSession_Click" />
-                                <Button x:Name="BtnAiClearChat" Content="🧹" local:UiText.TooltipKey="aiClearChat" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,6,6" Click="BtnAiClearChat_Click" />
-                                <Button x:Name="BtnExportAiChat" Content="📝" local:UiText.TooltipKey="aiExportChatBtn" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,6,6" Click="BtnExportAiChat_Click" />
-                                <Button x:Name="BtnAiStopVoice" Content="⏹" local:UiText.TooltipKey="galnetStop" Style="{StaticResource HudButtonStyle}" MinWidth="34" Padding="8,4" Margin="0,0,0,6" Click="BtnStopGalnetSpeech_Click" />
+                                <Button x:Name="BtnAiStopVoice" Content="⏹" local:UiText.TooltipKey="galnetStop" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnStopGalnetSpeech_Click" />
+                                <Button x:Name="BtnCopyAiChat" Content="📋" local:UiText.TooltipKey="aiCopyChatBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnCopyAiChat_Click" />
+                                <Button x:Name="BtnExportAiChat" Content="📝" local:UiText.TooltipKey="aiExportChatBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnExportAiChat_Click" />
+                                <Button x:Name="BtnAiClearChat" Content="🧹" local:UiText.TooltipKey="aiClearChat" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,0,6" Click="BtnAiClearChat_Click" />
                             </WrapPanel>
-                            <TextBox x:Name="TxtAiChatHistory" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="220" MaxHeight="440"
-                                     VerticalScrollBarVisibility="Auto" Background="#080A0E" Foreground="{StaticResource HudTextBrush}"
-                                     BorderBrush="{DynamicResource HudBorderBrush}" Padding="10,8" Margin="0,0,0,10" />
+                            <controls:AudioSpectrumVisualizerControl x:Name="AiAudioVisualizer" Margin="0,0,0,10" />
+                            <Border Background="#080A0E" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="8" Margin="0,0,0,10">
+                                <ScrollViewer x:Name="AiChatScrollViewer" MinHeight="180" MaxHeight="340"
+                                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                                    <StackPanel x:Name="AiChatMessagesPanel" />
+                                </ScrollViewer>
+                            </Border>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -1949,7 +1950,6 @@
                                 <Button x:Name="BtnSendAiPrompt" Grid.Column="4" Content="➤" local:UiText.TooltipKey="aiSend"
                                         Style="{StaticResource HudButtonStyle}" MinWidth="36" Padding="10,7" Margin="6,0,0,0" Click="BtnSendAiPrompt_Click" />
                             </Grid>
-                            <controls:AudioSpectrumVisualizerControl x:Name="AiAudioVisualizer" Margin="0,8,0,0" />
                         </StackPanel>
                     </Border>
                     <Border x:Name="ActivityRadioSection" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
@@ -3011,12 +3011,35 @@
                                                             <ComboBoxItem Content="F13" Tag="F13" />
                                                         </ComboBox>
                                                     </WrapPanel>
+                                                    <CheckBox x:Name="ChkAiPttAutoStop" Foreground="{StaticResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,6" Click="ChkAiPttAutoStop_Click">
+                                                        <TextBlock Text="Detener Push-to-Talk y enviar automáticamente al terminar de hablar" local:UiText.Key="aiPttAutoStopToggle" TextWrapping="Wrap" />
+                                                    </CheckBox>
                                                     <WrapPanel Margin="0,0,0,6">
                                                         <CheckBox x:Name="ChkAiRequireWakeWord" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,8,4" Click="ChkAiRequireWakeWord_Click">
                                                             <TextBlock Text="Exigir palabra de activación en Manos Libres:" local:UiText.Key="aiWakeWordToggle" TextWrapping="Wrap" />
                                                         </CheckBox>
                                                         <TextBox x:Name="TxtAiWakeWord" Width="120" MinHeight="38" VerticalContentAlignment="Center" Padding="6,3" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Margin="0,0,0,4" LostFocus="AiField_AutoSave" />
                                                     </WrapPanel>
+                                                    <CheckBox x:Name="ChkAiWakeWordFollowUp" Foreground="{StaticResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,4" Click="ChkAiWakeWordFollowUp_Click">
+                                                        <TextBlock Text="Permitir repreguntas sin repetir la palabra de activación" local:UiText.Key="aiWakeWordFollowUpToggle" TextWrapping="Wrap" />
+                                                    </CheckBox>
+                                                    <Grid x:Name="AiWakeWordFollowUpPanel" Visibility="Collapsed" Margin="20,0,0,8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="Ventana de seguimiento:" local:UiText.Key="aiWakeWordFollowUpDuration" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                        <Button Grid.Column="1" Content="−" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="0,0,6,0" Tag="SldAiWakeWordFollowUpSeconds|-5" Click="BtnStepSlider_Click" />
+                                                        <Slider x:Name="SldAiWakeWordFollowUpSeconds" Grid.Column="2" Minimum="5" Maximum="60" Value="15" TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="SldAiWakeWordFollowUpSeconds_ValueChanged" />
+                                                        <Button Grid.Column="3" Content="+" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="0" Margin="6,0,8,0" Tag="SldAiWakeWordFollowUpSeconds|5" Click="BtnStepSlider_Click" />
+                                                        <TextBlock x:Name="TxtAiWakeWordFollowUpValue" Grid.Column="4" Text="15 s" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" MinWidth="42" VerticalAlignment="Center" TextAlignment="Right" />
+                                                    </Grid>
+                                                    <CheckBox x:Name="ChkAiAutoDisableWhenNoMic" Foreground="{StaticResource HudTextBrush}" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,0,6" Click="ChkAiAutoDisableWhenNoMic_Click">
+                                                        <TextBlock Text="Desactivar botones de voz automáticamente si no hay micrófono conectado" local:UiText.Key="aiAutoDisableWhenNoMic" TextWrapping="Wrap" />
+                                                    </CheckBox>
                                                     <Border Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="8">
                                                         <StackPanel>
                                                             <TextBlock Text="🎤 Reconocimiento de voz (Whisper STT offline)" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" Margin="0,0,0,6" />
@@ -3131,7 +3154,7 @@
                                                     <TextBlock x:Name="LblExpVoiceSounds" Text="Volumen de alertas y carpetas de sonidos" local:UiText.Key="voiceGroupSounds" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
                                                 </Expander.Header>
                                                 <StackPanel Margin="0,8,0,0">
-                                                    <TextBlock Text="VOLUMEN MAESTRO DE SONIDOS" local:UiText.Key="volumeTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" Margin="0,0,0,4" />
+                                                    <TextBlock Text="VOLUMEN DE SONIDOS DE ALERTA" local:UiText.Key="volumeTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" Margin="0,0,0,4" />
                                                     <Grid Margin="0,0,0,14">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="Auto" />
@@ -3894,6 +3917,31 @@
             </Grid>
         </Border>
 
+        <!-- POPUP GLOBAL DE CONFIRMACIÓN DE CAMBIO DE CONFIGURACIÓN COVAS (VISIBLE EN TODAS LAS PESTAÑAS) -->
+        <Border x:Name="CovasProposalPopup" Grid.Row="2" Panel.ZIndex="28" Visibility="Collapsed"
+                HorizontalAlignment="Center" VerticalAlignment="Top" MaxWidth="780" MinWidth="460"
+                Margin="20,16,20,0" Padding="20,16" CornerRadius="12" Background="{StaticResource HudPanelAltBrush}"
+                BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="2.5">
+            <Border.Effect>
+                <DropShadowEffect Color="#000000" Opacity="0.85" BlurRadius="26" ShadowDepth="5" />
+            </Border.Effect>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="18,0,0,0">
+                    <Button x:Name="BtnApplyCovasProposal" Content="✓" Style="{StaticResource HudButtonStyle}"
+                            MinWidth="58" MinHeight="54" FontSize="22" FontWeight="Bold" Padding="14,6" Margin="0,0,12,0"
+                            Click="BtnApplyCovasProposal_Click" />
+                    <Button x:Name="BtnDismissCovasProposal" Content="✕" Style="{StaticResource HudButtonStyle}"
+                            MinWidth="58" MinHeight="54" FontSize="21" Padding="14,6"
+                            Click="BtnDismissCovasProposal_Click" />
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="🤖 COVAS" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="14" />
+                    <TextBlock x:Name="TxtCovasProposalQuestion" Foreground="{StaticResource HudTextBrush}" FontWeight="SemiBold"
+                               FontSize="17.5" TextWrapping="Wrap" Margin="0,5,0,0" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
         <!-- POPUP HUD INTEGRADO DE DETALLE DE FILA (TÁCTIL) -->
         <Grid x:Name="RowDetailOverlay" Grid.Row="0" Grid.RowSpan="4" Panel.ZIndex="30" Visibility="Collapsed"
               Background="#CC05070A"
@@ -3943,6 +3991,22 @@
                     </DockPanel>
                     <Border DockPanel.Dock="Top" Height="1" Background="#33FFFFFF" Margin="0,0,0,14" />
                     <WrapPanel x:Name="RowDetailContextActions" DockPanel.Dock="Bottom" Visibility="Collapsed" Margin="0,12,0,0" />
+                    <Border x:Name="RowDetailCovasBox" DockPanel.Dock="Bottom" Visibility="Collapsed" Margin="0,10,0,0" Padding="12"
+                            Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="2,1,1,1">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button x:Name="BtnOpenRowDetailInCovas" DockPanel.Dock="Right" Content="💬 Abrir en COVAS"
+                                        Style="{StaticResource HudButtonStyle}" MinHeight="38" FontSize="12" Padding="10,4"
+                                        Click="BtnOpenRowDetailInCovas_Click" />
+                                <TextBlock x:Name="TxtRowDetailCovasHeader" Text="🤖 COVAS" Foreground="{DynamicResource HudAccentBrush}"
+                                           FontSize="12" FontWeight="Bold" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <ScrollViewer MaxHeight="150" PanningMode="VerticalOnly" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock x:Name="TxtRowDetailCovasReply" Foreground="{StaticResource HudTextBrush}"
+                                           FontSize="13.5" TextWrapping="Wrap" />
+                            </ScrollViewer>
+                        </StackPanel>
+                    </Border>
                     <ScrollViewer PanningMode="VerticalOnly" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel x:Name="RowDetailFieldsPanel" />
                     </ScrollViewer>

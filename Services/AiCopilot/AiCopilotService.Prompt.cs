@@ -101,14 +101,16 @@ public sealed partial class AiCopilotService
             sb.AppendLine("- GalNet voz completa: [[ACTION:GALNET_READ|<1..N>]] | Spansh: [[ACTION:SPANSH|<material_trader|tech_broker|interstellar_factors|tritium>]]");
             sb.AppendLine("- Ruta Spansh: [[ACTION:SPANSH_ROUTE|<neutron|riches|exomastery|carrier|ammonia|tourist|galaxy>|<Destino>]] | Ítem: [[ACTION:SPANSH_ITEM|<Nombre>|<true|false LYR>]]");
             sb.AppendLine("- Comercio/Minería/Colonización: [[ACTION:SPANSH_TRADE|now]] | [[ACTION:SPANSH_MINING|<Mineral>]] | [[ACTION:COLONISATION_SUPPLIER|now]]");
-            sb.AppendLine("- Integraciones y alertas: [[ACTION:CAPI_SYNC|now]] | [[ACTION:CAPI_JOURNAL|today]] | [[ACTION:BGS_REFRESH|now]] | [[ACTION:BGS_WATCH_ADD|<Facción>]] | [[ACTION:BGS_WATCH_REMOVE|<Facción>]] | [[ACTION:GALAXY_REFRESH|now]] | [[ACTION:ALERTS_CLEAR|now]] | [[ACTION:INARA_OPEN|<system|station|commodity|commander>|<Objetivo>]]");
-            sb.AppendLine("- Activar/Desactivar APIs: [[ACTION:TOGGLE_INTEGRATION|<frontier|eddn|edsm|inara|spansh|bgs|ardent|dssa|canonn|galpedia|discord>|<on|off>]]");
+            sb.AppendLine("- Integraciones y alertas: [[ACTION:CAPI_SYNC|now]] | [[ACTION:CAPI_JOURNAL|today]] | [[ACTION:BGS_REFRESH|now]] | [[ACTION:GALAXY_REFRESH|now]] | [[ACTION:ALERTS_CLEAR|now]] | [[ACTION:INARA_OPEN|<system|station|commodity|commander>|<Objetivo>]]");
             sb.AppendLine("- Radio de cabina: [[ACTION:RADIO|<play|stop|volume:0..100|NombreEmisora>]]");
             sb.AppendLine("- Wishlist: [[ACTION:WISHLIST_ADD|<fsd_range_g5|fsd_mass_manager|thrusters_dirty_g5|pp_armoured_g5|pp_overcharged_g5|pd_charge_g5|shield_thermal_g5|mc_overcharged_g5|hull_heavy_g5|odyssey_suit_g5|odyssey_weapon_g5>]] | [[ACTION:WISHLIST_CLEAR|now]]");
             sb.AppendLine("- Pips/Minería/Sesión/Superficie: [[ACTION:PIP_PRESET|<combat|tank|escape|explore|mining|balanced>]] | [[ACTION:MINING_FILTER|<minerales>|<porcentaje>]] | [[ACTION:RESET_SESSION|<combat|mining>]] | [[ACTION:SURFACE_TARGET|<lat>|<lon>]]");
             sb.AppendLine("- Memoria/Timer/Voz/Pausa/Discord: [[ACTION:REMEMBER|<dato>]] | [[ACTION:FORGET|<texto>]] | [[ACTION:TIMER|<min>|<motivo>]] | [[ACTION:TRITIUM_CALC|<AL>]] | [[ACTION:VOICE_RATE|<+1|-1|0>]] | [[ACTION:DISCORD|<Mensaje>]] | [[ACTION:DISCORD_SUMMARY|<session|ship>]] | [[ACTION:DISCORD_EXPEDITION|now]] | [[ACTION:DISCORD_SCREENSHOT|<Pie de foto>]] | [[ACTION:DISCORD_CARRIER|now]] | [[ACTION:DISCORD_BUILD|now]] | [[ACTION:DELAY|<ms>]]");
             sb.AppendLine("- Utilidades/Ventana: [[ACTION:NOTE|<texto>]] | [[ACTION:COPY|<Sistema>]] | [[ACTION:BOOKMARK|<Etiqueta>]] | [[ACTION:NAV_BOOKMARK|<Etiqueta|EXO>]] | [[ACTION:EXPORT_SHIP|<edsy|coriolis>]] | [[ACTION:HUD_MODE|<overlay|fullscreen|normal>]] | [[ACTION:UI|<dashboard|flight|navigation|operations|inventory|activity|controls|overlay>]]");
         }
+        sb.AppendLine("CAMBIOS DE CONFIGURACIÓN (SIEMPRE CON CONFIRMACIÓN TÁCTIL): NUNCA digas que ya has aplicado un cambio de configuración por tu cuenta; di brevemente que lo propones y añade OBLIGATORIAMENTE al final de tu respuesta la etiqueta exacta [[PROPOSE_CONFIG|<Clave>|<Valor>|<Pregunta breve de confirmación>]] (HUDnopy mostrará botones ✓/✕ al comandante). IMPORTANTE: SOLO emite [[PROPOSE_CONFIG|...]] cuando conozcas el valor concreto en dígitos/booleano (p. ej. 50, true, false; NUNCA vacío ni en palabras). Si el comandante no ha especificado un valor concreto, pregúntale primero SIN emitir la etiqueta.");
+        sb.AppendLine("Ejemplos: [[PROPOSE_CONFIG|RemoveBgsFaction|Jerome Archer|¿Quitar a Jerome Archer del seguimiento BGS?]] | [[PROPOSE_CONFIG|AudioVoiceVolumePercent|80|¿Poner el volumen de voz COVAS al 80%?]] | [[PROPOSE_CONFIG|FuelLowThresholdPercent|30|¿Cambiar aviso de combustible bajo al 30%?]]");
+        sb.AppendLine("Claves permitidas: EnableEliteBgsWatchlist, AddBgsFaction, RemoveBgsFaction, EnableEdsmSync, EnableSpanshSystemData, EnableArdentMarketApi, EnableGalpedia, EnableEdastroDssa, EnableCanonnUpload, EnableDiscord, AiRequireWakeWord, AiWakeWord, AiWakeWordFollowUpEnabled, AiWakeWordFollowUpSeconds, AiPttAutoStopOnSilence, AiAutoDisableWhenNoMic, AiSpeakReplies, WhisperModelId (tiny|base), AudioMasterVolumePercent (0..100), AudioMasterMuted, AudioVoiceVolumePercent (0..100), AudioVoiceMuted, AlertSoundVolumePercent (0..100), AudioAlertsMuted, RadioVolumePercent (0..100), AudioRadioMuted, SpeechRate (-5..5), AudioVoiceDspMode (natural|covas|eva), AudioRogerBeepEnabled, FuelLowThresholdPercent (10..60), FuelCriticalThresholdPercent (5..30, menor que FuelLowThresholdPercent), HullCriticalThresholdPercent (15..80), HighGravityThresholdG (0.5..5.0).");
 
         // =====================================================================
         // 2. COMPACT FILTERED JSON TELEMETRY (Dynamic suffix, pruned by intent)
@@ -165,7 +167,7 @@ public sealed partial class AiCopilotService
         bool wantCarrier = general || mentionsCarrierName || ContainsAny(p, "carrier", "portanaves", "tritio", "tritium", "flota", "almacen", "bartender", "cg", "comunit", "community goal");
         bool wantMarketCargo = general || ContainsAny(p, "carga", "cargo", "commodit", "toneladas", "a bordo", "bodega", "vend", "compr", "mercad", "ofert", "astillero", "equipamiento", "módulo", "modulo", "shipyard", "outfitting", "nave", "demanda", "precio", "pagan", "suelto");
         bool wantMissions = general || ContainsAny(p, "misi", "masacre", "massacre", "pasajer", "vip", "recompensa", "caduc", "combate", "combat", "bajas", "miner", "minando", "mining", "refinad", "refiner", "asteroide", "prospect", "picando", "coloniz", "colonis");
-        bool wantExplore = general || ContainsAny(p, "explor", "planeta", "cuerpo", "mapear", "bio", "exobio", "gravedad", "ruta", "salto", "facci", "bgs", "tick", "servidor", "powerplay", "polític", "politic");
+        bool wantExplore = general || ContainsAny(p, "explor", "planeta", "planet", "cuerpo", "body", "corps", "körper", "тело", "mapear", "bio", "exobio", "gravedad", "gravity", "gravité", "gravitation", "ruta", "route", "salto", "jump", "saut", "sprung", "прыж", "facci", "faction", "fraktion", "фракц", "faç", "bgs", "tick", "tic", "tik", "uttik", "тик", "servidor", "server", "serveur", "сервер", "powerplay", "polític", "politic", "politique", "politik", "политик");
         bool wantEng = general || ContainsAny(p, "ingenier", "wishlist", "material", "módulo", "modulo", "fsd", "arma", "escudo", "motor", "dañ", "planta", "central", "power plant", "propulsor", "thruster", "distribuidor", "distributor", "modificaci", "blindad", "sobrecargad", "integridad", "100%");
         bool wantSession = general || ContainsAny(p, "hoy", "balance", "neto", "visitado", "ganado", "rendimiento", "por hora", "cr/h");
 
@@ -514,7 +516,7 @@ public sealed partial class AiCopilotService
                 (!string.IsNullOrWhiteSpace(pm.Type) && pm.Type.Length >= 4 && p.Contains(NormalizeVoiceMatchText(pm.Type, null), StringComparison.OrdinalIgnoreCase)) ||
                 (!string.IsNullOrWhiteSpace(pm.DestinationSystem) && pm.DestinationSystem.Length >= 4 && p.Contains(NormalizeVoiceMatchText(pm.DestinationSystem, null), StringComparison.OrdinalIgnoreCase)))))
             chunks.Add(QueryPassengersReport());
-        if (ContainsAny(p, "servidor", "tick", "integracion", "apis", "api externa", "server status"))
+        if (ContainsAny(p, "servidor", "server", "serveur", "сервер", "tick", "tic", "tik", "uttik", "тик", "bgs", "integracion", "integration", "integracao", "интеграц", "apis", "api externa", "server status"))
             chunks.Add(QueryServerAndIntegrationsStatus());
         if (ContainsAny(p, "virgen", "descubierto", "first discovery", "conocido en edsm") && s.EdsmDiscoveryIntel is { } edsmD)
             chunks.Add($"{edsmD.SystemName}: {edsmD.DiscoveryBadge}");
@@ -540,6 +542,32 @@ public sealed partial class AiCopilotService
             chunks.Add(QueryShipLoadoutModules(ContainsAny(p, "danado", "dañado", "damaged") ? "damaged" : "all"));
         if (ContainsAny(p, "objetivo", "apunto", "target", "enemigo", "subsistema") && s.CurrentTarget is not null)
             chunks.Add(QueryCurrentTargetReport());
+        if (ContainsAny(p,
+            // Config / settings (ES, EN, FR, DE, RU, PT)
+            "ajust", "config", "setting", "param", "reglag", "einstell", "настрой", "параметр",
+            // Factions / BGS watchlist
+            "faccion", "faction", "fraktion", "facao", "фракц", "watchlist", "vigil", "seguimiento", "suivi", "uberwach", "acompanh", "bgs",
+            // Alerts & thresholds
+            "alerta", "alerte", "warnung", "оповещ", "тревог", "umbral", "threshold", "seuil", "schwellenwert", "порог", "limite",
+            "gravedad alta", "high gravity", "gravite", "schwerkraft", "гравитац", "gravidade",
+            "combustible", "fuel", "carburant", "treibstoff", "топлив", "combustivel",
+            "casco critico", "critical hull", "coque", "hulle", "корпус",
+            // Audio, voice, volume, mute, speech rate, radio, DSP, roger beep
+            "whisper", "micro", "voz", "voice", "voix", "stimme", "голос",
+            "volumen", "volume", "lautst", "громк", "sonido", "sound", "son ", "ton ", "som ", "звук", "audio",
+            "silenci", "mute", "muet", "stumm", "mudo", "тиш", "выключ",
+            "velocidad", "rate", "vitesse", "geschwindigkeit", "скорост", "velocidade",
+            "radio", "радио", "maestro", "master", "principal", "haupt", "главн", "мастер",
+            "roger", "pitido", "beep", "bip", "piep", "bipe", "сигнал", "dsp",
+            "hablar", "speak", "parler", "sprechen", "говори", "falar",
+            // UI scale & language
+            "escala", "echelle", "skalier", "масштаб", "fuente", "font", "schrift", "шрифт", "fonte",
+            "idioma", "language", "langue", "sprache", "язык",
+            // Integrations & wake word / hands-free / PTT
+            "integrac", "edsm", "spansh", "ardent", "galpedia", "dssa", "canonn", "discord",
+            "palabra clave", "wake word", "mot cle", "aktivierungswort", "ключев", "palavra chave",
+            "push to talk", "ptt", "manos libres", "hands free", "mains libres", "freisprech", "свободные руки", "maos livres"))
+            chunks.Insert(0, QueryAppConfigAudit());
         if (ContainsAny(p, "salud", "servicios externos", "integracion", "integraciones", "eddn", "edsm", "inara", "capi", "services health", "falla", "fallan"))
             chunks.Add(QueryServicesHealthReport());
         if (ContainsAny(p, "radio", "emisora", "musica", "lave radio", "hutton", "somafm") && CockpitRadio is not null)

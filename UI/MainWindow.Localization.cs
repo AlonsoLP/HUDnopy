@@ -277,6 +277,7 @@ public partial class MainWindow
         ApplyTextTree(ViewOperations, text, uppercaseTitles: true);
         ApplyTextTree(ViewInventory, text, uppercaseTitles: true);
         ApplyTextTree(ViewActivity, text, uppercaseTitles: true);
+        RefreshMicrophoneAvailabilityUi();
         ApplyTextTree(OperationsCombatSection, text, uppercaseTitles: true);
         LblExplorationBodies.Text = text["explorationTitle"].ToUpper(UiCulture);
         void SetColumn(System.Windows.Controls.DataGrid grid, int index, OperationsValue kind)

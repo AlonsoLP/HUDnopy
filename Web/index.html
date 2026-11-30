@@ -722,44 +722,22 @@
         <div class="hud-card module-section" data-section-title="Copiloto IA" data-section-key="ai-copilot">
           <h3><span data-operations-key="aiCopilotTitle">Copiloto IA Conversacional (COVAS)</span></h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-            <button class="deck-button icon-action-btn" onclick="runWebAiQuick('status')" data-operations-tooltip-key="aiQuickStatusBtn" title="Estado">📊</button>
-            <button class="deck-button icon-action-btn" onclick="runWebAiQuick('preflight')" data-operations-tooltip-key="aiPreFlightBtn" title="Chequeo pre-vuelo">✈</button>
-            <button class="deck-button icon-action-btn" onclick="runWebAiQuick('galnet')" data-operations-tooltip-key="aiSummarizeGalnet" title="GalNet">📰</button>
-            <button class="deck-button icon-action-btn" onclick="runWebAiQuick('session')" data-operations-tooltip-key="aiSummarizeSession" title="Sesión">📖</button>
-            <button class="deck-button icon-action-btn" onclick="runWebAiQuick('clear')" data-operations-tooltip-key="aiClearChat" title="Limpiar">🧹</button>
-            <button class="deck-button icon-action-btn" onclick="exportWebAiChat()" data-operations-tooltip-key="aiExportChatBtn" title="Exportar chat">📝</button>
             <button class="deck-button icon-action-btn" onclick="speakWebGalnet(true)" data-operations-tooltip-key="galnetStop" title="Detener voz">⏹</button>
+            <button class="deck-button icon-action-btn" onclick="copyWebAiChat()" data-operations-tooltip-key="aiCopyChatBtn" title="Copiar chat">📋</button>
+            <button class="deck-button icon-action-btn" onclick="exportWebAiChat()" data-operations-tooltip-key="aiExportChatBtn" title="Exportar chat">📝</button>
+            <button class="deck-button icon-action-btn" onclick="runWebAiQuick('clear')" data-operations-tooltip-key="aiClearChat" title="Limpiar">🧹</button>
           </div>
-          <div id="webAiChatLog" style="min-height:180px;max-height:360px;overflow-y:auto;background:#080A0E;border:1px solid var(--hud-border);padding:10px;margin-bottom:10px;white-space:pre-wrap;font-size:0.88rem;line-height:1.45;"></div>
+          <div id="webAiVisualizer" class="audio-viz-box" style="margin-bottom:10px;">
+            <div class="audio-viz-meta"><span id="webAiVizBeacon" class="audio-viz-beacon">● STANDBY</span><span id="webAiVizSub" class="audio-viz-sub">COVAS ready</span></div>
+            <div id="webAiVizBars" class="audio-viz-bars"></div>
+          </div>
+          <div id="webAiChatLog" class="web-ai-chat-log"></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <input id="webAiPrompt" type="text" data-operations-placeholder="aiPromptPlaceholder" placeholder="Pregunta a COVAS o da una orden..." style="flex:1;min-width:180px;padding:8px 10px;background:#080A0E;color:var(--hud-text);border:1px solid var(--hud-border);" onkeydown="if(event.key==='Enter')sendWebAiPrompt();" />
             <button id="btnWebAiVision" class="deck-button icon-action-btn" onclick="sendWebAiVision()" data-operations-tooltip-key="aiVisionBtn" title="Analizar pantalla">👁</button>
             <button id="btnWebAiHandsFree" class="deck-button icon-action-btn" onclick="toggleWebAiHandsFree()" data-operations-tooltip-key="aiHandsFreeBtn" title="Manos libres">🎙</button>
             <button id="btnWebAiMic" class="deck-button icon-action-btn" onclick="toggleWebAiVoice()" data-operations-tooltip-key="aiVoiceBtn" title="Hablar">🎤</button>
             <button id="btnWebAiSend" class="deck-button icon-action-btn" onclick="sendWebAiPrompt()" data-operations-tooltip-key="aiSend" title="Enviar">➤</button>
-          </div>
-          <div id="webAiVisualizer" class="audio-viz-box" style="margin-top:10px;">
-            <div class="audio-viz-meta"><span id="webAiVizBeacon" class="audio-viz-beacon">● STANDBY</span><span id="webAiVizSub" class="audio-viz-sub">COVAS ready</span></div>
-            <div id="webAiVizBars" class="audio-viz-bars"></div>
-          </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--hud-border);font-size:0.84rem;color:var(--hud-text);">
-            <button id="btnWebMuteVoice" type="button" class="deck-button icon-action-btn" onclick="toggleWebAudioMute('voice')">🔊</button>
-            <span data-flight-key="audioVoice" style="color:var(--hud-muted);">Voz COVAS</span>
-            <button id="btnWebVoiceVolMinus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webMixerVoice', -5, v => setWebAudioMixer({voiceVolume: v}))">−</button>
-            <input id="webMixerVoice" type="range" min="0" max="100" step="5" value="100" style="flex:1;min-width:110px;" onchange="setWebAudioMixer({voiceVolume:Number(this.value)})" />
-            <button id="btnWebVoiceVolPlus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webMixerVoice', 5, v => setWebAudioMixer({voiceVolume: v}))">+</button>
-            <span id="webMixerVoiceVal" style="min-width:44px;text-align:right;font-weight:700;color:var(--hud-accent);">100 %</span>
-          </div>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:0.84rem;color:var(--hud-text);">
-            <label style="display:inline-flex;align-items:center;gap:6px;color:var(--hud-muted);">
-              <span data-flight-key="audioVoiceDspLabel">DSP COVAS:</span>
-              <select id="webVoiceDspMode" onchange="setWebAudioMixer({voiceDspMode:this.value})" style="min-height:38px;">
-                <option value="natural" data-flight-key="audioVoiceDspNatural">Natural (Original)</option>
-                <option value="covas" data-flight-key="audioVoiceDspCovas">COVAS Nave (IA)</option>
-                <option value="eva" data-flight-key="audioVoiceDspEva">Casco EVA / Intercom</option>
-              </select>
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webAudioRogerBeep" type="checkbox" onchange="setWebAudioMixer({rogerBeep:this.checked})" /> <span data-flight-key="audioRogerBeep">Roger Beep COVAS</span></label>
           </div>
         </div>
         <div class="hud-card module-section" data-section-title="GalNet" data-section-key="galnet">
@@ -912,6 +890,17 @@
   <div id="toast">Comando enviado</div>
   <div id="alertToast" role="status" aria-live="assertive"><div id="alertToastTitle"></div><div id="alertToastMessage"></div></div>
 
+  <div id="webCovasProposalPopup" class="covas-proposal-popup" role="dialog" aria-label="Confirmación COVAS" hidden>
+    <div class="covas-proposal-body">
+      <div class="covas-proposal-tag">🤖 COVAS</div>
+      <div id="webCovasProposalQuestion" class="covas-proposal-question"></div>
+    </div>
+    <div class="covas-proposal-actions">
+      <button id="btnWebApplyCovasProposal" type="button" class="deck-button icon-action-btn" style="min-width:58px;min-height:54px;font-size:1.45rem;font-weight:800;" onclick="applyWebCovasProposalPopup()">✓</button>
+      <button id="btnWebDismissCovasProposal" type="button" class="deck-button icon-action-btn" style="min-width:58px;min-height:54px;font-size:1.4rem;" onclick="dismissWebCovasProposalPopup()">✕</button>
+    </div>
+  </div>
+
   <div id="webRowDetailOverlay" class="row-detail-overlay" hidden onclick="onWebRowDetailBackdropClick(event)">
     <div class="row-detail-card" role="dialog" aria-modal="true">
       <div class="row-detail-header">
@@ -929,6 +918,13 @@
         </div>
       </div>
       <div id="webRowDetailFields" class="row-detail-fields"></div>
+      <div id="webRowDetailCovasBox" class="row-detail-covas-box" hidden>
+        <div class="row-detail-covas-head">
+          <span class="row-detail-covas-title">🤖 COVAS</span>
+          <button id="btnWebOpenRowDetailInCovas" type="button" class="deck-button" style="min-height:38px;padding:0 12px;" onclick="openWebRowDetailInCovas()">💬 Abrir en COVAS</button>
+        </div>
+        <div id="webRowDetailCovasReply" class="row-detail-covas-reply"></div>
+      </div>
       <div id="webRowDetailContextActions" class="row-detail-context-actions" hidden></div>
     </div>
   </div>

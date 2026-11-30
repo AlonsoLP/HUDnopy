@@ -97,6 +97,51 @@ public partial class MainWindow
         _configService.Current.AiRequireWakeWord = ChkAiRequireWakeWord.IsChecked == true;
         _configService.Current.AiWakeWord = string.IsNullOrWhiteSpace(TxtAiWakeWord?.Text) ? "COVAS" : TxtAiWakeWord.Text.Trim();
         _configService.Save();
+        if (_webServer is not null)
+            _ = _webServer.BroadcastStateAsync();
+    }
+
+    private void ChkAiWakeWordFollowUp_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _configService is null || ChkAiWakeWordFollowUp is null) return;
+        bool enabled = ChkAiWakeWordFollowUp.IsChecked == true;
+        _configService.Current.AiWakeWordFollowUpEnabled = enabled;
+        if (AiWakeWordFollowUpPanel is not null)
+            AiWakeWordFollowUpPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (!enabled)
+            _aiCopilot.ClearWakeWordFollowUpWindow();
+        _configService.Save();
+        if (_webServer is not null)
+            _ = _webServer.BroadcastStateAsync();
+    }
+
+    private void SldAiWakeWordFollowUpSeconds_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        int secs = Math.Clamp((int)Math.Round(e.NewValue), 5, 60);
+        if (TxtAiWakeWordFollowUpValue is not null)
+            TxtAiWakeWordFollowUpValue.Text = $"{secs} s";
+        if (_suppressEvents || _configService is null) return;
+        _configService.Current.AiWakeWordFollowUpSeconds = secs;
+        _configService.Save();
+        if (_webServer is not null)
+            _ = _webServer.BroadcastStateAsync();
+    }
+
+    private void ChkAiPttAutoStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _configService is null || ChkAiPttAutoStop is null) return;
+        _configService.Current.AiPttAutoStopOnSilence = ChkAiPttAutoStop.IsChecked == true;
+        _configService.Save();
+    }
+
+    private void ChkAiAutoDisableWhenNoMic_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _configService is null || ChkAiAutoDisableWhenNoMic is null) return;
+        _configService.Current.AiAutoDisableWhenNoMic = ChkAiAutoDisableWhenNoMic.IsChecked == true;
+        _configService.Save();
+        RefreshMicrophoneAvailabilityUi();
+        if (_webServer is not null)
+            _ = _webServer.BroadcastStateAsync();
     }
 
     private void BtnClearAiMemory_Click(object sender, RoutedEventArgs e)
@@ -313,7 +358,10 @@ public partial class MainWindow
         cfg.AiCustomPersonality = (TxtAiCustomPersonality?.Text ?? "").Trim();
         cfg.AiRequireWakeWord = ChkAiRequireWakeWord?.IsChecked == true;
         cfg.AiWakeWord = string.IsNullOrWhiteSpace(TxtAiWakeWord?.Text) ? "COVAS" : TxtAiWakeWord.Text.Trim();
+        if (ChkAiAutoDisableWhenNoMic is not null)
+            cfg.AiAutoDisableWhenNoMic = ChkAiAutoDisableWhenNoMic.IsChecked == true;
         _configService.Save();
+        RefreshMicrophoneAvailabilityUi();
         UpdateAiConfigVisibility();
     }
 
@@ -442,11 +490,13 @@ public partial class MainWindow
     {
         SetAiBusy(true);
         _aiStreamLineOpen = false;
+        _aiStreamReceivedChunkThisTurn = false;
         try
         {
             if (!string.IsNullOrWhiteSpace(userPromptLabel))
                 AppendAiChatLine("CMDR", userPromptLabel);
             var (_, reply) = await action();
+            await FlushPendingAiStreamChunksAsync();
             FinishAiStreamOrAppend(replySpeaker, reply);
             UpdateAiLatencyStatusBar();
         }
@@ -464,7 +514,11 @@ public partial class MainWindow
     private void BtnAiClearChat_Click(object sender, RoutedEventArgs e)
     {
         _aiCopilot.ClearHistory();
-        TxtAiChatHistory.Clear();
+        _aiStreamLineOpen = false;
+        _activeStreamTextBox = null;
+        _activeStreamBuffer.Clear();
+        _aiChatExportLines.Clear();
+        AiChatMessagesPanel?.Children.Clear();
     }
 
     private async Task SendAiPromptAsync(string prompt)
@@ -476,10 +530,12 @@ public partial class MainWindow
         TxtAiPrompt.Clear();
         SetAiBusy(true);
         _aiStreamLineOpen = false;
+        _aiStreamReceivedChunkThisTurn = false;
         try
         {
             AppendAiChatLine("CMDR", trimmed);
             var (_, reply) = await _aiCopilot.AskAsync(trimmed);
+            await FlushPendingAiStreamChunksAsync();
             if (!string.IsNullOrWhiteSpace(reply))
             {
                 FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
@@ -501,19 +557,176 @@ public partial class MainWindow
         }
     }
 
+    private bool _isAiBusy;
+
     private void SetAiBusy(bool busy)
     {
+        _isAiBusy = busy;
         BtnSendAiPrompt.IsEnabled = !busy;
-        BtnAiVoiceInput.IsEnabled = !busy || _isRecordingAiVoice;
-        BtnAiQuickStatus.IsEnabled = !busy;
-        BtnAiSummarizeGalnet.IsEnabled = !busy;
-        BtnAiSummarizeSession.IsEnabled = !busy;
+        BtnAiVoiceInput.IsEnabled = !IsDesktopVoiceDisabledByNoMic && (!busy || _isRecordingAiVoice);
         BtnAiVision.IsEnabled = !busy;
-        BtnAiPreFlightCheck.IsEnabled = !busy;
+        RefreshRowDetailCovasButtonState();
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _micRefreshDebounceTimer;
+    private bool _pendingVadRebindOnDefaultChange;
+    private bool _hasDesktopMicrophone = true;
+
+    private bool IsDesktopVoiceDisabledByNoMic =>
+        _configService is not null && _configService.Current.AiAutoDisableWhenNoMic && !_hasDesktopMicrophone;
+
+    private void StartMicrophonePresenceMonitor()
+    {
+        if (_audioDeviceEnumerator is not null)
+            return;
+        try
+        {
+            _audioDeviceEnumerator = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+            _audioDeviceNotifications = _audioDeviceEnumerator.CreateNotificationClient();
+            _audioDeviceNotifications.DeviceAdded += OnMicPresenceChanged;
+            _audioDeviceNotifications.DeviceRemoved += OnMicPresenceChanged;
+            _audioDeviceNotifications.DeviceStateChanged += OnMicPresenceChanged;
+            _audioDeviceNotifications.DefaultDeviceChanged += OnDefaultAudioDeviceChanged;
+        }
+        catch
+        {
+            StopMicrophonePresenceMonitor();
+        }
+    }
+
+    private void StopMicrophonePresenceMonitor()
+    {
+        if (_micRefreshDebounceTimer is not null)
+        {
+            _micRefreshDebounceTimer.Stop();
+            _micRefreshDebounceTimer = null;
+        }
+        if (_audioDeviceNotifications is not null)
+        {
+            _audioDeviceNotifications.DeviceAdded -= OnMicPresenceChanged;
+            _audioDeviceNotifications.DeviceRemoved -= OnMicPresenceChanged;
+            _audioDeviceNotifications.DeviceStateChanged -= OnMicPresenceChanged;
+            _audioDeviceNotifications.DefaultDeviceChanged -= OnDefaultAudioDeviceChanged;
+            try { _audioDeviceNotifications.Dispose(); } catch { }
+            _audioDeviceNotifications = null;
+        }
+        try { _audioDeviceEnumerator?.Dispose(); } catch { }
+        _audioDeviceEnumerator = null;
+    }
+
+    private void ScheduleDebouncedMicRefresh(bool rebindVadIfActive = false)
+    {
+        if (rebindVadIfActive)
+            _pendingVadRebindOnDefaultChange = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_micRefreshDebounceTimer is null)
+            {
+                _micRefreshDebounceTimer = new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(250)
+                };
+                _micRefreshDebounceTimer.Tick += (_, _) =>
+                {
+                    _micRefreshDebounceTimer?.Stop();
+                    bool shouldRebind = _pendingVadRebindOnDefaultChange;
+                    _pendingVadRebindOnDefaultChange = false;
+                    RefreshMicrophoneAvailabilityUi(notifyOnLoss: true);
+                    if (shouldRebind && _aiHandsFreeActive && _hasDesktopMicrophone)
+                    {
+                        try
+                        {
+                            StartVadRecorderInstance();
+                            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeStatusOn"]);
+                        }
+                        catch
+                        {
+                            // Keep existing state if the new endpoint is still initializing
+                        }
+                    }
+                };
+            }
+            _micRefreshDebounceTimer.Stop();
+            _micRefreshDebounceTimer.Start();
+        });
+    }
+
+    private void OnMicPresenceChanged(object? sender, EventArgs e) => ScheduleDebouncedMicRefresh();
+
+    private bool HasActiveWindowsMicrophone()
+    {
+        try
+        {
+            var enumerator = _audioDeviceEnumerator;
+            bool ownsEnumerator = enumerator is null;
+            enumerator ??= new NAudio.CoreAudioApi.MMDeviceEnumerator();
+            try
+            {
+                if (enumerator.HasDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.Role.Communications) ||
+                    enumerator.HasDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.Role.Multimedia))
+                {
+                    return true;
+                }
+                var devices = enumerator.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.DeviceState.Active);
+                bool any = devices.Count > 0;
+                foreach (var dev in devices)
+                {
+                    try { dev.Dispose(); } catch { }
+                }
+                return any;
+            }
+            finally
+            {
+                if (ownsEnumerator)
+                    enumerator.Dispose();
+            }
+        }
+        catch
+        {
+            try { return NAudio.Wave.WaveIn.DeviceCount > 0; }
+            catch { return true; }
+        }
+    }
+
+    internal void RefreshMicrophoneAvailabilityUi(bool notifyOnLoss = false)
+    {
+        bool hadMic = _hasDesktopMicrophone;
+        _hasDesktopMicrophone = HasActiveWindowsMicrophone();
+        if (BtnAiVoiceInput is null || BtnAiHandsFree is null || _configService is null)
+            return;
+
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        bool disableForNoMic = IsDesktopVoiceDisabledByNoMic;
+        if (disableForNoMic)
+        {
+            bool wasHandsFree = _aiHandsFreeActive;
+            if (_aiHandsFreeActive)
+                StopAiHandsFree();
+            if (_isRecordingAiVoice)
+                CleanupAiVoiceRecorder();
+            BtnAiVoiceInput.IsEnabled = false;
+            BtnAiVoiceInput.ToolTip = ops["aiNoMicTooltip"];
+            BtnAiHandsFree.IsEnabled = false;
+            BtnAiHandsFree.ToolTip = ops["aiNoMicTooltip"];
+            if (wasHandsFree || (notifyOnLoss && hadMic))
+                SetStatusBarMessage(ops["aiNoMicStatus"]);
+        }
+        else
+        {
+            BtnAiVoiceInput.IsEnabled = !_isAiBusy || _isRecordingAiVoice;
+            BtnAiVoiceInput.ToolTip = ops["aiVoiceBtn"];
+            BtnAiHandsFree.IsEnabled = true;
+            BtnAiHandsFree.ToolTip = _aiHandsFreeActive ? ops["aiHandsFreeListening"] : ops["aiHandsFreeBtn"];
+        }
     }
 
     private async void BtnAiVoiceInput_Click(object sender, RoutedEventArgs e)
     {
+        if (!_isRecordingAiVoice && IsDesktopVoiceDisabledByNoMic)
+        {
+            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["aiNoMicStatus"]);
+            return;
+        }
         if (!_isRecordingAiVoice && (!BtnAiVoiceInput.IsEnabled || _aiHandsFreeActive))
             return;
 
@@ -526,13 +739,50 @@ public partial class MainWindow
                 var format = new NAudio.Wave.WaveFormat(16000, 16, 1);
                 _aiVoiceWriter = new NAudio.Wave.WaveFileWriter(new NonClosingStream(_aiVoiceStream), format);
                 _aiVoiceRecorder = new NAudio.Wave.WaveIn { WaveFormat = format, BufferMilliseconds = 80 };
+                bool pttAutoStop = _configService.Current.AiPttAutoStopOnSilence;
+                bool pttSawSpeech = false;
+                int pttSilenceFrames = 0;
+                int pttTotalFrames = 0;
+                bool pttStopTriggered = false;
                 _aiVoiceRecorder.DataAvailable += (_, args) =>
                 {
-                    try { _aiVoiceWriter?.Write(args.Buffer, 0, args.BytesRecorded); } catch { }
+                    try
+                    {
+                        _aiVoiceWriter?.Write(args.Buffer, 0, args.BytesRecorded);
+                        _alertSpeechService.UpdateMicSpectrumFromPcm16(args.Buffer, args.BytesRecorded);
+                        if (pttAutoStop && !pttStopTriggered && args.BytesRecorded > 0)
+                        {
+                            pttTotalFrames++;
+                            var (rms, zcr) = ComputePcm16Features(args.Buffer, args.BytesRecorded);
+                            double threshold = Math.Clamp(_vadNoiseFloor * 2.3, 0.015, 0.05);
+                            bool isVoice = rms >= threshold && zcr is >= 0.02 and <= 0.50;
+                            if (isVoice)
+                            {
+                                pttSawSpeech = true;
+                                pttSilenceFrames = 0;
+                            }
+                            else if (pttSawSpeech)
+                            {
+                                pttSilenceFrames++;
+                            }
+
+                            if ((pttSawSpeech && pttSilenceFrames >= 12) || (!pttSawSpeech && pttTotalFrames >= 100))
+                            {
+                                pttStopTriggered = true;
+                                Dispatcher.BeginInvoke(() =>
+                                {
+                                    if (_isRecordingAiVoice)
+                                        BtnAiVoiceInput_Click(this, new RoutedEventArgs());
+                                });
+                            }
+                        }
+                    }
+                    catch { }
                 };
                 _alertSpeechService.StopSpeaking();
                 _aiVoiceRecorder.StartRecording();
                 _isRecordingAiVoice = true;
+                UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
                 BtnAiVoiceInput.Content = "⏹";
                 BtnAiVoiceInput.ToolTip = ops["aiVoiceStopBtn"];
                 System.Windows.Automation.AutomationProperties.SetName(BtnAiVoiceInput, ops["aiVoiceStopBtn"]);
@@ -575,15 +825,20 @@ public partial class MainWindow
 
         SetAiBusy(true);
         _aiStreamLineOpen = false;
+        _aiStreamReceivedChunkThisTurn = false;
         try
         {
             DateTime sentAt = DateTime.Now;
-            bool isGeminiVoice = string.Equals(_configService.Current.AiActiveProvider, "gemini", StringComparison.OrdinalIgnoreCase);
+            _currentVoiceSentAt = sentAt;
+            _voiceTranscriptAppendedForCurrentTurn = false;
+            bool usingWhisperLocal = string.Equals(_configService.Current.AiSttEngine, "whisper_local", StringComparison.OrdinalIgnoreCase);
+            bool isGeminiVoice = !usingWhisperLocal && string.Equals(_configService.Current.AiActiveProvider, "gemini", StringComparison.OrdinalIgnoreCase);
             if (isGeminiVoice)
                 AppendAiChatLine("CMDR", "🎤 [Comando de voz]", sentAt);
             SetStatusBarMessage(ops["aiVoiceProcessing"]);
             var (_, transcript, reply) = await _aiCopilot.AskWithAudioWavAsync(wavBytes);
-            if (!isGeminiVoice && !string.IsNullOrWhiteSpace(transcript))
+            await FlushPendingAiStreamChunksAsync();
+            if (!isGeminiVoice && !_voiceTranscriptAppendedForCurrentTurn && !string.IsNullOrWhiteSpace(transcript))
                 AppendAiChatLine("CMDR", transcript, sentAt);
             if (!string.IsNullOrWhiteSpace(reply))
             {
@@ -609,6 +864,8 @@ public partial class MainWindow
     private void CleanupAiVoiceRecorder()
     {
         _isRecordingAiVoice = false;
+        _alertSpeechService.ClearMicSpectrum();
+        UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
         try { _aiVoiceRecorder?.Dispose(); } catch { }
         _aiVoiceRecorder = null;
         try { _aiVoiceWriter?.Dispose(); } catch { }
@@ -634,6 +891,13 @@ public partial class MainWindow
             StartVadRecorderInstance();
             SubscribeAudioDeviceNotifications();
             _aiHandsFreeActive = true;
+            if (_webServer is not null)
+            {
+                _webServer.IsDesktopAiHandsFreeActive = true;
+                _ = _webServer.BroadcastStateAsync();
+            }
+            RefreshRowDetailCovasButtonState();
+            UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
             BtnAiHandsFree.Content = "🟢";
             BtnAiHandsFree.ToolTip = ops["aiHandsFreeListening"];
             System.Windows.Automation.AutomationProperties.SetName(BtnAiHandsFree, ops["aiHandsFreeListening"]);
@@ -671,57 +935,32 @@ public partial class MainWindow
 
     private void SubscribeAudioDeviceNotifications()
     {
-        UnsubscribeAudioDeviceNotifications();
-        try
-        {
-            _audioDeviceEnumerator = new NAudio.CoreAudioApi.MMDeviceEnumerator();
-            _audioDeviceNotifications = _audioDeviceEnumerator.CreateNotificationClient();
-            _audioDeviceNotifications.DefaultDeviceChanged += OnDefaultAudioDeviceChanged;
-        }
-        catch
-        {
-            // Optional hot-swap notification; ignore on restricted audio subsystems
-            UnsubscribeAudioDeviceNotifications();
-        }
+        StartMicrophonePresenceMonitor();
     }
 
     private void UnsubscribeAudioDeviceNotifications()
     {
-        if (_audioDeviceNotifications is not null)
-        {
-            _audioDeviceNotifications.DefaultDeviceChanged -= OnDefaultAudioDeviceChanged;
-            try { _audioDeviceNotifications.Dispose(); } catch { }
-            _audioDeviceNotifications = null;
-        }
-        try { _audioDeviceEnumerator?.Dispose(); } catch { }
-        _audioDeviceEnumerator = null;
+        // Kept alive for permanent hot-plug microphone presence monitoring; disposed in StopMicrophonePresenceMonitor().
     }
 
     private void OnDefaultAudioDeviceChanged(object? sender, NAudio.CoreAudioApi.DefaultDeviceChangedEventArgs e)
     {
-        if (!_aiHandsFreeActive || e.Flow != NAudio.CoreAudioApi.DataFlow.Capture)
+        if (e.Flow != NAudio.CoreAudioApi.DataFlow.Capture)
             return;
-
-        // Rebind hands-free VAD capture automatically when the Windows default microphone changes
-        Dispatcher.BeginInvoke(() =>
-        {
-            if (!_aiHandsFreeActive)
-                return;
-            try
-            {
-                StartVadRecorderInstance();
-                SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeStatusOn"]);
-            }
-            catch
-            {
-                // Keep existing state if the new endpoint is still initializing
-            }
-        });
+        ScheduleDebouncedMicRefresh(rebindVadIfActive: _aiHandsFreeActive);
     }
 
     private void StopAiHandsFree()
     {
         _aiHandsFreeActive = false;
+        _alertSpeechService.ClearMicSpectrum();
+        if (_webServer is not null)
+        {
+            _webServer.IsDesktopAiHandsFreeActive = false;
+            _ = _webServer.BroadcastStateAsync();
+        }
+        RefreshRowDetailCovasButtonState();
+        UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
         UnsubscribeAudioDeviceNotifications();
         lock (_vadLock)
         {
@@ -771,8 +1010,18 @@ public partial class MainWindow
             return;
         }
 
-        if (_alertSpeechService.IsSpeaking)
+        if (_alertSpeechService.IsSpeaking && Environment.TickCount64 >= _vadBargeInGraceUntilTick)
         {
+            // Keep a rolling pre-buffer during barge-in detection so the first syllables (e.g. "COVAS...") are never lost when TTS stops
+            byte[] preChunk = new byte[args.BytesRecorded];
+            Buffer.BlockCopy(args.Buffer, 0, preChunk, 0, args.BytesRecorded);
+            lock (_vadLock)
+            {
+                _vadPreBuffer.Enqueue(preChunk);
+                while (_vadPreBuffer.Count > 8)
+                    _vadPreBuffer.Dequeue();
+            }
+
             double bargeThreshold = Math.Max(0.065, _vadNoiseFloor * 4.5);
             if (rms >= bargeThreshold && zcr is >= 0.03 and <= 0.45)
             {
@@ -780,7 +1029,9 @@ public partial class MainWindow
                 if (_vadBargeInFrames >= 3)
                 {
                     _vadBargeInFrames = 0;
+                    _vadBargeInGraceUntilTick = Environment.TickCount64 + 900;
                     _alertSpeechService.StopSpeaking();
+                    _alertSpeechService.UpdateMicSpectrumFromPcm16(args.Buffer, args.BytesRecorded);
                 }
                 else
                 {
@@ -790,13 +1041,13 @@ public partial class MainWindow
             else
             {
                 _vadBargeInFrames = 0;
-                ResetVadBufferState();
                 return;
             }
         }
         else
         {
             _vadBargeInFrames = 0;
+            _alertSpeechService.UpdateMicSpectrumFromPcm16(args.Buffer, args.BytesRecorded);
         }
 
         // Adaptive noise floor (EMA updated during non-speech frames) + ZCR filter to reject engine rumble
@@ -904,14 +1155,20 @@ public partial class MainWindow
         {
             SetAiBusy(true);
             _aiStreamLineOpen = false;
+            _aiStreamReceivedChunkThisTurn = false;
             DateTime sentAt = DateTime.Now;
-            bool showCmdrImmediately = string.Equals(_configService.Current.AiActiveProvider, "gemini", StringComparison.OrdinalIgnoreCase)
+            _currentVoiceSentAt = sentAt;
+            _voiceTranscriptAppendedForCurrentTurn = false;
+            bool usingWhisperLocal = string.Equals(_configService.Current.AiSttEngine, "whisper_local", StringComparison.OrdinalIgnoreCase);
+            bool showCmdrImmediately = !usingWhisperLocal
+                && string.Equals(_configService.Current.AiActiveProvider, "gemini", StringComparison.OrdinalIgnoreCase)
                 && !_configService.Current.AiRequireWakeWord;
             if (showCmdrImmediately)
                 AppendAiChatLine("CMDR", "🎤 [Comando de voz]", sentAt);
             SetStatusBarMessage(ops["aiVoiceProcessing"]);
             var (_, transcript, reply) = await _aiCopilot.AskWithAudioWavAsync(wavBytes, isHandsFree: true);
-            if (!showCmdrImmediately && !string.IsNullOrWhiteSpace(transcript))
+            await FlushPendingAiStreamChunksAsync();
+            if (!showCmdrImmediately && !_voiceTranscriptAppendedForCurrentTurn && !string.IsNullOrWhiteSpace(transcript))
                 AppendAiChatLine("CMDR", transcript, sentAt);
             if (!string.IsNullOrWhiteSpace(reply))
                 FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
@@ -936,6 +1193,8 @@ public partial class MainWindow
             }
         }
     }
+
+    private long _vadBargeInGraceUntilTick;
 
     private void ResetVadBufferState()
     {
@@ -996,6 +1255,19 @@ public partial class MainWindow
     }
 
     private bool _aiStreamLineOpen;
+    private bool _aiStreamReceivedChunkThisTurn;
+    private string _lastCovasBubbleText = "";
+    private long _lastCovasBubbleTick;
+    private bool _voiceTranscriptAppendedForCurrentTurn;
+    private DateTime _currentVoiceSentAt;
+
+    private void HandleAiVoiceTranscriptReady(string transcript)
+    {
+        if (string.IsNullOrWhiteSpace(transcript) || _voiceTranscriptAppendedForCurrentTurn)
+            return;
+        _voiceTranscriptAppendedForCurrentTurn = true;
+        AppendAiChatLine("CMDR", transcript, _currentVoiceSentAt == default ? DateTime.Now : _currentVoiceSentAt);
+    }
 
     private string GetCovasSpeakerLabel()
     {
@@ -1018,31 +1290,139 @@ public partial class MainWindow
         SetStatusBarMessage($"COVAS: {_aiCopilot.LastResponseLatencyMs / 1000.0:0.0} s{ttft}{thinkTag} · {_aiCopilot.GetActiveProviderSummary()}");
     }
 
+    private Task FlushPendingAiStreamChunksAsync() =>
+        Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.Background).Task;
+
+    private readonly List<string> _aiChatExportLines = new();
+    private System.Windows.Controls.TextBox? _activeStreamTextBox;
+    private readonly System.Text.StringBuilder _activeStreamBuffer = new();
+    private string _activeStreamSpeaker = "COVAS";
+    private DateTime _activeStreamTimestamp;
+
+    private System.Windows.Controls.TextBox? AddAiChatBubble(string speaker, string message, DateTime ts)
+    {
+        if (AiChatMessagesPanel is null)
+            return null;
+
+        bool isUser = string.Equals(speaker, "CMDR", StringComparison.OrdinalIgnoreCase);
+        var header = new System.Windows.Controls.TextBlock
+        {
+            Text = $"{speaker}  ·  {ts:HH:mm:ss}",
+            FontSize = 10.5,
+            FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 0, 2)
+        };
+        header.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, isUser ? "HudAccentBrush" : "HudSecondaryBrush");
+
+        var body = new System.Windows.Controls.TextBox
+        {
+            Text = message,
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13,
+            Background = System.Windows.Media.Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            IsTabStop = false,
+            Cursor = System.Windows.Input.Cursors.IBeam
+        };
+        body.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "HudTextBrush");
+        body.SetResourceReference(System.Windows.Controls.Primitives.TextBoxBase.SelectionBrushProperty, "HudAccentBrush");
+
+        var stack = new StackPanel();
+        stack.Children.Add(header);
+        stack.Children.Add(body);
+
+        var bubble = new Border
+        {
+            MaxWidth = 580,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 6, 10, 6),
+            HorizontalAlignment = isUser ? System.Windows.HorizontalAlignment.Right : System.Windows.HorizontalAlignment.Left,
+            Margin = isUser ? new Thickness(48, 0, 0, 5) : new Thickness(0, 0, 48, 5),
+            Background = new System.Windows.Media.SolidColorBrush(isUser
+                ? System.Windows.Media.Color.FromRgb(0x18, 0x22, 0x32)
+                : System.Windows.Media.Color.FromRgb(0x10, 0x15, 0x1E)),
+            BorderThickness = isUser ? new Thickness(1, 1, 2.5, 1) : new Thickness(2.5, 1, 1, 1),
+            Child = stack
+        };
+        bubble.SetResourceReference(Border.BorderBrushProperty, isUser ? "HudAccentBrush" : "HudBorderBrush");
+
+        long lastTapTick = 0;
+        void CopyBubbleText()
+        {
+            string txt = body.Text?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(txt)) return;
+            try
+            {
+                System.Windows.Clipboard.SetText(txt);
+                SetStatusBarMessage($"✓ 📋 {speaker}");
+            }
+            catch { }
+        }
+        bubble.PreviewMouseLeftButtonDown += (_, ev) =>
+        {
+            if (ev.ClickCount == 2)
+                CopyBubbleText();
+        };
+        bubble.PreviewTouchDown += (_, _) =>
+        {
+            long now = Environment.TickCount64;
+            if (now - lastTapTick <= 360)
+            {
+                lastTapTick = 0;
+                CopyBubbleText();
+            }
+            else
+            {
+                lastTapTick = now;
+            }
+        };
+
+        AiChatMessagesPanel.Children.Add(bubble);
+        AiChatScrollViewer?.ScrollToEnd();
+        return body;
+    }
+
     private void AppendAiStreamChunk(string chunk)
     {
-        if (string.IsNullOrEmpty(chunk) || TxtAiChatHistory is null)
+        if (string.IsNullOrEmpty(chunk) || AiChatMessagesPanel is null)
             return;
-        if (!_aiStreamLineOpen)
+        if (!_aiStreamLineOpen || _activeStreamTextBox is null)
         {
             _aiStreamLineOpen = true;
-            TxtAiChatHistory.AppendText($"[{DateTime.Now:HH:mm:ss}] {GetCovasSpeakerLabel()}: ");
+            _aiStreamReceivedChunkThisTurn = true;
+            _activeStreamSpeaker = GetCovasSpeakerLabel();
+            _activeStreamTimestamp = DateTime.Now;
+            _activeStreamBuffer.Clear();
+            _activeStreamTextBox = AddAiChatBubble(_activeStreamSpeaker, "", _activeStreamTimestamp);
         }
-        TxtAiChatHistory.AppendText(chunk);
-        TxtAiChatHistory.ScrollToEnd();
+        _activeStreamBuffer.Append(chunk);
+        if (_activeStreamTextBox is not null)
+            _activeStreamTextBox.Text = _activeStreamBuffer.ToString();
+        AiChatScrollViewer?.ScrollToEnd();
     }
 
     private void CloseAiStreamLine()
     {
-        if (!_aiStreamLineOpen || TxtAiChatHistory is null)
+        if (!_aiStreamLineOpen)
             return;
         _aiStreamLineOpen = false;
-        TxtAiChatHistory.AppendText("\n\n");
-        TxtAiChatHistory.ScrollToEnd();
+        string finalText = _activeStreamBuffer.ToString().Trim();
+        if (!string.IsNullOrWhiteSpace(finalText))
+        {
+            _aiChatExportLines.Add($"[{_activeStreamTimestamp:HH:mm:ss}] {_activeStreamSpeaker}: {finalText}");
+            _lastCovasBubbleText = finalText;
+            _lastCovasBubbleTick = Environment.TickCount64;
+        }
+        _activeStreamTextBox = null;
+        _activeStreamBuffer.Clear();
+        AiChatScrollViewer?.ScrollToEnd();
     }
 
     private void FinishAiStreamOrAppend(string speaker, string fullReply)
     {
-        if (_aiStreamLineOpen)
+        if (_aiStreamLineOpen && _activeStreamTextBox is not null)
         {
             // Append any trailing action log lines (e.g., ⚡ / 🛰 / 📝) that were produced after the streamed prose
             int sep = fullReply?.IndexOf("\n\n", StringComparison.Ordinal) ?? -1;
@@ -1050,24 +1430,208 @@ public partial class MainWindow
             {
                 string extra = fullReply[(sep + 2)..].Trim();
                 if (!string.IsNullOrWhiteSpace(extra))
-                    TxtAiChatHistory.AppendText($"\n{extra}");
+                {
+                    _activeStreamBuffer.Append('\n').Append(extra);
+                    _activeStreamTextBox.Text = _activeStreamBuffer.ToString();
+                }
             }
             CloseAiStreamLine();
             return;
         }
-        AppendAiChatLine(speaker, fullReply);
+        if (_aiStreamReceivedChunkThisTurn)
+            return;
+        string trimmed = (fullReply ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+            return;
+        if (string.Equals(trimmed, _lastCovasBubbleText, StringComparison.Ordinal) &&
+            Environment.TickCount64 - _lastCovasBubbleTick < 5000)
+            return;
+        AppendAiChatLine(speaker, trimmed);
+        _lastCovasBubbleText = trimmed;
+        _lastCovasBubbleTick = Environment.TickCount64;
+    }
+
+    private void SyncConfigProposalToUi()
+    {
+        if (_configService is null)
+            return;
+        bool prev = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            var cfg = _configService.Current;
+            LoadV3IntegrationsConfigToUi(cfg);
+            if (ChkEnableEdsmSync is not null) ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
+            if (ChkEnableSpanshSystemData is not null) ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
+            UpdateCommunitySyncVisibility();
+            RefreshCommunitySyncStatus();
+            if (ChkAiRequireWakeWord is not null) ChkAiRequireWakeWord.IsChecked = cfg.AiRequireWakeWord;
+            if (TxtAiWakeWord is not null) TxtAiWakeWord.Text = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord;
+            if (ChkAiWakeWordFollowUp is not null) ChkAiWakeWordFollowUp.IsChecked = cfg.AiWakeWordFollowUpEnabled;
+            int fSecs = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
+            if (SldAiWakeWordFollowUpSeconds is not null) SldAiWakeWordFollowUpSeconds.Value = fSecs;
+            if (TxtAiWakeWordFollowUpValue is not null) TxtAiWakeWordFollowUpValue.Text = $"{fSecs} s";
+            if (AiWakeWordFollowUpPanel is not null) AiWakeWordFollowUpPanel.Visibility = cfg.AiWakeWordFollowUpEnabled ? Visibility.Visible : Visibility.Collapsed;
+            if (ChkAiPttAutoStop is not null) ChkAiPttAutoStop.IsChecked = cfg.AiPttAutoStopOnSilence;
+            if (ChkAiAutoDisableWhenNoMic is not null) ChkAiAutoDisableWhenNoMic.IsChecked = cfg.AiAutoDisableWhenNoMic;
+            if (ChkAiSpeakReplies is not null) ChkAiSpeakReplies.IsChecked = cfg.AiSpeakReplies;
+            if (CmbWhisperModel is not null) CmbWhisperModel.SelectedValue = cfg.WhisperModelId;
+            if (ChkAudioRogerBeep is not null) ChkAudioRogerBeep.IsChecked = cfg.AudioRogerBeepEnabled;
+            if (CmbVoiceDspMode is not null) CmbVoiceDspMode.SelectedValue = cfg.AudioVoiceDspMode;
+            if (TxtFuelLowThreshold is not null) TxtFuelLowThreshold.Text = cfg.FuelLowThresholdPercent.ToString();
+            if (TxtFuelCriticalThreshold is not null) TxtFuelCriticalThreshold.Text = cfg.FuelCriticalThresholdPercent.ToString();
+            if (TxtHullCriticalThreshold is not null) TxtHullCriticalThreshold.Text = cfg.HullCriticalThresholdPercent.ToString();
+            double clampedGrav = Math.Round(Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0), 1);
+            if (SldHighGravityThreshold is not null) SldHighGravityThreshold.Value = clampedGrav;
+            if (TxtHighGravityThresholdVal is not null) TxtHighGravityThresholdVal.Text = $"{clampedGrav:F1} G";
+            int clampedRate = Math.Clamp(cfg.SpeechRate, -5, 5);
+            if (SldSpeechRate is not null) SldSpeechRate.Value = clampedRate;
+            if (TxtSpeechRate is not null) TxtSpeechRate.Text = clampedRate.ToString("+0;-0;0");
+            RefreshAudioMixerUi();
+            RefreshMicrophoneAvailabilityUi();
+            RefreshWhisperStatusUi();
+            RefreshCovasProposalPopup();
+        }
+        finally
+        {
+            _suppressEvents = prev;
+        }
+    }
+
+    private string _activePopupProposalId = "";
+
+    private void ShowCovasProposalPopup(AiConfigProposal proposal)
+    {
+        if (CovasProposalPopup is null || TxtCovasProposalQuestion is null)
+            return;
+        _activePopupProposalId = proposal.Id;
+        TxtCovasProposalQuestion.Text = proposal.QuestionSummary;
+        CovasProposalPopup.Visibility = Visibility.Visible;
+    }
+
+    private void RefreshCovasProposalPopup()
+    {
+        if (CovasProposalPopup is null || TxtCovasProposalQuestion is null)
+            return;
+        var pending = _aiCopilot.GetPendingConfigProposals();
+        if (pending.Count == 0)
+        {
+            _activePopupProposalId = "";
+            CovasProposalPopup.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var next = pending[^1];
+        _activePopupProposalId = next.Id;
+        TxtCovasProposalQuestion.Text = next.QuestionSummary;
+        CovasProposalPopup.Visibility = Visibility.Visible;
+    }
+
+    private void BtnApplyCovasProposal_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_activePopupProposalId))
+            return;
+        string id = _activePopupProposalId;
+        var (ok, msg) = _aiCopilot.ApplyConfigProposal(id);
+        SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+        if (ok)
+        {
+            SyncConfigProposalToUi();
+            _ = _webServer?.BroadcastStateAsync();
+        }
+        RefreshCovasProposalPopup();
+    }
+
+    private void BtnDismissCovasProposal_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_activePopupProposalId))
+            _aiCopilot.DismissConfigProposal(_activePopupProposalId);
+        RefreshCovasProposalPopup();
+        _ = _webServer?.BroadcastStateAsync();
+    }
+
+    private void AddAiConfigProposalCard(AiConfigProposal proposal)
+    {
+        if (AiChatMessagesPanel is null)
+            return;
+        if (_aiStreamLineOpen)
+            CloseAiStreamLine();
+
+        var btnStyle = (Style)FindResource("HudButtonStyle");
+        var questionText = new System.Windows.Controls.TextBlock
+        {
+            Text = $"⚙ {proposal.QuestionSummary}",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        questionText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "HudTextBrush");
+
+        var btnApply = new System.Windows.Controls.Button
+        {
+            Content = "✓",
+            Style = btnStyle,
+            MinWidth = 40,
+            MinHeight = 38,
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 6, 0),
+            FontWeight = FontWeights.Bold
+        };
+        var btnDismiss = new System.Windows.Controls.Button
+        {
+            Content = "✕",
+            Style = btnStyle,
+            MinWidth = 40,
+            MinHeight = 38,
+            Padding = new Thickness(10, 4, 10, 4)
+        };
+
+        var buttonsPanel = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        buttonsPanel.Children.Add(btnApply);
+        buttonsPanel.Children.Add(btnDismiss);
+
+        var dock = new DockPanel();
+        DockPanel.SetDock(buttonsPanel, Dock.Right);
+        dock.Children.Add(buttonsPanel);
+        dock.Children.Add(questionText);
+
+        var card = new Border
+        {
+            MaxWidth = 580,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 7, 10, 7),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 48, 6),
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x14, 0x1C, 0x28)),
+            BorderThickness = new Thickness(1.5),
+            Child = dock
+        };
+        card.SetResourceReference(Border.BorderBrushProperty, "HudAccentBrush");
+
+        btnApply.Click += (_, _) =>
+        {
+            var (ok, msg) = _aiCopilot.ApplyConfigProposal(proposal.Id);
+            buttonsPanel.Visibility = Visibility.Collapsed;
+            questionText.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
+            questionText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, ok ? "HudAccentBrush" : "HudDangerBrush");
+            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+        };
+        btnDismiss.Click += (_, _) => AiChatMessagesPanel.Children.Remove(card);
+
+        AiChatMessagesPanel.Children.Add(card);
+        AiChatScrollViewer?.ScrollToEnd();
     }
 
     private void AppendAiChatLine(string speaker, string message, DateTime? timestamp = null)
     {
-        if (string.IsNullOrWhiteSpace(message))
+        if (string.IsNullOrWhiteSpace(message) || AiChatMessagesPanel is null)
             return;
         if (_aiStreamLineOpen)
             CloseAiStreamLine();
         DateTime ts = timestamp ?? DateTime.Now;
-        string block = $"[{ts:HH:mm:ss}] {speaker}: {message}\n\n";
-        TxtAiChatHistory.AppendText(block);
-        TxtAiChatHistory.ScrollToEnd();
+        AddAiChatBubble(speaker, message.Trim(), ts);
+        _aiChatExportLines.Add($"[{ts:HH:mm:ss}] {speaker}: {message.Trim()}");
     }
 
     /// <summary>
@@ -1232,15 +1796,24 @@ public partial class MainWindow
         UpdateCarrierTritiumCalc(_fileWatcher.State);
     }
 
-    private void HandleAiVoiceRateAdjust(int delta)
+    private void BtnCopyAiChat_Click(object sender, RoutedEventArgs e)
     {
-        int next = delta == 0 ? 0 : Math.Clamp((int)SldSpeechRate.Value + delta, -5, 5);
-        SldSpeechRate.Value = next;
+        if (_aiChatExportLines.Count == 0)
+            return;
+        try
+        {
+            System.Windows.Clipboard.SetText(string.Join("\n\n", _aiChatExportLines));
+            SetStatusBarMessage("✓ 📋 COVAS");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
     }
 
     private void BtnExportAiChat_Click(object sender, RoutedEventArgs e)
     {
-        if (TxtAiChatHistory is null || string.IsNullOrWhiteSpace(TxtAiChatHistory.Text))
+        if (_aiChatExportLines.Count == 0)
             return;
 
         var dialog = new Microsoft.Win32.SaveFileDialog
@@ -1253,7 +1826,7 @@ public partial class MainWindow
 
         try
         {
-            File.WriteAllText(dialog.FileName, "# HUDnopy COVAS Chat Log\n\n" + TxtAiChatHistory.Text, System.Text.Encoding.UTF8);
+            File.WriteAllText(dialog.FileName, "# HUDnopy COVAS Chat Log\n\n" + string.Join("\n\n", _aiChatExportLines), System.Text.Encoding.UTF8);
             SetStatusBarMessage($"✓ {string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["exportSuccess"], Path.GetFileName(dialog.FileName))}");
         }
         catch (Exception ex)

@@ -29,6 +29,8 @@ namespace HUDnopy.Services;
 /// <summary>
 /// Conversational COVAS AI copilot supporting Ollama, Gemini, OpenAI, voice input, and dynamic commentary.
 /// </summary>
+public sealed record AiConfigProposal(string Id, string Key, string Value, string QuestionSummary);
+
 public sealed partial class AiCopilotService : IDisposable
 {
     private readonly ConfigService _configService;
@@ -73,6 +75,9 @@ public sealed partial class AiCopilotService : IDisposable
 
     public event Action<string, string>? CopilotMessageAdded;
     public event Action<string>? CopilotStreamChunk;
+    public event Action<string>? VoiceTranscriptReady;
+    public event Action<AiConfigProposal>? ConfigProposalSuggested;
+    public event Action? ConfigProposalApplied;
     public event Action<string, string>? SpanshRouteRequested;
     public event Action<string>? SpanshServiceRequested;
     public event Action<string>? CopySystemRequested;
@@ -86,7 +91,6 @@ public sealed partial class AiCopilotService : IDisposable
     public event Action? ColonisationSupplierRequested;
     public event Action<string>? WishlistAddRequested;
     public event Action<double>? TritiumCalcRequested;
-    public event Action<int>? VoiceRateAdjustRequested;
     public event Action? MemoryChanged;
     public long LastResponseLatencyMs { get; private set; }
     public long LastFirstTokenLatencyMs { get; private set; }
@@ -1012,6 +1016,11 @@ public sealed partial class AiCopilotService : IDisposable
         return await AskAsync("Redacta una entrada breve de Cuaderno de Bitácora (máximo 1 párrafo, estilo diario de comandante) resumiendo mi sesión actual con los datos de telemetría disponibles.");
     }
 
+    /// <summary>
+    /// Clears any active wake-word follow-up grace window so the next hands-free utterance requires the wake word immediately.
+    /// </summary>
+    public void ClearWakeWordFollowUpWindow() => _wakeWordFollowUpUntilUtc = DateTimeOffset.MinValue;
+
     public async Task<(bool Success, string Transcript, string Reply)> AskWithAudioWavAsync(byte[] wavBytes, bool isHandsFree = false)
     {
         var cfg = _configService.Current;
@@ -1021,27 +1030,31 @@ public sealed partial class AiCopilotService : IDisposable
             return (false, "", "No se detectó audio del micrófono.");
 
         string wakeWord = (cfg.AiWakeWord ?? "COVAS").Trim();
-        bool inFollowUpWindow = DateTimeOffset.UtcNow <= _wakeWordFollowUpUntilUtc;
+        bool inFollowUpWindow = cfg.AiWakeWordFollowUpEnabled && DateTimeOffset.UtcNow <= _wakeWordFollowUpUntilUtc;
         bool requireWake = isHandsFree && cfg.AiRequireWakeWord && !string.IsNullOrWhiteSpace(wakeWord) && !inFollowUpWindow;
+        int followUpSeconds = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
 
         // 0. Offline Whisper.cpp STT when explicitly selected by the user (works with all LLM providers)
         if (string.Equals(cfg.AiSttEngine, "whisper_local", StringComparison.OrdinalIgnoreCase) &&
             OfflineWhisperStt is not null)
         {
-            var (wOk, wTranscript) = await OfflineWhisperStt.TranscribeWavAsync(wavBytes, cfg.InterfaceLanguage, cfg.WhisperModelId);
-            if (!wOk || string.IsNullOrWhiteSpace(wTranscript))
+            var (wOk, wTranscript) = await OfflineWhisperStt.TranscribeWavAsync(wavBytes, cfg.InterfaceLanguage, cfg.WhisperModelId, wakeWord);
+            if (!wOk)
                 return (false, "", string.IsNullOrWhiteSpace(wTranscript) ? "No se pudo transcribir el audio con Whisper." : wTranscript);
+            if (string.IsNullOrWhiteSpace(wTranscript))
+                return isHandsFree ? (true, "", "") : (false, "", "No se detectó voz en el audio.");
             if (IsSilenceVoiceCommand(wTranscript))
             {
                 _wakeWordFollowUpUntilUtc = DateTimeOffset.MinValue;
                 _speechService.StopSpeaking();
                 return (true, "🔇", "");
             }
-            if (requireWake && !wTranscript.Contains(wakeWord, StringComparison.OrdinalIgnoreCase))
+            if (requireWake && !ContainsWakeWord(wTranscript, wakeWord))
                 return (true, "", "");
+            VoiceTranscriptReady?.Invoke(wTranscript);
             var (wChatOk, wChatReply) = await AskAsync(wTranscript);
-            if (wChatOk && isHandsFree)
-                _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(18);
+            if (wChatOk && isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
+                _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(followUpSeconds);
             return (wChatOk, wTranscript, wChatReply);
         }
 
@@ -1078,7 +1091,9 @@ public sealed partial class AiCopilotService : IDisposable
                     onTextChunk: chunk => CopilotStreamChunk?.Invoke(chunk),
                     onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; });
 
-                var (ok, reply) = await SendGeminiAudioAsync(cfg, wavBytes, requireWake ? wakeWord : null, streamSpeaker, recentHistory, ct);
+                // When wake-word gating is enabled, buffer the reply before streaming TTS/UI so non-matching speech is never spoken or shown.
+                var activeStreamSpeaker = requireWake ? null : streamSpeaker;
+                var (ok, reply) = await SendGeminiAudioAsync(cfg, wavBytes, requireWake ? wakeWord : null, activeStreamSpeaker, recentHistory, ct);
                 if (ct.IsCancellationRequested)
                     return (false, "", "");
                 if (!ok)
@@ -1097,6 +1112,20 @@ public sealed partial class AiCopilotService : IDisposable
                     _wakeWordFollowUpUntilUtc = DateTimeOffset.MinValue;
                     _speechService.StopSpeaking();
                     return (true, "🔇", "");
+                }
+                if (requireWake)
+                {
+                    if (!reply.Contains("[[WAKE]]", StringComparison.OrdinalIgnoreCase))
+                    {
+                        LastResponseLatencyMs = 0;
+                        return (true, "", "");
+                    }
+                    reply = reply.Replace("[[WAKE]]", "", StringComparison.OrdinalIgnoreCase).Trim();
+                    if (string.IsNullOrWhiteSpace(reply))
+                    {
+                        LastResponseLatencyMs = 0;
+                        return (true, "", "");
+                    }
                 }
 
                 if (reply.Contains("[[QUERY", StringComparison.OrdinalIgnoreCase))
@@ -1133,8 +1162,8 @@ public sealed partial class AiCopilotService : IDisposable
                         _history.RemoveRange(0, _history.Count - 12);
                 }
 
-                if (isHandsFree)
-                    _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(18);
+                if (isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
+                    _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(followUpSeconds);
                 if (cfg.AiSpeakReplies && !string.IsNullOrWhiteSpace(finalReply) && !streamSpeaker.SpokeAnySentence)
                     _speechService.SpeakCustomText(NormalizeTextForSpeech(finalReply, cfg.InterfaceLanguage));
                 return (true, "🎤 [Comando de voz]", finalReply);
@@ -1164,13 +1193,76 @@ public sealed partial class AiCopilotService : IDisposable
             return (true, "🔇", "");
         }
 
-        if (requireWake && !transcript.Contains(wakeWord, StringComparison.OrdinalIgnoreCase))
+        if (requireWake && !ContainsWakeWord(transcript, wakeWord))
             return (true, "", "");
 
+        VoiceTranscriptReady?.Invoke(transcript);
         var (chatOk, chatReply) = await AskAsync(transcript);
-        if (chatOk && isHandsFree)
-            _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(18);
+        if (chatOk && isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
+            _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(followUpSeconds);
         return (chatOk, transcript, chatReply);
+    }
+
+    internal static bool ContainsWakeWord(string transcript, string wakeWord)
+    {
+        if (string.IsNullOrWhiteSpace(transcript) || string.IsNullOrWhiteSpace(wakeWord))
+            return false;
+        string normText = NormalizeVoiceMatchText(transcript, null);
+        string normWake = NormalizeVoiceMatchText(wakeWord, null);
+        if (string.IsNullOrWhiteSpace(normWake))
+            return false;
+        if (normText.Contains(normWake, StringComparison.Ordinal))
+            return true;
+
+        // Phonetic normalization + edit-distance <= 1 fallback for STT variants (e.g. Whisper transcribing "COVAS" as "cobas", "kovas", "copas")
+        string phonWake = NormalizePhonetic(normWake);
+        if (string.IsNullOrWhiteSpace(phonWake))
+            return false;
+        string phonText = NormalizePhonetic(normText);
+        if (phonText.Contains(phonWake, StringComparison.Ordinal))
+            return true;
+
+        if (phonWake.Length >= 4)
+        {
+            foreach (string token in phonText.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (Math.Abs(token.Length - phonWake.Length) <= 1 && ComputeEditDistance(token, phonWake) <= 1)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static string NormalizePhonetic(string text)
+    {
+        var sb = new System.Text.StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            if (c == 'v') sb.Append('b');
+            else if (c is 'k' or 'q') sb.Append('c');
+            else if (c == 'z') sb.Append('s');
+            else if (c != 'h') sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private static int ComputeEditDistance(string a, string b)
+    {
+        int n = a.Length, m = b.Length;
+        var prev = new int[m + 1];
+        var curr = new int[m + 1];
+        for (int j = 0; j <= m; j++) prev[j] = j;
+        for (int i = 1; i <= n; i++)
+        {
+            curr[0] = i;
+            for (int j = 1; j <= m; j++)
+            {
+                int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                curr[j] = Math.Min(Math.Min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost);
+            }
+            (prev, curr) = (curr, prev);
+        }
+        return prev[m];
     }
 
     internal static bool IsSilenceVoiceCommand(string text)

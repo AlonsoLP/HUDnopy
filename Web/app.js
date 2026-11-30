@@ -2143,7 +2143,8 @@ function connectWs() {
       connectionKey = 'disconnected';
       badge.textContent = 'DISCONNECTED ↻';
       badge.style.cursor = 'pointer';
-      badge.onclick = () => { badge.onclick = null; badge.style.cursor = ''; connectWs(); };
+      badge.onclick = () => { badge.onclick = null; badge.style.cursor = ''; checkWebMicrophoneAvailability();
+connectWs(); };
       fetch('/api/state', { cache: 'no-store' }).then(response => {
         if (response.status === 401)
           location.replace('/login');
@@ -2190,10 +2191,82 @@ document.getElementById('deckSearch').addEventListener('input', () => {
     renderCustomDeckTabs(lastPayload.deckTabs);
 });
 
-function exportWebAiChat() {
+const webAiChatExportLines = [];
+
+function appendWebAiChatBubble(who, msg) {
   const log = document.getElementById('webAiChatLog');
-  if (!log || !log.textContent.trim()) return;
-  const blob = new Blob(['# HUDnopy COVAS Chat Log\n\n' + log.textContent], { type: 'text/markdown;charset=utf-8' });
+  if (!log || !msg) return;
+  const ts = new Date().toLocaleTimeString();
+  const isUser = String(who || '').toUpperCase() === 'CMDR';
+  const bubble = document.createElement('div');
+  bubble.className = isUser ? 'ai-chat-bubble user' : 'ai-chat-bubble covas';
+  const meta = document.createElement('div');
+  meta.className = 'ai-chat-bubble-meta';
+  meta.textContent = `${who} · ${ts}`;
+  const body = document.createElement('div');
+  body.textContent = String(msg).trim();
+  bubble.append(meta, body);
+  let lastTap = 0;
+  const copyThisBubble = () => copyWebQuickText(body.textContent || '');
+  bubble.ondblclick = copyThisBubble;
+  bubble.addEventListener('touchend', () => {
+    const now = Date.now();
+    if (now - lastTap <= 360) { lastTap = 0; copyThisBubble(); }
+    else { lastTap = now; }
+  }, { passive: true });
+  log.append(bubble);
+  log.scrollTop = log.scrollHeight;
+  webAiChatExportLines.push(`[${ts}] ${who}: ${String(msg).trim()}`);
+}
+
+function appendWebAiConfigProposal(proposal) {
+  const log = document.getElementById('webAiChatLog');
+  if (!log || !proposal) return;
+  const id = proposal.Id || proposal.id || '';
+  const question = proposal.QuestionSummary || proposal.questionSummary || '';
+  if (!id || !question) return;
+  const card = document.createElement('div');
+  card.className = 'ai-proposal-card';
+  const textEl = document.createElement('span');
+  textEl.textContent = `⚙ ${question}`;
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'ai-proposal-actions';
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'deck-button icon-action-btn';
+  okBtn.textContent = '✓';
+  okBtn.onclick = async () => {
+    okBtn.disabled = true;
+    try {
+      const res = await postWebJson('/api/ai/config-proposal/apply', { id });
+      actionsEl.remove();
+      textEl.textContent = res.success ? `✓ ${res.message || question}` : `⚠ ${res.message || 'Error'}`;
+      textEl.style.color = res.success ? 'var(--hud-accent)' : 'var(--hud-danger)';
+    } catch (err) {
+      okBtn.disabled = false;
+      showToast(`⚠ ${err}`);
+    }
+  };
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'deck-button icon-action-btn';
+  cancelBtn.textContent = '✕';
+  cancelBtn.onclick = () => card.remove();
+  actionsEl.append(okBtn, cancelBtn);
+  card.append(textEl, actionsEl);
+  log.append(card);
+  log.scrollTop = log.scrollHeight;
+}
+
+function copyWebAiChat() {
+  if (!webAiChatExportLines.length) return;
+  copyWebQuickText(webAiChatExportLines.join('\n\n'));
+}
+window.copyWebAiChat = copyWebAiChat;
+
+function exportWebAiChat() {
+  if (!webAiChatExportLines.length) return;
+  const blob = new Blob(['# HUDnopy COVAS Chat Log\n\n' + webAiChatExportLines.join('\n\n')], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -2224,12 +2297,7 @@ async function sendWebAiVision() {
   const input = document.getElementById('webAiPrompt');
   const prompt = (input?.value || '').trim();
   if (input) input.value = '';
-  const log = document.getElementById('webAiChatLog');
-  const append = (who, msg) => {
-    if (!log) return;
-    log.textContent += `[${new Date().toLocaleTimeString()}] ${who}: ${msg}\n\n`;
-    log.scrollTop = log.scrollHeight;
-  };
+  const append = (who, msg) => appendWebAiChatBubble(who, msg);
   append('CMDR', prompt ? `👁 ${prompt}` : '👁');
   const btn = document.getElementById('btnWebAiVision');
   if (btn) btn.disabled = true;
@@ -2248,26 +2316,88 @@ async function sendWebAiPrompt(overrideText) {
   const prompt = (overrideText ?? input.value).trim();
   if (!prompt) return;
   input.value = '';
-  const log = document.getElementById('webAiChatLog');
-  const append = (who, msg) => {
-    log.textContent += `[${new Date().toLocaleTimeString()}] ${who}: ${msg}\n\n`;
-    log.scrollTop = log.scrollHeight;
-  };
+  const append = (who, msg) => appendWebAiChatBubble(who, msg);
   append('CMDR', prompt);
   const btn = document.getElementById('btnWebAiSend');
+  webAiBusy = true;
+  if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
   btn.disabled = true;
   try {
     const data = await postWebJson('/api/ai/ask', { prompt });
     append('COVAS', data.reply || '---');
+    if (Array.isArray(data.proposals) && data.proposals.length > 0) {
+      renderWebCovasProposalPopup({ pendingAiProposals: data.proposals });
+    }
   } catch (err) {
     append('COVAS', String(err));
   } finally {
+    webAiBusy = false;
     btn.disabled = false;
+    if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
   }
 }
 
 let webAiRecognition = null;
 let webAiHandsFreeActive = false;
+let webAiBusy = false;
+let webHasMicrophone = true;
+
+function refreshWebMicButtonsState() {
+  const micBtn = document.getElementById('btnWebAiMic');
+  const hfBtn = document.getElementById('btnWebAiHandsFree');
+  if (!micBtn && !hfBtn) return;
+  const autoDisable = lastPayload && typeof lastPayload.aiAutoDisableWhenNoMic === 'boolean'
+    ? lastPayload.aiAutoDisableWhenNoMic
+    : true;
+  const disableForNoMic = autoDisable && !webHasMicrophone;
+  const noMicTip = operationsTranslations?.aiNoMicTooltip || 'No microphone connected';
+  if (disableForNoMic) {
+    if (webAiHandsFreeActive) {
+      webAiHandsFreeActive = false;
+      if (webAiRecognition) { try { webAiRecognition.stop(); } catch { } }
+      if (hfBtn) {
+        hfBtn.textContent = '🎙';
+        hfBtn.style.background = '';
+        hfBtn.style.color = '';
+      }
+      if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
+    }
+    if (micBtn) { micBtn.disabled = true; micBtn.title = noMicTip; }
+    if (hfBtn) { hfBtn.disabled = true; hfBtn.title = noMicTip; }
+  } else {
+    if (micBtn) { micBtn.disabled = false; micBtn.title = operationsTranslations?.aiVoiceBtn || 'Speak'; }
+    if (hfBtn) {
+      hfBtn.disabled = false;
+      hfBtn.title = webAiHandsFreeActive
+        ? (operationsTranslations?.aiHandsFreeListening || 'Listening...')
+        : (operationsTranslations?.aiHandsFreeBtn || 'Hands-free');
+    }
+  }
+}
+
+async function checkWebMicrophoneAvailability() {
+  try {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      webHasMicrophone = true;
+      refreshWebMicButtonsState();
+      return;
+    }
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    if (Array.isArray(devices) && devices.length > 0) {
+      webHasMicrophone = devices.some(d => d && d.kind === 'audioinput');
+    } else {
+      // Empty list usually means the browser is hiding devices until permission is granted (Safari/Firefox/Brave)
+      webHasMicrophone = true;
+    }
+  } catch {
+    webHasMicrophone = true;
+  }
+  refreshWebMicButtonsState();
+}
+
+if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+  navigator.mediaDevices.addEventListener('devicechange', () => { checkWebMicrophoneAvailability(); });
+}
 
 function openWebInaraCurrentSystem() {
   const sys = lastPayload?.state?.CurrentSystem;
@@ -2288,6 +2418,8 @@ function toggleWebAiHandsFree() {
       btn.style.color = '';
       btn.title = operationsTranslations?.aiHandsFreeBtn || 'Hands-free';
     }
+    if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
+    if (typeof setWebAiVisualizerListening === 'function') setWebAiVisualizerListening(false);
     return;
   }
   webAiHandsFreeActive = true;
@@ -2297,8 +2429,12 @@ function toggleWebAiHandsFree() {
     btn.style.color = '#080A0E';
     btn.title = operationsTranslations?.aiHandsFreeListening || 'Listening...';
   }
+  if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
+  if (typeof setWebAiVisualizerListening === 'function') setWebAiVisualizerListening(true);
   startWebAiHandsFreeLoop();
 }
+
+let webWakeWordFollowUpUntilMs = 0;
 
 function startWebAiHandsFreeLoop() {
   if (!webAiHandsFreeActive) return;
@@ -2309,7 +2445,22 @@ function startWebAiHandsFreeLoop() {
   webAiRecognition.interimResults = false;
   webAiRecognition.onresult = e => {
     const transcript = e.results?.[0]?.[0]?.transcript || '';
-    if (transcript) sendWebAiPrompt(transcript);
+    if (!transcript) return;
+    const requireWake = !!(lastPayload && lastPayload.aiRequireWakeWord);
+    const followUpEnabled = !!(lastPayload && lastPayload.aiWakeWordFollowUpEnabled);
+    const followUpSeconds = Math.max(5, Math.min(60, Number(lastPayload?.aiWakeWordFollowUpSeconds) || 15));
+    const inFollowUp = followUpEnabled && Date.now() <= webWakeWordFollowUpUntilMs;
+    const wakeWord = String((lastPayload && lastPayload.aiWakeWord) || 'COVAS').trim();
+    if (requireWake && !inFollowUp && wakeWord) {
+      const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      if (!norm(transcript).includes(norm(wakeWord))) return;
+    }
+    if (requireWake && followUpEnabled) {
+      webWakeWordFollowUpUntilMs = Date.now() + followUpSeconds * 1000;
+    } else {
+      webWakeWordFollowUpUntilMs = 0;
+    }
+    sendWebAiPrompt(transcript);
   };
   webAiRecognition.onend = () => {
     webAiRecognition = null;
@@ -2322,18 +2473,37 @@ function startWebAiHandsFreeLoop() {
   try { webAiRecognition.start(); } catch { }
 }
 
+function setWebAiVisualizerListening(active) {
+  const aiBox = document.getElementById('webAiVisualizer');
+  const aiBeacon = document.getElementById('webAiVizBeacon');
+  const aiSub = document.getElementById('webAiVizSub');
+  if (!aiBox || !aiBeacon || !aiSub) return;
+  const fl = (lastPayload && lastPayload.flight) || {};
+  if (active) {
+    aiBox.classList.add('active');
+    aiBeacon.textContent = fl.vizListening || '● LISTENING';
+    aiSub.textContent = fl.vizMicActive || 'Microphone active';
+  } else {
+    aiBox.classList.remove('active');
+    aiBeacon.textContent = fl.vizStandby || '● STANDBY';
+    aiSub.textContent = fl.vizCovasReady || 'COVAS ready';
+  }
+}
+
 function toggleWebAiVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { showToast(inputTranslations?.webSpeechUnsupported || 'Web Speech API is not supported in this browser'); return; }
   const btn = document.getElementById('btnWebAiMic');
   if (webAiRecognition) {
     webAiRecognition.stop();
+    setWebAiVisualizerListening(false);
     return;
   }
   webAiRecognition = new SR();
   webAiRecognition.lang = sectionLanguage || 'en-GB';
   webAiRecognition.interimResults = false;
   btn.textContent = '⏹';
+  setWebAiVisualizerListening(true);
   webAiRecognition.onresult = e => {
     const transcript = e.results?.[0]?.[0]?.transcript || '';
     if (transcript) sendWebAiPrompt(transcript);
@@ -2341,10 +2511,12 @@ function toggleWebAiVoice() {
   webAiRecognition.onend = () => {
     webAiRecognition = null;
     btn.textContent = '🎤';
+    if (!webAiHandsFreeActive) setWebAiVisualizerListening(false);
   };
   webAiRecognition.onerror = () => {
     webAiRecognition = null;
     btn.textContent = '🎤';
+    if (!webAiHandsFreeActive) setWebAiVisualizerListening(false);
   };
   webAiRecognition.start();
 }
@@ -2605,18 +2777,16 @@ async function runWebAiQuick(action) {
   const log = document.getElementById('webAiChatLog');
   if (action === 'clear') {
     await postWebJson('/api/ai/quick', { action: 'clear' });
-    if (log) log.textContent = '';
+    webAiChatExportLines.length = 0;
+    if (log) log.replaceChildren();
     return;
   }
   try {
-    if (log) log.textContent += `[COVAS] (${action})...\n`;
+    appendWebAiChatBubble('CMDR', `⚡ ${action}`);
     const data = await postWebJson('/api/ai/quick', { action });
-    if (log) {
-      log.textContent += `[COVAS] ${data.reply || ''}\n\n`;
-      log.scrollTop = log.scrollHeight;
-    }
+    appendWebAiChatBubble('COVAS', data.reply || '---');
   } catch (err) {
-    if (log) log.textContent += `[ERR] ${err}\n`;
+    appendWebAiChatBubble('COVAS', `⚠ ${err}`);
   }
 }
 
@@ -2641,7 +2811,57 @@ function statusHealthClass(status, enabled) {
   return 'status-off';
 }
 
+let activeWebCovasProposalId = '';
+
+function renderWebCovasProposalPopup(payload) {
+  const popup = document.getElementById('webCovasProposalPopup');
+  const qEl = document.getElementById('webCovasProposalQuestion');
+  if (!popup || !qEl) return;
+  const list = Array.isArray(payload?.pendingAiProposals) ? payload.pendingAiProposals : [];
+  if (!list.length) {
+    activeWebCovasProposalId = '';
+    popup.hidden = true;
+    return;
+  }
+  const latest = list[list.length - 1];
+  activeWebCovasProposalId = latest.Id || latest.id || '';
+  qEl.textContent = latest.QuestionSummary || latest.questionSummary || '';
+  popup.hidden = !activeWebCovasProposalId;
+}
+
+async function applyWebCovasProposalPopup() {
+  if (!activeWebCovasProposalId) return;
+  const id = activeWebCovasProposalId;
+  const btn = document.getElementById('btnWebApplyCovasProposal');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postWebJson('/api/ai/config-proposal/apply', { id });
+    showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
+    const popup = document.getElementById('webCovasProposalPopup');
+    if (popup) popup.hidden = true;
+    activeWebCovasProposalId = '';
+  } catch (err) {
+    showToast(`⚠ ${err}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.applyWebCovasProposalPopup = applyWebCovasProposalPopup;
+
+async function dismissWebCovasProposalPopup() {
+  const id = activeWebCovasProposalId;
+  const popup = document.getElementById('webCovasProposalPopup');
+  if (popup) popup.hidden = true;
+  activeWebCovasProposalId = '';
+  if (!id) return;
+  try { await postWebJson('/api/ai/config-proposal/dismiss', { id }); } catch { }
+}
+window.dismissWebCovasProposalPopup = dismissWebCovasProposalPopup;
+
 function renderWebBottomStatusBar(payload) {
+  if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
+  if (typeof refreshWebMicButtonsState === 'function') refreshWebMicButtonsState();
+  renderWebCovasProposalPopup(payload);
   const leftEl = document.getElementById('webStatusBarLeft');
   if (leftEl && typeof payload.statusBarText === 'string' && payload.statusBarText.trim()) {
     const msg = payload.statusBarText.trim();
@@ -3978,12 +4198,7 @@ function renderWebAudioMixer(mixer, radioStatus, radioStations) {
       v.style.color = muted ? 'var(--hud-muted)' : 'var(--hud-accent)';
     }
   };
-  applyMuteSlider('webMixerVoice', 'btnWebVoiceVolMinus', 'btnWebVoiceVolPlus', 'webMixerVoiceVal', 'btnWebMuteVoice', mixer.voiceVolume ?? 100, !!mixer.voiceMuted);
   applyMuteSlider('webRadioVolume', 'btnWebRadioVolMinus', 'btnWebRadioVolPlus', 'webRadioVolumeVal', 'btnWebMuteRadio', mixer.radioVolume ?? 45, !!mixer.radioMuted);
-  const dspSel = document.getElementById('webVoiceDspMode');
-  if (dspSel && mixer.voiceDspMode && document.activeElement !== dspSel) dspSel.value = mixer.voiceDspMode;
-  const rb = document.getElementById('webAudioRogerBeep');
-  if (rb) rb.checked = !!mixer.rogerBeep;
 }
 
 async function setWebAudioMixer(patch) {
@@ -4385,6 +4600,9 @@ function openWebRowDetailFromTr(tr) {
     const sysCopy = routeSystemNameToEnrich;
     rowContextActions.push({ label: `📋 ${sysCopy}`, onClick: () => copyWebQuickText(sysCopy) });
   }
+  const covasBox = document.getElementById('webRowDetailCovasBox');
+  if (covasBox) covasBox.hidden = true;
+  currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(resolveWebCovasKind(detailTbodyId, category), category, title, fields);
   renderWebRowDetailContextActions(rowContextActions);
   overlay.hidden = false;
 
@@ -4414,15 +4632,119 @@ function openWebRowDetailFromTr(tr) {
   }
 }
 
+let currentWebRowDetailCovasPrompt = '';
+let currentWebRowDetailCovasBtn = null;
+
+function resolveWebCovasKind(tbodyId, category) {
+  if (tbodyId === 'explorationBodiesTableBody') return 'body';
+  if (tbodyId === 'routeTableBody' || tbodyId === 'webSpanshStationsTableBody') return 'system';
+  if (tbodyId === 'missionsTableBody' || tbodyId === 'cgTableBody') return 'mission';
+  if (tbodyId === 'modulesTableBody' || tbodyId === 'engineersTableBody' || tbodyId === 'storedShipsTableBody' || tbodyId === 'storedModulesTableBody') return 'module';
+  if (tbodyId === 'cargoTableBody' || tbodyId === 'materialsTableBody' || tbodyId === 'marketTableBody') return 'cargo';
+  if (tbodyId === 'webGalnetTableBody') return 'galnet';
+  const cat = String(category || '').toLowerCase();
+  if (cat.includes('diagnos')) return 'diagnostic';
+  return 'generic';
+}
+
+function buildWebCovasDetailPrompt(kind, category, title, fields) {
+  const dp = (lastPayload && lastPayload.detailPopup) || {};
+  let summary = String(title || '').trim();
+  for (const f of (fields || [])) {
+    const val = String(f.value ?? '').replace(/[\r\n]+/g, ' ').trim();
+    if (!val || val === '—') continue;
+    const piece = `; ${f.label}: ${val}`;
+    if (summary.length + piece.length > 950) {
+      const rem = Math.max(0, 950 - summary.length);
+      if (rem > 16) summary += piece.slice(0, rem) + '…';
+      break;
+    }
+    summary += piece;
+  }
+  if (!summary) summary = `${category}: ${title}`;
+  const templates = {
+    body: dp.covasPromptBody || 'Analyze this celestial body and advise whether it is worth landing or mapping: {0}',
+    system: dp.covasPromptSystem || 'Give me a brief tactical summary of this system or route: {0}',
+    mission: dp.covasPromptMission || 'Summarize this mission and what I should prepare before heading to the destination: {0}',
+    module: dp.covasPromptModule || 'Give me brief tactical advice on this ship module or engineer: {0}',
+    cargo: dp.covasPromptCargo || 'What is this cargo or material mainly used for, and should I keep or sell it? {0}',
+    galnet: dp.covasPromptGalnet || 'Summarize this GalNet news article and its galactic impact briefly: {0}',
+    diagnostic: dp.covasPromptDiagnostic || 'Explain briefly what this HUDnopy diagnostic issue means and whether it affects flight: {0}',
+    generic: dp.covasPromptGeneric || 'Give me a brief, helpful cockpit summary or advice about this item: {0}'
+  };
+  return (templates[kind] || templates.generic).replace('{0}', summary);
+}
+
+function canShowWebRowDetailCovas() {
+  return !!(lastPayload && lastPayload.aiCopilotEnabled)
+    && !webAiHandsFreeActive
+    && !(lastPayload && lastPayload.aiHandsFreeActive)
+    && !!currentWebRowDetailCovasPrompt;
+}
+
+function refreshWebRowDetailCovasButtonState() {
+  if (!currentWebRowDetailCovasBtn) return;
+  const dp = (lastPayload && lastPayload.detailPopup) || {};
+  if (!canShowWebRowDetailCovas()) {
+    currentWebRowDetailCovasBtn.hidden = true;
+    return;
+  }
+  currentWebRowDetailCovasBtn.hidden = false;
+  currentWebRowDetailCovasBtn.disabled = webAiBusy;
+  currentWebRowDetailCovasBtn.textContent = webAiBusy
+    ? `⏳ ${dp.covasThinking || 'COVAS is thinking...'}`
+    : `🤖 ${dp.askCovas || 'Ask COVAS'}`;
+}
+
+async function askWebCovasFromRowDetail() {
+  if (webAiBusy || !currentWebRowDetailCovasPrompt || !canShowWebRowDetailCovas()) return;
+  const prompt = currentWebRowDetailCovasPrompt;
+  const dp = (lastPayload && lastPayload.detailPopup) || {};
+  const box = document.getElementById('webRowDetailCovasBox');
+  const replyEl = document.getElementById('webRowDetailCovasReply');
+  const openBtn = document.getElementById('btnWebOpenRowDetailInCovas');
+  if (box) box.hidden = false;
+  if (replyEl) replyEl.textContent = `⏳ ${dp.covasThinking || 'COVAS is thinking...'}`;
+  if (openBtn) openBtn.textContent = `💬 ${dp.openInCovas || 'Open in COVAS'}`;
+
+  const appendLog = (who, msg) => appendWebAiChatBubble(who, msg);
+  appendLog('CMDR', prompt);
+
+  webAiBusy = true;
+  refreshWebRowDetailCovasButtonState();
+  const sendBtn = document.getElementById('btnWebAiSend');
+  if (sendBtn) sendBtn.disabled = true;
+  try {
+    const data = await postWebJson('/api/ai/ask', { prompt });
+    const reply = data.reply || '---';
+    appendLog('COVAS', reply);
+    if (replyEl) replyEl.textContent = reply;
+  } catch (err) {
+    const errText = `⚠ ${String(err)}`;
+    appendLog('COVAS', errText);
+    if (replyEl) replyEl.textContent = errText;
+  } finally {
+    webAiBusy = false;
+    if (sendBtn) sendBtn.disabled = false;
+    refreshWebRowDetailCovasButtonState();
+  }
+}
+
+function openWebRowDetailInCovas() {
+  closeWebRowDetail();
+  const actBtn = document.querySelector('nav.tabs button[onclick*="\'activity\'"]');
+  if (actBtn) actBtn.click();
+  const input = document.getElementById('webAiPrompt');
+  if (input && typeof input.focus === 'function') input.focus();
+}
+window.openWebRowDetailInCovas = openWebRowDetailInCovas;
+
 function renderWebRowDetailContextActions(actions) {
   const wrap = document.getElementById('webRowDetailContextActions');
   if (!wrap) return;
   wrap.replaceChildren();
-  if (!actions || !actions.length) {
-    wrap.hidden = true;
-    return;
-  }
-  for (const act of actions) {
+  currentWebRowDetailCovasBtn = null;
+  for (const act of (actions || [])) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'deck-button';
@@ -4430,7 +4752,16 @@ function renderWebRowDetailContextActions(actions) {
     btn.onclick = act.onClick;
     wrap.append(btn);
   }
-  wrap.hidden = false;
+  if (canShowWebRowDetailCovas()) {
+    const covasBtn = document.createElement('button');
+    covasBtn.type = 'button';
+    covasBtn.className = 'deck-button';
+    covasBtn.onclick = () => askWebCovasFromRowDetail();
+    currentWebRowDetailCovasBtn = covasBtn;
+    wrap.append(covasBtn);
+    refreshWebRowDetailCovasButtonState();
+  }
+  wrap.hidden = wrap.children.length === 0;
 }
 
 function copyWebQuickText(text) {
@@ -4468,6 +4799,9 @@ function openWebStandaloneDetail(category, title, fields, actions) {
       `</div>`;
   }).join('');
   currentWebRowDetailText = `${category}: ${title}\n` + fields.map(f => `${f.label}: ${f.value}`).join('\n');
+  const covasBox = document.getElementById('webRowDetailCovasBox');
+  if (covasBox) covasBox.hidden = true;
+  currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(resolveWebCovasKind('', category), category, title, fields);
   renderWebRowDetailContextActions(actions || []);
   overlay.hidden = false;
 }
@@ -4688,4 +5022,5 @@ document.addEventListener('keydown', e => {
     }
   }, { passive: true });
 })();
+checkWebMicrophoneAvailability();
 connectWs();

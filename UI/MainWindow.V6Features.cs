@@ -155,7 +155,13 @@ public partial class MainWindow
         _configService.Current.AiSttEngine = engine;
         _configService.Save();
         if (!string.Equals(engine, "whisper_local", StringComparison.OrdinalIgnoreCase))
+        {
             _whisperStt.StopResidentServer();
+        }
+        else if (!_whisperStt.IsEngineInstalled() || !_whisperStt.IsModelInstalled(_configService.Current.WhisperModelId))
+        {
+            SetStatusBarMessage("⚠ Whisper Offline no está instalado todavía. Pulsa '⬇ Install Whisper' para descargarlo.");
+        }
         RefreshWhisperStatusUi();
     }
 
@@ -567,11 +573,12 @@ public partial class MainWindow
     private void UpdateAiAudioVisualizer(bool isSpeaking)
     {
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        bool micActive = _isRecordingAiVoice || _aiHandsFreeActive;
         AiAudioVisualizer?.SetState(
-            isSpeaking || _isRecordingAiVoice,
+            isSpeaking || micActive,
             isDucked: false,
-            beaconLabel: _isRecordingAiVoice ? fl["vizListening"] : (isSpeaking ? fl["vizCovasTx"] : fl["vizStandby"]),
-            subtitle: _isRecordingAiVoice ? fl["vizMicActive"] : (isSpeaking ? fl["vizVoiceActive"] : fl["vizCovasReady"]),
+            beaconLabel: isSpeaking ? fl["vizCovasTx"] : (micActive ? fl["vizListening"] : fl["vizStandby"]),
+            subtitle: isSpeaking ? fl["vizVoiceActive"] : (micActive ? fl["vizMicActive"] : fl["vizCovasReady"]),
             volume01: 0.82);
     }
 
@@ -1084,7 +1091,13 @@ public partial class MainWindow
             ? TxtActiveSectionTitle.Text.ToUpperInvariant()
             : "DETALLE DEL REGISTRO";
 
-        RenderRowDetailFields(category, title, fields is List<(string Label, string Value)> list ? list : fields.ToList());
+        var renderedFields = fields is List<(string Label, string Value)> list ? list : fields.ToList();
+        string covasKind = ResolveCovasPromptKind(item, grid);
+        _currentRowDetailCovasPrompt = BuildCovasDetailPrompt(covasKind, category, title, renderedFields);
+        if (RowDetailCovasBox is not null)
+            RowDetailCovasBox.Visibility = Visibility.Collapsed;
+
+        RenderRowDetailFields(category, title, renderedFields);
         RenderRowDetailContextActions(contextActions);
         RowDetailOverlay.Visibility = Visibility.Visible;
 
@@ -1291,31 +1304,183 @@ public partial class MainWindow
 
     private void BtnNextRowDetail_Click(object sender, RoutedEventArgs e) => StepRowDetail(1);
 
+    private string _currentRowDetailCovasPrompt = "";
+    private System.Windows.Controls.Button? _rowDetailCovasButton;
+
+    private string ResolveCovasPromptKind(object? item, System.Windows.Controls.DataGrid? grid)
+    {
+        if (item is ExplorationBodyView or ExplorationBodyItem)
+            return "body";
+        if (item is RouteWaypoint or SpanshStationDisplay)
+            return "system";
+        if (item is MissionItem or CommunityGoalItem)
+            return "mission";
+        if (item is ShipModuleItem or EngineerProgressItem or StoredShipItem or StoredModuleItem)
+            return "module";
+        if (item is CargoItem or MaterialItem or MarketCommodityItem)
+            return "cargo";
+        if (item is GalnetArticle)
+            return "galnet";
+        if (item is UnhandledGameMessageItem)
+            return "diagnostic";
+        if (ReferenceEquals(grid, GridGalnetArticles))
+            return "galnet";
+        if (ReferenceEquals(grid, GridDiagnosticIssues) || ReferenceEquals(grid, GridUnhandledEvents))
+            return "diagnostic";
+        return "generic";
+    }
+
+    private string BuildCovasDetailPrompt(string kind, string category, string title, IReadOnlyList<(string Label, string Value)> fields)
+    {
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(title))
+            sb.Append(title.Trim());
+        foreach (var (label, value) in fields)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value == "—")
+                continue;
+            string piece = $"; {label}: {value.Replace("\r", " ").Replace("\n", " ").Trim()}";
+            if (sb.Length + piece.Length > 950)
+            {
+                int remaining = Math.Max(0, 950 - sb.Length);
+                if (remaining > 16)
+                    sb.Append(piece.AsSpan(0, remaining)).Append('…');
+                break;
+            }
+            sb.Append(piece);
+        }
+
+        string key = kind switch
+        {
+            "body" => "covasPromptBody",
+            "system" => "covasPromptSystem",
+            "mission" => "covasPromptMission",
+            "module" => "covasPromptModule",
+            "cargo" => "covasPromptCargo",
+            "galnet" => "covasPromptGalnet",
+            "diagnostic" => "covasPromptDiagnostic",
+            _ => "covasPromptGeneric"
+        };
+
+        string summary = sb.Length > 0 ? sb.ToString() : $"{category}: {title}";
+        return string.Format(System.Globalization.CultureInfo.CurrentCulture, dp[key], summary);
+    }
+
+    internal void RefreshRowDetailCovasButtonState()
+    {
+        if (_rowDetailCovasButton is null || _configService is null)
+            return;
+
+        bool canShow = _configService.Current.EnableAiCopilot && !_aiHandsFreeActive && !string.IsNullOrWhiteSpace(_currentRowDetailCovasPrompt);
+        if (!canShow)
+        {
+            _rowDetailCovasButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        _rowDetailCovasButton.Visibility = Visibility.Visible;
+        _rowDetailCovasButton.IsEnabled = !_isAiBusy;
+        _rowDetailCovasButton.Content = _isAiBusy
+            ? $"⏳ {dp["covasThinking"]}"
+            : $"🤖 {dp["askCovas"]}";
+    }
+
+    private async Task AskCovasFromRowDetailAsync()
+    {
+        if (_isAiBusy || string.IsNullOrWhiteSpace(_currentRowDetailCovasPrompt) || _configService is null || !_configService.Current.EnableAiCopilot)
+            return;
+
+        string prompt = _currentRowDetailCovasPrompt;
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        if (RowDetailCovasBox is not null)
+            RowDetailCovasBox.Visibility = Visibility.Visible;
+        if (TxtRowDetailCovasReply is not null)
+            TxtRowDetailCovasReply.Text = $"⏳ {dp["covasThinking"]}";
+        if (BtnOpenRowDetailInCovas is not null)
+            BtnOpenRowDetailInCovas.Content = $"💬 {dp["openInCovas"]}";
+
+        SetAiBusy(true);
+        _aiStreamLineOpen = false;
+        try
+        {
+            AppendAiChatLine("CMDR", prompt);
+            var (_, reply) = await _aiCopilot.AskAsync(prompt);
+            if (!string.IsNullOrWhiteSpace(reply))
+            {
+                FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
+                UpdateAiLatencyStatusBar();
+                if (TxtRowDetailCovasReply is not null)
+                    TxtRowDetailCovasReply.Text = reply;
+            }
+            else if (_aiStreamLineOpen)
+            {
+                CloseAiStreamLine();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Error("AI", "Unexpected error asking COVAS from touch detail popup.", ex);
+            if (TxtRowDetailCovasReply is not null)
+                TxtRowDetailCovasReply.Text = $"⚠ {ex.Message}";
+            SetStatusBarMessage($"⚠ COVAS: {ex.Message}");
+        }
+        finally
+        {
+            SetAiBusy(false);
+        }
+    }
+
+    private void BtnOpenRowDetailInCovas_Click(object sender, RoutedEventArgs e)
+    {
+        CloseRowDetailOverlay();
+        if (NavActivity is not null)
+            NavActivity.IsChecked = true;
+        BuildSectionNavigation(5, preserveSelection: false);
+        TxtAiPrompt?.Focus();
+    }
+
     private void RenderRowDetailContextActions(IReadOnlyList<(string Label, Action OnClick)>? actions)
     {
         if (RowDetailContextActions is null)
             return;
         RowDetailContextActions.Children.Clear();
-        if (actions is null || actions.Count == 0)
-        {
-            RowDetailContextActions.Visibility = Visibility.Collapsed;
-            return;
-        }
+        _rowDetailCovasButton = null;
         var btnStyle = (Style)FindResource("HudButtonStyle");
-        foreach (var (label, onClick) in actions)
+        if (actions is not null)
         {
-            var btn = new System.Windows.Controls.Button
+            foreach (var (label, onClick) in actions)
             {
-                Content = label,
+                var btn = new System.Windows.Controls.Button
+                {
+                    Content = label,
+                    Style = btnStyle,
+                    MinHeight = 40,
+                    Padding = new Thickness(12, 6, 12, 6),
+                    Margin = new Thickness(0, 0, 8, 4)
+                };
+                btn.Click += (_, _) => onClick();
+                RowDetailContextActions.Children.Add(btn);
+            }
+        }
+
+        if (_configService is not null && _configService.Current.EnableAiCopilot && !_aiHandsFreeActive && !string.IsNullOrWhiteSpace(_currentRowDetailCovasPrompt))
+        {
+            var covasBtn = new System.Windows.Controls.Button
+            {
                 Style = btnStyle,
                 MinHeight = 40,
                 Padding = new Thickness(12, 6, 12, 6),
                 Margin = new Thickness(0, 0, 8, 4)
             };
-            btn.Click += (_, _) => onClick();
-            RowDetailContextActions.Children.Add(btn);
+            covasBtn.Click += (_, _) => ObserveBackgroundTask("COVAS Detail Prompt", AskCovasFromRowDetailAsync());
+            _rowDetailCovasButton = covasBtn;
+            RowDetailContextActions.Children.Add(covasBtn);
+            RefreshRowDetailCovasButtonState();
         }
-        RowDetailContextActions.Visibility = Visibility.Visible;
+
+        RowDetailContextActions.Visibility = RowDetailContextActions.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void CopyQuickDetailValue(string value)
@@ -1334,7 +1499,8 @@ public partial class MainWindow
         string category,
         string title,
         IReadOnlyList<(string Label, string Value)> fields,
-        IReadOnlyList<(string Label, Action OnClick)>? contextActions = null)
+        IReadOnlyList<(string Label, Action OnClick)>? contextActions = null,
+        string covasKind = "generic")
     {
         if (RowDetailOverlay is null || RowDetailFieldsPanel is null || fields.Count == 0)
             return;
@@ -1350,7 +1516,12 @@ public partial class MainWindow
         if (BtnNextRowDetail is not null) BtnNextRowDetail.Visibility = Visibility.Collapsed;
         if (BtnRowDetailArdent is not null) BtnRowDetailArdent.Visibility = Visibility.Collapsed;
 
-        RenderRowDetailFields(category, title, fields is List<(string Label, string Value)> list ? list : fields.ToList());
+        var renderedFields = fields is List<(string Label, string Value)> list ? list : fields.ToList();
+        _currentRowDetailCovasPrompt = BuildCovasDetailPrompt(covasKind, category, title, renderedFields);
+        if (RowDetailCovasBox is not null)
+            RowDetailCovasBox.Visibility = Visibility.Collapsed;
+
+        RenderRowDetailFields(category, title, renderedFields);
         RenderRowDetailContextActions(contextActions);
         RowDetailOverlay.Visibility = Visibility.Visible;
     }

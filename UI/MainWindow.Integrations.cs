@@ -853,7 +853,10 @@ public partial class MainWindow
         _configService.Save();
         UpdateV3IntegrationsVisibility();
         if (_configService.Current.EnableEliteBgsWatchlist)
+        {
             _ = _eliteBgsWatchlist.RefreshAsync();
+            _ = _galaxyStatus.RefreshAsync();
+        }
     }
 
     private async void BtnSaveEliteBgs_Click(object sender, RoutedEventArgs e) =>

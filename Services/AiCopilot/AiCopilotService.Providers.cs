@@ -46,7 +46,14 @@ public sealed partial class AiCopilotService
 
         string audioInstruction = string.IsNullOrWhiteSpace(requiredWakeWord)
             ? "Escucha el mensaje de voz del comandante y responde directamente. Si solo pide silencio o parar de hablar, responde únicamente [[SILENCE]]."
-            : $"Escucha el audio adjunto. Si el hablante NO pronuncia la palabra de activación '{requiredWakeWord}', responde ÚNICAMENTE [[IGNORE]]. Si pide silencio o parar de hablar, responde ÚNICAMENTE [[SILENCE]]. En caso contrario, responde directamente.";
+            : $"REGLA ESTRICTA DE PALABRA CLAVE: El modo Manos Libres exige que el hablante pronuncie explícitamente la palabra de activación '{requiredWakeWord}' en el audio adjunto. " +
+              $"1) Si pide silencio o parar de hablar, responde ÚNICAMENTE [[SILENCE]]. " +
+              $"2) Si el hablante NO pronuncia claramente '{requiredWakeWord}' en este audio, NO respondas a lo que diga: devuelve ÚNICAMENTE [[IGNORE]] y nada más. " +
+              $"3) SOLO si escuchas claramente '{requiredWakeWord}', comienza tu respuesta con el prefijo exacto [[WAKE]] seguido de tu respuesta normal.";
+        if (!string.IsNullOrWhiteSpace(requiredWakeWord))
+        {
+            systemPrompt = $"[STRICT WAKE WORD GATE: You MUST ignore any audio that does not explicitly speak '{requiredWakeWord}' by replying ONLY [[IGNORE]]. If '{requiredWakeWord}' IS spoken, prefix your reply with [[WAKE]] .]\n\n" + systemPrompt;
+        }
 
         var contentsList = new List<object>();
         if (history is { Count: > 0 })
@@ -666,10 +673,11 @@ public sealed partial class AiCopilotService
             _buffer.Append(chunk);
             string current = _buffer.ToString();
 
-            // Strip any completed [[ACTION:...]] tags in-flight so prose after an action tag still streams and speaks
-            if (current.Contains("ACTION", StringComparison.OrdinalIgnoreCase))
+            // Strip any completed [[ACTION:...]] or [[PROPOSE_CONFIG|...]] tags in-flight so prose still streams and speaks cleanly
+            if (current.Contains("ACTION", StringComparison.OrdinalIgnoreCase) ||
+                current.Contains("PROPOSE_CONFIG", StringComparison.OrdinalIgnoreCase))
             {
-                string cleaned = ActionTagRegex().Replace(current, "");
+                string cleaned = ProposeConfigTagRegex().Replace(ActionTagRegex().Replace(current, ""), "");
                 if (!string.Equals(cleaned, current, StringComparison.Ordinal))
                 {
                     _buffer.Clear();

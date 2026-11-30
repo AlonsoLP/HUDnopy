@@ -67,6 +67,11 @@ public class WebServerService : IDisposable
     /// <summary>
     /// Snapshot of a currently connected Web HUD WebSocket client for management in Settings.
     /// </summary>
+    /// <summary>
+    /// Tracks whether the desktop COVAS hands-free microphone mode is currently active so the Web HUD can synchronize touch UI hints.
+    /// </summary>
+    public bool IsDesktopAiHandsFreeActive { get; set; }
+
     public sealed record WebClientInfo(Guid Id, string RemoteAddress, string DeviceLabel, DateTimeOffset ConnectedAtUtc);
 
     private sealed class WebSocketClient(WebSocket socket, string remoteAddress, string deviceLabel, string? sessionToken)
@@ -1418,12 +1423,36 @@ public class WebServerService : IDisposable
                 }
 
                 var (success, reply) = await _aiCopilot.AskAsync(prompt);
+                var proposals = _aiCopilot.TakeLastTurnConfigProposals();
                 await WriteJsonAsync(context, new
                 {
                     success,
                     reply,
+                    proposals,
                     provider = _aiCopilot.GetActiveProviderSummary()
                 });
+            });
+
+            app.MapPost("/api/ai/config-proposal/apply", async (HttpContext context) =>
+            {
+                using var doc = await TryReadJsonBodyAsync(context);
+                string id = doc is not null && doc.RootElement.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
+                    ? idEl.GetString() ?? ""
+                    : "";
+                var (ok, msg) = _aiCopilot.ApplyConfigProposal(id);
+                if (ok) await BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = ok, message = msg });
+            });
+
+            app.MapPost("/api/ai/config-proposal/dismiss", async (HttpContext context) =>
+            {
+                using var doc = await TryReadJsonBodyAsync(context);
+                string id = doc is not null && doc.RootElement.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
+                    ? idEl.GetString() ?? ""
+                    : "";
+                bool ok = _aiCopilot.DismissConfigProposal(id);
+                if (ok) await BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = ok });
             });
 
             app.MapPost("/api/galnet/refresh", async (HttpContext context) =>
@@ -1649,21 +1678,23 @@ public class WebServerService : IDisposable
         try
         {
             _cts?.Cancel();
-            using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            foreach (var kvp in _sockets)
+            using var closeTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+            var closeTasks = _sockets.Values.Select(async client =>
             {
                 try
                 {
-                    await kvp.Value.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Server stopping", closeTimeout.Token);
+                    await client.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Server stopping", closeTimeout.Token);
                 }
                 catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException)
                 {
-                    kvp.Value.Socket.Abort();
+                    client.Socket.Abort();
                 }
-            }
+            });
+            await Task.WhenAll(closeTasks);
             _sockets.Clear();
             _lastBroadcastBytes = null;
-            await _app.StopAsync();
+            using var stopTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
+            await _app.StopAsync(stopTimeout.Token);
             await _app.DisposeAsync();
         }
         catch
@@ -1872,6 +1903,14 @@ public class WebServerService : IDisposable
             carrierView = GetCarrierView(state.Carrier, language),
             languageSettings = LanguageSettingsTranslations.ForLanguage(language),
             detailPopup = DetailPopupTranslations.ForLanguage(language),
+            aiCopilotEnabled = _configService.Current.EnableAiCopilot,
+            aiHandsFreeActive = IsDesktopAiHandsFreeActive,
+            aiAutoDisableWhenNoMic = _configService.Current.AiAutoDisableWhenNoMic,
+            aiRequireWakeWord = _configService.Current.AiRequireWakeWord,
+            aiWakeWord = string.IsNullOrWhiteSpace(_configService.Current.AiWakeWord) ? "COVAS" : _configService.Current.AiWakeWord.Trim(),
+            aiWakeWordFollowUpEnabled = _configService.Current.AiWakeWordFollowUpEnabled,
+            aiWakeWordFollowUpSeconds = Math.Clamp(_configService.Current.AiWakeWordFollowUpSeconds, 5, 60),
+            pendingAiProposals = _aiCopilot.GetPendingConfigProposals(),
             presetName = _bindingsService.UsingDefaultBindings ? DeckTranslations.ForLanguage(language)["defaultProfile"] : _bindingsService.ActivePresetName,
             alerts = _alertService.Alerts,
             activeAlerts = _alertService.ActiveAlerts,

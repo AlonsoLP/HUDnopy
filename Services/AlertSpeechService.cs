@@ -73,14 +73,88 @@ public sealed class AlertSpeechService
 
     private readonly object _voiceVizLock = new();
     private AudioPlaybackHelper.VoiceDspSampleProvider? _activeVoiceProvider;
+    private readonly float[] _micSpectrumBands = new float[18];
+    private long _lastMicSpectrumTickUtc;
+    private static readonly double[] MicBandFrequenciesHz =
+    {
+        120, 180, 250, 340, 460, 620, 820, 1080, 1400,
+        1800, 2300, 2900, 3600, 4400, 5200, 6000, 6800, 7500
+    };
 
     /// <summary>
-    /// Returns the latest 18 real-time FFT spectrum bands (0..1) while COVAS/TTS is speaking, or null if idle.
+    /// Feeds live 16 kHz mono PCM16 microphone audio into the 18-band spectrum equalizer for voice input / hands-free visualization.
+    /// </summary>
+    public void UpdateMicSpectrumFromPcm16(byte[] buffer, int bytesRecorded)
+    {
+        if (buffer is null || bytesRecorded < 64)
+            return;
+
+        int sampleCount = Math.Min(bytesRecorded / 2, 512);
+        if (sampleCount < 32)
+            return;
+
+        const double sampleRate = 16000.0;
+        Span<float> frame = stackalloc float[18];
+        for (int b = 0; b < 18; b++)
+        {
+            double omega = 2.0 * Math.PI * MicBandFrequenciesHz[b] / sampleRate;
+            double coeff = 2.0 * Math.Cos(omega);
+            double sPrev = 0.0;
+            double sPrev2 = 0.0;
+            for (int i = 0; i < sampleCount; i++)
+            {
+                short sample = (short)(buffer[i * 2] | (buffer[i * 2 + 1] << 8));
+                double x = sample / 32768.0;
+                double s = x + coeff * sPrev - sPrev2;
+                sPrev2 = sPrev;
+                sPrev = s;
+            }
+            double power = sPrev2 * sPrev2 + sPrev * sPrev - coeff * sPrev * sPrev2;
+            double mag = Math.Sqrt(Math.Max(0.0, power)) / (sampleCount * 0.5);
+            // Boost speech frequencies into a responsive 0..1 visual range
+            frame[b] = (float)Math.Clamp(Math.Pow(mag * 18.0, 0.72), 0.0, 1.0);
+        }
+
+        lock (_voiceVizLock)
+        {
+            for (int b = 0; b < 18; b++)
+            {
+                float target = frame[b];
+                float prev = _micSpectrumBands[b];
+                _micSpectrumBands[b] = target >= prev
+                    ? prev * 0.25f + target * 0.75f
+                    : prev * 0.65f + target * 0.35f;
+            }
+            _lastMicSpectrumTickUtc = Environment.TickCount64;
+        }
+    }
+
+    /// <summary>
+    /// Clears the live microphone equalizer state when voice capture stops.
+    /// </summary>
+    public void ClearMicSpectrum()
+    {
+        lock (_voiceVizLock)
+        {
+            Array.Clear(_micSpectrumBands, 0, _micSpectrumBands.Length);
+            _lastMicSpectrumTickUtc = 0;
+        }
+    }
+
+    /// <summary>
+    /// Returns the latest 18 real-time spectrum bands (0..1) while COVAS/TTS is speaking or microphone input is active, or null if idle.
     /// </summary>
     public float[]? GetVoiceSpectrumBands()
     {
         lock (_voiceVizLock)
-            return _activeVoiceProvider?.GetSpectrumSnapshot();
+        {
+            var ttsBands = _activeVoiceProvider?.GetSpectrumSnapshot();
+            if (ttsBands is not null && ttsBands.Length > 0)
+                return ttsBands;
+            if (_lastMicSpectrumTickUtc > 0 && Environment.TickCount64 - _lastMicSpectrumTickUtc <= 350)
+                return (float[])_micSpectrumBands.Clone();
+            return null;
+        }
     }
 
     public bool IsSpeaking

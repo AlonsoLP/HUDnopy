@@ -38,6 +38,7 @@ public sealed record GalaxyStatusSnapshot(
 public sealed class GalaxyStatusService : IDisposable
 {
     private const string EdsmServerStatusUrl = "https://www.edsm.net/api-status-v1/elite-server";
+    private const string EdcdTickUrl = "https://tick.edcd.io/api/tick";
     private const string EliteBgsTicksUrl = "https://elitebgs.app/api/ebgs/v5/ticks";
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(10);
 
@@ -181,41 +182,77 @@ public sealed class GalaxyStatusService : IDisposable
 
     private async Task<DateTimeOffset?> FetchLastBgsTickAsync(CancellationToken ct)
     {
+        // Primary: Official EDCD Tick Detector (https://tick.edcd.io/api/tick -> ISO 8601 UTC string)
+        try
+        {
+            using var resp = await _httpClient.GetAsync(EdcdTickUrl, ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                string raw = (await resp.Content.ReadAsStringAsync(ct)).Trim();
+                string? candidate = raw;
+                if (raw.StartsWith('"'))
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.ValueKind == JsonValueKind.String)
+                        candidate = doc.RootElement.GetString();
+                }
+                else if (raw.StartsWith('{'))
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.TryGetProperty("TIME", out var tp) && tp.ValueKind == JsonValueKind.String)
+                        candidate = tp.GetString();
+                    else if (doc.RootElement.TryGetProperty("time", out var t2) && t2.ValueKind == JsonValueKind.String)
+                        candidate = t2.GetString();
+                }
+
+                if (!string.IsNullOrWhiteSpace(candidate) &&
+                    DateTimeOffset.TryParse(candidate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+                {
+                    return parsed.ToUniversalTime();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient network failures; fall back to EliteBGS v5 below.
+        }
+
+        // Fallback: EliteBGS v5 ticks endpoint
         try
         {
             using var resp = await _httpClient.GetAsync(EliteBgsTicksUrl, ct);
-            if (!resp.IsSuccessStatusCode)
-                return null;
-
-            string json = await resp.Content.ReadAsStringAsync(ct);
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            JsonElement? firstEntry = null;
-            if (root.ValueKind == JsonValueKind.Array && root.GetArrayLength() > 0)
+            if (resp.IsSuccessStatusCode)
             {
-                firstEntry = root[0];
-            }
-            else if (root.ValueKind == JsonValueKind.Object &&
-                     root.TryGetProperty("docs", out var docs) &&
-                     docs.ValueKind == JsonValueKind.Array &&
-                     docs.GetArrayLength() > 0)
-            {
-                firstEntry = docs[0];
-            }
+                string json = await resp.Content.ReadAsStringAsync(ct);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
 
-            if (firstEntry is { ValueKind: JsonValueKind.Object } entry)
-            {
-                string? rawTime = null;
-                if (entry.TryGetProperty("time", out var t) && t.ValueKind == JsonValueKind.String)
-                    rawTime = t.GetString();
-                else if (entry.TryGetProperty("updated_at", out var u) && u.ValueKind == JsonValueKind.String)
-                    rawTime = u.GetString();
-
-                if (!string.IsNullOrWhiteSpace(rawTime) &&
-                    DateTimeOffset.TryParse(rawTime, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+                JsonElement? firstEntry = null;
+                if (root.ValueKind == JsonValueKind.Array && root.GetArrayLength() > 0)
                 {
-                    return parsed.ToUniversalTime();
+                    firstEntry = root[0];
+                }
+                else if (root.ValueKind == JsonValueKind.Object &&
+                         root.TryGetProperty("docs", out var docs) &&
+                         docs.ValueKind == JsonValueKind.Array &&
+                         docs.GetArrayLength() > 0)
+                {
+                    firstEntry = docs[0];
+                }
+
+                if (firstEntry is { ValueKind: JsonValueKind.Object } entry)
+                {
+                    string? rawTime = null;
+                    if (entry.TryGetProperty("time", out var t) && t.ValueKind == JsonValueKind.String)
+                        rawTime = t.GetString();
+                    else if (entry.TryGetProperty("updated_at", out var u) && u.ValueKind == JsonValueKind.String)
+                        rawTime = u.GetString();
+
+                    if (!string.IsNullOrWhiteSpace(rawTime) &&
+                        DateTimeOffset.TryParse(rawTime, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+                    {
+                        return parsed.ToUniversalTime();
+                    }
                 }
             }
         }

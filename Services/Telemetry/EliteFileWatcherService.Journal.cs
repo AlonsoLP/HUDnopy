@@ -107,7 +107,11 @@ public partial class EliteFileWatcherService
                     using var stream = new FileStream(journalInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     foreach (var (line, _) in ReadCompleteJournalLines(stream))
                     {
-                        if (string.IsNullOrWhiteSpace(line) || !line.Contains("\"Carrier", StringComparison.Ordinal))
+                        if (string.IsNullOrWhiteSpace(line))
+                            continue;
+                        bool isCarrierLine = line.Contains("\"Carrier", StringComparison.Ordinal);
+                        bool isEngineerLine = !isCarrierLine && line.Contains("\"EngineerProgress\"", StringComparison.Ordinal);
+                        if (!isCarrierLine && !isEngineerLine)
                             continue;
                         try
                         {
@@ -116,7 +120,10 @@ public partial class EliteFileWatcherService
                             if (!root.TryGetProperty("event", out var evtProp) || evtProp.ValueKind != JsonValueKind.String)
                                 continue;
                             string evt = evtProp.GetString() ?? "";
-                            CarrierJournal.Apply(_state, evt, root);
+                            if (isEngineerLine && string.Equals(evt, "EngineerProgress", StringComparison.Ordinal))
+                                ParseEngineerProgress(root);
+                            else if (isCarrierLine)
+                                CarrierJournal.Apply(_state, evt, root);
                         }
                         catch (JsonException)
                         {
@@ -719,6 +726,7 @@ public partial class EliteFileWatcherService
                         var prevCommunityGoals = _state.CommunityGoals;
                         var prevInaraProfile = _state.InaraProfile;
                         var prevWatchedBgs = _state.WatchedBgsFactions;
+                        var prevEngineers = _state.Engineers;
                         _currentSystemAddress = null;
                         _explorationBodies.Clear();
                         _explorationBodyOrder.Clear();
@@ -750,6 +758,7 @@ public partial class EliteFileWatcherService
                             CommunityGoals = prevCommunityGoals,
                             InaraProfile = prevInaraProfile,
                             WatchedBgsFactions = prevWatchedBgs,
+                            Engineers = prevEngineers,
                             ActiveMissions = _activeMissions.Values
                                 .OrderBy(mission => mission.Expiry ?? DateTimeOffset.MaxValue)
                                 .ToList()
@@ -1518,9 +1527,10 @@ public partial class EliteFileWatcherService
             if (string.IsNullOrWhiteSpace(name))
                 return;
 
-            string progress = GetJournalText(entry, "Progress") ?? "";
-            int? rank = TryGetJournalInt(entry, "Rank", out int r) ? r : null;
-            int? rankProgress = TryGetJournalInt(entry, "RankProgress", out int rp) ? rp : null;
+            _engineersByName.TryGetValue(name, out var existing);
+            string progress = GetJournalText(entry, "Progress") ?? existing?.Progress ?? "";
+            int? rank = TryGetJournalInt(entry, "Rank", out int r) ? r : existing?.Rank;
+            int? rankProgress = TryGetJournalInt(entry, "RankProgress", out int rp) ? rp : (rank.HasValue && rank != existing?.Rank ? null : existing?.RankProgress);
             _engineersByName[name] = new EngineerProgressItem
             {
                 Name = name,

@@ -240,27 +240,31 @@ public sealed partial class WhisperSttService : IDisposable
         byte[] wavBytes,
         string? uiLanguage,
         string modelId,
+        string? promptHint = null,
         CancellationToken ct = default)
     {
         if (wavBytes is null || wavBytes.Length <= 44)
-            return (false, "");
+            return (true, "");
 
         string modelPath = GetModelPath(modelId);
         if (!File.Exists(modelPath))
             return (false, "Whisper offline is not installed yet. Click 'Install Whisper' in Settings -> COVAS AI.");
 
         string lang = NormalizeWhisperLanguage(uiLanguage);
+        string hint = string.IsNullOrWhiteSpace(promptHint)
+            ? "COVAS, Elite Dangerous, BGS, tick, FSD, Supercruise"
+            : $"{promptHint.Trim()}, Elite Dangerous, BGS, tick, FSD, Supercruise";
 
         // 1. Fast path: resident in-memory whisper-server.exe (zero model reload, zero temp WAV files)
         if (FindServerExecutablePath() is not null)
         {
-            var serverResult = await TryTranscribeViaResidentServerAsync(wavBytes, lang, modelId, modelPath, ct);
+            var serverResult = await TryTranscribeViaResidentServerAsync(wavBytes, lang, modelId, modelPath, hint, ct);
             if (serverResult.Success)
                 return serverResult;
         }
 
         // 2. Fallback path: one-shot whisper-cli.exe
-        return await TranscribeViaCliAsync(wavBytes, lang, modelPath, ct);
+        return await TranscribeViaCliAsync(wavBytes, lang, modelPath, hint, ct);
     }
 
     private async Task<(bool Success, string Transcript)> TryTranscribeViaResidentServerAsync(
@@ -268,6 +272,7 @@ public sealed partial class WhisperSttService : IDisposable
         string lang,
         string modelId,
         string modelPath,
+        string promptHint,
         CancellationToken ct)
     {
         try
@@ -283,6 +288,8 @@ public sealed partial class WhisperSttService : IDisposable
             content.Add(new StringContent("json"), "response_format");
             if (lang != "auto")
                 content.Add(new StringContent(lang), "language");
+            if (!string.IsNullOrWhiteSpace(promptHint))
+                content.Add(new StringContent(promptHint), "prompt");
 
             using var resp = await _localHttp.PostAsync($"http://127.0.0.1:{port}/inference", content, ct);
             if (!resp.IsSuccessStatusCode)
@@ -299,7 +306,8 @@ public sealed partial class WhisperSttService : IDisposable
             catch { }
 
             string clean = SanitizeTranscript(rawText);
-            return string.IsNullOrWhiteSpace(clean) ? (false, "") : (true, clean);
+            // An empty/blank-audio transcript is a valid inference result (silence/noise), not a server failure.
+            return (true, clean);
         }
         catch (Exception ex)
         {
@@ -376,6 +384,7 @@ public sealed partial class WhisperSttService : IDisposable
         byte[] wavBytes,
         string lang,
         string modelPath,
+        string promptHint,
         CancellationToken ct)
     {
         string? exe = FindExecutablePath();
@@ -388,10 +397,12 @@ public sealed partial class WhisperSttService : IDisposable
         {
             await File.WriteAllBytesAsync(tempWav, wavBytes, ct);
 
+            string safeHint = promptHint.Replace("\"", "").Trim();
+            string promptArg = string.IsNullOrWhiteSpace(safeHint) ? "" : $" --prompt \"{safeHint}\"";
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = $"-m \"{modelPath}\" -f \"{tempWav}\" -l {lang} -nt --no-prints",
+                Arguments = $"-m \"{modelPath}\" -f \"{tempWav}\" -l {lang} -nt --no-prints{promptArg}",
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? _rootDir,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -412,7 +423,7 @@ public sealed partial class WhisperSttService : IDisposable
             await proc.WaitForExitAsync(timeoutCts.Token);
 
             string clean = SanitizeTranscript(stdout);
-            return string.IsNullOrWhiteSpace(clean) ? (false, "") : (true, clean);
+            return (true, clean);
         }
         catch (OperationCanceledException)
         {
