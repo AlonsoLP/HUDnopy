@@ -31,12 +31,21 @@ public sealed class HudOverlayWindow : Window
     private const int WsExTransparent = 0x00000020;
     private const int WsExLayered = 0x00080000;
     private const int WsExToolWindow = 0x00000080;
+    private const int WsExNoActivate = 0x08000000;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpFrameChanged = 0x0020;
 
     [DllImport("user32.dll")]
     private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     private readonly ConfigService _configService;
     private readonly Border _shellBorder;
@@ -59,6 +68,7 @@ public sealed class HudOverlayWindow : Window
         Background = System.Windows.Media.Brushes.Transparent;
         Topmost = true;
         ShowInTaskbar = false;
+        ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
         Opacity = Math.Clamp(configService.Current.OverlayOpacity, 0.25, 1.0);
@@ -66,11 +76,7 @@ public sealed class HudOverlayWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
         if (configService.Current.OverlayLeft is double savedLeft &&
             configService.Current.OverlayTop is double savedTop &&
-            double.IsFinite(savedLeft) && double.IsFinite(savedTop) &&
-            savedLeft >= SystemParameters.VirtualScreenLeft - 40 &&
-            savedLeft <= SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80 &&
-            savedTop >= SystemParameters.VirtualScreenTop - 20 &&
-            savedTop <= SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 60)
+            IsPointVisibleOnAnyMonitor(savedLeft, savedTop))
         {
             Left = savedLeft;
             Top = savedTop;
@@ -223,6 +229,39 @@ public sealed class HudOverlayWindow : Window
         _shellBorder.BorderThickness = _clickThrough ? new Thickness(1) : new Thickness(2);
     }
 
+    private static bool IsPointVisibleOnAnyMonitor(double dipLeft, double dipTop)
+    {
+        if (!double.IsFinite(dipLeft) || !double.IsFinite(dipTop))
+            return false;
+
+        try
+        {
+            Visual dpiSource = (Visual?)System.Windows.Application.Current?.MainWindow ?? new VisualTargetPlaceholder();
+            var dpi = VisualTreeHelper.GetDpi(dpiSource);
+            int px = (int)Math.Round(dipLeft * dpi.DpiScaleX);
+            int py = (int)Math.Round(dipTop * dpi.DpiScaleY);
+            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+            {
+                var b = screen.Bounds;
+                if (px >= b.Left - 40 && px <= b.Right - 60 &&
+                    py >= b.Top - 20 && py <= b.Bottom - 40)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return dipLeft >= SystemParameters.VirtualScreenLeft - 40 &&
+                   dipLeft <= SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80 &&
+                   dipTop >= SystemParameters.VirtualScreenTop - 20 &&
+                   dipTop <= SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 60;
+        }
+    }
+
+    private sealed class VisualTargetPlaceholder : DrawingVisual { }
+
     private void ApplyWin32ExtendedStyle()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
@@ -231,9 +270,11 @@ public sealed class HudOverlayWindow : Window
 
         int exStyle = GetWindowLong(hwnd, GwlExStyle) | WsExLayered | WsExToolWindow;
         if (_clickThrough)
-            exStyle |= WsExTransparent;
+            exStyle |= WsExTransparent | WsExNoActivate;
         else
-            exStyle &= ~WsExTransparent;
+            exStyle &= ~(WsExTransparent | WsExNoActivate);
         SetWindowLong(hwnd, GwlExStyle, exStyle);
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
     }
 }

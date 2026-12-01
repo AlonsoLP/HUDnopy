@@ -126,8 +126,14 @@ public partial class EliteFileWatcherService
                 destProp.ValueKind == JsonValueKind.Object)
             {
                 _state.DestinationName = ReadJsonString(destProp, "Name");
-                _state.DestinationSystem = ReadJsonString(destProp, "System");
-                _state.DestinationBody = ReadJsonString(destProp, "Body");
+                _state.DestinationSystem = ReadJsonIdentifier(destProp, "System");
+                _state.DestinationBody = ReadJsonIdentifier(destProp, "Body");
+            }
+            else
+            {
+                _state.DestinationName = "";
+                _state.DestinationSystem = "";
+                _state.DestinationBody = "";
             }
 
             if (_state.Gravity.HasValue && _state.Gravity.Value > 0)
@@ -381,12 +387,14 @@ public partial class EliteFileWatcherService
 
         if (_state.Outfitting.Items.Count > 0)
         {
-            foreach (var item in _state.Outfitting.Items)
+            var copy = _state.Outfitting.Snapshot();
+            foreach (var item in copy.Items)
             {
                 if (!string.IsNullOrWhiteSpace(item.Name) && !item.HasLocalisedName)
                     item.DisplayName = ModuleDisplayCatalog.Format(item.Name, lang);
             }
-            _state.Outfitting = _state.Outfitting.Snapshot();
+            _state.Outfitting = copy;
+            _stateDirty = true;
         }
 
         if (_shipModulesBySlot.Count > 0)
@@ -576,6 +584,8 @@ public partial class EliteFileWatcherService
         }
     }
 
+    private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _pendingSnapshotStamps = new(StringComparer.OrdinalIgnoreCase);
+
     private bool ShouldReadSnapshotFile(string path)
     {
         try
@@ -584,12 +594,20 @@ public partial class EliteFileWatcherService
             if (!info.Exists)
             {
                 _snapshotFileStamps.Remove(path);
+                _pendingSnapshotStamps.Remove(path);
                 return false;
             }
 
-            return !_snapshotFileStamps.TryGetValue(path, out var stamp) ||
-                stamp.Length != info.Length ||
-                stamp.LastWriteUtcTicks != info.LastWriteTimeUtc.Ticks;
+            var current = (info.Length, info.LastWriteTimeUtc.Ticks);
+            if (_snapshotFileStamps.TryGetValue(path, out var stamp) &&
+                stamp.Length == current.Length &&
+                stamp.LastWriteUtcTicks == current.Ticks)
+            {
+                return false;
+            }
+
+            _pendingSnapshotStamps[path] = current;
+            return true;
         }
         catch (IOException)
         {
@@ -603,9 +621,16 @@ public partial class EliteFileWatcherService
 
     private void MarkSnapshotFileRead(string path)
     {
-        var info = new FileInfo(path);
-        if (info.Exists)
-            _snapshotFileStamps[path] = (info.Length, info.LastWriteTimeUtc.Ticks);
+        if (_pendingSnapshotStamps.Remove(path, out var captured))
+        {
+            _snapshotFileStamps[path] = captured;
+        }
+        else
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+                _snapshotFileStamps[path] = (info.Length, info.LastWriteTimeUtc.Ticks);
+        }
         _stateDirty = true;
     }
 
@@ -674,6 +699,7 @@ public partial class EliteFileWatcherService
             if (!root.TryGetProperty("Modules", out var modulesProp) || modulesProp.ValueKind != JsonValueKind.Array)
                 return;
 
+            var seenSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var module in modulesProp.EnumerateArray())
             {
                 string slot = ReadJsonString(module, "Slot");
@@ -681,7 +707,9 @@ public partial class EliteFileWatcherService
                 if (string.IsNullOrWhiteSpace(slot) || string.IsNullOrWhiteSpace(item))
                     continue;
 
-                if (!_shipModulesBySlot.TryGetValue(slot, out var existing))
+                seenSlots.Add(slot);
+                if (!_shipModulesBySlot.TryGetValue(slot, out var existing) ||
+                    !string.Equals(existing.Item, item, StringComparison.OrdinalIgnoreCase))
                 {
                     existing = new ShipModuleItem
                     {
@@ -696,6 +724,13 @@ public partial class EliteFileWatcherService
                     existing.PowerDrawMw = Math.Round(power, 2);
                 if (TryGetJournalInt(module, "Priority", out int prio))
                     existing.Priority = prio + 1;
+            }
+
+            if (seenSlots.Count > 0)
+            {
+                var removedSlots = _shipModulesBySlot.Keys.Where(k => !seenSlots.Contains(k)).ToList();
+                foreach (string removed in removedSlots)
+                    _shipModulesBySlot.Remove(removed);
             }
 
             SyncShipModulesToState();
@@ -820,7 +855,25 @@ public partial class EliteFileWatcherService
                 neededByKey[NormalizeCommodityKey(res.DisplayName)] = remaining;
         }
 
+        bool anyChanged = false;
         foreach (var item in _state.Market.Items)
+        {
+            long needed = 0;
+            if (neededByKey.TryGetValue(NormalizeCommodityKey(item.Name), out long n1))
+                needed = n1;
+            else if (neededByKey.TryGetValue(NormalizeCommodityKey(item.DisplayName), out long n2))
+                needed = n2;
+            if (item.ColonisationNeeded != needed)
+            {
+                anyChanged = true;
+                break;
+            }
+        }
+        if (!anyChanged)
+            return;
+
+        var marketCopy = _state.Market.Snapshot();
+        foreach (var item in marketCopy.Items)
         {
             long needed = 0;
             if (neededByKey.TryGetValue(NormalizeCommodityKey(item.Name), out long n1))
@@ -829,6 +882,8 @@ public partial class EliteFileWatcherService
                 needed = n2;
             item.ColonisationNeeded = needed;
         }
+        _state.Market = marketCopy;
+        _stateDirty = true;
     }
 
     internal static string NormalizeCommodityKey(string raw) =>

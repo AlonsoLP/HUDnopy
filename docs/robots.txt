@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /HUDnopy/callback.html
+
+Sitemap: https://alonsolp.github.io/HUDnopy/sitemap.xml

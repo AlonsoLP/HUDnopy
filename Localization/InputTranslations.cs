@@ -17,5 +17,6 @@ internal static class InputTranslations
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
         DictionaryTranslationCatalog.Load("input");
 
-    public static IReadOnlyDictionary<string, string> ForLanguage(string language) => Catalog[language];
+    public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 }

@@ -30,15 +30,24 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Resolve version metadata
         id: meta
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ github.event.inputs.tag }}"
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $tag = $env:TAG_INPUT
           } else {
-            $tag = "${{ github.ref_name }}"
+            $tag = $env:REF_NAME
+          }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: $tag"
           }
           $version = $tag.TrimStart('v')
           $isPrerelease = ($version -match '-').ToString().ToLowerInvariant()
@@ -55,46 +64,58 @@ jobs:
       - name: Check Web HUD & Docs JavaScript syntax
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           node --check Web/app.js
           node --check docs/i18n.js
           node --check docs/app.js
 
       - name: Run HUDnopy automated tests
         shell: pwsh
-        run: dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
 
       - name: Publish self-contained Windows x64 binary
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet publish HUDnopy.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
             -p:PublishReadyToRun=true `
-            -p:Version=${{ steps.meta.outputs.version }} `
-            -p:InformationalVersion=${{ steps.meta.outputs.version }} `
+            -p:Version=$env:RELEASE_VERSION `
+            -p:InformationalVersion=$env:RELEASE_VERSION `
             -o publish/win-x64
 
       - name: Package portable ZIP
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $zipPath = "dist/HUDnopy-${{ steps.meta.outputs.tag }}-win-x64-portable.zip"
+          $zipPath = "dist/HUDnopy-$($env:RELEASE_TAG)-win-x64-portable.zip"
           Compress-Archive -Path "publish/win-x64/*" -DestinationPath $zipPath -Force
 
       - name: Ensure Inno Setup 6 is available and build installer
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
           & $iscc `
-            "/DMyAppVersion=${{ steps.meta.outputs.version }}" `
-            "/DMyAppTag=${{ steps.meta.outputs.tag }}" `
+            "/DMyAppVersion=$($env:RELEASE_VERSION)" `
+            "/DMyAppTag=$($env:RELEASE_TAG)" `
             "/DPublishDir=..\publish\win-x64" `
             "installer\HUDnopy.iss"
-          Copy-Item "installer\Output\HUDnopy-${{ steps.meta.outputs.tag }}-Setup.exe" "dist\" -Force
+          Copy-Item "installer\Output\HUDnopy-$($env:RELEASE_TAG)-Setup.exe" "dist\" -Force
 
       - name: Generate SHA-256 checksums
         shell: pwsh
@@ -108,10 +129,13 @@ jobs:
 
       - name: Prepare release notes
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
+          $tag = $env:RELEASE_TAG
           $prereleaseBanner = ""
-          if ("${{ steps.meta.outputs.prerelease }}" -eq "true") {
+          if ($env:IS_PRERELEASE -eq "true") {
             $prereleaseBanner = @'
           > [!WARNING]
           > **Pre-release Notice:** This is an early testing build (`__TAG__`) under active development and is **not yet a final stable release**. Features, configuration formats, and UI layouts may change in upcoming updates. Bug reports and feedback are greatly appreciated!
@@ -131,16 +155,16 @@ jobs:
             - Reorganized into 7 collapsible groups (*Survival & ship*, *Combat & threats*, *Flight & navigation*, *Exploration & Odyssey*, *Mining, cargo & materials*, *Docking & carrier*, *Missions & operations*) with active/total counters, per-category master toggles, compact single-row Preset & Group dropdown toolbar, visual banner preview (`👁`), disabled sound-row dimming, combat info-alert suppression, configurable toast duration (`3–15 s`), and configurable Cargo %, FSD Wear %, and High-G thresholds.
             - Added 51 newly exposed and native alerts including Odyssey on-foot vitals/temp/combat, Thargoid contact, high-value bodies, first discovery, landing pad guidance, Fleet Carrier jump countdowns, automatic ship/module transfer arrival timers, mining hotspots, and external service errors.
           - **Subspace Cockpit Radio & Unified NAudio 3.3 WASAPI Audio System:**
-            - 22 curated space/ambient/synthwave/community stations in **Activity → Cockpit Radio** with real pre-fader 24-band FFT spectrum equalizer synced live over WebSocket to Web HUD, live ICY `NowPlaying` metadata, 3 BiQuadFilter DSP modes, synthesized squelch & Witchspace static, 6 quick presets, sleep timer, and automatic COVAS/combat ducking.
+            - 21 curated space/ambient/synthwave/community stations in **Activity → Cockpit Radio** with real pre-fader 24-band FFT spectrum equalizer synced live over WebSocket to Web HUD, live ICY `NowPlaying` metadata, 3 BiQuadFilter DSP modes, synthesized squelch & Witchspace static, 6 quick presets, sleep timer, and automatic COVAS/combat ducking.
             - **4-Channel Master Audio Mixer** (*Master*, *Radio*, *COVAS Voice*, *Alerts / SFX*) with per-channel WASAPI output device routing, touch-friendly `−`/`+` sliders, mute-lock at `0%` with visual dimming, COVAS Voice DSP (`Natural`, `Ship COVAS`, `EVA Helmet`), Roger Beep, and tactile Control Deck click SFX.
           - **Touch-First Control Deck Editor, Galpedia, Click-Through Overlay & PWA:**
             - Dedicated **Settings → Deck** editor with custom tabs, automatic `★ Favorites`, multi-step macros (`DELAY:<ms>`), touch size stepper (`0.5×`–`4.0×`), color swatches, double-tap confirmation, auto-context tabs, and JSON Export/Import synced to Desktop and Web.
             - **Galpedia** opt-in station history & Elite Dangerous lore panel (Desktop + Web + COVAS AI).
             - **Click-Through Tactical Overlay** (`Ctrl+Alt+O`), **Installable PWA** with 1-click local HTTPS certificate trust, **Game HUD / EDHM Theme Importer**, **First-Run Wizard**, **Resident Offline Whisper STT** (`whisper-server.exe` ~120–250 ms), and **External Services LED Health Monitor**.
-          - **Performance, Diagnostics & 35 Automated CI Test Suites:**
+          - **Performance, Diagnostics & 38 Automated CI Test Suites:**
             - Global WPF DataGrid virtualization, fluid 60 FPS font zoom, debounced search filters, and hot-path telemetry caching.
             - Unified themed crash/exception dialog with automatic path/secret redaction, Support ZIP with `crash-report.txt`, and live session issues table in **Settings → Diagnostics**.
-            - 100% 6-language parity (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`), verified by **35 automated CI test suites** (including WPF STA layout smoke-test).
+            - 100% 6-language parity (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`), verified by **38 automated CI test suites** (including WPF STA layout smoke-test).
 
           ### Bug Fixes & Hardening
           - **External Data Reconciliation & Toggle-Off Hygiene:** Unified Spansh/EDSM/Local bodies, cAPI/Inara Community Goal precedence, Fleet Carrier startup history restoration from recent Journals, immediate startup sync for all enabled integrations, and automatic external data purge on toggle-off.

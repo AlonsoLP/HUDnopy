@@ -18,11 +18,16 @@ namespace HUDnopy.Models;
 /// <c>int_hyperdrive_overcharge_size5_class5</c>) into official in-game localized names across
 /// all 6 supported HUDnopy languages (es-ES, en-GB, fr-FR, de-DE, ru-RU, pt-BR).
 /// </summary>
-public static class ModuleDisplayCatalog
+public static partial class ModuleDisplayCatalog
 {
-    private static readonly Regex SizeRegex = new(@"_size(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex ClassRegex = new(@"_class(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex ArmourRegex = new(@"^([a-z0-9_]+?)_armour_(grade1|grade2|grade3|mirrored|reactive)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"_size(\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex SizeRegex();
+
+    [GeneratedRegex(@"_class(\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex ClassRegex();
+
+    [GeneratedRegex(@"^([a-z0-9_]+?)_armour_(grade1|grade2|grade3|mirrored|reactive)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ArmourRegex();
 
     private static readonly (string Key, string En, string Es, string Fr, string De, string Ru, string Pt)[] Catalog =
     [
@@ -132,7 +137,7 @@ public static class ModuleDisplayCatalog
         string lower = s.ToLowerInvariant();
 
         // Ship bulkheads / armour (e.g. anaconda_armour_grade3)
-        var armourMatch = ArmourRegex.Match(lower);
+        var armourMatch = ArmourRegex().Match(lower);
         if (armourMatch.Success)
         {
             string grade = LocalizeArmourGrade(armourMatch.Groups[2].Value, lang);
@@ -142,12 +147,12 @@ public static class ModuleDisplayCatalog
 
         // Extract size & class rating (e.g. _size5_class5 -> "5A")
         string sizeCode = "";
-        var sizeMatch = SizeRegex.Match(lower);
+        var sizeMatch = SizeRegex().Match(lower);
         if (sizeMatch.Success)
             sizeCode = sizeMatch.Groups[1].Value;
 
         string rating = "";
-        var classMatch = ClassRegex.Match(lower);
+        var classMatch = ClassRegex().Match(lower);
         if (classMatch.Success && int.TryParse(classMatch.Groups[1].Value, out int cls))
         {
             rating = cls switch
@@ -211,8 +216,8 @@ public static class ModuleDisplayCatalog
         string fallback = lower
             .Replace("int_", "", StringComparison.Ordinal)
             .Replace("hpt_", "", StringComparison.Ordinal);
-        fallback = SizeRegex.Replace(fallback, "");
-        fallback = ClassRegex.Replace(fallback, "");
+        fallback = SizeRegex().Replace(fallback, "");
+        fallback = ClassRegex().Replace(fallback, "");
         string cleanWords = FormatFallbackWords(fallback);
         string fbPrefix = !string.IsNullOrEmpty(sizeCode) ? $"{sizeCode}{rating} " : "";
         return $"{fbPrefix}{cleanWords}".Trim();

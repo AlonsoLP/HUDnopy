@@ -24,9 +24,29 @@ internal static class WebHttpsCertificate
     private static readonly object CertCacheLock = new();
     private static (X509Certificate2 Cert, string[] Addresses)? _inMemoryCachedCert;
 
+    private static string ResolveCertificatePath()
+    {
+        string basePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
+        if (ConfigService.IsDirectoryWritable(AppDomain.CurrentDomain.BaseDirectory))
+            return basePath;
+
+        string localDir = HttpClientHeaderDefaults.GetLocalDataPath();
+        Directory.CreateDirectory(localDir);
+        return Path.Combine(localDir, "web-certificate.dat");
+    }
+
+    internal static bool HasSavedCertificate()
+    {
+        lock (CertCacheLock)
+        {
+            if (_inMemoryCachedCert is not null)
+                return true;
+            return File.Exists(ResolveCertificatePath());
+        }
+    }
+
     public static X509Certificate2 LoadOrCreate(IEnumerable<IPAddress> addresses)
     {
-        string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
         string[] required = addresses.Select(address => address.ToString()).Distinct(StringComparer.Ordinal).ToArray();
         lock (CertCacheLock)
         {
@@ -37,80 +57,83 @@ internal static class WebHttpsCertificate
             {
                 return cached.Cert;
             }
-        }
-        if (File.Exists(path))
-        {
-            try
+
+            string path = ResolveCertificatePath();
+            if (File.Exists(path))
             {
-                byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
                 try
                 {
-                    var stored = JsonSerializer.Deserialize<StoredCertificate>(plaintext)
-                        ?? throw new InvalidDataException("El certificado HTTPS guardado no es válido.");
-                    byte[] pfx = Convert.FromBase64String(stored.Pfx);
+                    byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
                     try
                     {
-                        var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
-                        if (certificate.HasPrivateKey && certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7) &&
-                            required.All(address => stored.Addresses.Contains(address, StringComparer.Ordinal)))
+                        var stored = JsonSerializer.Deserialize<StoredCertificate>(plaintext)
+                            ?? throw new InvalidDataException("Saved HTTPS certificate is invalid.");
+                        byte[] pfx = Convert.FromBase64String(stored.Pfx);
+                        try
                         {
-                            lock (CertCacheLock)
+                            var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
+                            if (certificate.HasPrivateKey && certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7) &&
+                                required.All(address => stored.Addresses.Contains(address, StringComparer.Ordinal)))
+                            {
                                 _inMemoryCachedCert = (certificate, stored.Addresses);
-                            return certificate;
+                                return certificate;
+                            }
+                            certificate.Dispose();
                         }
-                        certificate.Dispose();
+                        finally
+                        {
+                            CryptographicOperations.ZeroMemory(pfx);
+                        }
                     }
                     finally
                     {
-                        CryptographicOperations.ZeroMemory(pfx);
+                        CryptographicOperations.ZeroMemory(plaintext);
                     }
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("WebHttpsCertificate", $"Saved HTTPS certificate is unreadable or corrupt; regenerating: {ex.Message}");
+                    try { File.Delete(path); } catch { }
+                }
+            }
+
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=HUDnopy", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+            var names = new SubjectAlternativeNameBuilder();
+            names.AddDnsName("localhost");
+            names.AddIpAddress(IPAddress.Loopback);
+            names.AddIpAddress(IPAddress.IPv6Loopback);
+            foreach (var address in addresses.Distinct())
+                names.AddIpAddress(address);
+            request.CertificateExtensions.Add(names.Build());
+            using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(2));
+            byte[] exported = created.Export(X509ContentType.Pfx);
+            try
+            {
+                byte[] serialized = JsonSerializer.SerializeToUtf8Bytes(new StoredCertificate(Convert.ToBase64String(exported), required));
+                try
+                {
+                    byte[] protectedBytes = ProtectedData.Protect(serialized, null, DataProtectionScope.CurrentUser);
+                    string tempPath = path + ".tmp";
+                    File.WriteAllBytes(tempPath, protectedBytes);
+                    File.Move(tempPath, path, overwrite: true);
                 }
                 finally
                 {
-                    CryptographicOperations.ZeroMemory(plaintext);
+                    CryptographicOperations.ZeroMemory(serialized);
                 }
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("WebHttpsCertificate", $"Saved HTTPS certificate is unreadable or corrupt; regenerating: {ex.Message}");
-                try { File.Delete(path); } catch { }
-            }
-        }
-
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=HUDnopy", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
-            new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
-        var names = new SubjectAlternativeNameBuilder();
-        names.AddDnsName("localhost");
-        names.AddIpAddress(IPAddress.Loopback);
-        names.AddIpAddress(IPAddress.IPv6Loopback);
-        foreach (var address in addresses.Distinct())
-            names.AddIpAddress(address);
-        request.CertificateExtensions.Add(names.Build());
-        using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(2));
-        byte[] exported = created.Export(X509ContentType.Pfx);
-        try
-        {
-            byte[] serialized = JsonSerializer.SerializeToUtf8Bytes(new StoredCertificate(Convert.ToBase64String(exported), required));
-            try
-            {
-                File.WriteAllBytes(path, ProtectedData.Protect(serialized, null, DataProtectionScope.CurrentUser));
+                var loadedCert = X509CertificateLoader.LoadPkcs12(exported, null, X509KeyStorageFlags.UserKeySet);
+                _inMemoryCachedCert = (loadedCert, required);
+                return loadedCert;
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(serialized);
+                CryptographicOperations.ZeroMemory(exported);
             }
-            var loadedCert = X509CertificateLoader.LoadPkcs12(exported, null, X509KeyStorageFlags.UserKeySet);
-            lock (CertCacheLock)
-                _inMemoryCachedCert = (loadedCert, required);
-            return loadedCert;
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(exported);
         }
     }
 

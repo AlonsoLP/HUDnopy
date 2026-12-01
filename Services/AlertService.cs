@@ -252,25 +252,6 @@ public sealed class AlertService
         }
     }
 
-    /// <summary>
-    /// Raises an optional notification when a new GalNet article is published during the live session.
-    /// </summary>
-    public void ReportGalnetArticle(string title)
-    {
-        if (string.IsNullOrWhiteSpace(title))
-            return;
-        Notify(new AlertNotification(
-            Guid.NewGuid().ToString("N"),
-            "galnet-news",
-            "Nueva noticia de GalNet",
-            title,
-            AlertSeverity.Information,
-            DateTimeOffset.Now)
-        {
-            Localization = new ActivityAlertLocalization("galnetNewsTitle", Array.Empty<object>(), "galnetNews", title)
-        });
-    }
-
     private void OnStateUpdated(ShipState state)
     {
         try

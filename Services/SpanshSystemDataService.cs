@@ -133,7 +133,10 @@ public sealed class SpanshSystemDataService : IDisposable
                 _state = changedState;
         }
 
-        requestToCancel?.Cancel();
+        if (requestToCancel is not null)
+        {
+            try { requestToCancel.Cancel(); } catch (ObjectDisposedException) { }
+        }
         if (changedState is not null)
         {
             if (changedState.Status is SpanshSystemDataStatus.Disabled or SpanshSystemDataStatus.WaitingForSystem)
@@ -192,6 +195,20 @@ public sealed class SpanshSystemDataService : IDisposable
                                    JsonException or IOException or InvalidDataException)
         {
             AppDiagnosticsLogger.ExternalFailure("Spansh", $"System lookup failed for {id64}", ex);
+            SpanshSystemDataState current = State;
+            SpanshSystemDataState failedState = current.Snapshot is { } snapshot && snapshot.Id64 == id64
+                ? new(SpanshSystemDataStatus.Ready, snapshot, true)
+                : new(SpanshSystemDataStatus.Error, null, false);
+            PublishIfCurrent(id64, request, failedState);
+            lock (_sync)
+            {
+                if (ReferenceEquals(_activeRequest, request))
+                    _retryAfterUtc = DateTimeOffset.UtcNow + RetryDelay;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Error("Spansh", $"Unexpected error loading system {id64}.", ex);
             SpanshSystemDataState current = State;
             SpanshSystemDataState failedState = current.Snapshot is { } snapshot && snapshot.Id64 == id64
                 ? new(SpanshSystemDataStatus.Ready, snapshot, true)
@@ -422,7 +439,7 @@ public sealed class SpanshSystemDataService : IDisposable
     /// </summary>
     private async Task EnrichSnapshotWithEdsmStationsAsync(SpanshSystemSnapshot snapshot, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(snapshot.Name))
+        if (!_configService.Current.EnableEdsmSync || string.IsNullOrWhiteSpace(snapshot.Name))
             return;
 
         try
@@ -530,7 +547,10 @@ public sealed class SpanshSystemDataService : IDisposable
 
         _configService.ConfigChanged -= OnConfigChanged;
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
-        request?.Cancel();
+        if (request is not null)
+        {
+            try { request.Cancel(); } catch (ObjectDisposedException) { }
+        }
         _httpClient.Dispose();
     }
 
@@ -1340,23 +1360,46 @@ public sealed class SpanshSystemDataService : IDisposable
         }
     }
 
-    private async Task<JsonDocument?> PollSpanshJobAsync(string jobId)
+    private async Task<JsonDocument?> PollSpanshJobAsync(string jobId, CancellationToken ct = default)
     {
         string url = $"https://spansh.co.uk/api/results/{Uri.EscapeDataString(jobId)}";
         for (int attempt = 0; attempt < 25; attempt++)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(1200), _timeProvider);
-            using var resp = await _httpClient.GetAsync(url);
+            await Task.Delay(TimeSpan.FromMilliseconds(1200), _timeProvider, ct);
+            using var resp = await _httpClient.GetAsync(url, ct);
+            int code = (int)resp.StatusCode;
             if (!resp.IsSuccessStatusCode)
+            {
+                if (code == 429)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3), _timeProvider, ct);
+                    continue;
+                }
+                if (code >= 400 && code < 500)
+                    return null;
                 continue;
-            string body = await resp.Content.ReadAsStringAsync();
-            var doc = JsonDocument.Parse(body);
-            string status = doc.RootElement.TryGetProperty("status", out var st) ? (st.GetString() ?? "") : "";
-            if (status.Equals("ok", StringComparison.OrdinalIgnoreCase))
-                return doc;
-            doc.Dispose();
-            if (status.Equals("error", StringComparison.OrdinalIgnoreCase))
-                return null;
+            }
+            string body = await resp.Content.ReadAsStringAsync(ct);
+            JsonDocument? doc = null;
+            try
+            {
+                doc = JsonDocument.Parse(body);
+                string status = doc.RootElement.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String
+                    ? (st.GetString() ?? "")
+                    : "";
+                if (status.Equals("ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    var resultDoc = doc;
+                    doc = null;
+                    return resultDoc;
+                }
+                if (status.Equals("error", StringComparison.OrdinalIgnoreCase))
+                    return null;
+            }
+            finally
+            {
+                doc?.Dispose();
+            }
         }
         return null;
     }
@@ -1486,6 +1529,8 @@ public sealed class SpanshSystemDataService : IDisposable
         string key = systemName.Trim();
         if (_routeSpanshCache.TryGetValue(key, out var cached))
             return cached;
+        if (_routeSpanshCache.Count >= 250)
+            _routeSpanshCache.Clear();
 
         try
         {

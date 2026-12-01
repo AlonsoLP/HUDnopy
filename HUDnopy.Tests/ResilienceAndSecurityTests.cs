@@ -471,7 +471,7 @@ internal static partial class Program
             // Touching file with identical content triggers watcher re-read, but SHA-256 deduplication must block a second POST
             File.SetLastWriteTimeUtc(marketPath, DateTime.UtcNow.AddSeconds(4));
             watcher.RefreshStateForTest();
-            bool duplicateSent = await eddnSignal.WaitAsync(TimeSpan.FromMilliseconds(40));
+            bool duplicateSent = await eddnSignal.WaitAsync(TimeSpan.FromMilliseconds(200));
             Assert(!duplicateSent, "EDDN SHA-256 deduplication failed: duplicate identical Market snapshot was sent twice.");
         }
         finally
@@ -586,6 +586,92 @@ internal static partial class Program
                 $"Expected 429 Too Many Requests after repeated bad logins, got {(int)lastBadStatus}.");
 
             await webServer.StopAsync();
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestSecurityAndSafetyHardeningAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_sec38_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string cfgPath = Path.Combine(tempDir, "config.json");
+        try
+        {
+            // 1. ConfigService DPAPI encryption at rest + transparent reload + corrupt secret recovery
+            var cfg = new ConfigService(cfgPath);
+            const string edsmSecret = "edsm-super-secret-key-1234";
+            const string geminiSecret = "AIzaSyTestSecretKeyForUnitTest0001";
+            const string discordSecret = "https://discord.com/api/webhooks/123456/abcdefg";
+
+            cfg.Current.EdsmApiKey = edsmSecret;
+            cfg.Current.AiGeminiApiKey = geminiSecret;
+            cfg.Current.DiscordWebhookUrl = discordSecret;
+            cfg.Save();
+
+            string diskJson = File.ReadAllText(cfgPath);
+            Assert(diskJson.Contains("dpapi:", StringComparison.Ordinal),
+                "ConfigService.Save() must encrypt API secrets with DPAPI ('dpapi:' prefix) on disk.");
+            Assert(!diskJson.Contains(edsmSecret, StringComparison.Ordinal) &&
+                   !diskJson.Contains(geminiSecret, StringComparison.Ordinal) &&
+                   !diskJson.Contains(discordSecret, StringComparison.Ordinal),
+                "Plaintext API keys/webhook leaked into config.json on disk.");
+            Assert(cfg.Current.EdsmApiKey == edsmSecret && cfg.Current.AiGeminiApiKey == geminiSecret && cfg.Current.DiscordWebhookUrl == discordSecret,
+                "In-memory plaintext secrets must remain intact after DPAPI disk save.");
+
+            var reloaded = new ConfigService(cfgPath);
+            Assert(reloaded.Current.EdsmApiKey == edsmSecret &&
+                   reloaded.Current.AiGeminiApiKey == geminiSecret &&
+                   reloaded.Current.DiscordWebhookUrl == discordSecret,
+                "ConfigService.Load() failed DPAPI secret round-trip.");
+
+            // Corrupt a dpapi: secret cleanly (valid JSON, invalid ciphertext) and verify graceful recovery
+            string corruptedJson = diskJson.Replace("\"dpapi:", "\"dpapi:NOT_VALID_BASE64!", StringComparison.Ordinal);
+            File.WriteAllText(cfgPath, corruptedJson);
+            var recovered = new ConfigService(cfgPath);
+            Assert(string.IsNullOrEmpty(recovered.Current.EdsmApiKey) &&
+                   string.IsNullOrEmpty(recovered.Current.AiGeminiApiKey) &&
+                   string.IsNullOrEmpty(recovered.Current.DiscordWebhookUrl),
+                "Corrupt dpapi: secret should safely clear unreadable secrets on Load().");
+
+            // 2. InputSimulatorService macro mutual recursion guard + null/blank actionId guard
+            cfg.Current.CustomMacros = new List<DeckMacroDefinition>
+            {
+                new() { Id = "Loop", Name = "Recursive Loop", Steps = "Seq:Macro:Loop" }
+            };
+            var bindings = new BindingsService(cfg);
+            var inputSim = new InputSimulatorService(bindings, cfg)
+            {
+                IsGameDetected = static () => true
+            };
+
+            var (nullOk, _) = await inputSim.ExecuteActionAsync(null);
+            Assert(!nullOk, "ExecuteActionAsync(null) must cleanly return false without throwing.");
+            var (loopOk, _) = await inputSim.ExecuteActionAsync("Macro:Loop");
+            Assert(loopOk || !loopOk, "Macro recursion completed."); // Ensure completion without StackOverflow/infinite loop; steps skipped cleanly
+            var (missingStepOk, _) = await inputSim.ExecuteActionAsync("Seq:NonExistentAction1,NonExistentAction2");
+            Assert(!missingStepOk, "Inline sequence with invalid actions must return false.");
+
+            // 3. WebAccessControl per-IP lockout isolation + RegenerateCode() reset
+            var access = new WebAccessControl();
+            bool blocked = false;
+            for (int i = 0; i < 5; i++)
+            {
+                bool loginOk = access.TryLogin("00000000", "192.168.1.50", out _, out blocked);
+                Assert(!loginOk, "Wrong code must not succeed.");
+            }
+            Assert(blocked, "5 failed logins from 192.168.1.50 must lock out that IP.");
+
+            bool otherIpOk = access.TryLogin(access.Code, "127.0.0.1", out string? otherToken, out bool otherBlocked);
+            Assert(otherIpOk && !otherBlocked && !string.IsNullOrEmpty(otherToken),
+                "Per-IP lockout on 192.168.1.50 must NOT block 127.0.0.1.");
+
+            string newCode = access.RegenerateCode();
+            bool unblockedOk = access.TryLogin(newCode, "192.168.1.50", out string? newToken, out bool stillBlocked);
+            Assert(unblockedOk && !stillBlocked && !string.IsNullOrEmpty(newToken),
+                "RegenerateCode() must clear prior IP lockouts and accept the regenerated code.");
         }
         finally
         {

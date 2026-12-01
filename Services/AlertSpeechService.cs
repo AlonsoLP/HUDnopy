@@ -89,7 +89,11 @@ public sealed class AlertSpeechService
         if (buffer is null || bytesRecorded < 64)
             return;
 
-        int sampleCount = Math.Min(bytesRecorded / 2, 512);
+        int safeBytes = Math.Min(bytesRecorded, buffer.Length);
+        if (safeBytes < 64)
+            return;
+
+        int sampleCount = Math.Min(safeBytes / 2, 512);
         if (sampleCount < 32)
             return;
 
@@ -255,12 +259,29 @@ public sealed class AlertSpeechService
             AppendSequential: !interruptPrevious));
     }
 
+    private static void CancelAndDisposeRequest(SpeechRequest req)
+    {
+        req.Cancel();
+        var preTask = req.PreSynthesizedWavTask;
+        if (preTask is not null && !preTask.IsCompleted)
+        {
+            _ = preTask.ContinueWith(static (_, state) =>
+            {
+                ((SpeechRequest)state!).Dispose();
+            }, req, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        else
+        {
+            req.Dispose();
+        }
+    }
+
     public void StopSpeaking()
     {
         lock (_queueLock)
         {
             foreach (var req in _pendingRequests)
-                req.Dispose();
+                CancelAndDisposeRequest(req);
             _pendingRequests.Clear();
             _currentRequest?.Cancel();
         }
@@ -294,7 +315,7 @@ public sealed class AlertSpeechService
                 if (!req.IsManualPreview && !req.AppendSequential &&
                     !_alertService.IsAlertStillRelevant(req.AlertId, req.NotificationId))
                 {
-                    req.Dispose();
+                    CancelAndDisposeRequest(req);
                     _pendingRequests.RemoveAt(i);
                 }
             }
@@ -312,7 +333,7 @@ public sealed class AlertSpeechService
     private void ClearPendingRequestsLocked()
     {
         foreach (var req in _pendingRequests)
-            req.Dispose();
+            CancelAndDisposeRequest(req);
         _pendingRequests.Clear();
     }
 
@@ -322,7 +343,7 @@ public sealed class AlertSpeechService
         {
             if (match(_pendingRequests[i]))
             {
-                _pendingRequests[i].Dispose();
+                CancelAndDisposeRequest(_pendingRequests[i]);
                 _pendingRequests.RemoveAt(i);
             }
         }
@@ -351,7 +372,7 @@ public sealed class AlertSpeechService
                 _pendingRequests.Add(request);
                 while (_pendingRequests.Count > MaxSequentialPendingRequests)
                 {
-                    _pendingRequests[0].Dispose();
+                    CancelAndDisposeRequest(_pendingRequests[0]);
                     _pendingRequests.RemoveAt(0);
                 }
             }
@@ -384,7 +405,7 @@ public sealed class AlertSpeechService
                 while (_pendingRequests.Count > MaxTacticalPendingRequests)
                 {
                     int lastIndex = _pendingRequests.Count - 1;
-                    _pendingRequests[lastIndex].Dispose();
+                    CancelAndDisposeRequest(_pendingRequests[lastIndex]);
                     _pendingRequests.RemoveAt(lastIndex);
                 }
 
@@ -433,14 +454,13 @@ public sealed class AlertSpeechService
                             _currentRequest = candidate;
                             break;
                         }
-                        candidate.Dispose();
+                        CancelAndDisposeRequest(candidate);
                     }
 
                     if (next is null)
                     {
                         _currentRequest = null;
-                        _workerRunning = false;
-                        return;
+                        break;
                     }
 
                     // Pre-synthesize the next queued sentence in parallel while the current sentence plays (Piper TTS)
@@ -465,9 +485,13 @@ public sealed class AlertSpeechService
                 }
                 finally
                 {
-                    next.Dispose();
+                    CancelAndDisposeRequest(next);
                 }
             }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppDiagnosticsLogger.Warn("AlertSpeech", $"Speech queue worker error: {ex.Message}");
         }
         finally
         {

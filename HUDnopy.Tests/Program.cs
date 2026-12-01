@@ -91,6 +91,9 @@ internal static partial class Program
         RunTest("33. v0.5.0 Visual & Immersion: HUD/EDHM import, Exo radar math, 2D System Map & Update semver", TestVisualImmersionV050);
         RunTest("34. v0.5.0 Overlay, PWA, Deck Editor, Whisper Offline STT & Cockpit Radio", TestV050OverlayPwaDeckWhisperRadio);
         await RunTestAsync("35. GalpediaService: Subject extraction, curated Elite lore & mocked Wikipedia cache", TestGalpediaServiceAsync);
+        RunTest("36. v0.6.0 COVAS Proposals, Voice Confirmation, Wake Word, 6-Language Triggers & BGS Tick", TestV060CovasProposalsVoiceAndTriggers);
+        await RunTestAsync("37. v0.6.0 Regression: DetailPopupTranslations, Alert Banner/Popup Styles & Web HUD Actions", TestV060DetailPopupAlertsAndWebActionsAsync);
+        await RunTestAsync("38. Security & Safety Hardening: ConfigService DPAPI, InputSimulator Macro Recursion & Per-IP Lockout", TestSecurityAndSafetyHardeningAsync);
 
         totalSw.Stop();
         if (!string.IsNullOrWhiteSpace(_junitPath))
@@ -725,7 +728,7 @@ internal static partial class Program
         Directory.CreateDirectory(tempDir);
         try
         {
-            var cfg = new ConfigService();
+            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
             cfg.Current.JournalFolderPath = tempDir;
             var bindings = new BindingsService(cfg);
             var inputSim = new InputSimulatorService(bindings, cfg);
@@ -1312,42 +1315,51 @@ internal static partial class Program
         Assert(importedTabs.Count == 1 && Math.Abs(importedTabs[0].Buttons[1].SizeScale - 4.0) < 0.01, "SizeScale must clamp to max 4.0x on import.");
         var fakeShip = new ShipState { RawFlags = (uint)EliteStatusFlags.LandingGearDown };
         Assert(DeckLayoutService.EvaluateLiveActiveState("LandingGearToggle", fakeShip), "Expected LandingGearToggle active when LandingGearDown.");
-        var cfgDeck = new AppConfig { UseCustomDeckLayout = true, DeckTabs = importedTabs, InterfaceLanguage = "es-ES" };
-        var bindingsSvc = new BindingsService(new ConfigService());
-        var resolved = DeckLayoutService.BuildResolvedTabs(cfgDeck, bindingsSvc, fakeShip, "es-ES", hideUnassigned: false);
-        Assert(resolved.Count == 2 && resolved[0].IsFavoritesTab && resolved[0].Name == "FAVORITOS",
-            $"Expected ★ FAVORITOS tab first, got {resolved.FirstOrDefault()?.Name}");
-        Assert(DeckLayoutService.ResolveAutoContextTabId(resolved, fakeShip) == "flight", "Auto-context landing tab resolution failed.");
+        string radioTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_v050_radio_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(radioTempDir);
+        try
+        {
+            var cfgDeck = new AppConfig { UseCustomDeckLayout = true, DeckTabs = importedTabs, InterfaceLanguage = "es-ES" };
+            var bindingsSvc = new BindingsService(new ConfigService(Path.Combine(radioTempDir, "bindings-cfg.json")));
+            var resolved = DeckLayoutService.BuildResolvedTabs(cfgDeck, bindingsSvc, fakeShip, "es-ES", hideUnassigned: false);
+            Assert(resolved.Count == 2 && resolved[0].IsFavoritesTab && resolved[0].Name == "FAVORITOS",
+                $"Expected ★ FAVORITOS tab first, got {resolved.FirstOrDefault()?.Name}");
+            Assert(DeckLayoutService.ResolveAutoContextTabId(resolved, fakeShip) == "flight", "Auto-context landing tab resolution failed.");
 
-        // 3. Offline Whisper STT helpers (zero network calls)
-        Assert(WhisperSttService.NormalizeWhisperLanguage("es-ES") == "es", "Expected 'es' for es-ES.");
-        Assert(WhisperSttService.NormalizeWhisperLanguage("en-GB") == "en", "Expected 'en' for en-GB.");
-        Assert(WhisperSttService.SanitizeTranscript(" [BLANK_AUDIO]  Deploy landing gear (music) \n ") == "Deploy landing gear",
-            "Whisper transcript sanitizer failed to strip bracketed noise.");
-        Assert(WhisperSttService.Catalog.Count >= 2, "Expected tiny and base Whisper models in catalog.");
+            // 3. Offline Whisper STT helpers (zero network calls)
+            Assert(WhisperSttService.NormalizeWhisperLanguage("es-ES") == "es", "Expected 'es' for es-ES.");
+            Assert(WhisperSttService.NormalizeWhisperLanguage("en-GB") == "en", "Expected 'en' for en-GB.");
+            Assert(WhisperSttService.SanitizeTranscript(" [BLANK_AUDIO]  Deploy landing gear (music) \n ") == "Deploy landing gear",
+                "Whisper transcript sanitizer failed to strip bracketed noise.");
+            Assert(WhisperSttService.Catalog.Count >= 2, "Expected tiny and base Whisper models in catalog.");
 
-        // 4. Cockpit Radio stations, URL validation & COVAS auto-ducking math
-        Assert(CockpitRadioService.BuiltInStations.Count >= 3, "Expected >= 3 built-in Elite Dangerous radio stations.");
-        Assert(CockpitRadioService.IsValidStreamUrl("https://stream.laveradio.com/laveradio.mp3"), "Valid HTTPS stream rejected.");
-        Assert(!CockpitRadioService.IsValidStreamUrl("file:///C:/secret.mp3"), "Non-HTTP(S) radio stream URL must be rejected.");
-        float normalGain = CockpitRadioService.ComputeEffectiveGain(80, isDucked: false);
-        float duckedGain = CockpitRadioService.ComputeEffectiveGain(80, isDucked: true);
-        Assert(Math.Abs(normalGain - 0.8f) < 0.001f && Math.Abs(duckedGain - 0.2f) < 0.001f,
-            $"Auto-ducking gain mismatch: normal={normalGain}, ducked={duckedGain}");
-        Assert(CockpitRadioService.ParseIcyMetadataTitle("StreamTitle='Solar Fields - Discovering';StreamUrl='';") == "Solar Fields - Discovering",
-            "ICY StreamTitle parser failed.");
-        Assert(CockpitRadioService.NormalizeDspMode("subspace") == "comms" && CockpitRadioService.NormalizeDspMode("cockpit") == "cockpit",
-            "DSP mode normalization failed.");
-        var radioCfg = new ConfigService();
-        using var radioSvc = new CockpitRadioService(radioCfg);
-        Assert(radioSvc.GetFrequencyMhz("sidewinder") == "101.4", "Expected 101.4 MHz for Radio Sidewinder.");
-        Assert(radioSvc.GetPresetStations().Count == 6, "Expected 6 quick-access radio presets.");
-        radioSvc.SetSleepTimerMinutes(15);
-        Assert(radioSvc.GetStatus().SleepTimerRemainingMinutes > 0, "Expected active sleep timer remaining minutes.");
-        radioSvc.SetSleepTimerMinutes(0);
-        Assert(radioSvc.GetStatus().SleepTimerRemainingMinutes == 0, "Expected cleared sleep timer.");
-        var deckVolRes = radioSvc.TryHandleDeckActionAsync("RadioVolumeUp").GetAwaiter().GetResult();
-        Assert(deckVolRes.Handled && deckVolRes.Success, "Expected RadioVolumeUp deck action to be handled.");
+            // 4. Cockpit Radio stations, URL validation & COVAS auto-ducking math
+            Assert(CockpitRadioService.BuiltInStations.Count >= 3, "Expected >= 3 built-in Elite Dangerous radio stations.");
+            Assert(CockpitRadioService.IsValidStreamUrl("https://stream.laveradio.com/laveradio.mp3"), "Valid HTTPS stream rejected.");
+            Assert(!CockpitRadioService.IsValidStreamUrl("file:///C:/secret.mp3"), "Non-HTTP(S) radio stream URL must be rejected.");
+            float normalGain = CockpitRadioService.ComputeEffectiveGain(80, isDucked: false);
+            float duckedGain = CockpitRadioService.ComputeEffectiveGain(80, isDucked: true);
+            Assert(Math.Abs(normalGain - 0.8f) < 0.001f && Math.Abs(duckedGain - 0.2f) < 0.001f,
+                $"Auto-ducking gain mismatch: normal={normalGain}, ducked={duckedGain}");
+            Assert(CockpitRadioService.ParseIcyMetadataTitle("StreamTitle='Solar Fields - Discovering';StreamUrl='';") == "Solar Fields - Discovering",
+                "ICY StreamTitle parser failed.");
+            Assert(CockpitRadioService.NormalizeDspMode("subspace") == "comms" && CockpitRadioService.NormalizeDspMode("cockpit") == "cockpit",
+                "DSP mode normalization failed.");
+            var radioCfg = new ConfigService(Path.Combine(radioTempDir, "radio-cfg.json"));
+            using var radioSvc = new CockpitRadioService(radioCfg);
+            Assert(radioSvc.GetFrequencyMhz("sidewinder") == "101.4", "Expected 101.4 MHz for Radio Sidewinder.");
+            Assert(radioSvc.GetPresetStations().Count == 6, "Expected 6 quick-access radio presets.");
+            radioSvc.SetSleepTimerMinutes(15);
+            Assert(radioSvc.GetStatus().SleepTimerRemainingMinutes > 0, "Expected active sleep timer remaining minutes.");
+            radioSvc.SetSleepTimerMinutes(0);
+            Assert(radioSvc.GetStatus().SleepTimerRemainingMinutes == 0, "Expected cleared sleep timer.");
+            var deckVolRes = radioSvc.TryHandleDeckActionAsync("RadioVolumeUp").GetAwaiter().GetResult();
+            Assert(deckVolRes.Handled && deckVolRes.Success, "Expected RadioVolumeUp deck action to be handled.");
+        }
+        finally
+        {
+            try { Directory.Delete(radioTempDir, recursive: true); } catch { }
+        }
 
         // 5. NAudio 3.3 Master Mixer, Voice DSP normalization & Device enumeration
         var mixCfg = new AppConfig { AudioMasterVolumePercent = 50, AudioVoiceVolumePercent = 80, AlertSoundVolumePercent = 60, RadioVolumePercent = 100 };
@@ -1426,6 +1438,253 @@ internal static partial class Program
         finally
         {
             try { if (File.Exists(tmpCache)) File.Delete(tmpCache); } catch { }
+        }
+    }
+
+    private static void TestV060CovasProposalsVoiceAndTriggers()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-v060-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfg.Current.EnableAiCopilot = true;
+            cfg.Current.AiSpeakReplies = false; // Silent in tests
+            cfg.Current.AudioMasterVolumePercent = 100;
+            cfg.Current.AudioMasterMuted = true;
+            cfg.Current.FuelLowThresholdPercent = 25;
+            cfg.Current.FuelCriticalThresholdPercent = 10;
+            cfg.Current.EliteBgsWatchedFactions = "Jerome Archer, Pilot Syndicate";
+
+            using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
+            using var fx = new TestAiQueryFixture(cfg, galpedia);
+            var ai = fx.Ai;
+
+            // 1. Reject empty / placeholder proposals (no ghost popups)
+            string bad = "Test [[PROPOSE_CONFIG|AudioMasterVolumePercent||¿Cambiar volumen?]] [[PROPOSE_CONFIG|AudioMasterVolumePercent|?|¿Cambiar volumen?]] [[PROPOSE_CONFIG|AiWakeWord|x|¿Cambiar palabra?]]";
+            ai.ExtractConfigProposals(ref bad);
+            Assert(ai.GetPendingConfigProposals().Count == 0, "Empty/placeholder/invalid proposals must be rejected before enqueueing.");
+
+            // 2. Normalize % suffix, auto-unmute on positive volume, and FIFO queue + same-key replacement
+            string turn1 = "Propongo [[PROPOSE_CONFIG|AudioMasterVolumePercent|80%|¿Poner maestro al 80%?]] [[PROPOSE_CONFIG|AudioMasterVolumePercent|cincuenta|¿Poner maestro al 50%?]] [[PROPOSE_CONFIG|HighGravityThresholdG|9,5g|¿Poner gravedad alta en 9.5G?]]";
+            ai.ExtractConfigProposals(ref turn1);
+            var pending = ai.GetPendingConfigProposals();
+            Assert(pending.Count == 2, $"Expected 2 FIFO proposals (same key replaced), got {pending.Count}.");
+            Assert(pending[0].Key == "AudioMasterVolumePercent" && pending[0].Value == "50", $"Expected FIFO[0] AudioMasterVolumePercent=50, got {pending[0].Key}={pending[0].Value}.");
+            Assert(pending[1].Key == "HighGravityThresholdG", $"Expected FIFO[1] HighGravityThresholdG, got {pending[1].Key}.");
+
+            var (appliedCount, _) = ai.ApplyAllConfigProposals();
+            Assert(appliedCount == 2, $"ApplyAllConfigProposals should apply 2 proposals, got {appliedCount}.");
+            Assert(cfg.Current.AudioMasterVolumePercent == 50 && !cfg.Current.AudioMasterMuted, "Master volume must be 50 and auto-unmuted.");
+            Assert(Math.Abs(cfg.Current.HighGravityThresholdG - 5.0) < 0.01, $"HighGravityThresholdG must clamp to 5.0, got {cfg.Current.HighGravityThresholdG}.");
+            Assert(ai.GetPendingConfigProposals().Count == 0, "Queue must be empty after ApplyAllConfigProposals.");
+
+            // 3. Spoken words in FR/DE/RU/PT + question fallback + quoted AiWakeWord + FuelCritical < FuelLow + fuzzy RemoveBgsFaction
+            string turn2 = "[[PROPOSE_CONFIG|AudioVoiceVolumePercent|cinquante|¿Voz al 50%?]] " +
+                           "[[PROPOSE_CONFIG|SpeechRate|menos dos|¿Velocidad -2?]] " +
+                           "[[PROPOSE_CONFIG|AiWakeWord|\"Jarvis\"|¿Palabra Jarvis?]] " +
+                           "[[PROPOSE_CONFIG|FuelCriticalThresholdPercent|30|¿Critico 30%?]] " +
+                           "[[PROPOSE_CONFIG|RemoveBgsFaction|Jeremy Archer|¿Quitar Jeremy Archer?]]";
+            ai.ExtractConfigProposals(ref turn2);
+            var (applied2, _) = ai.ApplyAllConfigProposals();
+            Assert(applied2 == 5, $"Expected 5 multilingual/sanitized proposals applied, got {applied2}.");
+            Assert(cfg.Current.AudioVoiceVolumePercent == 50, "French 'cinquante' must apply as 50.");
+            Assert(cfg.Current.SpeechRate == -2, "Spanish 'menos dos' must apply as -2.");
+            Assert(cfg.Current.AiWakeWord == "Jarvis", $"Quoted AiWakeWord must strip quotes, got '{cfg.Current.AiWakeWord}'.");
+            Assert(cfg.Current.FuelCriticalThresholdPercent < cfg.Current.FuelLowThresholdPercent, "FuelCriticalThresholdPercent must stay strictly below FuelLowThresholdPercent.");
+            Assert(!cfg.Current.EliteBgsWatchedFactions.Contains("Jerome Archer", StringComparison.OrdinalIgnoreCase) &&
+                   cfg.Current.EliteBgsWatchedFactions.Contains("Pilot Syndicate", StringComparison.OrdinalIgnoreCase),
+                   $"Fuzzy RemoveBgsFaction must remove 'Jerome Archer' and keep 'Pilot Syndicate', got '{cfg.Current.EliteBgsWatchedFactions}'.");
+
+            // 4. Hands-free voice confirmation classifier (6 languages + safety guards)
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("COVAS, confirma si en este sistema hay estaciones", "COVAS", allowShortYesNo: true) == AiCopilotService.ProposalVoiceAction.None,
+                "Long sentences (>4 words) must never trigger proposal voice confirmation.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("sí", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.None,
+                "Bare 'sí' must be rejected when wake word was not spoken.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("COVAS, sí", "COVAS", allowShortYesNo: true) == AiCopilotService.ProposalVoiceAction.ConfirmOne,
+                "'COVAS, sí' with wake word must classify as ConfirmOne.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("tout confirmer", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.ConfirmAll,
+                "French 'tout confirmer' must classify as ConfirmAll even without wake word.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("alle abbrechen", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.DismissAll,
+                "German 'alle abbrechen' must classify as DismissAll.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("отменить все", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.DismissAll,
+                "Russian 'отменить все' must classify as DismissAll.");
+
+            // End-to-end voice confirmation execution
+            string turn3 = "[[PROPOSE_CONFIG|RadioVolumePercent|65%|¿Radio al 65%?]]";
+            ai.ExtractConfigProposals(ref turn3);
+            var (handled, voiceReply) = ai.TryHandlePendingProposalVoiceCommand(cfg.Current, "confirmar", allowShortYesNo: false, speakOverride: false);
+            Assert(handled && !string.IsNullOrWhiteSpace(voiceReply), "TryHandlePendingProposalVoiceCommand must handle 'confirmar'.");
+            Assert(cfg.Current.RadioVolumePercent == 65 && ai.GetPendingConfigProposals().Count == 0, "Voice confirmation must apply RadioVolumePercent=65 and clear queue.");
+
+            // 5. Phonetic & Levenshtein wake word matching
+            Assert(AiCopilotService.ContainsWakeWord("Cobas, qué volumen tengo", "COVAS"), "'Cobas' must match wake word 'COVAS'.");
+            Assert(AiCopilotService.ContainsWakeWord("Kovas dime el tick", "COVAS"), "'Kovas' must match wake word 'COVAS'.");
+            Assert(!AiCopilotService.ContainsWakeWord("cuánto combustible queda", "COVAS"), "Unrelated sentence must not match wake word 'COVAS'.");
+
+            // 6. 6-language pre-injected config audit & short commodity alias word-boundary guard
+            string frAudit = ai.BuildPreInjectedAnalytics(fx.State, "Quels sont mes réglages de volume ?");
+            string deAudit = ai.BuildPreInjectedAnalytics(fx.State, "Wie sind meine Einstellungen für Lautstärke?");
+            string ruAudit = ai.BuildPreInjectedAnalytics(fx.State, "Какие настройки громкости?");
+            string ptAudit = ai.BuildPreInjectedAnalytics(fx.State, "Qual é a configuração de volume?");
+            Assert(frAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "FR config prompt must inject config audit.");
+            Assert(deAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "DE config prompt must inject config audit.");
+            Assert(ruAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "RU config prompt must inject config audit.");
+            Assert(ptAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "PT config prompt must inject config audit.");
+
+            fx.State.Market = new MarketSnapshot
+            {
+                StationName = "Jameson Memorial",
+                Items = new List<MarketCommodityItem>
+                {
+                    new() { Name = "gold", DisplayName = "Gold", SellPrice = 50000, BuyPrice = 45000, Demand = 100 }
+                }
+            };
+            Assert(AiCopilotService.FindMentionedMarketCommodity(fx.State, "exploro este sistema") is null,
+                "Short commodity alias 'oro' must NOT match inside 'exploro'.");
+            Assert(AiCopilotService.FindMentionedMarketCommodity(fx.State, "cuanto pagan por oro aqui") == "gold",
+                "Whole-word 'oro' must match 'gold'.");
+
+            // 7. Server & BGS status report contains current UTC reference
+            string serverStatus = ai.QueryServerAndIntegrationsStatus();
+            Assert(serverStatus.Contains("UTC", StringComparison.Ordinal),
+                $"QueryServerAndIntegrationsStatus must include UTC reference, got: {serverStatus}");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestV060DetailPopupAlertsAndWebActionsAsync()
+    {
+        // 1. DetailPopupTranslations: 6-language parity, non-empty values, covasPrompt format placeholders & fallback
+        var enDp = DetailPopupTranslations.ForLanguage("en-GB");
+        Assert(enDp.Count >= 90, $"Expected >=90 DetailPopupTranslations keys, got {enDp.Count}.");
+        foreach (string lang in LanguageCatalog.Languages)
+        {
+            var dp = DetailPopupTranslations.ForLanguage(lang);
+            Assert(dp.Count == enDp.Count, $"DetailPopupTranslations key count mismatch for {lang}: {dp.Count} vs {enDp.Count}.");
+            foreach (var kv in dp)
+            {
+                Assert(!string.IsNullOrWhiteSpace(kv.Value), $"Empty DetailPopupTranslations value for '{kv.Key}' in {lang}.");
+                if (kv.Key.StartsWith("covasPrompt", StringComparison.Ordinal))
+                {
+                    string formatted = string.Format(System.Globalization.CultureInfo.InvariantCulture, kv.Value, "Sol", "Test detail");
+                    Assert(!string.IsNullOrWhiteSpace(formatted), $"Invalid format template '{kv.Key}' in {lang}.");
+                }
+            }
+        }
+        var fallbackDp = DetailPopupTranslations.ForLanguage("xx-XX");
+        Assert(fallbackDp["askCovas"] == enDp["askCovas"], "Unknown language must fall back to en-GB in DetailPopupTranslations.");
+
+        // 2. Alert visual styles by channel (banner vs popup) & toast duration clamping
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("banner") == "banner", "NormalizeVisualStyle('banner') failed.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("BANNER") == "banner", "NormalizeVisualStyle('BANNER') failed.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("popup") == "popup", "NormalizeVisualStyle('popup') failed.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("toast") == "popup", "NormalizeVisualStyle('toast') must default to 'popup'.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle(null) == "popup", "NormalizeVisualStyle(null) must default to 'popup'.");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-v060-reg-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        int port;
+        using (var tcp = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        {
+            tcp.Start();
+            port = ((System.Net.IPEndPoint)tcp.LocalEndpoint).Port;
+        }
+
+        try
+        {
+            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.WebAccessMode = "local";
+            cfg.Current.WebServerPort = port;
+            cfg.Current.EnableSpanshSystemData = false;
+            cfg.Current.EnableEdsmSync = false;
+            cfg.Current.EnableInaraSync = false;
+            cfg.Current.EnableEddnUpload = false;
+            cfg.Current.EnableAiCopilot = true;
+            cfg.Current.AiSpeakReplies = false;
+            cfg.Current.AlertToastDurationSeconds = 99;
+            cfg.Current.AlertPreferences["under-attack"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "banner" };
+            cfg.Current.AlertPreferences["fighter-srv-damage"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "popup" };
+
+            var bindings = new BindingsService(cfg);
+            var inputSim = new InputSimulatorService(bindings, cfg);
+            var hub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub);
+            var alerts = new AlertService(cfg, watcher, hub);
+            Assert(cfg.Current.AlertToastDurationSeconds == 15, $"AlertToastDurationSeconds must clamp to 15, got {cfg.Current.AlertToastDurationSeconds}.");
+
+            var toastAlertIds = new List<string>();
+            alerts.AlertRaised += a => toastAlertIds.Add(a.AlertId);
+            using var atkDoc = JsonDocument.Parse("""{"timestamp":"2026-11-30T21:00:00Z","event":"UnderAttack","Target":"You"}""");
+            hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, atkDoc.RootElement.Clone(), IsHistorical: false));
+            using var dmgDoc = JsonDocument.Parse("""{"timestamp":"2026-11-30T21:00:01Z","event":"HullDamage","Health":0.25,"PlayerPilot":false,"Fighter":true}""");
+            hub.Publish(new GameJournalEvent("HullDamage", DateTimeOffset.UtcNow, dmgDoc.RootElement.Clone(), IsHistorical: false));
+
+            Assert(alerts.Alerts.Count >= 2, $"Expected >=2 alerts in history, got {alerts.Alerts.Count}.");
+            Assert(alerts.ActiveAlerts.Any(a => a.AlertId == "under-attack"), "Banner-styled 'under-attack' must appear in ActiveAlerts.");
+            Assert(!toastAlertIds.Contains("under-attack"), "Banner-styled 'under-attack' must NOT fire popup toast AlertRaised.");
+            Assert(toastAlertIds.Contains("fighter-srv-damage"), "Popup-styled 'fighter-srv-damage' must fire popup toast AlertRaised.");
+            Assert(!alerts.ActiveAlerts.Any(a => a.AlertId == "fighter-srv-damage"), "Popup-styled 'fighter-srv-damage' must NOT appear in ActiveAlerts.");
+            int dismissed = alerts.DismissAllActiveAlerts();
+            Assert(dismissed >= 1 && alerts.ActiveAlerts.Count == 0, "DismissAllActiveAlerts must clear active banner alerts.");
+
+            // 3. Static Web HUD v0.6.0 contracts (formatNumber, 7 dashboard cards, PWA tools, meta tag)
+            string webDir = Path.Combine(FindRepoRoot(), "Web");
+            string html = File.ReadAllText(Path.Combine(webDir, "index.html"));
+            string js = File.ReadAllText(Path.Combine(webDir, "app.js"));
+            Assert(html.Contains("name=\"mobile-web-app-capable\"", StringComparison.Ordinal) &&
+                   !html.Contains("apple-mobile-web-app-capable", StringComparison.Ordinal),
+                   "Web/index.html must use mobile-web-app-capable without deprecated apple-mobile-web-app-capable.");
+            foreach (string dashId in new[] { "commander", "location", "vitals", "session", "alerts", "route", "activity" })
+                Assert(html.Contains($"data-dash-card=\"{dashId}\"", StringComparison.Ordinal), $"Web/index.html missing data-dash-card='{dashId}'.");
+            Assert(html.Contains("id=\"btnWebFullscreen\"", StringComparison.Ordinal) && html.Contains(">⛶</button>", StringComparison.Ordinal),
+                "Web/index.html missing fullscreen button with Desktop icon '⛶'.");
+            Assert(html.Contains("id=\"btnWebWakeLock\"", StringComparison.Ordinal), "Web/index.html missing Wake Lock button.");
+            foreach (string fn in new[] { "function formatNumber(", "function openWebDashboardCardDetail(", "function toggleWebFullscreen(", "function toggleWebWakeLock(", "function toggleWebHaptics(", "function applyWebCovasProposalPopup(", "function applyAllWebCovasProposals(", "function dismissWebCovasProposalPopup(" })
+                Assert(js.Contains(fn, StringComparison.Ordinal), $"Web/app.js missing '{fn}'.");
+
+            // 4. Loopback HTTP test for /api/ai/config-proposal/{dismiss,apply,apply-all}
+            using var piper = new PiperTtsService();
+            var speech = new AlertSpeechService(alerts, cfg, piper);
+            using var spansh = new SpanshSystemDataService(cfg, watcher);
+            using var comm = new CommunitySyncService(cfg, watcher, hub);
+            using var galnet = new GalnetService();
+            using var galStatus = new GalaxyStatusService();
+            using var ai = new AiCopilotService(cfg, watcher, bindings, inputSim, spansh, comm, galnet, galStatus, speech, hub);
+            using var server = new WebServerService(cfg, watcher, bindings, inputSim, alerts, spansh, ai, galStatus, galnet);
+
+            await server.StartAsync();
+            Assert(server.IsRunning, $"WebServerService failed to start on port {port}: {server.StatusMessage}");
+
+            string rawProposals = "[[PROPOSE_CONFIG|AudioVoiceVolumePercent|70|¿Voz 70%?]] [[PROPOSE_CONFIG|AudioMasterVolumePercent|60|¿Maestro 60%?]] [[PROPOSE_CONFIG|RadioVolumePercent|55|¿Radio 55%?]]";
+            ai.ExtractConfigProposals(ref rawProposals);
+            var queued = ai.GetPendingConfigProposals();
+            Assert(queued.Count == 3, $"Expected 3 queued proposals, got {queued.Count}.");
+
+            using var handler = new System.Net.Http.HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true };
+            using var http = new System.Net.Http.HttpClient(handler) { BaseAddress = new Uri($"https://localhost:{port}") };
+            http.DefaultRequestHeaders.Add("Origin", $"https://localhost:{port}");
+
+            var resDismiss = await http.PostAsync("/api/ai/config-proposal/dismiss", new System.Net.Http.StringContent($"{{\"id\":\"{queued[0].Id}\"}}", System.Text.Encoding.UTF8, "application/json"));
+            Assert(resDismiss.IsSuccessStatusCode, $"POST /api/ai/config-proposal/dismiss failed: {resDismiss.StatusCode}");
+
+            var resApply = await http.PostAsync("/api/ai/config-proposal/apply", new System.Net.Http.StringContent($"{{\"id\":\"{queued[1].Id}\"}}", System.Text.Encoding.UTF8, "application/json"));
+            Assert(resApply.IsSuccessStatusCode, $"POST /api/ai/config-proposal/apply failed: {resApply.StatusCode}");
+            Assert(cfg.Current.AudioMasterVolumePercent == 60, $"Expected AudioMasterVolumePercent=60 after /apply, got {cfg.Current.AudioMasterVolumePercent}.");
+
+            var resAll = await http.PostAsync("/api/ai/config-proposal/apply-all", new System.Net.Http.StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+            Assert(resAll.IsSuccessStatusCode, $"POST /api/ai/config-proposal/apply-all failed: {resAll.StatusCode}");
+            Assert(cfg.Current.RadioVolumePercent == 55 && ai.GetPendingConfigProposals().Count == 0, "Expected RadioVolumePercent=55 and empty queue after /apply-all.");
+
+            await server.StopAsync();
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 

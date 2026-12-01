@@ -109,13 +109,13 @@ public sealed class EdastroCanonnService : IDisposable
 
     private async Task EnsureDssaDirectoryLoadedAsync(CancellationToken ct)
     {
-        if (_cachedDssa.Count > 0 && DateTimeOffset.UtcNow - _dssaFetchedAtUtc < DssaCacheTtl)
+        if (_disposed)
             return;
 
         await _dssaLock.WaitAsync(ct);
         try
         {
-            if (_cachedDssa.Count > 0 && DateTimeOffset.UtcNow - _dssaFetchedAtUtc < DssaCacheTtl)
+            if (_disposed || (_cachedDssa.Count > 0 && DateTimeOffset.UtcNow - _dssaFetchedAtUtc < DssaCacheTtl))
                 return;
 
             using var resp = await _httpClient.GetAsync(EdastroDssaUrl, ct);
@@ -130,6 +130,10 @@ public sealed class EdastroCanonnService : IDisposable
                 _dssaFetchedAtUtc = DateTimeOffset.UtcNow;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             // Keep existing cache if transient network error occurs.
@@ -137,7 +141,7 @@ public sealed class EdastroCanonnService : IDisposable
         }
         finally
         {
-            _dssaLock.Release();
+            try { _dssaLock.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -242,8 +246,9 @@ public sealed class EdastroCanonnService : IDisposable
             using var resp = await _httpClient.PostAsync(CanonnPostEventUrl, content);
             if (resp.IsSuccessStatusCode)
             {
-                CanonnUploadedCount++;
-                LastStatus = $"Canonn: uploaded {gameEvent.EventType} (#{CanonnUploadedCount})";
+                int count = Interlocked.Increment(ref _canonnUploadedCount);
+                CanonnUploadedCount = count;
+                LastStatus = $"Canonn: uploaded {gameEvent.EventType} (#{count})";
                 StatusChanged?.Invoke();
             }
         }
@@ -254,10 +259,15 @@ public sealed class EdastroCanonnService : IDisposable
         }
     }
 
+    private volatile bool _disposed;
+    private int _canonnUploadedCount;
+
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         _httpClient.Dispose();
-        _dssaLock.Dispose();
     }
 }

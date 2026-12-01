@@ -17,8 +17,8 @@ HUDnopy evaluates **69 native alerts** in real time from `Status.json` and Elite
 7. **Missions and operations (11):** Mission activity, mission expiry, mission redirected / ready to turn in, VIP passenger alert, bounty / combat rewards, Community Goal update, rank promotion / Engineer unlock, ship / module transfer arrived, direct / wing / squadron chat message, external integration error, new GalNet article.
 
 ### Toolbar, Presets & Thresholds
-- **Compact Single-Row Toolbar:** Choose a 1-click **Preset** (*Critical only*, *Exploration*, *Combat*, *Mining*, *Trade and carrier*, *All enabled*, *Visual only*) + **Apply**, filter by **Group**, search by name/description, or expand/collapse all groups (`▾ / ▸ Groups`).
-- **Previews & Dimming:** Every row includes a **Visual banner preview (`👁`)**, **Sound preview (`▶`)**, and **Voice preview (`▶`)**. Disabling Sound on a row automatically disables and dims its sound profile dropdown and preview button.
+- **Compact Toolbar & Exclusive Accordions:** Choose a 1-click **Preset** (*Critical only*, *Exploration*, *Combat*, *Mining*, *Trade and carrier*, *All enabled*, *Visual only*) + **Apply** or search by name/description across the 7 exclusive collapsible category accordions.
+- **Visual Style, Previews & Dimming:** Every row supports choosing between **Popup** toast and **Top Banner** visual alert styles, along with unified **`▶`** preview buttons for **Visual**, **Sound**, and **Voice**. Disabling Sound on a row automatically disables and dims its sound profile dropdown and preview button.
 - **Thresholds & Behavior:** Configure fuel low/critical %, hull critical %, mission expiry warning/critical hours, **Cargo full %** (`50–100%`), **FSD wear %** (`20–95%`), **High gravity G** (`0.5–5.0 G`), **Visual banner duration** (`3–15 s`), and **Suppress info alerts in combat or interdiction**. False alerts on the main menu/loading screen (`Flags == 0 && Flags2 == 0`) are suppressed automatically.
 
 ---
@@ -36,6 +36,6 @@ Powered by **NAudio 3.3** shared-mode `WasapiPlayer` (`IAudioClient3` low latenc
 
 ## Subspace Cockpit Radio (**Activity → Cockpit Radio**)
 
-- **22 Curated Stations** across 5 cockpit genres (*Elite Dangerous Community*, *Space Exploration & NASA Comms*, *Epic/Cinematic*, *Spacesynth/Synthwave/Combat*, and *Cockpit Chillout*) plus custom stream URLs, **6 quick presets (`CH 1`–`CH 6`)**, favorites, and a **sleep timer** (`Off` / `15` / `30` / `60 min`).
+- **21 Curated Stations** across 5 cockpit genres (*Elite Dangerous Community*, *Space Exploration & NASA Comms*, *Epic/Cinematic*, *Spacesynth/Synthwave/Combat*, and *Cockpit Chillout*) plus custom stream URLs, **6 quick presets (`CH 1`–`CH 6`)**, favorites, and a **sleep timer** (`Off` / `15` / `30` / `60 min`).
 - **Real 24-Band FFT Equalizer & DSP:** Live pre-fader 24-band FFT spectrum rendered on Desktop and streamed over WebSocket to the Web HUD, live ICY `NowPlaying` track metadata, 3 `BiQuadFilter` DSP modes (*Hi-Fi Original*, *Cockpit Warm*, *Subspace Comms*), and synthesized tuning squelch & Witchspace static.
 - **Automatic Ducking & COVAS Control:** Automatically lowers radio volume whenever COVAS/TTS speaks (`Auto-Duck COVAS`) or during combat (`Combat Duck`), and can be controlled by voice via COVAS (`[[ACTION:RADIO|...]]`).

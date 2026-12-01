@@ -35,7 +35,7 @@ HUDnopy integrates directly with the **Spansh** API (`https://spansh.co.uk/api/`
 ## Commander Operations & Flight Utilities
 
 - **Landing Pad Locator (**Dashboard**):** Resolves all 45 starport landing pads to clock hour, bay depth row, and pad size (`S`/`M`/`L`), displays a visual bay diagram card on both Desktop and Web HUD, and announces pad guidance via TTS (automatically cleared on undock or `FSDJump`).
-- **Elite Server Status & Galaxy BGS Tick (**Dashboard** & **Navigation → Current System**):** Polls EDSM server status and the latest EliteBGS galaxy tick every 10 minutes with a manual refresh button.
+- **Elite Server Status & Galaxy BGS Tick (**Dashboard** & **Navigation → Current System**):** Polls EDSM server status and the official EDCD BGS Tick Detector (`tick.edcd.io`, with `elitebgs.app` fallback) every 10 minutes with a manual refresh button.
 - **Live Surface Compass & Exo Sample Target (**Navigation → Surface**):** Spherical bearing, turn arrows (`◀◀`/`◀`/`▲`/`▶`/`▶▶`), ASCII compass tape, and a 1-click **Last Exo Sample** button targeting your latest exobiology sample coordinates.
 - **Cargo Profit & Colonisation Cross-Reference (**Inventory → Cargo**):** Compares live hold contents against docked `Market.json` prices (estimated sell value & profit) and active Colonisation resource needs.
 - **Missions Grouped by System (**Operations → Missions**):** Groups active contracts by destination system, displays pending-cargo shortage warnings, and shows active Frontier cAPI Community Goals.

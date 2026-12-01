@@ -48,7 +48,7 @@ public sealed record RadioStatusSnapshot(
 /// synthesized squelch static, ICY Now Playing metadata, smooth ducking, presets,
 /// auto-reconnect, Witchspace static, and sleep timer.
 /// </summary>
-public sealed class CockpitRadioService : IDisposable
+public sealed partial class CockpitRadioService : IDisposable
 {
     public static readonly IReadOnlyList<RadioStationItem> BuiltInStations = new[]
     {
@@ -206,7 +206,8 @@ public sealed class CockpitRadioService : IDisposable
         }
     };
 
-    private static readonly Regex IcyTitleRegex = new(@"StreamTitle='([^']*)'", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"StreamTitle='([^']*)'", RegexOptions.IgnoreCase)]
+    private static partial Regex IcyTitleRegex();
     private static readonly HttpClient IcyHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
 
     private readonly ConfigService _configService;
@@ -306,24 +307,28 @@ public sealed class CockpitRadioService : IDisposable
 
     public bool ToggleFavorite(string? stationId)
     {
-        string id = string.IsNullOrWhiteSpace(stationId) ? _currentStationId : stationId.Trim();
-        if (string.IsNullOrWhiteSpace(id))
-            return false;
-
-        _configService.Current.RadioFavoriteIds ??= new List<string>();
-        int existing = _configService.Current.RadioFavoriteIds.FindIndex(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
         bool nowFav;
-        if (existing >= 0)
+        lock (_sync)
         {
-            _configService.Current.RadioFavoriteIds.RemoveAt(existing);
-            nowFav = false;
-        }
-        else
-        {
-            _configService.Current.RadioFavoriteIds.Insert(0, id);
-            if (_configService.Current.RadioFavoriteIds.Count > 12)
-                _configService.Current.RadioFavoriteIds.RemoveAt(_configService.Current.RadioFavoriteIds.Count - 1);
-            nowFav = true;
+            string id = string.IsNullOrWhiteSpace(stationId) ? _currentStationId : stationId.Trim();
+            if (string.IsNullOrWhiteSpace(id))
+                return false;
+
+            var updated = new List<string>(_configService.Current.RadioFavoriteIds ?? new List<string>());
+            int existing = updated.FindIndex(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+            if (existing >= 0)
+            {
+                updated.RemoveAt(existing);
+                nowFav = false;
+            }
+            else
+            {
+                updated.Insert(0, id);
+                if (updated.Count > 12)
+                    updated.RemoveAt(updated.Count - 1);
+                nowFav = true;
+            }
+            _configService.Current.RadioFavoriteIds = updated;
         }
         _configService.Save();
         NotifyStatus();
@@ -460,10 +465,16 @@ public sealed class CockpitRadioService : IDisposable
         StopInternal(notify: false, preserveSleepTimer: isReconnect);
 
         CancellationTokenSource cts;
+        CancellationToken connectToken;
         lock (_sync)
         {
+            if (_disposed)
+                return (false, "Radio service disposed.");
+            try { _connectCts?.Cancel(); } catch { }
+            _connectCts?.Dispose();
             _connectCts = new CancellationTokenSource();
             cts = _connectCts;
+            connectToken = cts.Token;
             _currentStationId = station.Id;
             _currentStationName = station.Name;
             _nowPlaying = "";
@@ -485,18 +496,29 @@ public sealed class CockpitRadioService : IDisposable
 
             var (reader, dsp, output) = await Task.Run(() =>
             {
-                cts.Token.ThrowIfCancellationRequested();
-                var mf = new MediaFoundationReader(station.StreamUrl);
-                var sp = new RadioDspSampleProvider(mf.ToSampleProvider(), dspMode, initialGain, squelch ? 300 : 0);
-                var wo = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 90, deviceId: outDeviceId);
-                wo.Init(sp);
-                return (mf, sp, wo);
-            }, cts.Token);
+                connectToken.ThrowIfCancellationRequested();
+                MediaFoundationReader? mf = null;
+                NAudio.Wave.IWavePlayer? wo = null;
+                try
+                {
+                    mf = new MediaFoundationReader(station.StreamUrl);
+                    var sp = new RadioDspSampleProvider(mf.ToSampleProvider(), dspMode, initialGain, squelch ? 300 : 0);
+                    wo = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 90, deviceId: outDeviceId);
+                    wo.Init(sp);
+                    return (mf, sp, wo);
+                }
+                catch
+                {
+                    try { wo?.Dispose(); } catch { }
+                    try { mf?.Dispose(); } catch { }
+                    throw;
+                }
+            }, connectToken);
 
-            CancellationTokenSource icyCts;
+            CancellationToken icyToken;
             lock (_sync)
             {
-                if (_disposed || cts.IsCancellationRequested)
+                if (_disposed || connectToken.IsCancellationRequested || !ReferenceEquals(_connectCts, cts))
                 {
                     output.Dispose();
                     reader.Dispose();
@@ -515,13 +537,13 @@ public sealed class CockpitRadioService : IDisposable
                 output.PlaybackStopped += (_, args) => OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
                 _output.Play();
 
-                _icyCts?.Cancel();
+                try { _icyCts?.Cancel(); } catch { }
                 _icyCts?.Dispose();
                 _icyCts = new CancellationTokenSource();
-                icyCts = _icyCts;
+                icyToken = _icyCts.Token;
             }
 
-            StartIcyMetadataLoop(station.Id, station.StreamUrl, icyCts.Token);
+            StartIcyMetadataLoop(station.Id, station.StreamUrl, icyToken);
             NotifyStatus();
             return (true, $"Playing {station.Name}");
         }
@@ -621,17 +643,22 @@ public sealed class CockpitRadioService : IDisposable
         }
     }
 
+    private long _sessionGeneration;
+    private long _sleepTimerGeneration;
+
     /// <summary>
     /// Sets or clears an automatic playback sleep timer (in minutes; 0 disables).
     /// </summary>
     public void SetSleepTimerMinutes(int minutes)
     {
         int clamped = Math.Clamp(minutes, 0, 240);
+        System.Threading.Timer? oldTimer;
         lock (_sync)
         {
-            _sleepTimer?.Dispose();
+            oldTimer = _sleepTimer;
             _sleepTimer = null;
-            if (clamped <= 0)
+            long timerGen = ++_sleepTimerGeneration;
+            if (_disposed || clamped <= 0)
             {
                 _sleepEndsAtUtc = null;
             }
@@ -640,10 +667,20 @@ public sealed class CockpitRadioService : IDisposable
                 _sleepEndsAtUtc = DateTimeOffset.UtcNow.AddMinutes(clamped);
                 _sleepTimer = new System.Threading.Timer(_ =>
                 {
-                    StopInternal(notify: true, preserveSleepTimer: false);
+                    if (_disposed || Volatile.Read(ref _sleepTimerGeneration) != timerGen)
+                        return;
+                    try
+                    {
+                        StopInternal(notify: true, preserveSleepTimer: false);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppDiagnosticsLogger.Warn("CockpitRadioService", $"Sleep timer stop failed: {ex.Message}");
+                    }
                 }, null, TimeSpan.FromMinutes(clamped), Timeout.InfiniteTimeSpan);
             }
         }
+        oldTimer?.Dispose();
         NotifyStatus();
     }
 
@@ -726,7 +763,7 @@ public sealed class CockpitRadioService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(rawMetadata))
             return "";
-        var match = IcyTitleRegex.Match(rawMetadata);
+        var match = IcyTitleRegex().Match(rawMetadata);
         if (!match.Success)
             return "";
         string title = match.Groups[1].Value.Trim();
@@ -781,29 +818,34 @@ public sealed class CockpitRadioService : IDisposable
 
     private void StopInternal(bool notify, bool preserveSleepTimer)
     {
+        CancellationTokenSource? connectCts;
+        CancellationTokenSource? icyCts;
+        System.Threading.Timer? sleepTimer = null;
+        IWavePlayer? output;
+        MediaFoundationReader? reader;
+
         lock (_sync)
         {
-            try { _connectCts?.Cancel(); } catch { }
-            _connectCts?.Dispose();
+            Interlocked.Increment(ref _sessionGeneration);
+            connectCts = _connectCts;
             _connectCts = null;
 
-            try { _icyCts?.Cancel(); } catch { }
-            _icyCts?.Dispose();
+            icyCts = _icyCts;
             _icyCts = null;
 
             if (!preserveSleepTimer)
             {
-                _sleepTimer?.Dispose();
+                Interlocked.Increment(ref _sleepTimerGeneration);
+                sleepTimer = _sleepTimer;
                 _sleepTimer = null;
                 _sleepEndsAtUtc = null;
             }
 
-            try { _output?.Stop(); } catch { }
-            try { _output?.Dispose(); } catch { }
+            output = _output;
             _output = null;
             _dspProvider = null;
 
-            try { _reader?.Dispose(); } catch { }
+            reader = _reader;
             _reader = null;
 
             _isPlaying = false;
@@ -811,6 +853,16 @@ public sealed class CockpitRadioService : IDisposable
             _signalState = "standby";
             _statusMessage = "Standby";
         }
+
+        try { connectCts?.Cancel(); } catch { }
+        try { connectCts?.Dispose(); } catch { }
+        try { icyCts?.Cancel(); } catch { }
+        try { icyCts?.Dispose(); } catch { }
+        try { sleepTimer?.Dispose(); } catch { }
+        try { output?.Stop(); } catch { }
+        try { output?.Dispose(); } catch { }
+        try { reader?.Dispose(); } catch { }
+
         if (notify)
             NotifyStatus();
     }
@@ -819,6 +871,11 @@ public sealed class CockpitRadioService : IDisposable
     {
         bool shouldReconnect = false;
         int attempt = 0;
+        long reconnectGen = 0;
+        CancellationTokenSource? deadIcyCts = null;
+        IWavePlayer? deadOutput = null;
+        MediaFoundationReader? deadReader = null;
+
         lock (_sync)
         {
             if (!ReferenceEquals(_output, sourceOutput) || !_isPlaying || _disposed)
@@ -830,14 +887,39 @@ public sealed class CockpitRadioService : IDisposable
                 _reconnectAttempts++;
                 attempt = _reconnectAttempts;
                 shouldReconnect = true;
+                reconnectGen = Volatile.Read(ref _sessionGeneration);
                 _signalState = "reconnecting";
                 _statusMessage = $"Signal lost ({stationName}) · Reconnecting {attempt}/3...";
             }
             else
             {
+                deadIcyCts = _icyCts;
+                _icyCts = null;
+                deadOutput = _output;
+                _output = null;
+                _dspProvider = null;
+                deadReader = _reader;
+                _reader = null;
                 _signalState = "error";
                 _statusMessage = error is not null ? $"Stream lost: {stationName}" : $"Stream ended: {stationName}";
             }
+        }
+
+        if (deadIcyCts is not null || deadOutput is not null || deadReader is not null)
+        {
+            // Offload NAudio output/reader disposal off the PlaybackStopped thread to avoid self-joining
+            _ = Task.Run(() =>
+            {
+                if (deadIcyCts is not null)
+                {
+                    try { deadIcyCts.Cancel(); } catch { }
+                    try { deadIcyCts.Dispose(); } catch { }
+                }
+                if (deadOutput is not null)
+                    try { deadOutput.Dispose(); } catch { }
+                if (deadReader is not null)
+                    try { deadReader.Dispose(); } catch { }
+            });
         }
 
         if (error is not null)
@@ -851,7 +933,7 @@ public sealed class CockpitRadioService : IDisposable
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(2 * attempt)).ConfigureAwait(false);
-                    if (!_disposed)
+                    if (!_disposed && Volatile.Read(ref _sessionGeneration) == reconnectGen)
                         await PlayCoreAsync(stationId, isReconnect: true).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -866,8 +948,11 @@ public sealed class CockpitRadioService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         StopInternal(notify: false, preserveSleepTimer: false);
     }
 
@@ -939,19 +1024,20 @@ public sealed class CockpitRadioService : IDisposable
                 _hpFilters = new BiQuadFilter[_channels];
                 _lpFilters = new BiQuadFilter[_channels];
                 _shelfFilters = new BiQuadFilter[_channels];
+                float maxCutoff = _sampleRate * 0.45f;
                 for (int c = 0; c < _channels; c++)
                 {
                     if (_dspMode == "comms")
                     {
-                        _hpFilters[c] = BiQuadFilter.HighPassFilter(_sampleRate, 360f, 0.8f);
-                        _lpFilters[c] = BiQuadFilter.LowPassFilter(_sampleRate, 3100f, 0.8f);
-                        _shelfFilters[c] = BiQuadFilter.PeakingEQ(_sampleRate, 1400f, 1.2f, 3.5f);
+                        _hpFilters[c] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(360f, maxCutoff * 0.5f), 0.8f);
+                        _lpFilters[c] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(3100f, maxCutoff), 0.8f);
+                        _shelfFilters[c] = BiQuadFilter.PeakingEQ(_sampleRate, MathF.Min(1400f, maxCutoff), 1.2f, 3.5f);
                     }
                     else if (_dspMode == "cockpit")
                     {
-                        _hpFilters[c] = BiQuadFilter.HighPassFilter(_sampleRate, 55f, 0.7f);
-                        _lpFilters[c] = BiQuadFilter.LowPassFilter(_sampleRate, 14500f, 0.7f);
-                        _shelfFilters[c] = BiQuadFilter.LowShelf(_sampleRate, 160f, 0.8f, 3.0f);
+                        _hpFilters[c] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(55f, maxCutoff * 0.5f), 0.7f);
+                        _lpFilters[c] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(14500f, maxCutoff), 0.7f);
+                        _shelfFilters[c] = BiQuadFilter.LowShelf(_sampleRate, MathF.Min(160f, maxCutoff * 0.5f), 0.8f, 3.0f);
                     }
                 }
             }

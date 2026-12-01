@@ -22,13 +22,8 @@ internal static class SectionTranslations
 {
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
 
-    public static IReadOnlyDictionary<string, string> ForLanguage(string language)
-    {
-        ArgumentNullException.ThrowIfNull(language);
-        if (!Catalog.TryGetValue(language, out var sections))
-            throw new ArgumentException($"Idioma de secciones no compatible: {language}", nameof(language));
-        return sections;
-    }
+    public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
     {
@@ -38,10 +33,10 @@ internal static class SectionTranslations
         {
             var sections = LanguageCatalog.GetSection(language, "sections").Deserialize<Dictionary<string, string>>();
             if (sections is null || sections.Count == 0 || sections.Any(item => string.IsNullOrWhiteSpace(item.Value)))
-                throw new InvalidDataException($"El catálogo de secciones está incompleto para {language}.");
+                throw new InvalidDataException($"Sections catalog is incomplete for '{language}'.");
             expected ??= new HashSet<string>(sections.Keys, StringComparer.Ordinal);
             if (!expected.SetEquals(sections.Keys))
-                throw new InvalidDataException($"Las claves de secciones no coinciden para {language}.");
+                throw new InvalidDataException($"Section catalog keys do not match baseline for '{language}'.");
             catalog.Add(language, new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(sections));
         }
         return catalog;

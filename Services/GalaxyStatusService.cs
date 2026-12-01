@@ -270,9 +270,7 @@ public sealed class GalaxyStatusService : IDisposable
             return;
         _disposed = true;
         try { _loopCts.Cancel(); } catch (ObjectDisposedException) { }
-        _timer.Dispose();
-        _loopCts.Dispose();
+        try { _timer.Dispose(); } catch { }
         _httpClient.Dispose();
-        _refreshLock.Dispose();
     }
 }

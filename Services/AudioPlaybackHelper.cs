@@ -66,34 +66,6 @@ public static class AudioPlaybackHelper
     }
 
     /// <summary>
-    /// Enumerates active Windows audio input (capture/microphone) devices.
-    /// </summary>
-    public static IReadOnlyList<AudioDeviceOption> GetInputDevices(string defaultLabel = "System Default")
-    {
-        var list = new List<AudioDeviceOption> { new("", defaultLabel) };
-        try
-        {
-            using var enumerator = new MMDeviceEnumerator();
-            foreach (var dev in enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
-            {
-                try
-                {
-                    list.Add(new AudioDeviceOption(dev.ID, dev.FriendlyName));
-                }
-                finally
-                {
-                    dev.Dispose();
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("Audio", $"Could not enumerate input devices: {ex.Message}");
-        }
-        return list;
-    }
-
-    /// <summary>
     /// Computes the effective linear gain (0..1) for a mixer channel ("radio", "voice", "alerts")
     /// taking master volume/mute and per-channel volume/mute into account.
     /// </summary>
@@ -133,14 +105,25 @@ public static class AudioPlaybackHelper
                 .WithLowLatency()
                 .WithMmcssThreadPriority("Audio");
 
+            MMDevice? selectedDevice = null;
             if (!string.IsNullOrWhiteSpace(deviceId))
             {
                 try
                 {
                     using var enumerator = new MMDeviceEnumerator();
                     var dev = enumerator.GetDevice(deviceId.Trim());
-                    if (dev is not null && dev.State == DeviceState.Active)
-                        builder = builder.WithDevice(dev);
+                    if (dev is not null)
+                    {
+                        if (dev.State == DeviceState.Active)
+                        {
+                            selectedDevice = dev;
+                            builder = builder.WithDevice(dev);
+                        }
+                        else
+                        {
+                            dev.Dispose();
+                        }
+                    }
                 }
                 catch (Exception devEx)
                 {
@@ -148,7 +131,15 @@ public static class AudioPlaybackHelper
                 }
             }
 
-            return builder.Build();
+            try
+            {
+                return builder.Build();
+            }
+            catch
+            {
+                selectedDevice?.Dispose();
+                throw;
+            }
         }
         catch (Exception ex)
         {
@@ -181,12 +172,23 @@ public static class AudioPlaybackHelper
                 using var ms = new MemoryStream(DeckClickWav.Value, writable: false);
                 using var reader = new WaveFileReader(ms);
                 var vol = new NAudio.Wave.SampleProviders.VolumeSampleProvider(reader.ToSampleProvider()) { Volume = gain };
-                using var output = CreateOutputPlayer(latencyMs: 40, deviceId: deviceId);
                 using var done = new System.Threading.ManualResetEventSlim(false);
-                output.PlaybackStopped += (_, _) => done.Set();
-                output.Init(vol);
-                output.Play();
-                done.Wait(350);
+                using var output = CreateOutputPlayer(latencyMs: 40, deviceId: deviceId);
+                EventHandler<StoppedEventArgs> onStopped = (_, _) =>
+                {
+                    try { done.Set(); } catch (ObjectDisposedException) { }
+                };
+                output.PlaybackStopped += onStopped;
+                try
+                {
+                    output.Init(vol);
+                    output.Play();
+                    done.Wait(350);
+                }
+                finally
+                {
+                    output.PlaybackStopped -= onStopped;
+                }
             }
             catch
             {
@@ -307,19 +309,20 @@ public static class AudioPlaybackHelper
             _hp = new BiQuadFilter[_channels];
             _lp = new BiQuadFilter[_channels];
             _peak = new BiQuadFilter[_channels];
+            float maxCutoff = _sampleRate * 0.45f;
             for (int c = 0; c < _channels; c++)
             {
                 if (_dspMode == "eva")
                 {
-                    _hp[c] = BiQuadFilter.HighPassFilter(_sampleRate, 380f, 0.85f);
-                    _lp[c] = BiQuadFilter.LowPassFilter(_sampleRate, 2900f, 0.85f);
-                    _peak[c] = BiQuadFilter.PeakingEQ(_sampleRate, 1550f, 1.3f, 4.0f);
+                    _hp[c] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(380f, maxCutoff * 0.5f), 0.85f);
+                    _lp[c] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(2900f, maxCutoff), 0.85f);
+                    _peak[c] = BiQuadFilter.PeakingEQ(_sampleRate, MathF.Min(1550f, maxCutoff), 1.3f, 4.0f);
                 }
                 else if (_dspMode == "covas")
                 {
-                    _hp[c] = BiQuadFilter.HighPassFilter(_sampleRate, 120f, 0.7f);
-                    _lp[c] = BiQuadFilter.LowPassFilter(_sampleRate, 7800f, 0.7f);
-                    _peak[c] = BiQuadFilter.PeakingEQ(_sampleRate, 2200f, 1.1f, 3.2f);
+                    _hp[c] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(120f, maxCutoff * 0.5f), 0.7f);
+                    _lp[c] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(7800f, maxCutoff), 0.7f);
+                    _peak[c] = BiQuadFilter.PeakingEQ(_sampleRate, MathF.Min(2200f, maxCutoff), 1.1f, 3.2f);
                 }
             }
 
@@ -384,17 +387,15 @@ public static class AudioPlaybackHelper
 
                 if (ch == 0)
                 {
-                    lock (_fftLock)
+                    float win = 0.5f * (1f - MathF.Cos(2f * MathF.PI * _fftPos / (FftSize - 1)));
+                    _fftBuf[_fftPos].X = preFader * win;
+                    _fftBuf[_fftPos].Y = 0;
+                    _fftPos++;
+                    if (_fftPos >= FftSize)
                     {
-                        float win = 0.5f * (1f - MathF.Cos(2f * MathF.PI * _fftPos / (FftSize - 1)));
-                        _fftBuf[_fftPos].X = preFader * win;
-                        _fftBuf[_fftPos].Y = 0;
-                        _fftPos++;
-                        if (_fftPos >= FftSize)
-                        {
-                            _fftPos = 0;
+                        _fftPos = 0;
+                        lock (_fftLock)
                             ComputeBandsLocked();
-                        }
                     }
                 }
             }

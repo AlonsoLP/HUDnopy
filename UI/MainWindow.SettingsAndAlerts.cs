@@ -655,9 +655,10 @@ public partial class MainWindow
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             preference.SoundProfile = previous;
+            bool prevSuppress = _suppressEvents;
             _suppressEvents = true;
-            selector.SelectedValue = previous;
-            _suppressEvents = false;
+            try { selector.SelectedValue = previous; }
+            finally { _suppressEvents = prevSuppress; }
             AppDiagnosticsLogger.Warn("AlertSound", $"Failed to save alert sound profile: {ex.Message}");
             string err = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundDirError"], ex.Message);
             SetStatusBarMessage($"⚠ {err}");
@@ -1006,7 +1007,7 @@ public partial class MainWindow
 
     private void SldAlertSoundVolume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (TxtAlertSoundVolume is null)
+        if (TxtAlertSoundVolume is null || _configService is null)
             return;
 
         int volume = (int)SldAlertSoundVolume.Value;
@@ -1015,7 +1016,17 @@ public partial class MainWindow
             return;
 
         _configService.Current.AlertSoundVolumePercent = volume;
-        if (TxtMixerAlertsVal is not null) TxtMixerAlertsVal.Text = $"{volume} %";
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            if (SldMixerAlerts is not null) SldMixerAlerts.Value = volume;
+            if (TxtMixerAlertsVal is not null) TxtMixerAlertsVal.Text = $"{volume} %";
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
         _configService.Save();
         SetStatusBarMessage(volume == 0
             ? SettingsTranslations.ForLanguage(_uiLanguage)["muted"]
@@ -1039,10 +1050,17 @@ public partial class MainWindow
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
+            bool prevSuppress = _suppressEvents;
             _suppressEvents = true;
-            SldSpeechRate.Value = previous;
-            TxtSpeechRate.Text = previous.ToString("+0;-0;0");
-            _suppressEvents = false;
+            try
+            {
+                SldSpeechRate.Value = previous;
+                TxtSpeechRate.Text = previous.ToString("+0;-0;0");
+            }
+            finally
+            {
+                _suppressEvents = prevSuppress;
+            }
             AppDiagnosticsLogger.Warn("Speech", $"Failed to save speech rate: {ex.Message}");
             SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["voiceRateSaveError"], ex.Message)}");
         }
@@ -1729,10 +1747,17 @@ public partial class MainWindow
         string selected = string.IsNullOrWhiteSpace(_configService.Current.PiperVoiceId)
             ? "auto"
             : _configService.Current.PiperVoiceId;
+        bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
-        CmbPiperVoice.ItemsSource = options;
-        CmbPiperVoice.SelectedValue = options.Any(o => o.Key == selected) ? selected : "auto";
-        _suppressEvents = false;
+        try
+        {
+            CmbPiperVoice.ItemsSource = options;
+            CmbPiperVoice.SelectedValue = options.Any(o => o.Key == selected) ? selected : "auto";
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
     }
 
     private async void BtnDownloadPiperVoice_Click(object sender, RoutedEventArgs e) =>
@@ -1817,12 +1842,23 @@ public partial class MainWindow
                 {
                     using var ms = new MemoryStream(wav);
                     using var reader = new NAudio.Wave.WaveFileReader(ms);
-                    using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80);
                     using var done = new System.Threading.ManualResetEventSlim(false);
-                    output.PlaybackStopped += (_, _) => done.Set();
-                    output.Init(reader);
-                    output.Play();
-                    done.Wait(TimeSpan.FromSeconds(15));
+                    using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80);
+                    EventHandler<NAudio.Wave.StoppedEventArgs> onStopped = (_, _) =>
+                    {
+                        try { done.Set(); } catch (ObjectDisposedException) { }
+                    };
+                    output.PlaybackStopped += onStopped;
+                    try
+                    {
+                        output.Init(reader);
+                        output.Play();
+                        done.Wait(TimeSpan.FromSeconds(15));
+                    }
+                    finally
+                    {
+                        output.PlaybackStopped -= onStopped;
+                    }
                 });
                 SetStatusBarMessage($"✓ Piper ({resolved.DisplayName})");
             }

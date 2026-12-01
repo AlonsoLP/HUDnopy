@@ -20,8 +20,8 @@ internal static class SoundProfileTranslations
         DictionaryTranslationCatalog.Load("soundErrors");
 
     public static string Name(string id, string original, string language) =>
-        Catalog[language].TryGetValue(id, out var name) ? name : original;
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language).TryGetValue(id, out var name) ? name : original;
 
     public static IReadOnlyDictionary<string, string> Errors(string language) =>
-        ErrorCatalog[LanguageCatalog.TryNormalize(language, out var normalized) ? normalized : "es-ES"];
+        DictionaryTranslationCatalog.GetOrFallback(ErrorCatalog, language);
 }

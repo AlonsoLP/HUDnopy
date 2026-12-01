@@ -216,15 +216,21 @@ public sealed class CommunitySyncService : IDisposable
                 _ = SendEddnJournalEventAsync(gameEvent, schemaRef, state);
         }
 
+        bool isBeta = !string.IsNullOrWhiteSpace(state.GameVersion) &&
+            state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
+
         if (cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(cfg.EdsmApiKey))
         {
-            EnqueueEdsmEvent(gameEvent, state);
+            if (state.IsLegacyGalaxy || isBeta)
+                UpdateStatus("EDSM omitido (Legacy/Beta)", increment: false);
+            else
+                EnqueueEdsmEvent(gameEvent, state);
         }
 
         if (cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(cfg.InaraApiKey))
         {
-            if (state.IsLegacyGalaxy)
-                UpdateStatus("Inara omitido (galaxia Legacy)", increment: false);
+            if (state.IsLegacyGalaxy || isBeta)
+                UpdateStatus("Inara omitido (Legacy/Beta)", increment: false);
             else
                 EnqueueInaraEvents(gameEvent, state);
         }
@@ -492,14 +498,24 @@ public sealed class CommunitySyncService : IDisposable
         using var response = await _httpClient.PostAsync(EddnEndpoint, content);
         if (response.IsSuccessStatusCode)
         {
-            EddnUploadedCount++;
-            LastEddnStatus = $"OK ({label} · {DateTime.Now:HH:mm:ss})";
-            UpdateStatus($"EDDN {LastEddnStatus}", increment: true);
+            string status;
+            lock (_statusLock)
+            {
+                EddnUploadedCount++;
+                LastEddnStatus = $"OK ({label} · {DateTime.Now:HH:mm:ss})";
+                status = LastEddnStatus;
+            }
+            UpdateStatus($"EDDN {status}", increment: true);
         }
         else
         {
-            LastEddnStatus = $"HTTP {(int)response.StatusCode} ({label})";
-            UpdateStatus($"EDDN {LastEddnStatus}", increment: false);
+            string status;
+            lock (_statusLock)
+            {
+                LastEddnStatus = $"HTTP {(int)response.StatusCode} ({label})";
+                status = LastEddnStatus;
+            }
+            UpdateStatus($"EDDN {status}", increment: false);
         }
     }
 
@@ -511,7 +527,6 @@ public sealed class CommunitySyncService : IDisposable
     {
         if (_edsmDiscardLoaded)
             return;
-        _edsmDiscardLoaded = true;
         try
         {
             using var resp = await _httpClient.GetAsync(EdsmDiscardEndpoint);
@@ -520,11 +535,14 @@ public sealed class CommunitySyncService : IDisposable
             string body = await resp.Content.ReadAsStringAsync();
             var list = JsonSerializer.Deserialize<List<string>>(body);
             if (list is { Count: > 0 })
+            {
                 _edsmDiscardEvents = new HashSet<string>(list, StringComparer.OrdinalIgnoreCase);
+                _edsmDiscardLoaded = true;
+            }
         }
         catch
         {
-            // Mantener lista local de respaldo
+            // Keep local fallback discard list and retry on next flush
         }
     }
 
@@ -553,7 +571,13 @@ public sealed class CommunitySyncService : IDisposable
 
     private async Task<string?> FlushEdsmQueueAsync(AppConfig cfg, ShipState state)
     {
-        if (!cfg.EnableEdsmSync || string.IsNullOrWhiteSpace(cfg.EdsmApiKey))
+        bool isBeta = !string.IsNullOrWhiteSpace(state.GameVersion) &&
+            state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
+        if (!cfg.EnableEdsmSync || string.IsNullOrWhiteSpace(cfg.EdsmApiKey) || state.IsLegacyGalaxy || isBeta)
+            return null;
+
+        string cmdr = CleanCommanderName(cfg.EdsmCommanderName, state.CommanderName);
+        if (string.IsNullOrWhiteSpace(cmdr))
             return null;
 
         List<Dictionary<string, object?>> batch;
@@ -564,10 +588,6 @@ public sealed class CommunitySyncService : IDisposable
             batch = new List<Dictionary<string, object?>>(_edsmQueue);
             _edsmQueue.Clear();
         }
-
-        string cmdr = CleanCommanderName(cfg.EdsmCommanderName, state.CommanderName);
-        if (string.IsNullOrWhiteSpace(cmdr))
-            return null;
 
         await EnsureEdsmDiscardListLoadedAsync();
 
@@ -586,9 +606,10 @@ public sealed class CommunitySyncService : IDisposable
             using var resp = await _httpClient.PostAsync(EdsmJournalEndpoint, form);
             if (!resp.IsSuccessStatusCode)
             {
-                if ((int)resp.StatusCode >= 500)
+                int code = (int)resp.StatusCode;
+                if (code >= 500 || code == 429)
                     RequeueEdsmBatch(batch);
-                return $"EDSM HTTP {(int)resp.StatusCode}";
+                return $"EDSM HTTP {code}";
             }
 
             string responseBody = await resp.Content.ReadAsStringAsync();
@@ -1404,10 +1425,16 @@ public sealed class CommunitySyncService : IDisposable
 
     private async Task<string?> FlushInaraQueueAsync(AppConfig cfg, ShipState state, bool force)
     {
-        if (!cfg.EnableInaraSync || string.IsNullOrWhiteSpace(cfg.InaraApiKey) || state.IsLegacyGalaxy)
+        bool isBeta = !string.IsNullOrWhiteSpace(state.GameVersion) &&
+            state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
+        if (!cfg.EnableInaraSync || string.IsNullOrWhiteSpace(cfg.InaraApiKey) || state.IsLegacyGalaxy || isBeta)
             return null;
 
         if (!force && (DateTimeOffset.UtcNow - _lastInaraFlushUtc).TotalSeconds < 32)
+            return null;
+
+        string cmdr = CleanCommanderName(cfg.InaraCommanderName, state.CommanderName);
+        if (string.IsNullOrWhiteSpace(cmdr))
             return null;
 
         List<Dictionary<string, object>> batch;
@@ -1418,10 +1445,6 @@ public sealed class CommunitySyncService : IDisposable
             batch = new List<Dictionary<string, object>>(_inaraQueue);
             _inaraQueue.Clear();
         }
-
-        string cmdr = CleanCommanderName(cfg.InaraCommanderName, state.CommanderName);
-        if (string.IsNullOrWhiteSpace(cmdr))
-            return null;
 
         _lastInaraFlushUtc = DateTimeOffset.UtcNow;
 
@@ -1445,9 +1468,10 @@ public sealed class CommunitySyncService : IDisposable
             using var resp = await _httpClient.PostAsync(InaraEndpoint, content);
             if (!resp.IsSuccessStatusCode)
             {
-                if ((int)resp.StatusCode >= 500)
+                int code = (int)resp.StatusCode;
+                if (code >= 500 || code == 429)
                     RequeueInaraBatch(batch);
-                return $"Inara HTTP {(int)resp.StatusCode}";
+                return $"Inara HTTP {code}";
             }
 
             string respBody = await resp.Content.ReadAsStringAsync();
@@ -1462,6 +1486,9 @@ public sealed class CommunitySyncService : IDisposable
                 UpdateStatus($"Inara OK ({batch.Count} ev · {DateTime.Now:HH:mm:ss})", increment: true);
                 return $"Inara OK ({batch.Count} ev)";
             }
+
+            if (headerStatus == 429 || headerStatus >= 500)
+                RequeueInaraBatch(batch);
 
             string statusText = hdr.ValueKind == JsonValueKind.Object
                 ? (GetString(hdr, "eventStatusText") ?? $"status {headerStatus}")
@@ -1610,13 +1637,17 @@ public sealed class CommunitySyncService : IDisposable
         SyncStatusChanged?.Invoke();
     }
 
+    private volatile bool _disposed;
+
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         _fileWatcher.SnapshotFileUpdated -= OnSnapshotFileUpdated;
         try { _flushLoopCts.Cancel(); } catch (ObjectDisposedException) { }
-        _flushTimer.Dispose();
-        _flushLoopCts.Dispose();
+        try { _flushTimer.Dispose(); } catch { }
         try
         {
             Task.Run(() => FlushQueuesAsync(forceInara: true)).Wait(TimeSpan.FromSeconds(2));
@@ -1626,7 +1657,6 @@ public sealed class CommunitySyncService : IDisposable
             // Ignore timeout on shutdown
         }
         _httpClient.Dispose();
-        _flushGate.Dispose();
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RouteSystemEdsmSummary> _routeEdsmCache =
@@ -1644,6 +1674,8 @@ public sealed class CommunitySyncService : IDisposable
         string key = systemName.Trim();
         if (_routeEdsmCache.TryGetValue(key, out var cached))
             return cached;
+        if (_routeEdsmCache.Count >= 250)
+            _routeEdsmCache.Clear();
 
         try
         {

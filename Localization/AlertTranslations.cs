@@ -58,11 +58,7 @@ internal static class AlertTranslations
 
     public static IReadOnlyList<AlertDefinition> ForLanguage(string language)
     {
-        if (language is null)
-            throw new ArgumentNullException(nameof(language));
-        if (!Catalog.TryGetValue(language, out var definitions))
-            throw new ArgumentException($"Idioma de alertas no compatible: {language}", nameof(language));
-        return definitions;
+        return DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
     }
 
     private static IReadOnlyDictionary<string, IReadOnlyList<AlertDefinition>> Load()
@@ -74,14 +70,14 @@ internal static class AlertTranslations
                 .Deserialize<Dictionary<string, AlertText>>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
             if (entries is null || entries.Count != AlertIds.Length ||
                 AlertIds.Any(id => !entries.ContainsKey(id)))
-                throw new InvalidDataException($"El catálogo de alertas está incompleto para {language}.");
+                throw new InvalidDataException($"Alerts catalog is incomplete for '{language}'.");
 
             var definitions = new List<AlertDefinition>(AlertIds.Length);
             foreach (string id in AlertIds)
             {
                 var text = entries[id];
                 if (text is null || string.IsNullOrWhiteSpace(text.Name) || string.IsNullOrWhiteSpace(text.Description))
-                    throw new InvalidDataException($"La traducción de {id} está incompleta para {language}.");
+                    throw new InvalidDataException($"Translation for '{id}' is incomplete for '{language}'.");
                 definitions.Add(new AlertDefinition(id, text.Name, text.Description));
             }
             catalog.Add(language, definitions.AsReadOnly());

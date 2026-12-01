@@ -22,9 +22,7 @@ internal static class FlightTranslations
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
-        Catalog.TryGetValue(language, out var text)
-            ? text
-            : throw new ArgumentException($"Idioma de vuelo no compatible: {language}", nameof(language));
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
     {
@@ -34,10 +32,10 @@ internal static class FlightTranslations
         {
             var text = LanguageCatalog.GetSection(language, "flight").Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count == 0 || text.Any(pair => string.IsNullOrWhiteSpace(pair.Value)))
-                throw new InvalidDataException($"El catálogo de vuelo está incompleto para {language}.");
+                throw new InvalidDataException($"Flight catalog is incomplete for '{language}'.");
             expected ??= new HashSet<string>(text.Keys, StringComparer.Ordinal);
             if (!expected.SetEquals(text.Keys) || !text["remaining"].Contains("{0}", StringComparison.Ordinal))
-                throw new InvalidDataException($"Las claves de vuelo no coinciden para {language}.");
+                throw new InvalidDataException($"Flight catalog keys do not match baseline for '{language}'.");
             _ = string.Format(System.Globalization.CultureInfo.InvariantCulture, text["remaining"], 1);
             catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
         }

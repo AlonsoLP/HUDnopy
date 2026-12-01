@@ -94,7 +94,6 @@ public sealed class UnifiedCarrierItem
     public int StockQuantity { get; set; }
     public string StockDisplay => StockQuantity > 0 ? StockQuantity.ToString("N0", ShipState.EsCulture) : "—";
     public bool Stolen { get; set; }
-    public string StolenDisplay => Stolen ? "⚠" : "—";
     public string OriginSystem { get; set; } = "—";
     public string OrderType { get; set; } = "";
     public int OrderQuantity { get; set; }
@@ -102,7 +101,6 @@ public sealed class UnifiedCarrierItem
     public string MarketSummary => string.IsNullOrWhiteSpace(OrderType)
         ? "—"
         : $"{OrderType} · {OrderPrice:N0} CR ({OrderQuantity:N0})";
-    public string OrderPriceDisplay => OrderPrice > 0 ? $"{OrderPrice:N0} CR" : "—";
     public string OrderQuantityDisplay => OrderQuantity > 0 ? OrderQuantity.ToString("N0", ShipState.EsCulture) : "—";
     public string DataSource => (StockQuantity > 0, !string.IsNullOrWhiteSpace(OrderType)) switch
     {
@@ -110,26 +108,6 @@ public sealed class UnifiedCarrierItem
         (true, false) => "Cargo",
         _ => "Market (cAPI)"
     };
-}
-
-/// <summary>
-/// Active NavRoute.json jump enriched with matching Spansh plotted route waypoint details when present.
-/// </summary>
-public sealed class UnifiedNavRouteStep
-{
-    public int StepNumber { get; set; }
-    public string StarSystem { get; set; } = "";
-    public string DisplaySystem => IsSpanshWaypoint ? $"★ {StarSystem}" : StarSystem;
-    public string StarClass { get; set; } = "";
-    public bool Scoopable { get; set; }
-    public string ScoopableDisplay => Scoopable ? "✓" : "—";
-    public double StepDistanceLy { get; set; }
-    public double DistanceFromStartLy { get; set; }
-    public string StepDistanceDisplay => $"{StepDistanceLy.ToString("0.00", CultureInfo.InvariantCulture)} ly";
-    public string TotalDistanceDisplay => $"{DistanceFromStartLy.ToString("0.00", CultureInfo.InvariantCulture)} ly";
-    public bool IsSpanshWaypoint { get; set; }
-    public string SpanshDetail { get; set; } = "—";
-    public string DataSource => IsSpanshWaypoint ? "NavRoute.json + Spansh" : "NavRoute.json";
 }
 
 /// <summary>

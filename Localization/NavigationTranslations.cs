@@ -30,13 +30,8 @@ internal static class NavigationTranslations
     private static readonly string[] Keys = { "dashboard", "flight", "navigation", "operations", "inventory", "activity", "controls", "settings" };
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, NavigationText>> Catalog = Load();
 
-    public static IReadOnlyDictionary<string, NavigationText> ForLanguage(string language)
-    {
-        ArgumentNullException.ThrowIfNull(language);
-        if (!Catalog.TryGetValue(language, out var navigation))
-            throw new ArgumentException($"Idioma de navegación no compatible: {language}", nameof(language));
-        return navigation;
-    }
+    public static IReadOnlyDictionary<string, NavigationText> ForLanguage(string language) =>
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, NavigationText>> Load()
     {
@@ -48,7 +43,7 @@ internal static class NavigationTranslations
             if (navigation is null || navigation.Count != Keys.Length || Keys.Any(key => !navigation.ContainsKey(key)) ||
                 navigation.Values.Any(item => item is null || string.IsNullOrWhiteSpace(item.Label) ||
                     string.IsNullOrWhiteSpace(item.AccessibleName) || string.IsNullOrWhiteSpace(item.Tooltip)))
-                throw new InvalidDataException($"El catálogo de navegación está incompleto para {language}.");
+                throw new InvalidDataException($"Navigation catalog is incomplete for '{language}'.");
             catalog.Add(language, new ReadOnlyDictionary<string, NavigationText>(navigation));
         }
         return catalog;

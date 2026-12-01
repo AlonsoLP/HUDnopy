@@ -7,6 +7,8 @@
 // Description: Dependency composition root wiring all HUDnopy background services.
 // -----------------------------------------------------------------------------
 
+using System;
+using System.Threading;
 using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Services;
@@ -14,8 +16,9 @@ namespace HUDnopy.Services;
 /// <summary>
 /// Dependency composition root wiring all HUDnopy background services.
 /// </summary>
-public sealed class ApplicationServices
+public sealed class ApplicationServices : IDisposable
 {
+    private int _disposed;
     public ConfigService Configuration { get; }
     public BindingsService Bindings { get; }
     public InputSimulatorService InputSimulator { get; }
@@ -77,7 +80,34 @@ public sealed class ApplicationServices
             Galpedia = Galpedia
         };
         AiCopilot.WebHudStatusProvider = () => WebServer.IsRunning
-            ? $"Web HUD active on port {WebServer.CurrentPort}. URLs: {string.Join(", ", WebServer.GetAccessUrls())}{(string.IsNullOrWhiteSpace(WebServer.SessionCode) ? "" : $". Session code: {WebServer.SessionCode}")}."
+            ? $"Web HUD active on port {WebServer.CurrentPort}. URLs: {string.Join(", ", WebServer.GetAccessUrls())}."
             : $"Web HUD is stopped ({WebServer.StatusMessage}).";
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        static void SafeDispose(IDisposable? d) { try { d?.Dispose(); } catch { } }
+
+        // Dispose WebServer first so in-flight HTTP/WS handlers cannot hit disposed dependencies.
+        SafeDispose(WebServer);
+        SafeDispose(AiCopilot);
+        SafeDispose(SpanshSystemData);
+        SafeDispose(CommunitySync);
+        SafeDispose(FrontierCapi);
+        SafeDispose(GalaxyStatus);
+        SafeDispose(Galnet);
+        SafeDispose(Galpedia);
+        SafeDispose(EliteBgsWatchlist);
+        SafeDispose(ArdentMarket);
+        SafeDispose(EdastroCanonn);
+        SafeDispose(Discord);
+        SafeDispose(CockpitRadio);
+        SafeDispose(WhisperStt);
+        try { AlertSpeech.StopSpeaking(); } catch { }
+        SafeDispose(PiperTts);
+        SafeDispose(ShipState);
     }
 }

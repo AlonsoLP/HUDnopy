@@ -37,13 +37,13 @@ Each community service has an independent toggle and collapsible configuration p
 - Automatically routes Beta clients to `/test` and blocks Legacy galaxy uploads.
 
 ### EDSM (Elite Dangerous Star Map)
-- Batches live Journal events to `POST https://www.edsm.net/api-journal-v1` on a non-overlapping `PeriodicTimer`, dynamically honoring `/api-journal-v1/discard` and retrying on network/5xx errors.
+- Batches live Journal events from Live Odyssey/Horizons sessions (blocking Legacy and Beta builds) to `POST https://www.edsm.net/api-journal-v1` on a non-overlapping `PeriodicTimer`, dynamically honoring `/api-journal-v1/discard` and retrying on network/429/5xx errors.
 - Bidirectional system intelligence in **Navigation → Current System**: automatically fetches discovery status (with optional 6-language **First Discovery** voice announcement), system traffic, PvP deaths, factions, and personal system comments (`get-comment` / `set-comment`).
 - **Automatic EDSM Shipyard Fallback:** When EDSM is enabled, works around the Elite Dangerous Odyssey `Shipyard.json` bug (where `PriceList` contains 0 or 1 ship) by fetching the full station shipyard catalog from EDSM (`api-system-v1/stations/shipyard`) when docked.
 - Leaving the Commander Name blank automatically uses your live Journal commander name.
 
 ### Inara
-- Sends structured commander updates to `POST https://inara.cz/inapi/v1/` on a **35-second batching `PeriodicTimer`** (respecting Inara's 2 requests/minute limit) with dirty tracking for materials and ship loadouts, Legacy blocking, and automatic 5xx retry.
+- Sends structured commander updates from Live sessions (blocking Legacy and Beta builds) to `POST https://inara.cz/inapi/v1/` on a **35-second batching `PeriodicTimer`** (respecting Inara's 2 requests/minute limit) with dirty tracking for materials and ship loadouts and automatic retry on HTTP/JSON `429`/`5xx` errors.
 - Automatically loads your **Inara Commander Profile** card (Desktop & Web HUD) and Community Goals fallback on startup when enabled.
 - Note: Inara requires new third-party `appName` identifiers to be whitelisted by the Inara administrator (`inara.cz/elite/inara-api/`).
 

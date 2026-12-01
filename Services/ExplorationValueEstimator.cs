@@ -36,29 +36,37 @@ internal static class ExplorationValueEstimator
             basis = "Primer descubrimiento (x2,6)";
         }
 
-        if (body.HasCompletedMapping && body.WasMapped == false && body.PlanetClass.Length > 0)
+        if (body.HasCompletedMapping && body.PlanetClass.Length > 0)
         {
-            estimate = body.WasDiscovered == false
-                ? baseValue * 3.699622554 * 2.6
-                : baseValue * 8.0956;
+            if (body.WasMapped == false)
+            {
+                estimate = body.WasDiscovered == false
+                    ? baseValue * 3.699622554 * 2.6
+                    : baseValue * 8.0956;
 
-            basis = body.WasDiscovered == false
-                ? "Primer descubrimiento + primer mapeo"
-                : "Primer mapeo";
+                basis = body.WasDiscovered == false
+                    ? "Primer descubrimiento + primer mapeo"
+                    : "Primer mapeo";
+            }
+            else if (body.WasMapped == true)
+            {
+                estimate = baseValue * 3.3333333333;
+                basis = "Mapeo DSS (ya mapeado)";
+            }
 
-            if (body.MappingWasEfficient == true)
+            if (body.WasMapped.HasValue && body.MappingWasEfficient == true)
             {
                 estimate *= 1.25;
                 basis += " eficiente";
+            }
+            else if (body.WasMapped == null)
+            {
+                basis += "; mapeo sin clasificar";
             }
         }
         else if (body.WasDiscovered == null)
         {
             basis = "Base estimada; descubrimiento previo desconocido";
-        }
-        else if (body.HasCompletedMapping && body.WasMapped == null && body.PlanetClass.Length > 0)
-        {
-            basis += "; mapeo sin clasificar";
         }
 
         if (!double.IsFinite(estimate) || estimate <= 0 || estimate > long.MaxValue)
@@ -78,7 +86,7 @@ internal static class ExplorationValueEstimator
 
             double k = body.StarType.ToUpperInvariant() switch
             {
-                "N" or "H" => 22628,
+                "N" or "H" or "SUPERMASSIVEBLACKHOLE" => 22628,
                 "D" or "DA" or "DAB" or "DAO" or "DAZ" or "DAV" or "DB" or "DBZ" or
                     "DBV" or "DO" or "DOV" or "DQ" or "DC" or "DCV" or "DX" => 14057,
                 _ => 1200
@@ -90,7 +98,7 @@ internal static class ExplorationValueEstimator
         if (string.IsNullOrWhiteSpace(body.PlanetClass) || !body.MassEarth.HasValue || body.MassEarth <= 0)
             return false;
 
-        string planetClass = body.PlanetClass.Replace('_', ' ').ToLowerInvariant();
+        string planetClass = body.PlanetClass.Replace('_', ' ').Replace('-', ' ').ToLowerInvariant();
         bool terraformable = body.TerraformState.Equals("Terraformable", StringComparison.OrdinalIgnoreCase);
         double kPlanet = planetClass switch
         {
@@ -100,8 +108,10 @@ internal static class ExplorationValueEstimator
             "sudarsky class ii gas giant" or "high metal content body" =>
                 9654 + (terraformable ? 100677 : 0),
             "water world" => 64831 + (terraformable ? 116295 : 0),
-            "earthlike body" or "earth-like world" => 64831 + 116295,
+            "earthlike body" or "earth like world" => 64831 + 116295,
             "icy body" or "rocky body" or "rocky ice body" or
+                "water giant" or "water giant with life" or
+                "gas giant with water based life" or "gas giant with ammonia based life" or
                 "sudarsky class iii gas giant" or "sudarsky class iv gas giant" or
                 "sudarsky class v gas giant" or "sudarsky class vi gas giant" or
                 "helium rich gas giant" or "helium gas giant" =>

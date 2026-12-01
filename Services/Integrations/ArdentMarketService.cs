@@ -95,6 +95,10 @@ public sealed class ArdentMarketService : IDisposable
             string json = await resp.Content.ReadAsStringAsync(ct);
             return FinalizeOffers(cleanCommodity, isSellMode ? "sell" : "buy", json);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             LastStatus = $"Ardent API error: {ex.Message}";

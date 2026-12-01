@@ -28,10 +28,11 @@ internal static class JournalTranslations
         if (string.IsNullOrEmpty(entry.SummaryKey))
             return entry.Summary;
 
-        var text = Catalog[language];
+        string resolvedLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
         var args = (object?[])entry.SummaryArguments.Clone();
         if (entry.SummaryKey == "command" && args.Length > 1 && args[1] is string actionId &&
-            DeckTranslations.ForLanguage(language).TryGetValue("action." + actionId, out string? action))
+            DeckTranslations.ForLanguage(resolvedLang).TryGetValue("action." + actionId, out string? action))
             args[0] = action;
         if (args.Length > 0 && args[0] is null)
         {
@@ -55,5 +56,5 @@ internal static class JournalTranslations
     }
 
     public static JournalEntryView Present(JournalEntryItem entry, string language) =>
-        new(entry, entry.Timestamp, entry.SummaryKey == "command" ? Catalog[language]["commandEvent"] : entry.EventType, Summary(entry, language));
+        new(entry, entry.Timestamp, entry.SummaryKey == "command" ? DictionaryTranslationCatalog.GetOrFallback(Catalog, language)["commandEvent"] : entry.EventType, Summary(entry, language));
 }

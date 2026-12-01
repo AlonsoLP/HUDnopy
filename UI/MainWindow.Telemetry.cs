@@ -423,6 +423,8 @@ public partial class MainWindow
             initialExtraMass);
     }
 
+    private string _lastFactionsSignature = "";
+
     private void UpdateBgsAndSystemNoteUi(ShipState s)
     {
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
@@ -436,7 +438,12 @@ public partial class MainWindow
         if (GridSystemFactions is not null)
         {
             var unifiedFactions = UnifiedDataMerger.BuildUnifiedFactions(s, s.WatchedBgsFactions, includeRemoteWatchlist: true);
-            GridSystemFactions.ItemsSource = unifiedFactions;
+            string sig = string.Join('|', unifiedFactions.Select(static f => $"{f.Name}:{f.InfluenceDisplay}:{f.FactionState}:{f.SystemName}:{f.DataSource}"));
+            if (!string.Equals(sig, _lastFactionsSignature, StringComparison.Ordinal))
+            {
+                _lastFactionsSignature = sig;
+                GridSystemFactions.ItemsSource = unifiedFactions;
+            }
         }
 
         if (TxtSystemNote is not null &&
@@ -578,8 +585,17 @@ public partial class MainWindow
         }
 
         string current = CmbJournalHistoryFiles.SelectedValue as string ?? "";
-        CmbJournalHistoryFiles.ItemsSource = options;
-        CmbJournalHistoryFiles.SelectedValue = options.Any(o => o.Key == current) ? current : "";
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            CmbJournalHistoryFiles.ItemsSource = options;
+            CmbJournalHistoryFiles.SelectedValue = options.Any(o => o.Key == current) ? current : "";
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
     }
 
     private void BtnRefreshJournalHistory_Click(object sender, RoutedEventArgs e)
@@ -589,7 +605,7 @@ public partial class MainWindow
 
     private void CmbJournalHistoryFiles_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_fileWatcher is null || CmbJournalHistoryFiles is null || GridJournal is null)
+        if (_suppressEvents || _fileWatcher is null || CmbJournalHistoryFiles is null || GridJournal is null)
             return;
 
         string selectedPath = CmbJournalHistoryFiles.SelectedValue as string ?? "";

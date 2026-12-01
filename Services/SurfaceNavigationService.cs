@@ -124,7 +124,9 @@ public static class SurfaceNavigationService
         int offset = (int)Math.Round(Math.Clamp(delta / 9.0, -center, center));
         chars[center + offset] = '◆';
 
-        return $"[{new string(chars)}]  HDG {headingDeg:000}°  ▸  BRG {targetBearingDeg:000}°";
+        int hdgRounded = (int)Math.Round(headingDeg) % 360;
+        int brgRounded = (int)Math.Round(targetBearingDeg) % 360;
+        return $"[{new string(chars)}]  HDG {hdgRounded:000}°  ▸  BRG {brgRounded:000}°";
     }
 
     private static double DegreesToRadians(double deg) => deg * (Math.PI / 180.0);

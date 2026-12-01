@@ -38,15 +38,41 @@ public partial class EliteFileWatcherService
 
             if (!string.Equals(latest, _currentJournalFile, StringComparison.OrdinalIgnoreCase))
             {
+                bool isContinuationPart = IsJournalContinuationPart(_currentJournalFile, latest);
+                if (!string.IsNullOrEmpty(_currentJournalFile) && File.Exists(_currentJournalFile))
+                {
+                    try
+                    {
+                        using var prevFs = new FileStream(_currentJournalFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        if (prevFs.Length > _lastJournalPosition)
+                        {
+                            prevFs.Seek(_lastJournalPosition, SeekOrigin.Begin);
+                            string prevName = Path.GetFileName(_currentJournalFile);
+                            foreach (var (line, endPosition) in ReadCompleteJournalLines(prevFs))
+                            {
+                                ParseJournalLine(line, $"Journal:{prevName}:{endPosition}", false);
+                                _lastJournalPosition = endPosition;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore tail-drain I/O races on rotated file
+                    }
+                }
+
                 _currentJournalFile = latest;
                 _lastJournalPosition = 0;
-                _journalSessionActive = null;
-                _materialsInventory.Clear();
-                _hasMaterialSnapshot = false;
-                _state.HasMaterialsTelemetry = false;
-                _state.SystemAddress = "";
-                _materialsChanged = true;
-                _currentSystemAddress = null;
+                if (!isContinuationPart)
+                {
+                    _journalSessionActive = null;
+                    _materialsInventory.Clear();
+                    _hasMaterialSnapshot = false;
+                    _state.HasMaterialsTelemetry = false;
+                    _state.SystemAddress = "";
+                    _materialsChanged = true;
+                    _currentSystemAddress = null;
+                }
             }
 
             using var fs = new FileStream(latest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -445,13 +471,14 @@ public partial class EliteFileWatcherService
         int direction)
     {
         string? category = null;
-        if (rawCategory != null && !TryGetMaterialCategory(rawCategory, out category))
+        string? canonicalCategory = null;
+        if (rawCategory != null && !TryGetMaterialCategory(rawCategory, out category, out canonicalCategory))
             return;
 
         MaterialItem? material;
-        if (category != null)
+        if (canonicalCategory != null)
         {
-            _materialsInventory.TryGetValue(GetMaterialId(rawCategory!, name), out material);
+            _materialsInventory.TryGetValue(GetMaterialId(canonicalCategory, name), out material);
         }
         else
         {
@@ -461,17 +488,17 @@ public partial class EliteFileWatcherService
 
         if (material == null)
         {
-            if (category == null)
+            if (category == null || canonicalCategory == null)
                 return;
 
-            string id = GetMaterialId(rawCategory!, name);
+            string id = GetMaterialId(canonicalCategory, name);
             material = new MaterialItem
             {
                 Id = id,
                 Name = name,
                 DisplayName = displayName ?? name.Replace('_', ' '),
                 Category = category,
-                Grade = MaterialMetadataCatalog.TryGetGrade(rawCategory!, name, out int grade) ? grade : null
+                Grade = MaterialMetadataCatalog.TryGetGrade(canonicalCategory, name, out int grade) ? grade : null
             };
             _materialsInventory[id] = material;
         }
@@ -551,9 +578,9 @@ public partial class EliteFileWatcherService
     }
 
     private static string GetMaterialCategory(string category) =>
-        TryGetMaterialCategory(category, out var displayCategory) ? displayCategory : category;
+        TryGetMaterialCategory(category, out var displayCategory, out _) ? displayCategory : category;
 
-    private static bool TryGetMaterialCategory(string category, out string displayCategory)
+    private static bool TryGetMaterialCategory(string category, out string displayCategory, out string canonicalCategory)
     {
         string normalizedCategory = category
             .Replace("$MICRORESOURCE_CATEGORY_", "", StringComparison.OrdinalIgnoreCase)
@@ -562,15 +589,19 @@ public partial class EliteFileWatcherService
         {
             case "raw":
                 displayCategory = "En bruto";
+                canonicalCategory = "raw";
                 return true;
             case "manufactured":
                 displayCategory = "Manufacturados";
+                canonicalCategory = "manufactured";
                 return true;
             case "encoded":
                 displayCategory = "Datos codificados";
+                canonicalCategory = "encoded";
                 return true;
             default:
                 displayCategory = "";
+                canonicalCategory = "";
                 return false;
         }
     }
@@ -917,6 +948,7 @@ public partial class EliteFileWatcherService
 
                 case "Location":
                 case "FSDJump":
+                case "CarrierJump":
                     _state.AssignedLandingPad = null;
                     _state.AssignedLandingStation = "";
                     _state.AssignedLandingStationType = "";
@@ -938,11 +970,15 @@ public partial class EliteFileWatcherService
                     }
                     if (root.TryGetProperty("Body", out var bProp))
                         _state.BodyName = bProp.GetString() ?? "";
+                    if (evt == "FSDJump")
+                        _state.StationName = "";
+                    else if (root.TryGetProperty("StationName", out var locStProp) && locStProp.ValueKind == JsonValueKind.String)
+                        _state.StationName = locStProp.GetString() ?? "";
                     ParseSystemFactionsAndPowerplay(root);
-                    SyncCurrentSystemNote();
+                    SyncCurrentSystemNoteLocked();
                     if (!string.IsNullOrWhiteSpace(_state.CurrentSystem))
                         _sessionVisitedSystems.Add(_state.CurrentSystem);
-                    if (evt == "FSDJump")
+                    if (evt is "FSDJump" or "CarrierJump")
                     {
                         if (TryGetJournalDouble(root, "JumpDist", out double jumpDist) && jumpDist > 0)
                             _sessionDistanceLy += jumpDist;
@@ -1354,13 +1390,15 @@ public partial class EliteFileWatcherService
         if (!data.TryGetProperty(propertyName, out var entries) || entries.ValueKind != JsonValueKind.Array)
             return;
 
-        string type = GetJournalRawText(data, "Type") ?? "";
+        string fallbackType = NormalizeBackpackCategory(GetJournalRawText(data, "Type") ?? "");
         foreach (var entry in entries.EnumerateArray())
         {
             string name = GetJournalRawText(entry, "Name") ?? "";
             if (string.IsNullOrWhiteSpace(name))
                 continue;
 
+            string rawEntryType = GetJournalRawText(entry, "Type") ?? "";
+            string type = string.IsNullOrWhiteSpace(rawEntryType) ? fallbackType : NormalizeBackpackCategory(rawEntryType);
             string key = $"{type}:{name}";
             int count = TryGetJournalInt(entry, "Count", out int parsedCount) ? parsedCount : 1;
             if (!items.TryGetValue(key, out var existing))
@@ -1375,6 +1413,29 @@ public partial class EliteFileWatcherService
             }
             existing.Count = Math.Max(0, existing.Count + direction * count);
         }
+    }
+
+    private static string NormalizeBackpackCategory(string rawType) =>
+        rawType.Trim().ToLowerInvariant() switch
+        {
+            "item" or "items" => "Items",
+            "component" or "components" => "Components",
+            "consumable" or "consumables" => "Consumables",
+            "data" => "Data",
+            _ => rawType.Trim()
+        };
+
+    private static bool IsJournalContinuationPart(string previousPath, string nextPath)
+    {
+        if (string.IsNullOrEmpty(previousPath) || string.IsNullOrEmpty(nextPath))
+            return false;
+        string prevName = Path.GetFileNameWithoutExtension(previousPath);
+        string nextName = Path.GetFileNameWithoutExtension(nextPath);
+        int prevDot = prevName.LastIndexOf('.');
+        int nextDot = nextName.LastIndexOf('.');
+        if (prevDot <= 0 || nextDot <= 0)
+            return false;
+        return string.Equals(prevName[..prevDot], nextName[..nextDot], StringComparison.OrdinalIgnoreCase);
     }
 
     private void UpdateColonisationState(string eventType, JsonElement data)
@@ -1428,16 +1489,6 @@ public partial class EliteFileWatcherService
         }
     }
 
-
-    public void AddJournalEntry(string eventType, string summary, string? timestamp = null)
-    {
-        AddJournalEntry(new JournalEntryItem
-        {
-            Timestamp = timestamp ?? DateTime.Now.ToString("HH:mm:ss"),
-            EventType = eventType,
-            Summary = summary
-        });
-    }
 
     private void AddLocalizedJournalEntry(string eventType, string key, string? timestamp, params object?[] arguments)
     {
@@ -1686,14 +1737,23 @@ public partial class EliteFileWatcherService
 
         int scanStage = TryGetJournalInt(data, "ScanStage", out int stage) ? stage : 0;
         var prev = _state.CurrentTarget;
-        string ship = GetJournalText(data, "Ship_Localised", "Ship") ?? prev?.Ship ?? "";
-        string pilotName = GetJournalText(data, "PilotName_Localised", "PilotName") ?? (scanStage >= 1 ? prev?.PilotName ?? "" : "");
-        string pilotRank = GetJournalText(data, "PilotRank") ?? (scanStage >= 1 ? prev?.PilotRank ?? "" : "");
-        string faction = GetJournalText(data, "Faction") ?? (scanStage >= 3 ? prev?.Faction ?? "" : "");
-        string legalStatus = GetJournalText(data, "LegalStatus") ?? (scanStage >= 3 ? prev?.LegalStatus ?? "" : "");
-        long bounty = TryGetJournalLong(data, "Bounty", out long b) ? b : (scanStage >= 3 ? prev?.Bounty ?? 0 : 0);
-        double? shield = TryGetJournalDouble(data, "ShieldHealth", out double sh) ? Math.Round(sh, 1) : (scanStage >= 2 ? prev?.ShieldHealth : null);
-        double? hull = TryGetJournalDouble(data, "HullHealth", out double hu) ? Math.Round(hu, 1) : (scanStage >= 2 ? prev?.HullHealth : null);
+        string? incomingShip = GetJournalText(data, "Ship_Localised", "Ship");
+        string? incomingPilot = GetJournalText(data, "PilotName_Localised", "PilotName");
+        bool sameTarget = prev is not null
+            && (string.IsNullOrEmpty(incomingShip) || string.Equals(incomingShip, prev.Ship, StringComparison.OrdinalIgnoreCase))
+            && (string.IsNullOrEmpty(incomingPilot) || string.Equals(incomingPilot, prev.PilotName, StringComparison.OrdinalIgnoreCase));
+        string ship = incomingShip ?? (sameTarget ? prev!.Ship : "");
+        string pilotName = incomingPilot ?? (sameTarget && scanStage >= 1 ? prev!.PilotName : "");
+        string pilotRank = GetJournalText(data, "PilotRank") ?? (sameTarget && scanStage >= 1 ? prev!.PilotRank : "");
+        string faction = GetJournalText(data, "Faction") ?? (sameTarget && scanStage >= 3 ? prev!.Faction : "");
+        string legalStatus = GetJournalText(data, "LegalStatus") ?? (sameTarget && scanStage >= 3 ? prev!.LegalStatus : "");
+        long bounty = TryGetJournalLong(data, "Bounty", out long b)
+            ? b
+            : (sameTarget && scanStage >= 3 && !string.Equals(legalStatus, "Clean", StringComparison.OrdinalIgnoreCase) && !string.Equals(legalStatus, "Lawless", StringComparison.OrdinalIgnoreCase)
+                ? prev!.Bounty
+                : 0);
+        double? shield = TryGetJournalDouble(data, "ShieldHealth", out double sh) ? Math.Round(sh, 1) : (sameTarget && scanStage >= 2 ? prev!.ShieldHealth : null);
+        double? hull = TryGetJournalDouble(data, "HullHealth", out double hu) ? Math.Round(hu, 1) : (sameTarget && scanStage >= 2 ? prev!.HullHealth : null);
         string subsystem = GetJournalText(data, "Subsystem_Localised", "Subsystem") ?? "";
         double? subsystemHealth = TryGetJournalDouble(data, "SubsystemHealth", out double subH) ? Math.Round(subH, 1) : null;
 
@@ -1821,6 +1881,11 @@ public partial class EliteFileWatcherService
                 .OrderByDescending(static x => x.InfluencePercent)
                 .ThenBy(static x => x.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
+            SyncWatchedFactionMarkersLocked();
+        }
+        else
+        {
+            _state.SystemFactions = new List<SystemFactionItem>();
         }
 
         var ppParts = new List<string>();
@@ -1939,6 +2004,10 @@ public partial class EliteFileWatcherService
             case "MissionFailed":
             case "MissionAbandoned":
             case "MissionExpired":
+            case "DockingGranted":
+            case "DockingCancelled":
+            case "DockingTimeout":
+            case "DockingDenied":
             case "Materials":
             case "MaterialCollected":
             case "MaterialDiscarded":

@@ -239,22 +239,28 @@ public partial class MainWindow
 
         bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
-        CmbRadioStation.Items.Clear();
-        foreach (var st in _cockpitRadio.GetAllStations())
-            CmbRadioStation.Items.Add(new ComboBoxItem { Content = $"{_cockpitRadio.GetFrequencyMhz(st.Id)} MHz · {st.Name}", Tag = st.Id });
-        CmbRadioStation.SelectedValue = _configService.Current.RadioLastStationId;
-        if (CmbRadioStation.SelectedIndex < 0 && CmbRadioStation.Items.Count > 0)
-            CmbRadioStation.SelectedIndex = 0;
+        try
+        {
+            CmbRadioStation.Items.Clear();
+            foreach (var st in _cockpitRadio.GetAllStations())
+                CmbRadioStation.Items.Add(new ComboBoxItem { Content = $"{_cockpitRadio.GetFrequencyMhz(st.Id)} MHz · {st.Name}", Tag = st.Id });
+            CmbRadioStation.SelectedValue = _configService.Current.RadioLastStationId;
+            if (CmbRadioStation.SelectedIndex < 0 && CmbRadioStation.Items.Count > 0)
+                CmbRadioStation.SelectedIndex = 0;
 
-        if (CmbRadioDspMode is not null)
-            CmbRadioDspMode.SelectedValue = CockpitRadioService.NormalizeDspMode(_configService.Current.RadioDspMode);
-        if (CmbRadioSleepTimer is not null && CmbRadioSleepTimer.SelectedIndex < 0)
-            CmbRadioSleepTimer.SelectedIndex = 0;
-        if (ChkRadioAutoDuck is not null) ChkRadioAutoDuck.IsChecked = _configService.Current.RadioAutoDuckEnabled;
-        if (ChkRadioSquelch is not null) ChkRadioSquelch.IsChecked = _configService.Current.RadioSquelchEnabled;
-        if (ChkRadioCombatDuck is not null) ChkRadioCombatDuck.IsChecked = _configService.Current.RadioCombatDuckEnabled;
-        if (ChkRadioWitchspaceStatic is not null) ChkRadioWitchspaceStatic.IsChecked = _configService.Current.RadioWitchspaceStaticEnabled;
-        _suppressEvents = prevSuppress;
+            if (CmbRadioDspMode is not null)
+                CmbRadioDspMode.SelectedValue = CockpitRadioService.NormalizeDspMode(_configService.Current.RadioDspMode);
+            if (CmbRadioSleepTimer is not null && CmbRadioSleepTimer.SelectedIndex < 0)
+                CmbRadioSleepTimer.SelectedIndex = 0;
+            if (ChkRadioAutoDuck is not null) ChkRadioAutoDuck.IsChecked = _configService.Current.RadioAutoDuckEnabled;
+            if (ChkRadioSquelch is not null) ChkRadioSquelch.IsChecked = _configService.Current.RadioSquelchEnabled;
+            if (ChkRadioCombatDuck is not null) ChkRadioCombatDuck.IsChecked = _configService.Current.RadioCombatDuckEnabled;
+            if (ChkRadioWitchspaceStatic is not null) ChkRadioWitchspaceStatic.IsChecked = _configService.Current.RadioWitchspaceStaticEnabled;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
 
         RefreshCockpitRadioPresetsUi();
         RefreshAudioMixerUi();
@@ -392,8 +398,18 @@ public partial class MainWindow
             case "alerts":
                 if (cfg.AudioAlertsMuted) return;
                 cfg.AlertSoundVolumePercent = val;
-                if (TxtMixerAlertsVal is not null) TxtMixerAlertsVal.Text = $"{val} %";
-                if (TxtAlertSoundVolume is not null) TxtAlertSoundVolume.Text = $"{val} %";
+                bool prevAlertsSuppress = _suppressEvents;
+                _suppressEvents = true;
+                try
+                {
+                    if (TxtMixerAlertsVal is not null) TxtMixerAlertsVal.Text = $"{val} %";
+                    if (SldAlertSoundVolume is not null) SldAlertSoundVolume.Value = val;
+                    if (TxtAlertSoundVolume is not null) TxtAlertSoundVolume.Text = $"{val} %";
+                }
+                finally
+                {
+                    _suppressEvents = prevAlertsSuppress;
+                }
                 break;
         }
         _radioVolumeSaveTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -549,16 +565,22 @@ public partial class MainWindow
         {
             bool prev = _suppressEvents;
             _suppressEvents = true;
-            CmbRadioStation.SelectedValue = status.StationId;
-            _suppressEvents = prev;
+            try { CmbRadioStation.SelectedValue = status.StationId; }
+            finally { _suppressEvents = prev; }
         }
         if (SldRadioVolume is not null)
         {
             bool prev = _suppressEvents;
             _suppressEvents = true;
-            ApplySliderMuteState(SldRadioVolume, BtnStepRadioMinus, BtnStepRadioPlus, TxtRadioVolumeVal, BtnMuteRadioPanel, status.VolumePercent, _configService.Current.AudioRadioMuted);
-            ApplySliderMuteState(SldMixerRadio, BtnStepMixerRadioMinus, BtnStepMixerRadioPlus, TxtMixerRadioVal, BtnMuteRadio, status.VolumePercent, _configService.Current.AudioRadioMuted);
-            _suppressEvents = prev;
+            try
+            {
+                ApplySliderMuteState(SldRadioVolume, BtnStepRadioMinus, BtnStepRadioPlus, TxtRadioVolumeVal, BtnMuteRadioPanel, status.VolumePercent, _configService.Current.AudioRadioMuted);
+                ApplySliderMuteState(SldMixerRadio, BtnStepMixerRadioMinus, BtnStepMixerRadioPlus, TxtMixerRadioVal, BtnMuteRadio, status.VolumePercent, _configService.Current.AudioRadioMuted);
+            }
+            finally
+            {
+                _suppressEvents = prev;
+            }
         }
 
         RefreshCockpitRadioPresetsUi();
@@ -1281,8 +1303,18 @@ public partial class MainWindow
         return current;
     }
 
+    private int _currentDashboardCardIndex = -1;
+    private static readonly string[] DashboardCardIds = ["commander", "location", "vitals", "session", "alerts", "route", "activity"];
+
     internal void StepRowDetail(int delta)
     {
+        if (_currentDashboardCardIndex >= 0)
+        {
+            int nextDash = Math.Clamp(_currentDashboardCardIndex + delta, 0, DashboardCardIds.Length - 1);
+            if (nextDash != _currentDashboardCardIndex)
+                ShowDashboardCardDetail(nextDash);
+            return;
+        }
         if (_currentRowDetailGrid is null || _currentRowDetailGrid.Items.Count == 0)
             return;
 
@@ -1419,12 +1451,17 @@ public partial class MainWindow
                 CloseAiStreamLine();
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Expected when the request is cancelled or the application is shutting down
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Error("AI", "Unexpected error asking COVAS from touch detail popup.", ex);
+            string safeMsg = AppDiagnosticsLogger.SanitizeText(ex.Message);
             if (TxtRowDetailCovasReply is not null)
-                TxtRowDetailCovasReply.Text = $"⚠ {ex.Message}";
-            SetStatusBarMessage($"⚠ COVAS: {ex.Message}");
+                TxtRowDetailCovasReply.Text = $"⚠ {safeMsg}";
+            SetStatusBarMessage($"⚠ COVAS: {safeMsg}");
         }
         finally
         {
@@ -1509,6 +1546,7 @@ public partial class MainWindow
         _routeDetailEnrichCts?.Dispose();
         _routeDetailEnrichCts = null;
         _currentRowDetailGrid = null;
+        _currentDashboardCardIndex = -1;
         _currentRowDetailArdentCommodity = "";
 
         if (BtnPrevRowDetail is not null) BtnPrevRowDetail.Visibility = Visibility.Collapsed;
@@ -1575,7 +1613,7 @@ public partial class MainWindow
 
             case "hullShield":
                 title = $"{state.ShipName} ({state.ShipType})";
-                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth * 100):0}%"));
+                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth):0}%"));
                 fields.Add((dp["shields"], state.ShieldsUp ? dp["shieldsUp"] : dp["shieldsDown"]));
                 fields.Add((dp["hardpoints"], state.HardpointsDeployed ? dp["yes"] : dp["no"]));
                 fields.Add((dp["silentRunning"], state.SilentRunning ? dp["yes"] : dp["no"]));
@@ -1670,9 +1708,209 @@ public partial class MainWindow
         ShowStandaloneDetailOverlay(module.Label.ToUpper(UiCulture), title, fields, actions);
     }
 
+    private void DashboardCard_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string cardId })
+            return;
+        // Do not intercept clicks on nested interactive buttons (e.g. session/galaxy refresh buttons)
+        DependencyObject? src = e.OriginalSource as DependencyObject;
+        while (src is not null && !ReferenceEquals(src, sender))
+        {
+            if (src is System.Windows.Controls.Primitives.ButtonBase)
+                return;
+            src = System.Windows.Media.VisualTreeHelper.GetParent(src);
+        }
+        int idx = Array.IndexOf(DashboardCardIds, cardId);
+        if (idx < 0)
+            return;
+        e.Handled = true;
+        ShowDashboardCardDetail(idx);
+    }
+
+    private void ShowDashboardCardDetail(int index)
+    {
+        if (_fileWatcher is null || RowDetailOverlay is null || RowDetailFieldsPanel is null)
+            return;
+
+        int clamped = Math.Clamp(index, 0, DashboardCardIds.Length - 1);
+        string cardId = DashboardCardIds[clamped];
+        var state = _fileWatcher.State;
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        var dash = DashboardTranslations.ForLanguage(_uiLanguage);
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+
+        string category;
+        string title;
+        string covasKind = "generic";
+        var fields = new List<(string Label, string Value)>();
+        var actions = new List<(string Label, Action OnClick)>();
+
+        switch (cardId)
+        {
+            case "commander":
+                category = dash["commanderAndShip"].ToUpper(UiCulture);
+                title = string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName;
+                covasKind = "module";
+                fields.Add((dp["currentShip"], $"{state.ShipName} ({state.ShipType} · {state.ShipIdent})"));
+                fields.Add(("CR", $"{state.Credits:N0} CR"));
+                fields.Add((dp["legalStatus"], string.IsNullOrWhiteSpace(state.LegalState) ? "—" : state.LegalState));
+                if (!string.IsNullOrWhiteSpace(state.PowerplaySummary))
+                    fields.Add(("Powerplay", state.PowerplaySummary));
+                if (state.InaraProfile is { } inara && !string.IsNullOrWhiteSpace(inara.SquadronName))
+                    fields.Add(("Squadron", $"{inara.SquadronName}{(string.IsNullOrWhiteSpace(inara.SquadronRank) ? "" : $" ({inara.SquadronRank})")}"));
+                if (state.Carrier is { } fc && !string.IsNullOrWhiteSpace(fc.Name))
+                    fields.Add(("Fleet Carrier", $"{fc.Name} ({fc.Callsign}) · {fc.System}"));
+                if (state.CommanderProfile.Count > 0)
+                {
+                    string ranks = string.Join(Environment.NewLine, state.CommanderProfile.Take(8).Select(r => $"{r.Name}: {r.Value}"));
+                    fields.Add((dp["summary"], ranks));
+                }
+                if (!string.IsNullOrWhiteSpace(state.LastLoadoutJson))
+                {
+                    string? edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(state.LastLoadoutJson);
+                    if (!string.IsNullOrWhiteSpace(edsyUrl))
+                        actions.Add((fl["exportEdsy"], () => OpenSafeExternalUrl(edsyUrl)));
+                    string? coriolisUrl = ShipLoadoutExportService.BuildCoriolisUrl(state.LastLoadoutJson);
+                    if (!string.IsNullOrWhiteSpace(coriolisUrl))
+                        actions.Add((fl["exportCoriolis"], () => OpenSafeExternalUrl(coriolisUrl)));
+                }
+                break;
+
+            case "location":
+                category = dash["currentLocation"].ToUpper(UiCulture);
+                title = string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---" ? "—" : state.CurrentSystem;
+                covasKind = "system";
+                fields.Add((dp["system"], title));
+                if (!string.IsNullOrWhiteSpace(state.StationName)) fields.Add((dp["station"], state.StationName));
+                if (!string.IsNullOrWhiteSpace(state.BodyName)) fields.Add((dp["body"], state.BodyName));
+                fields.Add((dp["security"], string.IsNullOrWhiteSpace(state.SecurityLevel) ? "—" : state.SecurityLevel));
+                fields.Add((dp["economy"], string.IsNullOrWhiteSpace(state.Economy) ? "—" : state.Economy));
+                fields.Add((dp["allegiance"], string.IsNullOrWhiteSpace(state.Allegiance) ? "—" : state.Allegiance));
+                if (state.HasLatLong)
+                    fields.Add((fl["surface"], $"{state.Latitude:F4}°, {state.Longitude:F4}° · {state.Altitude:N0} m · {state.Heading:F0}°"));
+                if (state.SystemFactions.Count > 0)
+                {
+                    string facs = string.Join(Environment.NewLine, state.SystemFactions.OrderByDescending(f => f.InfluencePercent).Take(5).Select(f => $"{f.Name}: {f.InfluencePercent:F1}% ({f.FactionState})"));
+                    fields.Add((dp["faction"], facs));
+                }
+                if (!string.IsNullOrWhiteSpace(state.CurrentSystemNote))
+                    fields.Add((dp["note"], state.CurrentSystemNote));
+                if (title != "—")
+                {
+                    string sys = title;
+                    actions.Add(($"📋 {sys}", () => CopyQuickDetailValue(sys)));
+                    actions.Add(("🌐 Inara", () => OpenSafeExternalUrl($"https://inara.cz/elite/starsystem/?search={Uri.EscapeDataString(sys)}")));
+                }
+                break;
+
+            case "vitals":
+                category = fl["resources"].ToUpper(UiCulture);
+                title = $"{state.ShipName} ({state.ShipType})";
+                covasKind = "module";
+                double fuelPct = state.FuelMax > 0 ? (state.FuelMain / state.FuelMax) * 100.0 : 0;
+                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth):0}%"));
+                fields.Add((dp["shields"], state.ShieldsUp ? dp["shieldsUp"] : dp["shieldsDown"]));
+                fields.Add((dp["mainTank"], $"{state.FuelMain:F2} / {state.FuelMax:F2} t ({fuelPct:F1}%)"));
+                fields.Add((dp["reservoir"], $"{state.FuelReservoir:F2} t"));
+                fields.Add((dp["occupancy"], $"{state.CargoUsed} / {state.CargoCapacity} t"));
+                fields.Add(("PIPS", $"SYS {state.PipsSys:0.#} · ENG {state.PipsEng:0.#} · WEP {state.PipsWep:0.#}"));
+                fields.Add((dp["hardpoints"], state.HardpointsDeployed ? dp["yes"] : dp["no"]));
+                fields.Add((dp["overheating"], state.OverHeating ? dp["yes"] : dp["no"]));
+                var damaged = state.ShipModules.Where(m => m.HealthPercent < 99.5).OrderBy(m => m.HealthPercent).Take(6)
+                    .Select(m => $"{m.DisplayName}: {Math.Round(m.HealthPercent):0}%").ToList();
+                fields.Add((dp["damagedModules"], damaged.Count > 0 ? string.Join(Environment.NewLine, damaged) : dp["allModulesOk"]));
+                break;
+
+            case "session":
+                category = dash["sessionStatsTitle"].ToUpper(UiCulture);
+                long net = state.SessionStats.NetCredits;
+                title = $"{(net >= 0 ? "+" : "")}{net:N0} CR";
+                fields.Add((dp["summary"], TxtSessionStatsSummary?.Text ?? "—"));
+                fields.Add((dp["unsoldCarto"], $"{state.UnsoldCartographyCredits:N0} CR"));
+                fields.Add((dp["unsoldExo"], $"{state.UnsoldExobiologyCredits:N0} CR"));
+                if (!string.IsNullOrWhiteSpace(TxtGalaxyStatusSummary?.Text))
+                    fields.Add(("BGS / Galaxy", TxtGalaxyStatusSummary.Text));
+                actions.Add((dp["syncNow"], () => BtnRefreshGalaxyStatus_Click(this, new RoutedEventArgs())));
+                break;
+
+            case "alerts":
+                category = dash["visualAlerts"].ToUpper(UiCulture);
+                var activeAlerts = _alertService.ActiveAlerts;
+                title = activeAlerts.Count > 0 ? $"{activeAlerts.Count}" : "OK";
+                if (activeAlerts.Count > 0)
+                {
+                    foreach (var al in activeAlerts.Take(8))
+                        fields.Add((al.Title, al.Message));
+                    actions.Add(("✓ Clear", () => { _alertService.DismissAllActiveAlerts(); CloseRowDetailOverlay(); }));
+                }
+                else
+                {
+                    fields.Add((dp["state"], TxtDashboardAlerts?.Text ?? "—"));
+                }
+                break;
+
+            case "route":
+                category = dash["nextRoute"].ToUpper(UiCulture);
+                string dest = state.NavRoute.Count > 0 ? state.NavRoute[^1].StarSystem : state.JumpTargetSystem;
+                title = string.IsNullOrWhiteSpace(dest) ? "—" : dest;
+                covasKind = "system";
+                fields.Add((dp["destination"], title));
+                fields.Add((dp["jumpsRemaining"], state.NavRoute.Count > 0 ? Math.Max(0, state.NavRoute.Count - 1).ToString() : "0"));
+                if (!string.IsNullOrWhiteSpace(state.JumpTargetSystem))
+                    fields.Add((dp["nextJump"], $"{state.JumpTargetSystem} ({state.JumpTargetStarClass} · {(state.JumpTargetIsScoopable ? dp["scoopable"] : dp["notScoopable"])})"));
+                if (state.JumpsToNextFuelStar is int fj)
+                    fields.Add((dp["nextFuelStar"], fj.ToString()));
+                if (state.RouteHasNoFuelStar)
+                    fields.Add((dp["fuelWarning"], dp["noFuelStarWarning"]));
+                if (!string.IsNullOrWhiteSpace(TxtDashboardRoute?.Text))
+                    fields.Add((dp["details"], TxtDashboardRoute.Text));
+                if (title != "—")
+                {
+                    string copyTarget = !string.IsNullOrWhiteSpace(state.JumpTargetSystem) ? state.JumpTargetSystem : title;
+                    actions.Add(($"📋 {copyTarget}", () => CopyQuickDetailValue(copyTarget)));
+                }
+                break;
+
+            default: // "activity"
+                category = dash["recentActivity"].ToUpper(UiCulture);
+                title = dash["recentActivity"];
+                fields.Add((dp["summary"], TxtDashboardActivity?.Text ?? "—"));
+                break;
+        }
+
+        ShowStandaloneDetailOverlay(category, title, fields, actions, covasKind);
+        _currentDashboardCardIndex = clamped;
+        if (BtnPrevRowDetail is not null)
+        {
+            BtnPrevRowDetail.Visibility = Visibility.Visible;
+            BtnPrevRowDetail.IsEnabled = clamped > 0;
+        }
+        if (TxtRowDetailCounter is not null)
+        {
+            TxtRowDetailCounter.Visibility = Visibility.Visible;
+            TxtRowDetailCounter.Text = $"{clamped + 1} / {DashboardCardIds.Length}";
+        }
+        if (BtnNextRowDetail is not null)
+        {
+            BtnNextRowDetail.Visibility = Visibility.Visible;
+            BtnNextRowDetail.IsEnabled = clamped < DashboardCardIds.Length - 1;
+        }
+    }
+
+    private static void OpenSafeExternalUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            return;
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
+    }
+
     internal void CloseRowDetailOverlay()
     {
+        _currentDashboardCardIndex = -1;
         _lastRowDetailClosedTick = Environment.TickCount64;
+        try { _routeDetailEnrichCts?.Cancel(); } catch { }
+        _routeDetailEnrichCts?.Dispose();
+        _routeDetailEnrichCts = null;
         if (RowDetailOverlay is not null)
             RowDetailOverlay.Visibility = Visibility.Collapsed;
     }
@@ -1694,7 +1932,7 @@ public partial class MainWindow
 
     private void TryHandleRowDetailHorizontalSwipe(System.Windows.Point endPoint)
     {
-        if (_rowDetailSwipeStart is not System.Windows.Point start || _currentRowDetailGrid is null)
+        if (_rowDetailSwipeStart is not System.Windows.Point start || (_currentRowDetailGrid is null && _currentDashboardCardIndex < 0))
         {
             _rowDetailSwipeStart = null;
             return;
@@ -1710,7 +1948,7 @@ public partial class MainWindow
 
     private void RowDetailCard_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (RowDetailCard is not null && _currentRowDetailGrid is not null)
+        if (RowDetailCard is not null && (_currentRowDetailGrid is not null || _currentDashboardCardIndex >= 0))
             _rowDetailSwipeStart = e.GetPosition(RowDetailCard);
         e.Handled = true;
     }
@@ -1724,7 +1962,7 @@ public partial class MainWindow
 
     private void RowDetailCard_PreviewTouchDown(object sender, System.Windows.Input.TouchEventArgs e)
     {
-        if (RowDetailCard is not null && _currentRowDetailGrid is not null)
+        if (RowDetailCard is not null && (_currentRowDetailGrid is not null || _currentDashboardCardIndex >= 0))
             _rowDetailSwipeStart = e.GetTouchPoint(RowDetailCard).Position;
     }
 
@@ -1831,22 +2069,20 @@ public partial class MainWindow
             BtnOpenGalpediaWiki.Visibility = string.IsNullOrWhiteSpace(entry.ArticleUrl) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private async void BtnSearchGalpedia_Click(object sender, RoutedEventArgs e)
-    {
-        string query = TxtGalpediaSearch?.Text?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(query))
-            query = _fileWatcher.State.StationName;
-        if (string.IsNullOrWhiteSpace(query))
-        {
-            RefreshGalpediaUi();
-            return;
-        }
+    private async void BtnSearchGalpedia_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Galpedia Lookup", async () =>
         {
+            string query = TxtGalpediaSearch?.Text?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(query))
+                query = _fileWatcher.State.StationName;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                RefreshGalpediaUi();
+                return;
+            }
             await _galpedia.LookupStationAsync(query, _uiLanguage);
             RefreshGalpediaUi();
         });
-    }
 
     private void TxtGalpediaSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {

@@ -26,8 +26,22 @@
                 "--project",
                 "${workspaceFolder}/HUDnopy.csproj"
             ],
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "test",
+            "command": "dotnet",
+            "type": "process",
+            "args": [
+                "run",
+                "--project",
+                "${workspaceFolder}/HUDnopy.Tests/HUDnopy.Tests.csproj"
+            ],
             "problemMatcher": "$msCompile",
-            "group": "test"
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            }
         }
     ]
 }

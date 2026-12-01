@@ -1,0 +1,365 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/WebServer/WebServerService.Security.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: HTTPS certificate management, LAN PIN/cookie middleware, IP blocking,
+//              client session controls, login page rendering, and HTTP JSON helpers.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using HUDnopy.Models;
+using HUDnopy.Localization;
+using HUDnopy.Services.Integrations;
+
+namespace HUDnopy.Services;
+
+public partial class WebServerService
+{
+    public bool TryTrustCertificate(out string message)
+    {
+        if (_certificate is null)
+        {
+            message = "Start the Web HUD server first to generate the HTTPS certificate.";
+            return false;
+        }
+        return WebHttpsCertificate.TrustInCurrentUserRoot(_certificate, out message);
+    }
+
+    public bool TryUntrustCertificate(out string message)
+    {
+        if (_certificate is null)
+        {
+            message = "No active HTTPS certificate.";
+            return false;
+        }
+        return WebHttpsCertificate.UntrustFromCurrentUserRoot(_certificate, out message);
+    }
+
+    /// <summary>
+    /// Exports only the public X.509 certificate (.cer, no private key) for installation on mobile/tablet devices.
+    /// </summary>
+    public bool TryExportCertificateCer(string destinationPath, out string message)
+    {
+        if (_certificate is null)
+        {
+            message = "No active HTTPS certificate.";
+            return false;
+        }
+        try
+        {
+            byte[] derBytes = _certificate.Export(X509ContentType.Cert);
+            File.WriteAllBytes(destinationPath, derBytes);
+            message = destinationPath;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            message = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Regenerates the 8-digit session code without restarting Kestrel and disconnects active WebSocket clients.
+    /// </summary>
+    public async Task<string?> RegenerateSessionCodeAsync()
+    {
+        if (_accessControl is null)
+            return null;
+
+        string newCode = _accessControl.RegenerateCode();
+        await DisconnectAllClientsAsync().ConfigureAwait(false);
+        ServerStatusChanged?.Invoke();
+        return newCode;
+    }
+
+    /// <summary>
+    /// Returns a snapshot of all currently connected WebSocket HUD clients ordered by connection time.
+    /// </summary>
+    public IReadOnlyList<WebClientInfo> GetConnectedClients() =>
+        _sockets
+            .OrderBy(kv => kv.Value.ConnectedAtUtc)
+            .Select(kv => new WebClientInfo(kv.Key, kv.Value.RemoteAddress, kv.Value.DeviceLabel, kv.Value.ConnectedAtUtc))
+            .ToArray();
+
+    /// <summary>
+    /// Returns all currently blocked IP addresses for this server session.
+    /// </summary>
+    public IReadOnlyList<string> GetBlockedIps() =>
+        _blockedIps.Keys.OrderBy(static ip => ip, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    /// <summary>
+    /// Blocks a non-loopback IP address for the current session and disconnects all active sockets from that IP.
+    /// </summary>
+    public async Task<bool> BlockIpAsync(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip) || IsLoopbackIp(ip))
+            return false;
+
+        _blockedIps[ip.Trim()] = 0;
+        var matching = _sockets
+            .Where(kv => string.Equals(kv.Value.RemoteAddress, ip.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Select(kv => kv.Key)
+            .ToArray();
+        foreach (Guid id in matching)
+            await DisconnectClientAsync(id).ConfigureAwait(false);
+
+        ServerStatusChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Removes a single IP address from the session blocklist.
+    /// </summary>
+    public bool UnblockIp(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip) || !_blockedIps.TryRemove(ip.Trim(), out _))
+            return false;
+        ServerStatusChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Clears all blocked IP addresses for the current session.
+    /// </summary>
+    public int UnblockAllIps()
+    {
+        int count = _blockedIps.Count;
+        if (count == 0)
+            return 0;
+        _blockedIps.Clear();
+        ServerStatusChanged?.Invoke();
+        return count;
+    }
+
+    /// <summary>
+    /// Gracefully disconnects a single WebSocket HUD client by its identifier and revokes its session token.
+    /// </summary>
+    private static async Task CloseClientSafelyAsync(WebSocketClient client)
+    {
+        bool locked = false;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            locked = await client.SendLock.WaitAsync(TimeSpan.FromMilliseconds(350), cts.Token).ConfigureAwait(false);
+            if (locked && client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                await client.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Disconnected by host", cts.Token).ConfigureAwait(false);
+            }
+            else if (client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                client.Socket.Abort();
+            }
+        }
+        catch
+        {
+            try { client.Socket.Abort(); } catch { }
+        }
+        finally
+        {
+            if (locked)
+            {
+                try { client.SendLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            client.Dispose();
+        }
+    }
+
+    public async Task<bool> DisconnectClientAsync(Guid clientId)
+    {
+        if (!_sockets.TryRemove(clientId, out var client))
+            return false;
+
+        string? revokedToken = client.SessionToken;
+        _accessControl?.RevokeToken(revokedToken);
+        await CloseClientSafelyAsync(client).ConfigureAwait(false);
+
+        // Also close any sibling WebSocket connections sharing the same revoked session token.
+        if (!string.IsNullOrEmpty(revokedToken))
+        {
+            foreach (var (otherId, otherClient) in _sockets.ToArray())
+            {
+                if (string.Equals(otherClient.SessionToken, revokedToken, StringComparison.Ordinal) &&
+                    _sockets.TryRemove(otherId, out var removedSibling))
+                {
+                    await CloseClientSafelyAsync(removedSibling).ConfigureAwait(false);
+                }
+            }
+        }
+
+        ServerStatusChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Gracefully disconnects all currently connected WebSocket HUD clients and revokes all active session tokens.
+    /// </summary>
+    public async Task<int> DisconnectAllClientsAsync()
+    {
+        _accessControl?.RevokeAllSessions();
+        var snapshot = _sockets.ToArray();
+        int closed = 0;
+        foreach (var (id, client) in snapshot)
+        {
+            _sockets.TryRemove(id, out _);
+            await CloseClientSafelyAsync(client).ConfigureAwait(false);
+            closed++;
+        }
+        ServerStatusChanged?.Invoke();
+        return closed;
+    }
+
+    private static Task WriteJsonAsync<T>(HttpContext context, T payload, bool camelCase = false)
+    {
+        context.Response.ContentType = "application/json; charset=utf-8";
+        string json = camelCase
+            ? JsonSerializer.Serialize(payload, CamelCaseJsonOptions)
+            : JsonSerializer.Serialize(payload);
+        return context.Response.WriteAsync(json);
+    }
+
+    private static async Task<JsonDocument?> TryReadJsonBodyAsync(HttpContext context)
+    {
+        try
+        {
+            return await JsonDocument.ParseAsync(context.Request.Body);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsValidHexColor(string? hex) => ConfigService.IsValidHexColor(hex);
+
+
+    private void ConfigureSecurityMiddleware(WebApplication app, WebAccessControl? access)
+    {
+            app.Use(async (context, next) =>
+            {
+                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
+                if (!IsLoopbackIp(remoteIp) && _blockedIps.ContainsKey(remoteIp))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+                string host = context.Request.Host.Host;
+                if (!string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) && !IPAddress.TryParse(host, out _))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.Headers.XContentTypeOptions = "nosniff";
+                context.Response.Headers.ContentSecurityPolicy =
+                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' https:; connect-src 'self' wss:; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
+                if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+                {
+                    string fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();
+                    if (!string.IsNullOrEmpty(fetchSite) &&
+                        !string.Equals(fetchSite, "same-origin", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(fetchSite, "none", StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return;
+                    }
+                }
+                if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
+                    context.WebSockets.IsWebSocketRequest)
+                {
+                    string origin = context.Request.Headers.Origin.ToString();
+                    string expectedOrigin = $"https://{context.Request.Host.Value}";
+                    if (!string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return;
+                    }
+                }
+                if (access is not null && context.Request.Path != "/login" && context.Request.Path != "/favicon.ico" &&
+                    context.Request.Path != "/manifest.json" && context.Request.Path != "/sw.js" && context.Request.Path != "/icon.svg" &&
+                    access.GetExpiry(context.Request.Cookies["hudnopy-session"]) is null)
+                {
+                    if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path == "/")
+                        context.Response.Redirect("/login");
+                    else
+                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return;
+                }
+                try
+                {
+                    await next(context);
+                }
+                catch (Exception ex) when (!context.RequestAborted.IsCancellationRequested)
+                {
+                    // Log only Method + Path (never QueryString, Body, or Cookies) to protect privacy
+                    AppDiagnosticsLogger.Error("WebServer.HTTP", $"Unhandled error on {context.Request.Method} {context.Request.Path}.", ex);
+                    if (!context.Response.HasStarted)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                        await WriteJsonAsync(context, new { ok = false, message = "Internal server error." });
+                    }
+                }
+            });
+    }
+
+    private async Task WriteLoginPageAsync(HttpContext context, string? errorKey)
+    {
+        var text = SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage);
+        string Encode(string value) => HtmlEncoder.Default.Encode(value);
+        string error = errorKey is null ? "" : $"<p role=\"alert\">{Encode(text[errorKey])}</p>";
+        context.Response.ContentType = "text/html; charset=utf-8";
+        await context.Response.WriteAsync($$"""
+            <!doctype html><html lang="{{Encode(_configService.Current.InterfaceLanguage)}}"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/favicon.ico" type="image/x-icon"><title>HUDnopy</title>
+            <style>body{font:16px sans-serif;background:#090c10;color:#eee;display:grid;place-items:center;min-height:90vh}
+            main{border:1px solid #ff7100;padding:24px;max-width:28rem}input,button{font:inherit;padding:10px;margin-top:12px}
+            label{display:block}p{color:#ff8585}</style></head><body><main>
+            <h1>{{Encode(text["accessLoginTitle"])}}</h1>{{error}}
+            <form method="post" action="/login"><label for="code">{{Encode(text["accessCodeLabel"])}}</label>
+            <input id="code" name="code" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="one-time-code">
+            <button type="submit">{{Encode(text["accessLoginButton"])}}</button></form></main></body></html>
+            """, context.RequestAborted);
+    }
+
+    private static byte[]? LoadFaviconBytes()
+    {
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/HUDnopy.ico"));
+            if (streamInfo?.Stream != null)
+            {
+                using var stream = streamInfo.Stream;
+                using var ms = new System.IO.MemoryStream();
+                stream.CopyTo(ms);
+                return ms.ToArray();
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+}

@@ -130,8 +130,6 @@ public class ShipState
     [JsonIgnore]
     public string HealthDisplay => FormatPercent(Health);
     [JsonIgnore]
-    public string TemperatureDisplay => TemperatureKelvin.HasValue ? $"{FormatTelemetry(TemperatureKelvin)} K" : "---";
-    [JsonIgnore]
     public string GravityDisplay => Gravity.HasValue ? $"{FormatTelemetry(Gravity)} G" : "---";
     [JsonIgnore]
     public string OnFootStatusDisplay

@@ -21,9 +21,7 @@ internal static class OperationsTranslations
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = DictionaryTranslationCatalog.Load("operations");
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
-        Catalog.TryGetValue(language, out var text)
-            ? text
-            : throw new ArgumentException($"Idioma de operaciones no compatible: {language}", nameof(language));
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     public static string Expiry(DateTimeOffset? expiry, string language) =>
         expiry?.ToLocalTime().ToString("g", CultureInfo.GetCultureInfo(language)) ?? ForLanguage(language)["noExpiry"];
@@ -105,7 +103,7 @@ internal sealed class OperationsValueConverter(string language, OperationsValue 
         (OperationsValue.PassengerExpiry, PassengerItem passenger) => OperationsTranslations.Expiry(passenger.Expiry, language),
         (OperationsValue.BackpackType, BackpackItem item) => OperationsTranslations.BackpackType(item, language),
         (OperationsValue.MarketFlags, MarketCommodityItem item) => OperationsTranslations.MarketFlags(item, language),
-        _ => throw new InvalidOperationException($"Valor de operaciones no válido: {kind}.")
+        _ => throw new InvalidOperationException($"Invalid operations value kind: {kind}.")
     };
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>

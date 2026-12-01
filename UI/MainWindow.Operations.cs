@@ -275,15 +275,17 @@ public partial class MainWindow
         _fileWatcher.ResetCombatSession();
     }
 
-    private void ChkAutoContextDeck_Click(object sender, RoutedEventArgs e)
-    {
-        if (_suppressEvents)
-            return;
-        _configService.Current.AutoContextDeck = ChkAutoContextDeck.IsChecked == true;
-        _configService.Save();
-        if (_configService.Current.AutoContextDeck)
-            RefreshDesktopDeckLiveStatesIfVisible(_fileWatcher.State);
-    }
+    private async void ChkAutoContextDeck_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Toggle Auto-Context Deck", async () =>
+        {
+            if (_suppressEvents)
+                return;
+            _configService.Current.AutoContextDeck = ChkAutoContextDeck.IsChecked == true;
+            _configService.Save();
+            if (_configService.Current.AutoContextDeck)
+                RefreshDesktopDeckLiveStatesIfVisible(_fileWatcher.State);
+            await _webServer.BroadcastStateAsync();
+        });
 
     private void UpdateSurfaceNavigationUi(ShipState s)
     {
@@ -845,9 +847,11 @@ public partial class MainWindow
             }
         });
 
+    private bool _switchingView;
+
     private void NavRadio_Checked(object sender, RoutedEventArgs e)
     {
-        if (ViewDashboard == null) return;
+        if (ViewDashboard == null || _switchingView) return;
         if (sender is System.Windows.Controls.RadioButton rb && rb.Tag is string tagStr && int.TryParse(tagStr, out int idx))
         {
             SwitchView(idx);
@@ -856,6 +860,10 @@ public partial class MainWindow
 
     private void SwitchView(int index)
     {
+        if (_switchingView) return;
+        _switchingView = true;
+        try
+        {
         ViewDashboard.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
         ViewCockpit.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
         ViewNavigation.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
@@ -891,10 +899,17 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(
             new Action(() =>
             {
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 ApplyDesktopFontScale(_desktopFontScale, SectionNavigationPanel);
                 ApplyDesktopFontScale(_desktopFontScale, activeView);
             }),
             System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+        finally
+        {
+            _switchingView = false;
+        }
     }
 
     private static readonly Dictionary<string, string> SectionIcons = new(StringComparer.Ordinal)
@@ -1390,7 +1405,7 @@ public partial class MainWindow
             return;
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         int port = _configService.Current.WebServerPort;
-        if (useEditedPort && (!int.TryParse(TxtConfigPort.Text.Trim(), out port) || port <= 1024 || port >= 65535))
+        if (useEditedPort && (!int.TryParse(TxtConfigPort.Text.Trim(), out port) || port < 1024 || port > 65535))
         {
             AppDiagnosticsLogger.Warn("WebHUD", $"Invalid port entered in Settings: '{TxtConfigPort.Text.Trim()}'.");
             SetStatusBarMessage($"⚠ {text["invalidPort"]}: {text["invalidPortMessage"]}");
@@ -1657,11 +1672,17 @@ public partial class MainWindow
             new ThemePresetOption(preset, text["theme." + preset.AccentHex])).ToList();
         bool previousSuppression = _suppressEvents;
         _suppressEvents = true;
-        CmbThemePresets.ItemsSource = options;
-        CmbThemePresets.SelectedItem = options.FirstOrDefault(option =>
-            string.Equals(option.Preset.AccentHex, selectedAccent, StringComparison.OrdinalIgnoreCase));
-        SizeComboBoxToLongestItem(CmbThemePresets, options.Select(option => option.Name));
-        _suppressEvents = previousSuppression;
+        try
+        {
+            CmbThemePresets.ItemsSource = options;
+            CmbThemePresets.SelectedItem = options.FirstOrDefault(option =>
+                string.Equals(option.Preset.AccentHex, selectedAccent, StringComparison.OrdinalIgnoreCase));
+            SizeComboBoxToLongestItem(CmbThemePresets, options.Select(option => option.Name));
+        }
+        finally
+        {
+            _suppressEvents = previousSuppression;
+        }
     }
 
     private void CmbThemePresets_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1754,10 +1775,17 @@ public partial class MainWindow
         if (!ok || string.IsNullOrWhiteSpace(primary))
             return;
 
+        bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
-        TxtCustomAccentHex.Text = primary;
-        TxtCustomSecondaryHex.Text = secondary;
-        _suppressEvents = false;
+        try
+        {
+            TxtCustomAccentHex.Text = primary;
+            TxtCustomSecondaryHex.Text = secondary;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
         ApplyCustomAccentHex(primary, secondary);
     }
 
@@ -1798,8 +1826,12 @@ public partial class MainWindow
     private async void BtnCheckUpdates_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Check Updates", () => CheckForUpdatesInBackgroundAsync(manualTrigger: true));
 
+    private int _checkingUpdates;
+
     public async Task CheckForUpdatesInBackgroundAsync(bool manualTrigger = false)
     {
+        if (Interlocked.Exchange(ref _checkingUpdates, 1) != 0)
+            return;
         if (BtnCheckUpdates is not null && manualTrigger)
             BtnCheckUpdates.IsEnabled = false;
         if (manualTrigger)
@@ -1827,6 +1859,7 @@ public partial class MainWindow
         }
         finally
         {
+            Interlocked.Exchange(ref _checkingUpdates, 0);
             if (BtnCheckUpdates is not null && manualTrigger)
                 BtnCheckUpdates.IsEnabled = true;
         }
@@ -1836,8 +1869,8 @@ public partial class MainWindow
         RunUi("First-Run Wizard", () =>
         {
             var wizard = new HUDnopy.UI.FirstRunWizardWindow(_configService, this, _webServer);
-            wizard.ShowDialog();
-            RefreshAfterWizard();
+            if (wizard.ShowDialog() == true)
+                RefreshAfterWizard();
         }, showModalOnError: true);
 
     public void RefreshAfterWizard()
@@ -2300,7 +2333,7 @@ public partial class MainWindow
             $"HUDnopy {HttpClientHeaderDefaults.ProductVersion} · .NET {Environment.Version} · {Environment.OSVersion}",
             $"Lang: {_uiLanguage} · Scale: {Math.Round(_desktopFontScale * 100):0}% · GameDetected: {state.IsGameDetected}",
             $"WebHUD: {(_webServer.IsRunning ? "ON" : "OFF")} ({cfg.WebAccessMode}:{cfg.WebServerPort}) · AI: {(cfg.EnableAiCopilot ? cfg.AiActiveProvider : "OFF")}",
-            $"Logs: {AppDiagnosticsLogger.LogsDirectory}");
+            $"Logs: {AppDiagnosticsLogger.SanitizeText(AppDiagnosticsLogger.LogsDirectory)}");
     }
 
     private void RefreshDiagSystemSummary()

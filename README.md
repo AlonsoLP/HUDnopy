@@ -8,7 +8,7 @@
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20ES%20%7C%20FR%20%7C%20DE%20%7C%20RU%20%7C%20PT-brightgreen)](#localization)
 
 > [!NOTE]
-> **HUDnopy `v0.5.0`** — Major Immersion, Audio & Tactical Release: **Interactive 2D Orbital System Map** & **2D Exobiology Sample Radar** (Desktop + Web parity), **69 native alerts** organized in 7 collapsible role-based groups with presets & configurable thresholds, **Subspace Cockpit Radio** (22 stations, real NAudio 3.3 24-band FFT equalizer, DSP modes & COVAS auto-ducking), **Unified 4-Channel WASAPI Audio Mixer** with per-channel mute-lock & Voice DSP, **Touch-First Control Deck Editor** (`★ Favorites`, multi-step macros, auto-context tabs), **Galpedia** station lore, **Click-Through Tactical Overlay**, **Installable PWA** with 1-click local HTTPS trust, **Resident Offline Whisper STT**, **First-Run Wizard**, live **External Services LED Health Monitor**, sanitized **Crash/Issue Diagnostics**, and **35 automated CI test suites**. Feedback and bug reports are always welcome.
+> **HUDnopy `v0.5.0`** — Major Immersion, Audio & Tactical Release: **Interactive 2D Orbital System Map** & **2D Exobiology Sample Radar** (Desktop + Web parity), **69 native alerts** organized in 7 collapsible role-based groups with presets & configurable thresholds, **Subspace Cockpit Radio** (21 curated stations, real NAudio 3.3 24-band FFT equalizer, DSP modes & COVAS auto-ducking), **Unified 4-Channel WASAPI Audio Mixer** with per-channel mute-lock & Voice DSP, **Touch-First Control Deck Editor** (`★ Favorites`, multi-step macros, auto-context tabs), **Galpedia** station lore, **Click-Through Tactical Overlay**, **Installable PWA** with 1-click local HTTPS trust, **Resident Offline Whisper STT**, **First-Run Wizard**, live **External Services LED Health Monitor**, sanitized **Crash/Issue Diagnostics**, and **38 automated CI test suites**. Feedback and bug reports are always welcome.
 
 **HUDnopy** is an open-source desktop telemetry HUD, responsive Web MFD, Fleet Carrier manager, Spansh route/trade assistant, and voice-enabled AI Copilot (COVAS) for **Elite Dangerous**.
 
@@ -66,19 +66,21 @@ dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
 
 ```text
 HUDnopy/
-├── HUDnopy.Tests/         # Zero-dependency automated regression test suite (35 suites, CI + JUnit XML)
+├── HUDnopy.Tests/         # Zero-dependency automated regression test suite (38 suites, CI + JUnit XML)
 ├── Localization/          # Strongly-typed FrozenDictionary translation catalogs and parity validators
 ├── Models/                # Domain models (ShipState, Exploration, Operations, ModuleDisplayCatalog, AppConfig)
 ├── Resources/Languages/   # 6-language JSON packs (en-GB default, es-ES, fr-FR, de-DE, ru-RU, pt-BR)
 ├── Services/
-│   ├── AiCopilot/         # Modular AiCopilotService partials (Prompt, Queries, Providers)
+│   ├── AiCopilot/         # Modular AiCopilotService partials (Prompt, Queries, Actions, ConfigProposals, Providers)
 │   ├── Integrations/      # Opt-in external integrations (Discord, EliteBGS, Ardent, EDAstro/Canonn)
 │   ├── Telemetry/         # EliteFileWatcherService partials (Core, Snapshots, Journal, Exploration)
+│   ├── WebServer/         # Modular WebServerService partials (Security, Endpoints, Snapshot)
 │   └── *.cs               # Alerts, Audio (NAudio 3.3), Piper TTS, Diagnostics, cAPI, Community Sync, Spansh, Web Server
 ├── UI/
 │   ├── Controls/          # Reusable WPF controls, attached localization properties, and strict InputConstraint behavior
 │   └── MainWindow.*.cs    # Modular partial classes for MainWindow by functional domain
-├── Web/                   # Modular responsive HTTPS Web HUD (index.html, styles.css, app.js)
+├── Web/                   # Modular responsive HTTPS Web HUD & PWA (index.html, styles.css, app.js, manifest.json, sw.js, icon.svg)
+├── installer/             # Inno Setup 6 Windows x64 per-user installer script (HUDnopy.iss)
 ├── docs/                  # Modular GitHub Pages site (index.html, styles.css, i18n.js, app.js) & OAuth callback relay
 └── wiki/                  # Full technical and user documentation (GitHub Wiki source)
 ```
@@ -103,7 +105,7 @@ Detailed setup guides and architectural documentation live in the [`wiki/`](wiki
 
 - **[Wiki Home](wiki/Home.md)** — Full documentation index
 - **[Installation & Configuration](wiki/Installation-and-Configuration.md)** — First-Run Wizard, paths, HUD/EDHM themes, and Click-Through Overlay
-- **[Alerts, Audio & Subspace Radio](wiki/Alerts-Audio-and-Radio.md)** — 69 native alerts in 7 collapsible groups, 4-channel WASAPI mixer, and 22-station Cockpit Radio
+- **[Alerts, Audio & Subspace Radio](wiki/Alerts-Audio-and-Radio.md)** — 69 native alerts in 7 collapsible groups, 4-channel WASAPI mixer, and 21-station Cockpit Radio
 - **[AI Copilot & Voice](wiki/AI-Copilot-and-Voice.md)** — Ollama/Gemini/OpenAI setup, Hands-Free VAD, Resident Offline Whisper STT, and Piper Neural TTS
 - **[Spansh & Commander Tools](wiki/Spansh-and-Commander-Tools.md)** — 2D Orbital System Map, 2D Exobiology Radar, Spansh plotters, Galpedia, and Fleet Carrier tools
 - **[Keybindings & Control Deck](wiki/Keybindings-and-Control-Deck.md)** — `.binds` profiles, Touch-First Control Deck Editor, `★ Favorites`, and macros

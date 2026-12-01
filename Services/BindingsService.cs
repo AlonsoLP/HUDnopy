@@ -22,6 +22,7 @@ namespace HUDnopy.Services;
 public class BindingsService
 {
     private readonly ConfigService _configService;
+    private readonly object _reloadLock = new();
     public List<GameBinding> Bindings { get; private set; } = new();
     public string ActiveBindsFilePath { get; private set; } = "No detectado";
     public string ActivePresetName { get; private set; } = "Estándar (Por defecto)";
@@ -116,110 +117,212 @@ public class BindingsService
 
     public void ReloadBindings()
     {
-        var list = KnownActions.Select(ka => new GameBinding
+        List<GameBinding> published;
+        lock (_reloadLock)
         {
-            ActionId = ka.ActionId,
-            DisplayName = ka.DisplayName,
-            Category = ka.Category,
-            IconGlyph = ka.IconGlyph,
-            PrimaryDevice = "Keyboard",
-            PrimaryKey = ka.DefaultKey,
-            PrimaryModifiers = ka.DefaultMod != null ? new List<string> { ka.DefaultMod } : new List<string>()
-        }).ToList();
-
-        string? bindsFile = ResolveActiveBindsFile();
-        if (!string.IsNullOrEmpty(bindsFile) && File.Exists(bindsFile))
-        {
-            UsingDefaultBindings = false;
-            ActiveBindsFilePath = bindsFile;
-            ParseBindsXml(bindsFile, list);
-        }
-        else
-        {
-            UsingDefaultBindings = true;
-            ActiveBindsFilePath = "Usando perfil estándar (sin archivo .binds detectado)";
-            ActivePresetName = "Teclado Estándar ED";
-        }
-
-        foreach (var macro in _configService.Current.CustomMacros ?? Enumerable.Empty<DeckMacroDefinition>())
-        {
-            if (string.IsNullOrWhiteSpace(macro.Id) || string.IsNullOrWhiteSpace(macro.Name))
-                continue;
-            string id = macro.Id.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ? macro.Id : "Macro:" + macro.Id;
-            if (list.Any(b => string.Equals(b.ActionId, id, StringComparison.OrdinalIgnoreCase)))
-                continue;
-            list.Add(new GameBinding
+            var list = KnownActions.Select(ka => new GameBinding
             {
-                ActionId = id,
-                DisplayName = macro.Name,
-                Category = "Macros Tácticas",
-                IconGlyph = "⚙",
-                PrimaryDevice = "Macro",
-                PrimaryKey = "MACRO"
-            });
-        }
+                ActionId = ka.ActionId,
+                DisplayName = ka.DisplayName,
+                Category = ka.Category,
+                IconGlyph = ka.IconGlyph,
+                PrimaryDevice = ka.ActionId.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ? "Macro" : "Keyboard",
+                PrimaryKey = ka.DefaultKey,
+                PrimaryModifiers = ka.DefaultMod != null ? new List<string> { ka.DefaultMod } : new List<string>()
+            }).ToList();
 
-        Bindings = list;
-        BindingsUpdated?.Invoke(Bindings);
-    }
+            var bindsFiles = ResolveActiveBindsFiles();
+            var parsedActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var parsedPresets = new List<string>();
+            string? firstParsedFile = null;
 
-    private string? ResolveActiveBindsFile()
-    {
-        string folder = _configService.Current.BindingsFolderPath;
-        if (!string.IsNullOrWhiteSpace(_configService.Current.SelectedBindsFile) &&
-            File.Exists(_configService.Current.SelectedBindsFile))
-        {
-            return _configService.Current.SelectedBindsFile;
-        }
-
-        if (!Directory.Exists(folder)) return null;
-
-        try
-        {
-            // Intentar leer StartPreset.4.start o StartPreset.start
-            string[] startFiles = { "StartPreset.4.start", "StartPreset.start" };
-            foreach (var sf in startFiles)
+            foreach (string bindsFile in bindsFiles)
             {
-                string startPath = Path.Combine(folder, sf);
-                if (File.Exists(startPath))
+                if (!File.Exists(bindsFile))
+                    continue;
+
+                if (ParseBindsXml(bindsFile, list, parsedActions, out string presetName))
                 {
-                    var lines = File.ReadAllLines(startPath)
-                        .Where(l => !string.IsNullOrWhiteSpace(l))
-                        .Select(l => l.Trim())
-                        .ToList();
-
-                    foreach (var presetName in lines)
+                    firstParsedFile ??= bindsFile;
+                    if (!string.IsNullOrWhiteSpace(presetName) &&
+                        !parsedPresets.Contains(presetName, StringComparer.OrdinalIgnoreCase))
                     {
-                        var matching = Directory.GetFiles(folder, $"{presetName}*.binds")
-                            .OrderByDescending(File.GetLastWriteTimeUtc)
-                            .FirstOrDefault();
-                        if (matching != null) return matching;
+                        parsedPresets.Add(presetName);
                     }
                 }
             }
 
+            if (firstParsedFile != null)
+            {
+                // Clear hardcoded keyboard defaults for non-macro known actions omitted from the player's .binds files.
+                foreach (var binding in list)
+                {
+                    if (binding.ActionId.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (!parsedActions.Contains(binding.ActionId))
+                    {
+                        binding.PrimaryDevice = "";
+                        binding.PrimaryKey = "";
+                        binding.PrimaryModifiers = new List<string>();
+                    }
+                }
+
+                UsingDefaultBindings = false;
+                ActiveBindsFilePath = firstParsedFile;
+                ActivePresetName = parsedPresets.Count > 0
+                    ? string.Join(" / ", parsedPresets)
+                    : Path.GetFileNameWithoutExtension(firstParsedFile);
+            }
+            else
+            {
+                UsingDefaultBindings = true;
+                ActiveBindsFilePath = "Usando perfil estándar (sin archivo .binds detectado)";
+                ActivePresetName = "Teclado Estándar ED";
+            }
+
+            foreach (var macro in _configService.Current.CustomMacros ?? Enumerable.Empty<DeckMacroDefinition>())
+            {
+                if (string.IsNullOrWhiteSpace(macro.Id) || string.IsNullOrWhiteSpace(macro.Name))
+                    continue;
+                string id = macro.Id.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ? macro.Id : "Macro:" + macro.Id;
+                if (list.Any(b => string.Equals(b.ActionId, id, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                list.Add(new GameBinding
+                {
+                    ActionId = id,
+                    DisplayName = macro.Name,
+                    Category = "Macros Tácticas",
+                    IconGlyph = "⚙",
+                    PrimaryDevice = "Macro",
+                    PrimaryKey = "MACRO"
+                });
+            }
+
+            Bindings = list;
+            published = list;
+        }
+
+        BindingsUpdated?.Invoke(published);
+    }
+
+    private List<string> ResolveActiveBindsFiles()
+    {
+        var result = new List<string>();
+        string folder = _configService.Current.BindingsFolderPath;
+        string? selected = _configService.Current.SelectedBindsFile;
+        if (!string.IsNullOrWhiteSpace(selected) &&
+            selected.Trim().EndsWith(".binds", StringComparison.OrdinalIgnoreCase))
+        {
+            string trimmedSelected = selected.Trim();
+            string candidate = Path.IsPathRooted(trimmedSelected)
+                ? trimmedSelected
+                : (!string.IsNullOrWhiteSpace(folder) ? Path.Combine(folder, trimmedSelected) : trimmedSelected);
+
+            bool pathAllowed = Path.IsPathRooted(trimmedSelected);
+            if (!pathAllowed && !string.IsNullOrWhiteSpace(folder))
+            {
+                string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                string fullCandidate = Path.GetFullPath(candidate);
+                pathAllowed = fullCandidate.StartsWith(fullFolder, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (pathAllowed && File.Exists(candidate))
+            {
+                result.Add(candidate);
+                return result;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+            return result;
+
+        try
+        {
+            var allBindsFiles = Directory.GetFiles(folder, "*.binds");
+            if (allBindsFiles.Length == 0)
+                return result;
+
+            // Try reading StartPreset.4.start (Odyssey multi-line: General/Ship/SRV/OnFoot) or StartPreset.start
+            string[] startFiles = { "StartPreset.4.start", "StartPreset.start" };
+            foreach (var sf in startFiles)
+            {
+                string startPath = Path.Combine(folder, sf);
+                if (!File.Exists(startPath))
+                    continue;
+
+                var lines = ReadLinesShared(startPath);
+                foreach (var presetName in lines.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    var matching = allBindsFiles
+                        .Where(path => IsAnchoredPresetFile(Path.GetFileName(path), presetName))
+                        .OrderByDescending(File.GetLastWriteTimeUtc)
+                        .FirstOrDefault();
+
+                    if (matching != null && !result.Contains(matching, StringComparer.OrdinalIgnoreCase))
+                        result.Add(matching);
+                }
+
+                if (result.Count > 0)
+                    return result;
+            }
+
             // If not found via StartPreset, pick the most recently modified .binds file
-            return Directory.GetFiles(folder, "*.binds")
+            string? latest = allBindsFiles
                 .OrderByDescending(File.GetLastWriteTimeUtc)
                 .FirstOrDefault();
+            if (latest != null)
+                result.Add(latest);
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Bindings", $"Failed to resolve active .binds file in '{folder}': {ex.Message}");
-            return null;
         }
+
+        return result;
     }
 
-    private void ParseBindsXml(string filePath, List<GameBinding> targetList)
+    private static List<string> ReadLinesShared(string path)
     {
+        var lines = new List<string>();
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            string trimmed = line.Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+                lines.Add(trimmed);
+        }
+        return lines;
+    }
+
+    private static bool IsAnchoredPresetFile(string fileName, string presetName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || string.IsNullOrWhiteSpace(presetName))
+            return false;
+
+        if (fileName.Equals(presetName + ".binds", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return fileName.StartsWith(presetName + ".", StringComparison.OrdinalIgnoreCase) &&
+               fileName.EndsWith(".binds", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ParseBindsXml(
+        string filePath,
+        List<GameBinding> targetList,
+        HashSet<string> parsedActions,
+        out string presetName)
+    {
+        presetName = "";
         try
         {
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var doc = XDocument.Load(stream);
             var root = doc.Root;
-            if (root == null) return;
+            if (root == null) return false;
 
-            ActivePresetName = root.Attribute("PresetName")?.Value ?? Path.GetFileNameWithoutExtension(filePath);
+            presetName = root.Attribute("PresetName")?.Value ?? Path.GetFileNameWithoutExtension(filePath);
             var dict = targetList.ToDictionary(b => b.ActionId, StringComparer.OrdinalIgnoreCase);
 
             foreach (var element in root.Elements())
@@ -230,12 +333,20 @@ public class BindingsService
 
                 if (primary == null && secondary == null) continue;
 
+                bool alreadyParsed = !parsedActions.Add(actionName);
+
+                string pDev = primary?.Attribute("Device")?.Value ?? "";
+                string pKey = primary?.Attribute("Key")?.Value ?? "";
+                string sDev = secondary?.Attribute("Device")?.Value ?? "";
+                string sKey = secondary?.Attribute("Key")?.Value ?? "";
+
+                bool newHasPrimary = !string.IsNullOrEmpty(pDev) && !string.Equals(pDev, "{NoDevice}", StringComparison.OrdinalIgnoreCase);
+                bool newHasSecondary = !string.IsNullOrEmpty(sDev) && !string.Equals(sDev, "{NoDevice}", StringComparison.OrdinalIgnoreCase);
+
                 if (!dict.TryGetValue(actionName, out var binding))
                 {
                     // Only add extra actions if they have at least one button or key bound
-                    string pDev = primary?.Attribute("Device")?.Value ?? "{NoDevice}";
-                    string sDev = secondary?.Attribute("Device")?.Value ?? "{NoDevice}";
-                    if (pDev == "{NoDevice}" && sDev == "{NoDevice}") continue;
+                    if (!newHasPrimary && !newHasSecondary) continue;
 
                     binding = new GameBinding
                     {
@@ -248,31 +359,76 @@ public class BindingsService
                     dict[actionName] = binding;
                 }
 
-                if (primary != null)
+                bool existingHasPrimary = alreadyParsed &&
+                    !string.IsNullOrEmpty(binding.PrimaryDevice) &&
+                    !string.Equals(binding.PrimaryDevice, "{NoDevice}", StringComparison.OrdinalIgnoreCase);
+                bool existingHasSecondary = alreadyParsed &&
+                    !string.IsNullOrEmpty(binding.SecondaryDevice) &&
+                    !string.Equals(binding.SecondaryDevice, "{NoDevice}", StringComparison.OrdinalIgnoreCase);
+
+                if (!existingHasPrimary || newHasPrimary)
                 {
-                    binding.PrimaryDevice = primary.Attribute("Device")?.Value ?? "";
-                    binding.PrimaryKey = primary.Attribute("Key")?.Value ?? "";
-                    binding.PrimaryModifiers = primary.Elements("Modifier")
-                        .Select(m => m.Attribute("Key")?.Value ?? "")
-                        .Where(k => !string.IsNullOrEmpty(k))
-                        .ToList();
+                    if (primary != null)
+                    {
+                        binding.PrimaryDevice = pDev;
+                        binding.PrimaryKey = pKey;
+                        binding.PrimaryModifiers = ParseModifiers(primary);
+                    }
+                    else if (!alreadyParsed)
+                    {
+                        binding.PrimaryDevice = "";
+                        binding.PrimaryKey = "";
+                        binding.PrimaryModifiers = new List<string>();
+                    }
                 }
 
-                if (secondary != null)
+                if (!existingHasSecondary || newHasSecondary)
                 {
-                    binding.SecondaryDevice = secondary.Attribute("Device")?.Value ?? "";
-                    binding.SecondaryKey = secondary.Attribute("Key")?.Value ?? "";
-                    binding.SecondaryModifiers = secondary.Elements("Modifier")
-                        .Select(m => m.Attribute("Key")?.Value ?? "")
-                        .Where(k => !string.IsNullOrEmpty(k))
-                        .ToList();
+                    if (secondary != null)
+                    {
+                        binding.SecondaryDevice = sDev;
+                        binding.SecondaryKey = sKey;
+                        binding.SecondaryModifiers = ParseModifiers(secondary);
+                    }
+                    else if (!alreadyParsed)
+                    {
+                        binding.SecondaryDevice = "";
+                        binding.SecondaryKey = "";
+                        binding.SecondaryModifiers = new List<string>();
+                    }
                 }
             }
+
+            return true;
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Bindings", $"Failed to parse '{Path.GetFileName(filePath)}': {ex.Message}");
+            return false;
         }
+    }
+
+    private static List<string> ParseModifiers(XElement bindingNode)
+    {
+        var result = new List<string>();
+        foreach (var modifier in bindingNode.Elements("Modifier"))
+        {
+            string key = modifier.Attribute("Key")?.Value ?? "";
+            if (string.IsNullOrEmpty(key))
+                continue;
+
+            string device = modifier.Attribute("Device")?.Value ?? "";
+            if (!string.IsNullOrEmpty(device) && !string.Equals(device, "Keyboard", StringComparison.OrdinalIgnoreCase))
+            {
+                // Preserve non-keyboard modifier device prefix so InputSimulatorService never mistakes it for a keyboard key.
+                result.Add($"{device}:{key}");
+            }
+            else
+            {
+                result.Add(key);
+            }
+        }
+        return result;
     }
 
     private static string FormatActionId(string actionId)

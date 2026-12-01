@@ -182,6 +182,24 @@ public sealed class PiperTtsService : IDisposable
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
+        if (_disposed)
+            return (false, "Piper TTS service is disposed.");
+
+        await _downloadLock.WaitAsync(ct);
+        try
+        {
+            return await EnsureEngineInstalledLockedAsync(progress, ct);
+        }
+        finally
+        {
+            try { _downloadLock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private async Task<(bool Success, string Message)> EnsureEngineInstalledLockedAsync(
+        IProgress<string>? progress,
+        CancellationToken ct)
+    {
         if (IsEngineInstalled())
             return (true, "Piper OK");
 
@@ -205,9 +223,16 @@ public sealed class PiperTtsService : IDisposable
 
             return (true, "Motor Piper TTS instalado.");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            try { if (File.Exists(finalZip)) File.Delete(finalZip); } catch { }
+            throw;
+        }
         catch (Exception ex)
         {
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            try { if (File.Exists(finalZip)) File.Delete(finalZip); } catch { }
             AppDiagnosticsLogger.Warn("PiperTTS", $"Engine installation failed: {ex.Message}");
             return (false, $"Error instalando Piper TTS: {ex.Message}");
         }
@@ -226,7 +251,7 @@ public sealed class PiperTtsService : IDisposable
         await _downloadLock.WaitAsync(ct);
         try
         {
-            var (engOk, engMsg) = await EnsureEngineInstalledAsync(progress, ct);
+            var (engOk, engMsg) = await EnsureEngineInstalledLockedAsync(progress, ct);
             if (!engOk)
                 return (false, engMsg);
 
@@ -248,7 +273,7 @@ public sealed class PiperTtsService : IDisposable
         await _downloadLock.WaitAsync(ct);
         try
         {
-            var (engOk, engMsg) = await EnsureEngineInstalledAsync(progress, ct);
+            var (engOk, engMsg) = await EnsureEngineInstalledLockedAsync(progress, ct);
             if (!engOk)
                 return (false, engMsg);
 
@@ -371,6 +396,11 @@ public sealed class PiperTtsService : IDisposable
             File.Move(tempPath, finalPath, overwrite: true);
             return (true, "");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
         catch (Exception ex)
         {
             try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
@@ -387,7 +417,7 @@ public sealed class PiperTtsService : IDisposable
         CancellationToken ct)
     {
         LastError = "";
-        if (string.IsNullOrWhiteSpace(text))
+        if (_disposed || string.IsNullOrWhiteSpace(text))
             return null;
 
         string? exe = FindPiperExecutable();
@@ -417,10 +447,16 @@ public sealed class PiperTtsService : IDisposable
         await _synthLock.WaitAsync(ct);
         try
         {
+            if (_disposed)
+                return null;
+
             // Fast path: persistent warm piper.exe daemon with ONNX model kept in RAM (~100-150 ms per sentence)
             byte[]? daemonBytes = await TrySynthesizeWithDaemonAsync(exe, exeDir, modelPath, espeakArg, lengthScale, cleanLine, tempWav, ct);
             if (daemonBytes is { Length: > 44 })
                 return daemonBytes;
+
+            if (_disposed)
+                return null;
 
             // Safe fallback: one-shot piper.exe invocation if daemon failed or exited
             return await TrySynthesizeOneShotAsync(exe, exeDir, modelPath, espeakArg, lengthScale, cleanLine, tempWav, ct);
@@ -447,6 +483,9 @@ public sealed class PiperTtsService : IDisposable
 
         try
         {
+            if (_disposed)
+                return null;
+
             if (_daemonProcess is null || _daemonProcess.HasExited || !string.Equals(_daemonKey, desiredKey, StringComparison.OrdinalIgnoreCase))
             {
                 StopDaemonLocked();
@@ -455,6 +494,13 @@ public sealed class PiperTtsService : IDisposable
                 var proc = Process.Start(CreatePiperStartInfo(exe, exeDir, modelPath, espeakArg, scaleStr, "--json-input"));
                 if (proc is null)
                     return null;
+
+                if (_disposed)
+                {
+                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                    try { proc.Dispose(); } catch { }
+                    return null;
+                }
 
                 // Drain stderr asynchronously so the pipe buffer never stalls piper.exe
                 _ = Task.Run(async () =>
@@ -489,7 +535,7 @@ public sealed class PiperTtsService : IDisposable
                     StopDaemonLocked();
                     return null;
                 }
-                if (outLine.Trim().Equals(tempWav, StringComparison.OrdinalIgnoreCase) || File.Exists(tempWav))
+                if (outLine.Trim().Equals(tempWav, StringComparison.OrdinalIgnoreCase))
                     break;
             }
 
@@ -501,6 +547,7 @@ public sealed class PiperTtsService : IDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            StopDaemonLocked();
             throw;
         }
         catch
@@ -550,8 +597,8 @@ public sealed class PiperTtsService : IDisposable
             catch
             {
                 // Observe any faulted/canceled sibling stream tasks to prevent UnobservedTaskException
-                _ = stdoutTask.Exception;
-                _ = stderrTask.Exception;
+                _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                _ = stderrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 throw;
             }
             string stderr = await stderrTask;
@@ -570,6 +617,11 @@ public sealed class PiperTtsService : IDisposable
                 return null;
             }
             return bytes;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (procRef is { HasExited: false }) procRef.Kill(entireProcessTree: true); } catch { }
+            throw;
         }
         catch (Exception ex)
         {
@@ -617,16 +669,30 @@ public sealed class PiperTtsService : IDisposable
         _daemonKey = "";
     }
 
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public void Dispose()
     {
         if (_disposed)
             return;
         _disposed = true;
-        StopDaemonLocked();
+        bool acquired = false;
+        try
+        {
+            acquired = _synthLock.Wait(TimeSpan.FromMilliseconds(500));
+            StopDaemonLocked();
+        }
+        catch (ObjectDisposedException)
+        {
+            StopDaemonLocked();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _synthLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
         _httpClient.Dispose();
-        _downloadLock.Dispose();
-        _synthLock.Dispose();
     }
 }

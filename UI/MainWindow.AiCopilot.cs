@@ -465,27 +465,6 @@ public partial class MainWindow
         ObserveBackgroundTask("COVAS Prompt", SendAiPromptAsync(TxtAiPrompt.Text));
     }
 
-    private void BtnAiQuickStatus_Click(object sender, RoutedEventArgs e)
-    {
-        ObserveBackgroundTask("COVAS Quick Status", SendAiPromptAsync(OperationsTranslations.ForLanguage(_uiLanguage)["aiQuickStatusPrompt"]));
-    }
-
-    private void BtnAiSummarizeGalnet_Click(object sender, RoutedEventArgs e)
-    {
-        ObserveBackgroundTask("COVAS GalNet Summary", RunAiQuickActionAsync(
-            OperationsTranslations.ForLanguage(_uiLanguage)["aiSummarizeGalnet"],
-            GetCovasSpeakerLabel(),
-            () => _aiCopilot.SummarizeGalnetAsync()));
-    }
-
-    private void BtnAiSummarizeSession_Click(object sender, RoutedEventArgs e)
-    {
-        ObserveBackgroundTask("COVAS Session Summary", RunAiQuickActionAsync(
-            OperationsTranslations.ForLanguage(_uiLanguage)["aiSummarizeSession"],
-            GetCovasSpeakerLabel(),
-            () => _aiCopilot.SummarizeSessionAsync()));
-    }
-
     private async Task RunAiQuickActionAsync(string? userPromptLabel, string replySpeaker, Func<Task<(bool Success, string Reply)>> action)
     {
         SetAiBusy(true);
@@ -500,10 +479,14 @@ public partial class MainWindow
             FinishAiStreamOrAppend(replySpeaker, reply);
             UpdateAiLatencyStatusBar();
         }
+        catch (OperationCanceledException)
+        {
+            // Expected when the request is cancelled or the application is shutting down
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Error("AI", "Unexpected error running COVAS quick action.", ex);
-            SetStatusBarMessage($"⚠ COVAS: {ex.Message}");
+            SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
@@ -546,10 +529,14 @@ public partial class MainWindow
                 CloseAiStreamLine();
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Expected when the request is cancelled or the application is shutting down
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Error("AI", "Unexpected error sending COVAS text prompt.", ex);
-            SetStatusBarMessage($"⚠ COVAS: {ex.Message}");
+            SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
@@ -810,6 +797,12 @@ public partial class MainWindow
             if (_aiVoiceStream is not null)
                 wavBytes = _aiVoiceStream.ToArray();
         }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("AI.Voice", $"Error stopping COVAS voice recording: {ex.Message}");
+            SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+            wavBytes = Array.Empty<byte>();
+        }
         finally
         {
             CleanupAiVoiceRecorder();
@@ -850,10 +843,14 @@ public partial class MainWindow
                 CloseAiStreamLine();
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Expected when the request is cancelled or the application is shutting down
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Error("AI.Voice", "Unexpected error processing COVAS PTT voice input.", ex);
-            SetStatusBarMessage($"⚠ COVAS: {ex.Message}");
+            SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
@@ -1144,7 +1141,7 @@ public partial class MainWindow
         {
             _aiHandsFreeProcessing = true;
             byte[] wav = WrapPcm16AsWav(readyPcm, 16000, 1);
-            _ = Dispatcher.BeginInvoke(async () => await HandleVadUtteranceAsync(wav));
+            _ = Dispatcher.BeginInvoke(() => ObserveBackgroundTask("COVAS Hands-Free VAD", HandleVadUtteranceAsync(wav)));
         }
     }
 
@@ -1176,10 +1173,14 @@ public partial class MainWindow
                 CloseAiStreamLine();
             UpdateAiLatencyStatusBar();
         }
+        catch (OperationCanceledException)
+        {
+            // Expected when the request is cancelled or the application is shutting down
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Error("AI.HandsFree", "Unexpected error processing hands-free VAD voice utterance.", ex);
-            SetStatusBarMessage($"⚠ COVAS: {ex.Message}");
+            SetStatusBarMessage($"⚠ COVAS: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
@@ -1462,9 +1463,13 @@ public partial class MainWindow
             var cfg = _configService.Current;
             LoadV3IntegrationsConfigToUi(cfg);
             if (ChkEnableEdsmSync is not null) ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
+            if (ChkEnableInaraSync is not null) ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
+            if (ChkEnableEddnUpload is not null) ChkEnableEddnUpload.IsChecked = cfg.EnableEddnUpload;
+            if (ChkEnableFrontierCapi is not null) ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
             if (ChkEnableSpanshSystemData is not null) ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
             UpdateCommunitySyncVisibility();
             RefreshCommunitySyncStatus();
+            RefreshFrontierCapiUi();
             if (ChkAiRequireWakeWord is not null) ChkAiRequireWakeWord.IsChecked = cfg.AiRequireWakeWord;
             if (TxtAiWakeWord is not null) TxtAiWakeWord.Text = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord;
             if (ChkAiWakeWordFollowUp is not null) ChkAiWakeWordFollowUp.IsChecked = cfg.AiWakeWordFollowUpEnabled;
@@ -1500,13 +1505,9 @@ public partial class MainWindow
 
     private string _activePopupProposalId = "";
 
-    private void ShowCovasProposalPopup(AiConfigProposal proposal)
+    private void ShowCovasProposalPopup(AiConfigProposal _)
     {
-        if (CovasProposalPopup is null || TxtCovasProposalQuestion is null)
-            return;
-        _activePopupProposalId = proposal.Id;
-        TxtCovasProposalQuestion.Text = proposal.QuestionSummary;
-        CovasProposalPopup.Visibility = Visibility.Visible;
+        RefreshCovasProposalPopup();
     }
 
     private void RefreshCovasProposalPopup()
@@ -1518,12 +1519,30 @@ public partial class MainWindow
         {
             _activePopupProposalId = "";
             CovasProposalPopup.Visibility = Visibility.Collapsed;
+            if (BtnApplyAllCovasProposals is not null)
+                BtnApplyAllCovasProposals.Visibility = Visibility.Collapsed;
             return;
         }
-        var next = pending[^1];
+        var next = pending[0];
         _activePopupProposalId = next.Id;
+        if (TxtCovasProposalTag is not null)
+            TxtCovasProposalTag.Text = pending.Count > 1 ? $"🤖 COVAS · 1/{pending.Count}" : "🤖 COVAS";
+        if (BtnApplyAllCovasProposals is not null)
+            BtnApplyAllCovasProposals.Visibility = pending.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         TxtCovasProposalQuestion.Text = next.QuestionSummary;
         CovasProposalPopup.Visibility = Visibility.Visible;
+    }
+
+    private void BtnApplyAllCovasProposals_Click(object sender, RoutedEventArgs e)
+    {
+        var (count, msg) = _aiCopilot.ApplyAllConfigProposals();
+        SetStatusBarMessage(count > 0 ? $"✓ {msg}" : $"⚠ {msg}");
+        if (count > 0)
+        {
+            SyncConfigProposalToUi();
+            _ = _webServer?.BroadcastStateAsync();
+        }
+        RefreshCovasProposalPopup();
     }
 
     private void BtnApplyCovasProposal_Click(object sender, RoutedEventArgs e)
@@ -1547,80 +1566,6 @@ public partial class MainWindow
             _aiCopilot.DismissConfigProposal(_activePopupProposalId);
         RefreshCovasProposalPopup();
         _ = _webServer?.BroadcastStateAsync();
-    }
-
-    private void AddAiConfigProposalCard(AiConfigProposal proposal)
-    {
-        if (AiChatMessagesPanel is null)
-            return;
-        if (_aiStreamLineOpen)
-            CloseAiStreamLine();
-
-        var btnStyle = (Style)FindResource("HudButtonStyle");
-        var questionText = new System.Windows.Controls.TextBlock
-        {
-            Text = $"⚙ {proposal.QuestionSummary}",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
-        };
-        questionText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "HudTextBrush");
-
-        var btnApply = new System.Windows.Controls.Button
-        {
-            Content = "✓",
-            Style = btnStyle,
-            MinWidth = 40,
-            MinHeight = 38,
-            Padding = new Thickness(10, 4, 10, 4),
-            Margin = new Thickness(0, 0, 6, 0),
-            FontWeight = FontWeights.Bold
-        };
-        var btnDismiss = new System.Windows.Controls.Button
-        {
-            Content = "✕",
-            Style = btnStyle,
-            MinWidth = 40,
-            MinHeight = 38,
-            Padding = new Thickness(10, 4, 10, 4)
-        };
-
-        var buttonsPanel = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        buttonsPanel.Children.Add(btnApply);
-        buttonsPanel.Children.Add(btnDismiss);
-
-        var dock = new DockPanel();
-        DockPanel.SetDock(buttonsPanel, Dock.Right);
-        dock.Children.Add(buttonsPanel);
-        dock.Children.Add(questionText);
-
-        var card = new Border
-        {
-            MaxWidth = 580,
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 7, 10, 7),
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-            Margin = new Thickness(0, 0, 48, 6),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x14, 0x1C, 0x28)),
-            BorderThickness = new Thickness(1.5),
-            Child = dock
-        };
-        card.SetResourceReference(Border.BorderBrushProperty, "HudAccentBrush");
-
-        btnApply.Click += (_, _) =>
-        {
-            var (ok, msg) = _aiCopilot.ApplyConfigProposal(proposal.Id);
-            buttonsPanel.Visibility = Visibility.Collapsed;
-            questionText.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
-            questionText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, ok ? "HudAccentBrush" : "HudDangerBrush");
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
-        };
-        btnDismiss.Click += (_, _) => AiChatMessagesPanel.Children.Remove(card);
-
-        AiChatMessagesPanel.Children.Add(card);
-        AiChatScrollViewer?.ScrollToEnd();
     }
 
     private void AppendAiChatLine(string speaker, string message, DateTime? timestamp = null)
@@ -1740,11 +1685,6 @@ public partial class MainWindow
 
         if (tabIndex.HasValue)
             SwitchView(tabIndex.Value);
-    }
-
-    private void BtnAiPreFlightCheck_Click(object sender, RoutedEventArgs e)
-    {
-        ObserveBackgroundTask("COVAS Pre-Flight Check", RunAiQuickActionAsync(null, "COVAS (Pre-Flight)", () => _aiCopilot.RunPreFlightCheckAsync()));
     }
 
     private void HandleAiSpanshMining(string mineral)

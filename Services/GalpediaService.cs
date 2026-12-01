@@ -43,11 +43,18 @@ public sealed record GalpediaEntry(
 /// using curated Elite lore + the official Wikipedia REST API in the active HUD language,
 /// backed by an in-memory and local JSON disk cache.
 /// </summary>
-public sealed class GalpediaService : IDisposable
+public sealed partial class GalpediaService : IDisposable
 {
     private const int MaxCacheEntries = 250;
-    private static readonly Regex CarrierCallsignRegex = new(@"^[A-Z0-9]{3}-[A-Z0-9]{3}$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex TrailingDigitsRegex = new(@"\s+\d+$", RegexOptions.Compiled);
+
+    [GeneratedRegex(@"^[A-Z0-9]{3}-[A-Z0-9]{3}$", RegexOptions.IgnoreCase)]
+    private static partial Regex CarrierCallsignRegex();
+
+    [GeneratedRegex(@"\s+\d+$")]
+    private static partial Regex TrailingDigitsRegex();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex MultiSpaceRegex();
 
     private static readonly string[] StationSuffixes =
     [
@@ -168,12 +175,12 @@ public sealed class GalpediaService : IDisposable
             return "";
 
         string clean = stationName.Trim();
-        if (CarrierCallsignRegex.IsMatch(clean))
+        if (CarrierCallsignRegex().IsMatch(clean))
             return "";
 
         // Strip trailing Fleet Carrier callsign if formatted like "My Carrier (ABC-123)"
         int paren = clean.LastIndexOf('(');
-        if (paren > 0 && clean.EndsWith(')') && CarrierCallsignRegex.IsMatch(clean[(paren + 1)..^1].Trim()))
+        if (paren > 0 && clean.EndsWith(')') && CarrierCallsignRegex().IsMatch(clean[(paren + 1)..^1].Trim()))
             return "";
 
         // Keep curated lore titles intact
@@ -181,7 +188,7 @@ public sealed class GalpediaService : IDisposable
             return clean;
 
         // Strip trailing numbers like "Hub 2"
-        string subject = TrailingDigitsRegex.Replace(clean, "").Trim();
+        string subject = TrailingDigitsRegex().Replace(clean, "").Trim();
 
         // Iteratively strip known Elite station suffixes (up to 2 passes for compound suffixes like "Mining Outpost")
         for (int pass = 0; pass < 2; pass++)
@@ -229,7 +236,7 @@ public sealed class GalpediaService : IDisposable
             return;
 
         string clean = stationName.Trim();
-        if (CarrierCallsignRegex.IsMatch(clean))
+        if (CarrierCallsignRegex().IsMatch(clean))
             return;
 
         string lang = NormalizeWikiLanguage(language);
@@ -256,6 +263,7 @@ public sealed class GalpediaService : IDisposable
     /// </summary>
     public async Task<GalpediaEntry> LookupStationAsync(string stationName, string language, CancellationToken cancellationToken = default)
     {
+        long lookupSeq = Interlocked.Increment(ref _lookupSequence);
         string cleanStation = (stationName ?? "").Trim();
         string inaraUrl = BuildInaraStationUrl(cleanStation);
         string wikiLang = NormalizeWikiLanguage(language);
@@ -309,29 +317,35 @@ public sealed class GalpediaService : IDisposable
         try
         {
             // 2. Try Wikipedia in active HUD language first, then fallback to English if needed
-            GalpediaEntry? resolved = await FetchFromWikipediaAsync(cleanStation, subject, wikiLang, language, inaraUrl, cancellationToken).ConfigureAwait(false);
-            if (resolved is null && !string.Equals(wikiLang, "en", StringComparison.OrdinalIgnoreCase))
-                resolved = await FetchFromWikipediaAsync(cleanStation, subject, "en", language, inaraUrl, cancellationToken).ConfigureAwait(false);
+            var (resolved, transientError) = await FetchFromWikipediaAsync(cleanStation, subject, wikiLang, language, inaraUrl, cancellationToken).ConfigureAwait(false);
+            if (resolved is null && !transientError && !string.Equals(wikiLang, "en", StringComparison.OrdinalIgnoreCase))
+                (resolved, transientError) = await FetchFromWikipediaAsync(cleanStation, subject, "en", language, inaraUrl, cancellationToken).ConfigureAwait(false);
 
             resolved ??= new GalpediaEntry(cleanStation, subject, cleanStation, "", "", "", "", inaraUrl, "", language, false);
-            SaveToCache(cacheKey, resolved);
-            SetCurrentEntry(resolved, false);
+            if (!transientError)
+                SaveToCache(cacheKey, resolved);
+            if (Volatile.Read(ref _lookupSequence) == lookupSeq)
+                SetCurrentEntry(resolved, false);
             return resolved;
         }
         catch (OperationCanceledException)
         {
-            SetLoading(false);
+            if (Volatile.Read(ref _lookupSequence) == lookupSeq)
+                SetLoading(false);
             throw;
         }
         catch
         {
             var failed = new GalpediaEntry(cleanStation, subject, cleanStation, "", "", "", "", inaraUrl, "", language, false);
-            SetCurrentEntry(failed, false);
+            if (Volatile.Read(ref _lookupSequence) == lookupSeq)
+                SetCurrentEntry(failed, false);
             return failed;
         }
     }
 
-    private async Task<GalpediaEntry?> FetchFromWikipediaAsync(
+    private long _lookupSequence;
+
+    private async Task<(GalpediaEntry? Entry, bool TransientError)> FetchFromWikipediaAsync(
         string stationName,
         string subject,
         string wikiLang,
@@ -340,9 +354,9 @@ public sealed class GalpediaService : IDisposable
         CancellationToken ct)
     {
         // Step A: Direct REST summary lookup
-        var direct = await TryGetSummaryAsync(stationName, subject, subject, wikiLang, hudLanguage, inaraUrl, ct).ConfigureAwait(false);
-        if (direct is not null)
-            return direct;
+        var (direct, directTransient) = await TryGetSummaryAsync(stationName, subject, subject, wikiLang, hudLanguage, inaraUrl, ct).ConfigureAwait(false);
+        if (direct is not null || directTransient)
+            return (direct, directTransient);
 
         // Step B: Search API fallback (prioritizing historical/scientific/astronomy figures for single-word names)
         bool isSingleWord = !subject.Contains(' ', StringComparison.Ordinal);
@@ -353,18 +367,25 @@ public sealed class GalpediaService : IDisposable
         string searchUrl = $"https://{wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={Uri.EscapeDataString(searchQuery)}&srlimit=3&format=json";
         using var searchResp = await _http.GetAsync(searchUrl, ct).ConfigureAwait(false);
         if (!searchResp.IsSuccessStatusCode)
-            return null;
+        {
+            int code = (int)searchResp.StatusCode;
+            return (null, code == 429 || code >= 500);
+        }
 
         string searchJson = await searchResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         using var searchDoc = JsonDocument.Parse(searchJson);
-        if (!searchDoc.RootElement.TryGetProperty("query", out var queryEl) ||
+        if (searchDoc.RootElement.ValueKind != JsonValueKind.Object ||
+            !searchDoc.RootElement.TryGetProperty("query", out var queryEl) ||
+            queryEl.ValueKind != JsonValueKind.Object ||
             !queryEl.TryGetProperty("search", out var resultsEl) ||
             resultsEl.ValueKind != JsonValueKind.Array)
-            return null;
+            return (null, false);
 
         foreach (var item in resultsEl.EnumerateArray())
         {
-            string title = item.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "" : "";
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+            string title = item.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
             if (string.IsNullOrWhiteSpace(title))
                 continue;
 
@@ -373,15 +394,15 @@ public sealed class GalpediaService : IDisposable
                 !subject.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(tok => tok.Length < 3 || title.Contains(tok, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            var candidate = await TryGetSummaryAsync(stationName, subject, title, wikiLang, hudLanguage, inaraUrl, ct).ConfigureAwait(false);
-            if (candidate is not null)
-                return candidate;
+            var (candidate, candTransient) = await TryGetSummaryAsync(stationName, subject, title, wikiLang, hudLanguage, inaraUrl, ct).ConfigureAwait(false);
+            if (candidate is not null || candTransient)
+                return (candidate, candTransient);
         }
 
-        return null;
+        return (null, false);
     }
 
-    private async Task<GalpediaEntry?> TryGetSummaryAsync(
+    private async Task<(GalpediaEntry? Entry, bool TransientError)> TryGetSummaryAsync(
         string stationName,
         string subject,
         string pageTitle,
@@ -393,39 +414,44 @@ public sealed class GalpediaService : IDisposable
         string url = $"https://{wikiLang}.wikipedia.org/api/rest_v1/page/summary/{Uri.EscapeDataString(pageTitle.Replace(' ', '_'))}";
         using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
-            return null;
+        {
+            int code = (int)resp.StatusCode;
+            return (null, code == 429 || code >= 500);
+        }
 
         string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            return (null, false);
 
-        string type = root.TryGetProperty("type", out var typeEl) ? typeEl.GetString() ?? "" : "";
+        string type = root.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String ? typeEl.GetString() ?? "" : "";
         if (!string.Equals(type, "standard", StringComparison.OrdinalIgnoreCase))
-            return null;
+            return (null, false);
 
-        string title = root.TryGetProperty("title", out var titleEl) ? titleEl.GetString() ?? "" : "";
-        string description = root.TryGetProperty("description", out var descEl) ? descEl.GetString() ?? "" : "";
-        string extract = root.TryGetProperty("extract", out var extEl) ? extEl.GetString() ?? "" : "";
+        string title = root.TryGetProperty("title", out var titleEl) && titleEl.ValueKind == JsonValueKind.String ? titleEl.GetString() ?? "" : "";
+        string description = root.TryGetProperty("description", out var descEl) && descEl.ValueKind == JsonValueKind.String ? descEl.GetString() ?? "" : "";
+        string extract = root.TryGetProperty("extract", out var extEl) && extEl.ValueKind == JsonValueKind.String ? extEl.GetString() ?? "" : "";
         if (string.IsNullOrWhiteSpace(extract))
-            return null;
+            return (null, false);
 
         string articleUrl = "";
-        if (root.TryGetProperty("content_urls", out var cu) &&
-            cu.TryGetProperty("desktop", out var desk) &&
-            desk.TryGetProperty("page", out var pageEl))
+        if (root.TryGetProperty("content_urls", out var cu) && cu.ValueKind == JsonValueKind.Object &&
+            cu.TryGetProperty("desktop", out var desk) && desk.ValueKind == JsonValueKind.Object &&
+            desk.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.String)
         {
             articleUrl = pageEl.GetString() ?? "";
         }
 
         string thumbUrl = "";
-        if (root.TryGetProperty("thumbnail", out var th) &&
-            th.TryGetProperty("source", out var srcEl))
+        if (root.TryGetProperty("thumbnail", out var th) && th.ValueKind == JsonValueKind.Object &&
+            th.TryGetProperty("source", out var srcEl) && srcEl.ValueKind == JsonValueKind.String)
         {
             thumbUrl = srcEl.GetString() ?? "";
         }
 
         string trimmedSummary = TrimSummary(extract, 520);
-        return new GalpediaEntry(
+        return (new GalpediaEntry(
             stationName,
             subject,
             string.IsNullOrWhiteSpace(title) ? subject : title,
@@ -436,12 +462,12 @@ public sealed class GalpediaService : IDisposable
             inaraUrl,
             thumbUrl,
             hudLanguage,
-            true);
+            true), false);
     }
 
     private static string TrimSummary(string text, int maxChars)
     {
-        string clean = Regex.Replace(text.Trim(), @"\s+", " ");
+        string clean = MultiSpaceRegex().Replace(text.Trim(), " ");
         if (clean.Length <= maxChars)
             return clean;
 
@@ -482,7 +508,7 @@ public sealed class GalpediaService : IDisposable
         _cache[key] = entry;
         if (_cache.Count > MaxCacheEntries)
         {
-            foreach (string oldKey in _cache.Keys.Take(_cache.Count - MaxCacheEntries).ToList())
+            foreach (string oldKey in _cache.Keys.Where(k => !string.Equals(k, key, StringComparison.OrdinalIgnoreCase)).Take(_cache.Count - MaxCacheEntries).ToList())
                 _cache.TryRemove(oldKey, out _);
         }
 
@@ -494,7 +520,9 @@ public sealed class GalpediaService : IDisposable
                 if (!string.IsNullOrWhiteSpace(dir))
                     Directory.CreateDirectory(dir);
                 string json = JsonSerializer.Serialize(_cache);
-                File.WriteAllText(_cachePath, json);
+                string tempPath = _cachePath + ".tmp";
+                File.WriteAllText(tempPath, json);
+                File.Move(tempPath, _cachePath, overwrite: true);
             }
         }
         catch

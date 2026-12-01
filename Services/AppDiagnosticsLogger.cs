@@ -71,8 +71,14 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static event Action? RecentIssuesChanged;
 
-    [GeneratedRegex(@"((?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret|key)\s*[=:]\s*)([^\s&;""',]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""(?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
+    private static partial Regex JsonQuotedSecretRegex();
+
+    [GeneratedRegex(@"((?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret|key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
     private static partial Regex QueryOrKeyValueSecretRegex();
+
+    [GeneratedRegex(@"\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gsk_[A-Za-z0-9_-]{20,})\b")]
+    private static partial Regex KnownProviderApiKeyRegex();
 
     [GeneratedRegex(@"(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)", RegexOptions.IgnoreCase)]
     private static partial Regex BearerTokenRegex();
@@ -132,7 +138,9 @@ public static partial class AppDiagnosticsLogger
             return "";
         string redacted = DiscordWebhookRegex().Replace(text, "$1[REMOVED]");
         redacted = BearerTokenRegex().Replace(redacted, "$1[REMOVED]");
+        redacted = JsonQuotedSecretRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
+        redacted = KnownProviderApiKeyRegex().Replace(redacted, "[REMOVED]");
         redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
         if (!string.IsNullOrWhiteSpace(Environment.UserName) && Environment.UserName.Length >= 3)
             redacted = redacted.Replace($"\\{Environment.UserName}\\", "\\[USER]\\", StringComparison.OrdinalIgnoreCase)
@@ -234,6 +242,7 @@ public static partial class AppDiagnosticsLogger
             WriteZipTextEntry(archive, "crash-report.txt", RedactSecrets(crashReportText));
 
         // 2. Strict allowlist technical config snapshot (zero API keys, tokens, commander names, notes, memories, bookmarks, or personal paths)
+        var deckSnapshot = DeckLayoutService.SnapshotDeckTabs(cfg);
         var technicalConfig = new
         {
             cfg.InterfaceLanguage,
@@ -283,8 +292,8 @@ public static partial class AppDiagnosticsLogger
             cfg.AiSttEngine,
             cfg.WhisperModelId,
             cfg.UseCustomDeckLayout,
-            CustomDeckTabCount = cfg.DeckTabs?.Count ?? 0,
-            DeckFavoritesCount = cfg.DeckTabs?.Sum(static t => t.Buttons?.Count(static b => b.IsFavorite) ?? 0) ?? 0,
+            CustomDeckTabCount = deckSnapshot.Count,
+            DeckFavoritesCount = deckSnapshot.Sum(static t => t.Buttons?.Count(static b => b.IsFavorite) ?? 0),
             cfg.RadioAutoDuckEnabled,
             cfg.RadioVolumePercent,
             cfg.OverlayClickThrough,

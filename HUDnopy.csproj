@@ -46,7 +46,7 @@
     <Resource Include="HUDnopy.ico" />
     <Resource Include="HUDnopy.png" />
     <EmbeddedResource Include="Resources\Languages\*.json" />
-    <Content Include="Web\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Web\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\alert-sound-library.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

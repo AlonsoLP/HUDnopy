@@ -60,16 +60,28 @@ public sealed class ExobiologyRadarControl : Border
             return;
         }
 
+        var okBrush = TryFindResource("HudOkBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.LimeGreen;
+        var dangerBrush = TryFindResource("HudDangerBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.OrangeRed;
+        var accentBrush = TryFindResource("HudAccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Orange;
+        string accentKey = accentBrush is SolidColorBrush scb ? scb.Color.ToString() : "";
+
+        double safeReq = double.IsFinite(tracker.RequiredDistanceMeters) ? Math.Max(100, tracker.RequiredDistanceMeters) : 500;
+        double safeHeading = double.IsFinite(tracker.PlayerHeadingDegrees) ? tracker.PlayerHeadingDegrees : 0;
+
         var sigBuilder = new System.Text.StringBuilder(64);
-        sigBuilder.Append(tracker.RequiredDistanceMeters.ToString("0")).Append('|')
+        sigBuilder.Append(accentKey).Append('|')
+                  .Append(safeReq.ToString("0")).Append('|')
                   .Append(tracker.SamplesCollected).Append('|')
-                  .Append(tracker.PlayerHeadingDegrees.ToString("0")).Append('|');
+                  .Append(safeHeading.ToString("0")).Append('|');
         foreach (var pt in tracker.SamplePoints)
         {
+            double rx = double.IsFinite(pt.RelativeX) ? pt.RelativeX : 0;
+            double ry = double.IsFinite(pt.RelativeY) ? pt.RelativeY : 0;
+            double dist = double.IsFinite(pt.DistanceMeters) ? pt.DistanceMeters : 0;
             sigBuilder.Append(pt.Index).Append(':')
-                      .Append(pt.RelativeX.ToString("0.0")).Append(',')
-                      .Append(pt.RelativeY.ToString("0.0")).Append(',')
-                      .Append(pt.DistanceMeters.ToString("0")).Append(';');
+                      .Append(rx.ToString("0.0")).Append(',')
+                      .Append(ry.ToString("0.0")).Append(',')
+                      .Append(dist.ToString("0")).Append(';');
         }
 
         string sig = sigBuilder.ToString();
@@ -81,10 +93,13 @@ public sealed class ExobiologyRadarControl : Border
 
         const double cx = 85;
         const double cy = 85;
-        double req = Math.Max(100, tracker.RequiredDistanceMeters);
+        double req = safeReq;
         double maxDist = req * 1.65;
         foreach (var pt in tracker.SamplePoints)
-            maxDist = Math.Max(maxDist, pt.DistanceMeters + req * 0.4);
+        {
+            if (double.IsFinite(pt.DistanceMeters))
+                maxDist = Math.Max(maxDist, pt.DistanceMeters + req * 0.4);
+        }
         double pxPerMeter = 74.0 / maxDist;
 
         // Crosshair & reference range ring
@@ -104,12 +119,8 @@ public sealed class ExobiologyRadarControl : Border
         Canvas.SetTop(refRing, cy - refR);
         _canvas.Children.Add(refRing);
 
-        var okBrush = TryFindResource("HudOkBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.LimeGreen;
-        var dangerBrush = TryFindResource("HudDangerBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.OrangeRed;
-        var accentBrush = TryFindResource("HudAccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Orange;
-
         // Rotated compass N indicator (heading-up) matching Web HUD parity
-        double headingRad = tracker.PlayerHeadingDegrees * Math.PI / 180.0;
+        double headingRad = safeHeading * Math.PI / 180.0;
         double nx = cx - Math.Sin(headingRad) * 74.0;
         double ny = cy - Math.Cos(headingRad) * 74.0;
         var northLbl = new TextBlock
@@ -127,9 +138,12 @@ public sealed class ExobiologyRadarControl : Border
         // Sample points & minimum diversity exclusion circles
         foreach (var pt in tracker.SamplePoints)
         {
-            double sx = cx + pt.RelativeX * pxPerMeter;
-            double sy = cy - pt.RelativeY * pxPerMeter;
-            bool clear = pt.DistanceMeters >= req;
+            double safeRx = double.IsFinite(pt.RelativeX) ? pt.RelativeX : 0;
+            double safeRy = double.IsFinite(pt.RelativeY) ? pt.RelativeY : 0;
+            double safeDist = double.IsFinite(pt.DistanceMeters) ? pt.DistanceMeters : 0;
+            double sx = cx + safeRx * pxPerMeter;
+            double sy = cy - safeRy * pxPerMeter;
+            bool clear = safeDist >= req;
             var ringBrush = clear ? okBrush : dangerBrush;
 
             double radPx = req * pxPerMeter;

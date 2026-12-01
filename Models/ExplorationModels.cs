@@ -83,6 +83,7 @@ public class ExplorationBodyItem
     public bool? Landable { get; set; }
     public bool? WasDiscovered { get; set; }
     public bool? WasMapped { get; set; }
+    public bool? WasFootfalled { get; set; }
     public bool HasCompletedMapping { get; set; }
     public bool? MappingWasEfficient { get; set; }
     public long? EstimatedCredits { get; set; }

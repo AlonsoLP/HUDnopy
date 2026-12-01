@@ -87,15 +87,17 @@ public sealed partial class GalnetService : IDisposable
             var list = new List<GalnetArticle>();
             foreach (var node in dataArr.EnumerateArray())
             {
-                string id = node.TryGetProperty("id", out var idP) ? (idP.GetString() ?? "") : "";
+                if (node.ValueKind != JsonValueKind.Object)
+                    continue;
+                string id = node.TryGetProperty("id", out var idP) && idP.ValueKind == JsonValueKind.String ? (idP.GetString() ?? "") : "";
                 if (!node.TryGetProperty("attributes", out var attr) || attr.ValueKind != JsonValueKind.Object)
                     continue;
 
-                string title = attr.TryGetProperty("title", out var tP) ? (tP.GetString() ?? "").Trim() : "";
-                string date = attr.TryGetProperty("field_galnet_date", out var dP) ? (dP.GetString() ?? "").Trim() : "";
+                string title = attr.TryGetProperty("title", out var tP) && tP.ValueKind == JsonValueKind.String ? (tP.GetString() ?? "").Trim() : "";
+                string date = attr.TryGetProperty("field_galnet_date", out var dP) && dP.ValueKind == JsonValueKind.String ? (dP.GetString() ?? "").Trim() : "";
                 string bodyRaw = "";
                 if (attr.TryGetProperty("body", out var bObj) && bObj.ValueKind == JsonValueKind.Object &&
-                    bObj.TryGetProperty("value", out var bVal))
+                    bObj.TryGetProperty("value", out var bVal) && bVal.ValueKind == JsonValueKind.String)
                 {
                     bodyRaw = bVal.GetString() ?? "";
                 }

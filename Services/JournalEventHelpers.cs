@@ -19,15 +19,27 @@ internal static class JournalEventHelpers
 {
     internal static bool IsLifeSupportRepair(JsonElement root)
     {
+        static bool MatchesLifeSupport(string? name) =>
+            !string.IsNullOrWhiteSpace(name) &&
+            name.Replace("_", "", StringComparison.Ordinal)
+                .Replace(" ", "", StringComparison.Ordinal)
+                .Contains("lifesupport", StringComparison.OrdinalIgnoreCase);
+
         foreach (string propertyName in new[] { "Item", "Module" })
         {
             if (root.TryGetProperty(propertyName, out var item) &&
                 item.ValueKind == JsonValueKind.String &&
-                item.GetString() is string name &&
-                name.Replace("_", "", StringComparison.Ordinal)
-                    .Replace(" ", "", StringComparison.Ordinal)
-                    .Contains("lifesupport", StringComparison.OrdinalIgnoreCase))
+                MatchesLifeSupport(item.GetString()))
                 return true;
+        }
+
+        if (root.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in items.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.String && MatchesLifeSupport(entry.GetString()))
+                    return true;
+            }
         }
 
         return false;

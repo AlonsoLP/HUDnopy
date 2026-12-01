@@ -19,16 +19,14 @@ namespace HUDnopy.Localization;
 /// </summary>
 internal sealed record DeckBindingView(
     string ActionId, string CategoryId, string Category, string DisplayName, string IconGlyph,
-    string FormattedBind, bool IsAssigned, string SourceDisplayName, string SourceCategory, string SourceFormattedBind);
+    string FormattedBind, bool IsAssigned, bool CanSimulate, string SourceDisplayName, string SourceCategory, string SourceFormattedBind);
 
 internal static class DeckTranslations
 {
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
-        Catalog.TryGetValue(language, out var text)
-            ? text
-            : throw new ArgumentException($"Idioma de controles no compatible: {language}", nameof(language));
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
     {
@@ -38,10 +36,10 @@ internal static class DeckTranslations
         {
             var text = LanguageCatalog.GetSection(language, "deck").Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count == 0 || text.Any(pair => string.IsNullOrWhiteSpace(pair.Value)))
-                throw new InvalidDataException($"El catálogo de controles está incompleto para {language}.");
+                throw new InvalidDataException($"Deck catalog is incomplete for '{language}'.");
             expected ??= new HashSet<string>(text.Keys, StringComparer.Ordinal);
             if (!expected.SetEquals(text.Keys))
-                throw new InvalidDataException($"Las claves de controles no coinciden para {language}.");
+                throw new InvalidDataException($"Deck catalog keys do not match baseline for '{language}'.");
             catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
         }
         return catalog;
@@ -71,9 +69,13 @@ internal static class DeckTranslations
         var text = ForLanguage(language);
         string formatted = binding.FormattedBind;
         bool assigned = formatted != "Sin asignar";
+        bool canSimulate =
+            (string.Equals(binding.PrimaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(binding.PrimaryKey)) ||
+            (string.Equals(binding.SecondaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(binding.SecondaryKey)) ||
+            string.Equals(binding.PrimaryDevice, "Macro", StringComparison.OrdinalIgnoreCase);
         string display = text.TryGetValue("action." + binding.ActionId, out string? translated) ? translated : binding.DisplayName;
         return new DeckBindingView(binding.ActionId, binding.Category, Category(binding.Category, language),
-            display, binding.IconGlyph, assigned ? formatted : text["unassigned"], assigned,
+            display, binding.IconGlyph, assigned ? formatted : text["unassigned"], assigned, canSimulate,
             binding.DisplayName, binding.Category, formatted);
     }
 }

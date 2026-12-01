@@ -58,7 +58,7 @@ public class AppConfig
     public int SpeechQueueExpirationSeconds { get; set; } = 5;
     public bool CaptureUnhandledEvents { get; set; }
     public bool EnableAutoUpdateCheck { get; set; }
-    public bool HasCompletedFirstRunWizard { get; set; } = true;
+    public bool HasCompletedFirstRunWizard { get; set; } = false;
     public bool WriteUnhandledEventsToFile { get; set; } = true;
     public bool GroupUnhandledEvents { get; set; } = true;
     public Dictionary<string, int> MaterialWishlist { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -151,7 +151,6 @@ public class AppConfig
     public string AudioRadioOutputDeviceId { get; set; } = "";
     public string AudioVoiceOutputDeviceId { get; set; } = "";
     public string AudioAlertsOutputDeviceId { get; set; } = "";
-    public string AudioMicInputDeviceId { get; set; } = "";
     public string AudioVoiceDspMode { get; set; } = "natural"; // "natural" | "covas" | "eva"
     public bool AudioRogerBeepEnabled { get; set; } = true;
     public bool AudioDeckClickEnabled { get; set; } = true;

@@ -141,6 +141,8 @@ public sealed class AlertSoundService
     private void Play(string alertId, AlertSeverity severity, string? selectedProfile)
     {
         double volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts");
+        if (volume <= 0.001)
+            return;
         _ = Task.Run(() =>
         {
             Stream? stream = null;
@@ -154,9 +156,9 @@ public sealed class AlertSoundService
                 if (Interlocked.Exchange(ref disposed, 1) != 0)
                     return;
 
-                output?.Dispose();
-                reader?.Dispose();
-                stream?.Dispose();
+                try { output?.Dispose(); } catch { }
+                try { reader?.Dispose(); } catch { }
+                try { stream?.Dispose(); } catch { }
             }
 
             try

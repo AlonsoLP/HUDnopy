@@ -14,7 +14,7 @@ cd HUDnopy
 dotnet run --project HUDnopy.csproj
 ```
 
-To build and run the automated regression test suite (35 suites):
+To build and run the automated regression test suite (38 suites):
 
 ```powershell
 dotnet build HUDnopy.csproj -c Release
@@ -25,8 +25,8 @@ dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
 
 | File / Folder | Location | Purpose |
 |---|---|---|
-| `config.json` | Next to `HUDnopy.exe` | User settings, thresholds, paths, custom deck tabs, and integration flags (excluded from Git). |
-| `web-certificate.dat` | Next to `HUDnopy.exe` | DPAPI-encrypted self-signed HTTPS certificate for the Web HUD. |
+| `config.json` / `config.json.bak` | Next to `HUDnopy.exe` (portable) or `%LocalAppData%\HUDnopy\` (if install directory is read-only) | User settings, thresholds, paths, custom deck tabs, and integration flags; third-party API keys (`EdsmApiKey`, `InaraApiKey`, `AiGeminiApiKey`, `AiOpenAiApiKey`) and `DiscordWebhookUrl` are DPAPI-encrypted (`CurrentUser`) at rest and excluded from Git. |
+| `web-certificate.dat` | Next to `HUDnopy.exe` (portable) or `%LocalAppData%\HUDnopy\` (if install directory is read-only) | DPAPI-encrypted self-signed HTTPS certificate for the Web HUD. |
 | `frontier_capi.dat` | `%LocalAppData%\HUDnopy\` | DPAPI-encrypted Frontier cAPI OAuth tokens. |
 | `Piper\` | `%LocalAppData%\HUDnopy\Piper\` | Portable Piper neural TTS engine and downloaded ONNX voice models. |
 | `whisper\` | `%LocalAppData%\HUDnopy\whisper\` | Portable `whisper.cpp` (`whisper-server.exe` / `whisper-cli.exe`) and downloaded GGML models (`tiny`/`base`). |

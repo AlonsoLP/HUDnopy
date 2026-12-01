@@ -133,9 +133,9 @@ internal static class ActivityAlertTranslations
 
     public static string Format(string language, string key, params object[] arguments)
     {
-        if (!Catalog.TryGetValue(language, out var text))
-            throw new ArgumentException($"Idioma de alertas de actividad no compatible: {language}", nameof(language));
-        var culture = CultureInfo.GetCultureInfo(language);
+        string resolvedLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
+        var culture = CultureInfo.GetCultureInfo(resolvedLang);
         object[] resolved = arguments.Select(argument => argument switch
         {
             LocalizedAlertArgument localized => text[localized.Key],
@@ -161,17 +161,17 @@ internal static class ActivityAlertTranslations
         {
             var text = LanguageCatalog.GetSection(language, "activityAlerts").Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count != Keys.Count || Keys.Any(item => !text.TryGetValue(item.Key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"El catálogo de alertas de actividad está incompleto para {language}.");
+                throw new InvalidDataException($"Activity alerts catalog is incomplete for '{language}'.");
             foreach (var (key, count) in Keys)
             {
                 string template = text[key];
                 for (int i = 0; i < count; i++)
                 {
                     if (!template.Contains($"{{{i}", StringComparison.Ordinal))
-                        throw new InvalidDataException($"Falta el parámetro {i} de {key} en el catálogo {language}.");
+                        throw new InvalidDataException($"Missing format placeholder {i} for '{key}' in catalog '{language}'.");
                 }
                 try { _ = string.Format(CultureInfo.InvariantCulture, template, Enumerable.Repeat<object>(1d, count).ToArray()); }
-                catch (FormatException exception) { throw new InvalidDataException($"Formato inválido de {key} en el catálogo {language}.", exception); }
+                catch (FormatException exception) { throw new InvalidDataException($"Invalid format template for '{key}' in catalog '{language}'.", exception); }
             }
             catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
         }

@@ -23,12 +23,8 @@ internal static class TableHeaderTranslations
 {
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
 
-    public static IReadOnlyDictionary<string, string> ForLanguage(string language)
-    {
-        if (!Catalog.TryGetValue(language, out var text))
-            throw new ArgumentException($"Idioma de tablas no compatible: {language}", nameof(language));
-        return text;
-    }
+    public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
     {
@@ -38,10 +34,10 @@ internal static class TableHeaderTranslations
         {
             var text = LanguageCatalog.GetSection(language, "tableHeaders").Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count == 0 || text.Any(entry => string.IsNullOrWhiteSpace(entry.Value)))
-                throw new InvalidDataException($"El catálogo de tablas está incompleto para {language}.");
+                throw new InvalidDataException($"Table headers catalog is incomplete for '{language}'.");
             expected ??= new HashSet<string>(text.Keys, StringComparer.Ordinal);
             if (!expected.SetEquals(text.Keys))
-                throw new InvalidDataException($"Las claves de tablas no coinciden para {language}.");
+                throw new InvalidDataException($"Table header keys do not match baseline for '{language}'.");
             catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
         }
         return catalog;

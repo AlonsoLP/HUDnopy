@@ -10,7 +10,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Media;
 using HUDnopy.Models;
@@ -23,6 +27,22 @@ namespace HUDnopy.Services;
 /// </summary>
 public class ConfigService
 {
+    private const string DpapiPrefix = "dpapi:";
+    private static readonly string[] SecretJsonProperties =
+    [
+        nameof(AppConfig.EdsmApiKey),
+        nameof(AppConfig.InaraApiKey),
+        nameof(AppConfig.DiscordWebhookUrl),
+        nameof(AppConfig.AiGeminiApiKey),
+        nameof(AppConfig.AiOpenAiApiKey)
+    ];
+
+    /// <summary>
+    /// Shared lock guarding in-place mutations and serialization of AppConfig collections.
+    /// Lock ordering: _writeLock -> StateSyncRoot -> DeckLayoutService.DeckTabsSyncRoot.
+    /// </summary>
+    public static readonly object StateSyncRoot = new();
+
     private readonly string _configPath;
     public AppConfig Current { get; private set; }
     public event Action<AppConfig>? ConfigChanged;
@@ -74,10 +94,41 @@ public class ConfigService
         new HudThemePreset { Name = "Violeta Guardian", AccentHex = "#D500F9", SecondaryHex = "#EA80FC" }
     };
 
-    public ConfigService()
+    internal static bool IsDirectoryWritable(string directory)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+                return false;
+            string probe = Path.Combine(directory, $".hudnopy-write-{Environment.ProcessId}.tmp");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string ResolveConfigPath()
     {
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        _configPath = Path.Combine(baseDir, "config.json");
+        if (IsDirectoryWritable(baseDir))
+            return Path.Combine(baseDir, "config.json");
+
+        string localDir = HttpClientHeaderDefaults.GetLocalDataPath();
+        Directory.CreateDirectory(localDir);
+        return Path.Combine(localDir, "config.json");
+    }
+
+    public ConfigService() : this(ResolveConfigPath())
+    {
+    }
+
+    internal ConfigService(string configPath)
+    {
+        _configPath = configPath;
         Current = Load();
     }
 
@@ -97,6 +148,8 @@ public class ConfigService
                 {
                     if (!json.Contains("HasCompletedFirstRunWizard", StringComparison.OrdinalIgnoreCase))
                         cfg.HasCompletedFirstRunWizard = true;
+                    UnprotectConfigSecrets(cfg);
+                    NormalizeAndValidate(cfg);
                     if (!string.Equals(path, _configPath, StringComparison.OrdinalIgnoreCase))
                         AppDiagnosticsLogger.Warn("ConfigService", "config.json was unreadable; settings restored from config.json.bak.");
                     Current = cfg;
@@ -109,8 +162,123 @@ public class ConfigService
             }
         }
 
-        Current = new AppConfig();
+        var fresh = new AppConfig();
+        NormalizeAndValidate(fresh);
+        Current = fresh;
         return Current;
+    }
+
+    private static void NormalizeAndValidate(AppConfig cfg)
+    {
+        cfg.HeaderModules ??= new List<string> { "credits", "fuel", "hullShield", "heat", "location" };
+        cfg.AlertSoundDirectories ??= new List<string>();
+        cfg.AlertPreferences ??= AlertDefinitions.CreateDefaultPreferences();
+        cfg.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
+        cfg.EngineeringWishlistBlueprints ??= new List<string>();
+        cfg.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        cfg.MaterialWishlist ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        cfg.AiCommanderMemory ??= new List<string>();
+        cfg.CustomRadioStations ??= new List<RadioStationItem>();
+        cfg.RadioFavoriteIds ??= new List<string>();
+        cfg.CustomMacros ??= new List<DeckMacroDefinition>();
+        cfg.AiVoiceMacros ??= VoiceMacroDefinition.CreateDefaults();
+        cfg.DeckTabs ??= new List<DeckTabDefinition>();
+        cfg.SettingsExpandedPanels ??= new Dictionary<string, string>(StringComparer.Ordinal);
+
+        cfg.SpeechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
+        cfg.OverlayOpacity = double.IsFinite(cfg.OverlayOpacity) ? Math.Clamp(cfg.OverlayOpacity, 0.2, 1.0) : 0.84;
+        cfg.AudioMasterVolumePercent = Math.Clamp(cfg.AudioMasterVolumePercent, 0, 100);
+        cfg.AudioVoiceVolumePercent = Math.Clamp(cfg.AudioVoiceVolumePercent, 0, 100);
+        cfg.AlertSoundVolumePercent = Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100);
+        cfg.RadioVolumePercent = Math.Clamp(cfg.RadioVolumePercent, 0, 100);
+        cfg.AiDynamicEventCooldownSeconds = Math.Clamp(cfg.AiDynamicEventCooldownSeconds, 5, 600);
+        if (cfg.WebServerPort is < 1024 or > 65535)
+            cfg.WebServerPort = 5050;
+        if (cfg.WebAccessMode is not ("local" or "open" or "code" or "vpn"))
+            cfg.WebAccessMode = "local";
+        if (!LanguageCatalog.TryNormalize(cfg.InterfaceLanguage, out string normLang))
+            normLang = "en-GB";
+        cfg.InterfaceLanguage = normLang;
+        if (!IsValidHexColor(cfg.ThemeAccentHex))
+            cfg.ThemeAccentHex = "#FF7100";
+        if (!IsValidHexColor(cfg.ThemeSecondaryHex))
+            cfg.ThemeSecondaryHex = "#FFB300";
+    }
+
+    private static string ProtectSecret(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+            return value ?? "";
+        try
+        {
+            byte[] plain = Encoding.UTF8.GetBytes(value);
+            try
+            {
+                byte[] encrypted = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
+                return DpapiPrefix + Convert.ToBase64String(encrypted);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ConfigService", $"DPAPI protection failed for config secret: {ex.Message}");
+            return value;
+        }
+    }
+
+    private static string UnprotectSecret(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+            return value ?? "";
+        try
+        {
+            byte[] encrypted = Convert.FromBase64String(value[DpapiPrefix.Length..]);
+            byte[] plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            try
+            {
+                return Encoding.UTF8.GetString(plain);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ConfigService", $"DPAPI decryption failed for a config secret (clearing unreadable secret): {ex.Message}");
+            return "";
+        }
+    }
+
+    private static void UnprotectConfigSecrets(AppConfig cfg)
+    {
+        cfg.EdsmApiKey = UnprotectSecret(cfg.EdsmApiKey);
+        cfg.InaraApiKey = UnprotectSecret(cfg.InaraApiKey);
+        cfg.DiscordWebhookUrl = UnprotectSecret(cfg.DiscordWebhookUrl);
+        cfg.AiGeminiApiKey = UnprotectSecret(cfg.AiGeminiApiKey);
+        cfg.AiOpenAiApiKey = UnprotectSecret(cfg.AiOpenAiApiKey);
+    }
+
+    private void RaiseConfigChanged()
+    {
+        var handlers = ConfigChanged;
+        if (handlers is null)
+            return;
+
+        foreach (Delegate d in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<AppConfig>)d)(Current);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("ConfigService", $"ConfigChanged subscriber failed: {ex.Message}");
+            }
+        }
     }
 
     public void Save()
@@ -118,13 +286,14 @@ public class ConfigService
         try
         {
             WriteConfig();
-            ApplyThemeToApplication();
-            ConfigChanged?.Invoke(Current);
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("ConfigService", $"Failed to save config.json: {ex.Message}");
+            return;
         }
+        ApplyThemeToApplication();
+        RaiseConfigChanged();
     }
 
     public void SetInterfaceLanguage(string language)
@@ -132,19 +301,22 @@ public class ConfigService
         if (!LanguageCatalog.TryNormalize(language, out string normalized))
             throw new ArgumentException($"Idioma no compatible: {language}", nameof(language));
 
-        string previous = Current.InterfaceLanguage;
-        Current.InterfaceLanguage = normalized;
-        try
+        lock (_writeLock)
         {
-            WriteConfig();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            Current.InterfaceLanguage = previous;
-            throw;
+            string previous = Current.InterfaceLanguage;
+            Current.InterfaceLanguage = normalized;
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Current.InterfaceLanguage = previous;
+                throw;
+            }
         }
 
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     public void SetHeaderModules(IEnumerable<string> modules)
@@ -155,54 +327,65 @@ public class ConfigService
             .ToList();
         if (selected.Any(id => !HeaderTelemetry.Ids.Contains(id, StringComparer.Ordinal)))
             throw new ArgumentException("Invalid header module.");
-        var previous = Current.HeaderModules;
-        Current.HeaderModules = selected;
-        try
+
+        lock (_writeLock)
         {
-            WriteConfig();
+            var previous = Current.HeaderModules;
+            Current.HeaderModules = selected;
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Current.HeaderModules = previous;
+                throw;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            Current.HeaderModules = previous;
-            throw;
-        }
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     public void SetSpeechRate(int rate)
     {
         if (rate is < -5 or > 5)
             throw new ArgumentOutOfRangeException(nameof(rate));
-        int previous = Current.SpeechRate;
-        Current.SpeechRate = rate;
-        try
+
+        lock (_writeLock)
         {
-            WriteConfig();
+            int previous = Current.SpeechRate;
+            Current.SpeechRate = rate;
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Current.SpeechRate = previous;
+                throw;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            Current.SpeechRate = previous;
-            throw;
-        }
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     public void SetGamePaths(string journalFolder, string bindingsFolder, string selectedBindsFile)
     {
-        var previous = (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile);
-        Current.JournalFolderPath = journalFolder;
-        Current.BindingsFolderPath = bindingsFolder;
-        Current.SelectedBindsFile = selectedBindsFile;
-        try
+        lock (_writeLock)
         {
-            WriteConfig();
+            var previous = (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile);
+            Current.JournalFolderPath = journalFolder;
+            Current.BindingsFolderPath = bindingsFolder;
+            Current.SelectedBindsFile = selectedBindsFile;
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile) = previous;
+                throw;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile) = previous;
-            throw;
-        }
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     public void SetWebSettings(int port, string mode, string vpnInterfaceId)
@@ -214,79 +397,127 @@ public class ConfigService
         if (mode == "vpn" && string.IsNullOrWhiteSpace(vpnInterfaceId))
             throw new ArgumentException("A VPN interface is required.", nameof(vpnInterfaceId));
 
-        var previous = (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId);
-        Current.WebServerPort = port;
-        Current.WebAccessMode = mode;
-        Current.WebVpnInterfaceId = vpnInterfaceId;
-        try
+        lock (_writeLock)
         {
-            WriteConfig();
+            var previous = (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId);
+            Current.WebServerPort = port;
+            Current.WebAccessMode = mode;
+            Current.WebVpnInterfaceId = vpnInterfaceId;
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId) = previous;
+                throw;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId) = previous;
-            throw;
-        }
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     public void SetWebServerEnabled(bool enabled)
     {
-        bool previous = Current.AutoStartWebServer;
-        Current.AutoStartWebServer = enabled;
-        try
+        lock (_writeLock)
         {
-            WriteConfig();
+            bool previous = Current.AutoStartWebServer;
+            Current.AutoStartWebServer = enabled;
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Current.AutoStartWebServer = previous;
+                throw;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            Current.AutoStartWebServer = previous;
-            throw;
-        }
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     public void SetAlertSoundDirectories(IEnumerable<string> directories)
     {
         var selected = directories.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var previous = Current.AlertSoundDirectories;
-        Current.AlertSoundDirectories = selected;
-        try
+        lock (_writeLock)
         {
-            WriteConfig();
+            var previous = Current.AlertSoundDirectories;
+            Current.AlertSoundDirectories = selected;
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Current.AlertSoundDirectories = previous;
+                throw;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            Current.AlertSoundDirectories = previous;
-            throw;
-        }
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     public void SaveChecked()
     {
         WriteConfig();
         ApplyThemeToApplication();
-        ConfigChanged?.Invoke(Current);
+        RaiseConfigChanged();
     }
 
     private readonly object _writeLock = new();
 
     /// <summary>
-    /// Serializes the configuration and writes it atomically (temp file + replace) so a crash or a
-    /// concurrent save can never leave a truncated config.json. The previous version is kept as config.json.bak.
+    /// Serializes the configuration (encrypting API keys/webhooks at rest via Windows DPAPI)
+    /// and writes it atomically (temp file + replace) so a crash or concurrent save can never
+    /// leave a truncated config.json. The previous version is kept as config.json.bak.
     /// </summary>
     private void WriteConfig()
     {
         lock (_writeLock)
         {
-            string json = JsonSerializer.Serialize(Current, AppConfigJsonContext.Default.AppConfig);
+            string rawJson;
+            lock (StateSyncRoot)
+            {
+                lock (DeckLayoutService.DeckTabsSyncRoot)
+                {
+                    rawJson = JsonSerializer.Serialize(Current, AppConfigJsonContext.Default.AppConfig);
+                }
+            }
+
+            string jsonToWrite = ProtectSerializedSecrets(rawJson);
             string tempPath = _configPath + ".tmp";
-            File.WriteAllText(tempPath, json);
+            File.WriteAllText(tempPath, jsonToWrite);
             if (File.Exists(_configPath))
                 File.Replace(tempPath, _configPath, _configPath + ".bak", ignoreMetadataErrors: true);
             else
                 File.Move(tempPath, _configPath);
+        }
+    }
+
+    private static string ProtectSerializedSecrets(string rawJson)
+    {
+        try
+        {
+            if (JsonNode.Parse(rawJson) is not JsonObject obj)
+                return rawJson;
+
+            bool modified = false;
+            foreach (string prop in SecretJsonProperties)
+            {
+                if (obj[prop] is JsonValue val && val.TryGetValue<string>(out string? secret) &&
+                    !string.IsNullOrEmpty(secret) && !secret.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+                {
+                    obj[prop] = ProtectSecret(secret);
+                    modified = true;
+                }
+            }
+
+            return modified
+                ? obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true })
+                : rawJson;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ConfigService", $"Failed to post-process secrets before disk write: {ex.Message}");
+            return rawJson;
         }
     }
 
@@ -346,28 +577,38 @@ public class ConfigService
         if (string.IsNullOrWhiteSpace(sectionName))
             return;
 
-        Current.SettingsExpandedPanels ??= new Dictionary<string, string>(StringComparer.Ordinal);
-        string? previous = Current.SettingsExpandedPanels.TryGetValue(sectionName, out var existing) ? existing : null;
-        string? normalized = string.IsNullOrWhiteSpace(expandedName) ? null : expandedName;
-        if (string.Equals(previous, normalized, StringComparison.Ordinal))
-            return;
-
-        if (normalized is null)
-            Current.SettingsExpandedPanels.Remove(sectionName);
-        else
-            Current.SettingsExpandedPanels[sectionName] = normalized;
-
-        try
+        lock (_writeLock)
         {
-            WriteConfig();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            if (previous is null)
-                Current.SettingsExpandedPanels.Remove(sectionName);
-            else
-                Current.SettingsExpandedPanels[sectionName] = previous;
-            AppDiagnosticsLogger.Warn("ConfigService", $"Failed to persist expanded Settings panel: {ex.Message}");
+            string? previous;
+            string? normalized = string.IsNullOrWhiteSpace(expandedName) ? null : expandedName;
+            lock (StateSyncRoot)
+            {
+                Current.SettingsExpandedPanels ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                previous = Current.SettingsExpandedPanels.TryGetValue(sectionName, out var existing) ? existing : null;
+                if (string.Equals(previous, normalized, StringComparison.Ordinal))
+                    return;
+
+                if (normalized is null)
+                    Current.SettingsExpandedPanels.Remove(sectionName);
+                else
+                    Current.SettingsExpandedPanels[sectionName] = normalized;
+            }
+
+            try
+            {
+                WriteConfig();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                lock (StateSyncRoot)
+                {
+                    if (previous is null)
+                        Current.SettingsExpandedPanels.Remove(sectionName);
+                    else
+                        Current.SettingsExpandedPanels[sectionName] = previous;
+                }
+                AppDiagnosticsLogger.Warn("ConfigService", $"Failed to persist expanded Settings panel: {ex.Message}");
+            }
         }
     }
 }

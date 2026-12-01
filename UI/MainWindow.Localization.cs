@@ -505,9 +505,10 @@ public partial class MainWindow
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
+            bool prevSuppress = _suppressEvents;
             _suppressEvents = true;
-            CmbUiLanguage.SelectedValue = _uiLanguage;
-            _suppressEvents = false;
+            try { CmbUiLanguage.SelectedValue = _uiLanguage; }
+            finally { _suppressEvents = prevSuppress; }
             SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["languageSaveError"], ex.Message)}");
             return;
         }

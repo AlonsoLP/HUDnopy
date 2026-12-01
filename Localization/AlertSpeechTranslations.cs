@@ -23,9 +23,7 @@ internal static class AlertSpeechTranslations
         DictionaryTranslationCatalog.Load("speechAlerts");
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
-        Catalog.TryGetValue(language, out var text)
-            ? text
-            : throw new ArgumentException($"Idioma de voz de alertas no compatible: {language}", nameof(language));
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     public static string FormatAlert(AlertNotification alert, string language)
     {

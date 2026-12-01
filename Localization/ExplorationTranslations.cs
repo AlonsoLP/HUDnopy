@@ -26,9 +26,7 @@ internal static class ExplorationTranslations
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = DictionaryTranslationCatalog.Load("exploration");
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
-        Catalog.TryGetValue(language, out var text)
-            ? text
-            : throw new ArgumentException($"Idioma de exploración no compatible: {language}", nameof(language));
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     public static ExplorationBodyView Present(ExplorationBodyItem body, string language)
     {

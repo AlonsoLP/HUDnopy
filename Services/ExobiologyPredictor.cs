@@ -132,7 +132,9 @@ internal static class ExobiologyPredictor
         if (body.BiologicalSignalCount <= 0 || body.Landable != true)
             return;
 
-        bool firstFootfall = body.WasDiscovered == false || body.WasMapped == false;
+        bool firstFootfall = body.WasFootfalled.HasValue
+            ? !body.WasFootfalled.Value
+            : (body.WasDiscovered == false || body.WasMapped == false);
 
         if (body.Genuses.Count > 0)
         {
@@ -146,7 +148,7 @@ internal static class ExobiologyPredictor
         string atmo = (body.AtmosphereType + " " + body.Atmosphere).ToLowerInvariant();
         string planet = body.PlanetClass.ToLowerInvariant();
         double temp = body.SurfaceTemperatureKelvin ?? 0;
-        double gravG = body.SurfaceGravity.HasValue ? body.SurfaceGravity.Value / 9.80665 : 0;
+        double? gravG = body.SurfaceGravity.HasValue ? body.SurfaceGravity.Value / 9.80665 : null;
 
         bool isHmc = planet.Contains("high metal content");
         bool isRocky = planet.Contains("rocky");
@@ -158,7 +160,7 @@ internal static class ExobiologyPredictor
             predicted.Add(("Fonticulua Fluctus", 20_000_000));
         if (atmo.Contains("water") && temp >= 190)
             predicted.Add(("Clypeus", 8_418_000));
-        if ((atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("carbon")) && temp >= 190 && gravG < 0.27)
+        if ((atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("carbon")) && temp >= 190 && gravG.HasValue && gravG.Value < 0.27)
             predicted.Add(("Recepta", 12_934_900));
         if (atmo.Contains("argon") && isIcy && temp <= 150)
             predicted.Add(("Electricae", 6_284_600));

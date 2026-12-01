@@ -798,6 +798,11 @@ public sealed partial class AiCopilotService : IDisposable
         if (string.IsNullOrWhiteSpace(userPrompt))
             return (false, "");
 
+        // 00. Instant zero-LLM voice/text confirmation or dismissal of pending COVAS config proposals (0 ms, 0 tokens)
+        var (proposalHandled, proposalReply) = TryHandlePendingProposalVoiceCommand(cfg, userPrompt, allowShortYesNo: true, speakOverride: speakOverride);
+        if (proposalHandled)
+            return (true, proposalReply);
+
         // 0. Instant zero-LLM voice macro check (0 ms latency, 0 API tokens)
         if (cfg.AiVoiceMacrosEnabled && cfg.AiAllowActions)
         {
@@ -1050,7 +1055,12 @@ public sealed partial class AiCopilotService : IDisposable
                 return (true, "🔇", "");
             }
             if (requireWake && !ContainsWakeWord(wTranscript, wakeWord))
-                return (true, "", "");
+            {
+                bool explicitProposalCmd = GetPendingConfigProposals().Count > 0 &&
+                    ClassifyPendingProposalVoiceCommand(wTranscript, wakeWord, allowShortYesNo: false) != ProposalVoiceAction.None;
+                if (!explicitProposalCmd)
+                    return (true, "", "");
+            }
             VoiceTranscriptReady?.Invoke(wTranscript);
             var (wChatOk, wChatReply) = await AskAsync(wTranscript);
             if (wChatOk && isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
@@ -1151,6 +1161,7 @@ public sealed partial class AiCopilotService : IDisposable
                 streamSpeaker.FlushRemaining();
                 LastResponseLatencyMs = sw.ElapsedMilliseconds;
 
+                ProcessGeminiProposalActionTags(ref reply);
                 string finalReply = await ProcessEmbeddedActionsAsync(cfg, reply, isHandsFree: isHandsFree);
                 if (!string.IsNullOrWhiteSpace(finalReply))
                     _lastSpokenReply = finalReply;
@@ -1194,7 +1205,12 @@ public sealed partial class AiCopilotService : IDisposable
         }
 
         if (requireWake && !ContainsWakeWord(transcript, wakeWord))
-            return (true, "", "");
+        {
+            bool explicitProposalCmd = GetPendingConfigProposals().Count > 0 &&
+                ClassifyPendingProposalVoiceCommand(transcript, wakeWord, allowShortYesNo: false) != ProposalVoiceAction.None;
+            if (!explicitProposalCmd)
+                return (true, "", "");
+        }
 
         VoiceTranscriptReady?.Invoke(transcript);
         var (chatOk, chatReply) = await AskAsync(transcript);
@@ -1384,6 +1400,12 @@ public sealed partial class AiCopilotService : IDisposable
         if (_eliteBgsWatchlist is not null)
             _eliteBgsWatchlist.ConflictDetected -= OnEliteBgsConflictDetected;
         _communitySync.EdsmSystemIntelUpdated -= OnEdsmSystemIntelUpdated;
+        lock (_activeRequestCtsLock)
+        {
+            try { _activeRequestCts?.Cancel(); } catch { }
+            _activeRequestCts?.Dispose();
+            _activeRequestCts = null;
+        }
         try { _timerCts.Cancel(); } catch { }
         _timerCts.Dispose();
         _askLock.Dispose();

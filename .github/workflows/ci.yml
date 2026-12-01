@@ -18,6 +18,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -37,6 +40,7 @@ jobs:
       - name: Check Web HUD & Docs JavaScript syntax
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           node --check Web/app.js
           node --check docs/i18n.js
           node --check docs/app.js

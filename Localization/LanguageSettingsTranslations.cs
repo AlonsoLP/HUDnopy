@@ -27,13 +27,8 @@ internal static class LanguageSettingsTranslations
 {
     private static readonly IReadOnlyDictionary<string, LanguageSettingsText> Catalog = Load();
 
-    public static LanguageSettingsText ForLanguage(string language)
-    {
-        ArgumentNullException.ThrowIfNull(language);
-        if (!Catalog.TryGetValue(language, out var text))
-            throw new ArgumentException($"Idioma no compatible: {language}", nameof(language));
-        return text;
-    }
+    public static LanguageSettingsText ForLanguage(string language) =>
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, LanguageSettingsText> Load()
     {
@@ -43,7 +38,7 @@ internal static class LanguageSettingsTranslations
             var text = LanguageCatalog.GetSection(language, "languageSettings").Deserialize<LanguageSettingsText>();
             if (text is null || string.IsNullOrWhiteSpace(text.Label) || string.IsNullOrWhiteSpace(text.Tooltip) ||
                 text.PartialWarning is null)
-                throw new InvalidDataException($"Faltan textos del selector de idioma para {language}.");
+                throw new InvalidDataException($"Language settings text is incomplete for '{language}'.");
             catalog.Add(language, text);
         }
         return catalog;

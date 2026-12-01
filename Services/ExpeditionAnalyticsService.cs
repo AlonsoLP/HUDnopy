@@ -196,9 +196,21 @@ public static class ExpeditionAnalyticsService
 
                                 case "SellExplorationData":
                                 case "MultiSellExplorationData":
-                                case "SellOrganicData":
                                     if (root.TryGetProperty("TotalEarnings", out var te) && te.TryGetInt64(out long teCr))
                                         local.Earnings += teCr;
+                                    break;
+
+                                case "SellOrganicData":
+                                    if (root.TryGetProperty("BioData", out var bioData) && bioData.ValueKind == JsonValueKind.Array)
+                                    {
+                                        foreach (var entry in bioData.EnumerateArray())
+                                        {
+                                            if (entry.TryGetProperty("Value", out var val) && val.TryGetInt64(out long vCr))
+                                                local.Earnings += vCr;
+                                            if (entry.TryGetProperty("Bonus", out var bon) && bon.TryGetInt64(out long bCr))
+                                                local.Earnings += bCr;
+                                        }
+                                    }
                                     break;
 
                                 case "RedeemVoucher":
@@ -316,6 +328,8 @@ public static class ExpeditionAnalyticsService
         string systemFilter = clean.StartsWith("system:", StringComparison.OrdinalIgnoreCase)
             ? clean["system:".Length..].Trim()
             : clean;
+        if (string.IsNullOrWhiteSpace(systemFilter))
+            return "Indica un nombre de sistema válido para consultar el historial.";
 
         return await Task.Run(() =>
         {
@@ -367,9 +381,13 @@ public static class ExpeditionAnalyticsService
                                 string sys = root.TryGetProperty("StarSystem", out var ss) && ss.ValueKind == JsonValueKind.String
                                     ? ss.GetString() ?? ""
                                     : "";
-                                if (!string.IsNullOrWhiteSpace(sys) && sys.Contains(systemFilter, StringComparison.OrdinalIgnoreCase))
+                                if (!string.IsNullOrWhiteSpace(sys) &&
+                                    (string.Equals(sys, systemFilter, StringComparison.OrdinalIgnoreCase) ||
+                                     (systemFilter.Length >= 4 && sys.Contains(systemFilter, StringComparison.OrdinalIgnoreCase))))
                                 {
-                                    local.MatchedSystemName = sys;
+                                    if (string.IsNullOrWhiteSpace(local.MatchedSystemName) ||
+                                        string.Equals(sys, systemFilter, StringComparison.OrdinalIgnoreCase))
+                                        local.MatchedSystemName = sys;
                                     local.VisitCount++;
                                     if (root.TryGetProperty("timestamp", out var tsProp) &&
                                         tsProp.ValueKind == JsonValueKind.String &&
@@ -393,8 +411,10 @@ public static class ExpeditionAnalyticsService
                                     ? sSys.GetString() ?? ""
                                     : "";
                                 bool matchesSys = !string.IsNullOrWhiteSpace(scanSys)
-                                    ? scanSys.Contains(systemFilter, StringComparison.OrdinalIgnoreCase)
-                                    : body.Contains(systemFilter, StringComparison.OrdinalIgnoreCase);
+                                    ? (string.Equals(scanSys, systemFilter, StringComparison.OrdinalIgnoreCase) ||
+                                       (systemFilter.Length >= 4 && scanSys.Contains(systemFilter, StringComparison.OrdinalIgnoreCase)))
+                                    : (body.StartsWith(systemFilter + " ", StringComparison.OrdinalIgnoreCase) ||
+                                       (systemFilter.Length >= 4 && body.Contains(systemFilter, StringComparison.OrdinalIgnoreCase)));
                                 if (matchesSys && !string.IsNullOrWhiteSpace(body))
                                     local.ElwBodies.Add(body);
                             }
@@ -424,7 +444,9 @@ public static class ExpeditionAnalyticsService
             {
                 visitCount += m.VisitCount;
                 elwBodies.UnionWith(m.ElwBodies);
-                if (!string.IsNullOrWhiteSpace(m.MatchedSystemName))
+                if (!string.IsNullOrWhiteSpace(m.MatchedSystemName) &&
+                    (string.Equals(m.MatchedSystemName, systemFilter, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(matchedSystemName, systemFilter, StringComparison.OrdinalIgnoreCase)))
                     matchedSystemName = m.MatchedSystemName;
                 if (m.FirstVisit.HasValue && (!firstVisit.HasValue || m.FirstVisit.Value < firstVisit.Value)) firstVisit = m.FirstVisit;
                 if (m.LastVisit.HasValue && (!lastVisit.HasValue || m.LastVisit.Value > lastVisit.Value)) lastVisit = m.LastVisit;

@@ -50,6 +50,17 @@ public sealed partial class AiCopilotService
               $"1) Si pide silencio o parar de hablar, responde ÚNICAMENTE [[SILENCE]]. " +
               $"2) Si el hablante NO pronuncia claramente '{requiredWakeWord}' en este audio, NO respondas a lo que diga: devuelve ÚNICAMENTE [[IGNORE]] y nada más. " +
               $"3) SOLO si escuchas claramente '{requiredWakeWord}', comienza tu respuesta con el prefijo exacto [[WAKE]] seguido de tu respuesta normal.";
+        var pendingProposals = GetPendingConfigProposals();
+        if (pendingProposals.Count > 0)
+        {
+            string pendingNote =
+                $" PROPUESTA DE CONFIGURACIÓN PENDIENTE ({pendingProposals.Count}): \"{pendingProposals[0].QuestionSummary}\". " +
+                "Si el comandante dice confirmar/aceptar/aplicar, incluye [[PROPOSAL_CONFIRM]]; si dice confirmar todo/aplicar todo, incluye [[PROPOSAL_CONFIRM_ALL]]; " +
+                "si dice cancelar/descartar/rechazar, incluye [[PROPOSAL_DISMISS]]; si dice cancelar todo/descartar todo, incluye [[PROPOSAL_DISMISS_ALL]] " +
+                "(si hay regla de palabra clave y el comandante dice claramente uno de estos verbos explícitos sin la palabra clave, trátalo igualmente como válido con [[WAKE]]).";
+            audioInstruction += pendingNote;
+        }
+
         if (!string.IsNullOrWhiteSpace(requiredWakeWord))
         {
             systemPrompt = $"[STRICT WAKE WORD GATE: You MUST ignore any audio that does not explicitly speak '{requiredWakeWord}' by replying ONLY [[IGNORE]]. If '{requiredWakeWord}' IS spoken, prefix your reply with [[WAKE]] .]\n\n" + systemPrompt;
@@ -383,7 +394,8 @@ public sealed partial class AiCopilotService
         bool isAudio,
         CancellationToken ct = default)
     {
-        string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse&key={Uri.EscapeDataString(cfg.AiGeminiApiKey.Trim())}";
+        string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse";
+        string geminiKey = cfg.AiGeminiApiKey.Trim();
         string prefix = isAudio ? "Gemini Audio" : "Gemini";
 
         async Task<(bool Ok, int StatusCode, string TextOrErr)> ExecuteOnceAsync(bool includeThinking, int currentBudget, TimeSpan attemptTimeout)
@@ -403,6 +415,7 @@ public sealed partial class AiCopilotService
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
+            req.Headers.TryAddWithoutValidation("x-goog-api-key", geminiKey);
             using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token);
             if (!resp.IsSuccessStatusCode)
             {
@@ -673,11 +686,14 @@ public sealed partial class AiCopilotService
             _buffer.Append(chunk);
             string current = _buffer.ToString();
 
-            // Strip any completed [[ACTION:...]] or [[PROPOSE_CONFIG|...]] tags in-flight so prose still streams and speaks cleanly
+            // Strip any completed [[ACTION:...]], [[PROPOSE_CONFIG|...]], or [[PROPOSAL_*]] tags in-flight so prose still streams and speaks cleanly
             if (current.Contains("ACTION", StringComparison.OrdinalIgnoreCase) ||
-                current.Contains("PROPOSE_CONFIG", StringComparison.OrdinalIgnoreCase))
+                current.Contains("PROPOSE_CONFIG", StringComparison.OrdinalIgnoreCase) ||
+                current.Contains("PROPOSAL_", StringComparison.OrdinalIgnoreCase))
             {
-                string cleaned = ProposeConfigTagRegex().Replace(ActionTagRegex().Replace(current, ""), "");
+                string cleaned = ProposalActionTagRegex().Replace(
+                    ProposeConfigTagRegex().Replace(ActionTagRegex().Replace(current, ""), ""),
+                    "");
                 if (!string.Equals(cleaned, current, StringComparison.Ordinal))
                 {
                     _buffer.Clear();

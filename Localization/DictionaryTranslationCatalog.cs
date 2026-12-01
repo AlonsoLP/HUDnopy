@@ -20,10 +20,17 @@ namespace HUDnopy.Localization;
 /// </summary>
 internal static partial class DictionaryTranslationCatalog
 {
-    [GeneratedRegex(@"\{\d+\}")]
+    [GeneratedRegex(@"\{\d+(?::[^}]+)?\}")]
     private static partial Regex PlaceholderRegex();
 
     private static readonly object[] DummyFormatArgs = Enumerable.Range(0, 16).Cast<object>().ToArray();
+
+    public static T GetOrFallback<T>(IReadOnlyDictionary<string, T> catalog, string? language)
+    {
+        if (LanguageCatalog.TryNormalize(language, out string normalized) && catalog.TryGetValue(normalized, out var value))
+            return value;
+        return catalog["en-GB"];
+    }
 
     public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load(string section)
     {
@@ -34,7 +41,7 @@ internal static partial class DictionaryTranslationCatalog
         {
             var text = LanguageCatalog.GetSection(language, section).Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count == 0 || text.Any(pair => string.IsNullOrWhiteSpace(pair.Value)))
-                throw new InvalidDataException($"El catálogo {section} está incompleto para {language}.");
+                throw new InvalidDataException($"Translation catalog '{section}' is incomplete for '{language}'.");
             if (source is null)
             {
                 source = text;
@@ -42,7 +49,7 @@ internal static partial class DictionaryTranslationCatalog
             }
             else if (!sourceKeys!.SetEquals(text.Keys))
             {
-                throw new InvalidDataException($"Las claves de {section} no coinciden para {language}.");
+                throw new InvalidDataException($"Translation keys in '{section}' do not match baseline for '{language}'.");
             }
             foreach (var (key, value) in text)
             {
@@ -53,7 +60,7 @@ internal static partial class DictionaryTranslationCatalog
                 var expected = PlaceholderRegex().Matches(sourceValue).Select(m => m.Value).Order();
                 var actual = PlaceholderRegex().Matches(value).Select(m => m.Value).Order();
                 if (!expected.SequenceEqual(actual))
-                    throw new InvalidDataException($"Los parámetros de {section} no coinciden: {language}/{key}.");
+                    throw new InvalidDataException($"Format placeholders in '{section}' do not match baseline: {language}/{key}.");
                 _ = string.Format(CultureInfo.InvariantCulture, value, DummyFormatArgs);
             }
             catalog.Add(language, text.ToFrozenDictionary(StringComparer.Ordinal));

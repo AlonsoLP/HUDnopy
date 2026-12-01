@@ -165,7 +165,6 @@ public sealed record SpanshBodySearchItem(
 {
     public string DistanceDisplay => $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY";
     public string GravityDisplay => GravityG.HasValue ? $"{GravityG.Value.ToString("0.00", CultureInfo.InvariantCulture)} G" : "—";
-    public string LandableDisplay => IsLandable ? "✓" : "—";
 }
 
 /// <summary>

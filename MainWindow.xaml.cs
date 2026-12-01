@@ -226,14 +226,18 @@ public partial class MainWindow : Window
             RefreshCockpitRadioUi(status);
             RefreshHeaderModules(_fileWatcher.State);
         });
-        var headerClockTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        headerClockTimer.Tick += (_, _) =>
+        _headerClockTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        _headerClockTimer.Tick += (_, _) =>
         {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             if (_configService.Current.HeaderModules.Contains("utcClock", StringComparer.Ordinal))
                 RefreshHeaderModules(_fileWatcher.State);
+            if (CovasProposalPopup?.Visibility == Visibility.Visible)
+                RefreshCovasProposalPopup();
         };
-        headerClockTimer.Start();
-        Closed += (_, _) => headerClockTimer.Stop();
+        _headerClockTimer.Start();
+        Closed += (_, _) => _headerClockTimer?.Stop();
         SourceInitialized += (_, _) => RegisterGlobalPttHotkey();
         LoadConfigToUi();
         RefreshJournalHistoryList();
@@ -257,7 +261,7 @@ public partial class MainWindow : Window
             string flight = st.Docked ? "Docked" : st.Landed ? "Landed" : st.Supercruise ? "Supercruise" : "NormalSpace";
             return $"Game={st.IsGameDetected}, Mode={mode}, Flight={flight}, WebHUD={_webServer.IsRunning}, Overlay={_overlayWindow?.IsVisible == true}";
         };
-        AppDiagnosticsLogger.RecentIssuesChanged += () => Dispatcher.BeginInvoke(RefreshDiagnosticIssuesUi);
+        AppDiagnosticsLogger.RecentIssuesChanged += OnRecentIssuesChanged;
         _spanshSystemDataService.StateChanged += OnSpanshDataChanged;
         _alertService.AlertsChanged += () => Dispatcher.BeginInvoke(RefreshAlertsUi);
         _alertService.AlertRaised += alert => Dispatcher.BeginInvoke(() => ShowAlertToast(alert));
@@ -281,6 +285,13 @@ public partial class MainWindow : Window
             _lastWishlistSignature = null;
             UpdateEngineeringWishlistUi(_fileWatcher.State);
             SyncIntegrationsUiFromConfig();
+            if (ChkAutoContextDeck is not null)
+            {
+                bool prevSuppress = _suppressEvents;
+                _suppressEvents = true;
+                try { ChkAutoContextDeck.IsChecked = _configService.Current.AutoContextDeck; }
+                finally { _suppressEvents = prevSuppress; }
+            }
             if (_webServer.IsRunning)
                 UpdateWebQrCode(_webServer.GetAccessUrls().ToArray());
         });
@@ -437,11 +448,44 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnRecentIssuesChanged()
+    {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        Dispatcher.BeginInvoke(RefreshDiagnosticIssuesUi);
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _headerClockTimer;
+
     private async void ExitApplicationDefinitively()
     {
+        if (_isExplicitExit)
+            return;
         _isExplicitExit = true;
+        AppDiagnosticsLogger.RecentIssuesChanged -= OnRecentIssuesChanged;
         try
         {
+            // Stop UI timers immediately and flush any pending debounced config saves before shutdown
+            _headerClockTimer?.Stop();
+            _searchDebounceTimer?.Stop();
+            _pendingSearchAction = null;
+            _fontZoomApplyTimer?.Stop();
+            bool flushPendingSave = false;
+            if (_fontZoomSaveTimer is { IsEnabled: true })
+            {
+                _fontZoomSaveTimer.Stop();
+                flushPendingSave = true;
+            }
+            if (_radioVolumeSaveTimer is { IsEnabled: true })
+            {
+                _radioVolumeSaveTimer.Stop();
+                flushPendingSave = true;
+            }
+            _alertBannerPreviewTimer?.Stop();
+            _alertToastTimer?.Stop();
+            if (flushPendingSave)
+                _configService.Save();
+
             // Hide window and tray icon immediately so exit feels instantaneous while cleanup finishes safely
             Hide();
             if (_notifyIcon != null)
@@ -458,11 +502,14 @@ public partial class MainWindow : Window
             UnregisterGlobalPttHotkey();
             CloseOverlayWindow();
 
-            // Run independent service disposals and web server shutdown in parallel
-            var webStopTask = _webServer.StopAsync();
-            var disposeTask = Task.Run(() =>
+            // Stop and dispose Kestrel FIRST so in-flight HTTP/WS handlers never hit disposed dependencies
+            try { await _webServer.StopAsync(); } catch { }
+            try { _webServer.Dispose(); } catch { }
+
+            await Task.Run(() =>
             {
                 static void SafeDispose(IDisposable? d) { try { d?.Dispose(); } catch { } }
+                SafeDispose(_aiCopilot);
                 SafeDispose(_spanshSystemDataService);
                 SafeDispose(_communitySync);
                 SafeDispose(_frontierCapi);
@@ -475,14 +522,10 @@ public partial class MainWindow : Window
                 SafeDispose(_discord);
                 SafeDispose(_cockpitRadio);
                 SafeDispose(_whisperStt);
-                SafeDispose(_aiCopilot);
                 try { _alertSpeechService.StopSpeaking(); } catch { }
                 SafeDispose(_piperTts);
                 SafeDispose(_fileWatcher);
             });
-
-            await Task.WhenAll(webStopTask, disposeTask);
-            _webServer.Dispose();
         }
         catch (Exception ex)
         {
@@ -502,8 +545,11 @@ public partial class MainWindow : Window
 
     private void LoadConfigToUi()
     {
+        bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
         var cfg = _configService.Current;
+        try
+        {
 
         if (!LanguageCatalog.TryNormalize(cfg.InterfaceLanguage, out _uiLanguage))
         {
@@ -680,8 +726,11 @@ public partial class MainWindow : Window
         BuildAlertSettingsGrid();
 
         UpdateThemePresetOptions();
-
-        _suppressEvents = false;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
         RestoreSettingsExpandedPanels();
         ApplyNavigationMenuPosition(cfg.NavigationMenuPosition);
         ApplyNavigationMenuTextVisibility(cfg.HideNavigationMenuText);

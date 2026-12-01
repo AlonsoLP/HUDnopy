@@ -27,6 +27,7 @@ public partial class App : System.Windows.Application
 {
     private int _crashDialogShown;
     private AppConfig? _activeConfig;
+    private ApplicationServices? _services;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -36,6 +37,7 @@ public partial class App : System.Windows.Application
         try
         {
             var services = new ApplicationServices();
+            _services = services;
             _activeConfig = services.Configuration.Current;
             AppDiagnosticsLogger.LogStartupBanner(_activeConfig);
             var mainWindow = new MainWindow(services);
@@ -45,20 +47,28 @@ public partial class App : System.Windows.Application
             if (!_activeConfig.HasCompletedFirstRunWizard)
             {
                 var wizard = new HUDnopy.UI.FirstRunWizardWindow(services.Configuration, mainWindow, services.WebServer);
-                wizard.ShowDialog();
-                mainWindow.RefreshAfterWizard();
-            }
-
-            if (services.Configuration.Current.EnableAutoUpdateCheck)
-            {
-                _ = mainWindow.CheckForUpdatesInBackgroundAsync();
+                if (wizard.ShowDialog() == true)
+                    mainWindow.RefreshAfterWizard();
             }
         }
         catch (Exception ex)
         {
+            try { _services?.Dispose(); } catch { }
             HandleFatalException(ex, "App.OnStartup");
             Shutdown(1);
         }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { _services?.Dispose(); } catch { }
+        base.OnExit(e);
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        try { _services?.Dispose(); } catch { }
+        base.OnSessionEnding(e);
     }
 
     private void RegisterGlobalExceptionHandlers()
@@ -110,8 +120,15 @@ public partial class App : System.Windows.Application
         }
     }
 
-    internal static bool IsCorruptedStateException(Exception ex) =>
-        ex is OutOfMemoryException or StackOverflowException or AccessViolationException;
+    internal static bool IsCorruptedStateException(Exception ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is OutOfMemoryException or StackOverflowException or AccessViolationException)
+                return true;
+        }
+        return false;
+    }
 
     private sealed class WpfBindingErrorTraceListener : TraceListener
     {
@@ -132,11 +149,22 @@ public partial class App : System.Windows.Application
 
         // Detach any partially initialized / broken MainWindow before pumping ShowDialog()
         // so WPF's ContextLayoutManager does not re-trigger the same layout crash.
-        if (Current is { MainWindow: { } brokenWin })
+        static void DetachBrokenWindow()
         {
-            try { brokenWin.Content = null; } catch { }
-            try { brokenWin.Hide(); } catch { }
-            try { Current.MainWindow = null; } catch { }
+            if (Current is { MainWindow: { } brokenWin })
+            {
+                try { brokenWin.Content = null; } catch { }
+                try { brokenWin.Hide(); } catch { }
+                try { Current.MainWindow = null; } catch { }
+            }
+        }
+        if (Current?.Dispatcher is { } disp && !disp.CheckAccess())
+        {
+            try { disp.Invoke(DetachBrokenWindow, System.Windows.Threading.DispatcherPriority.Send, CancellationToken.None, TimeSpan.FromSeconds(2)); } catch { }
+        }
+        else
+        {
+            DetachBrokenWindow();
         }
 
         ShowExceptionDialog(ex, source, _activeConfig, isFatal: true);
@@ -155,9 +183,15 @@ public partial class App : System.Windows.Application
         {
             var disp = Current?.Dispatcher;
             if (disp is null || disp.CheckAccess())
+            {
                 ShowCrashDialog(ex, source, sanitizedReport, effectiveCfg, isFatal);
+            }
             else
+            {
+                // Probe dispatcher responsiveness with a short timeout so a deadlocked UI thread falls back to native MessageBox
+                disp.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.Send, CancellationToken.None, TimeSpan.FromSeconds(2));
                 disp.Invoke(() => ShowCrashDialog(ex, source, sanitizedReport, effectiveCfg, isFatal));
+            }
         }
         catch (Exception dlgEx)
         {
@@ -262,7 +296,7 @@ public partial class App : System.Windows.Application
             }
             catch (Exception exportEx)
             {
-                statusText.Text = $"Export failed: {exportEx.Message}";
+                statusText.Text = $"Export failed: {AppDiagnosticsLogger.SanitizeText(exportEx.Message)}";
             }
         };
 

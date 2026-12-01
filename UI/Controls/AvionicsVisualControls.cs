@@ -112,17 +112,21 @@ public sealed class ShipVitalsGaugeControl : Canvas
         string cargoLabel,
         IReadOnlyDictionary<string, string>? labels = null)
     {
+        hullPct = double.IsFinite(hullPct) ? hullPct : 0.0;
+        fuelPct = double.IsFinite(fuelPct) ? fuelPct : 0.0;
+        cargoPct = double.IsFinite(cargoPct) ? cargoPct : 0.0;
+
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         string shdOn = labels is not null && labels.TryGetValue("gaugeShieldOn", out var sOn) ? sOn : "SHD ON";
         string fuelTitle = labels is not null && labels.TryGetValue("gaugeFuel", out var fLbl) ? fLbl : "FUEL";
         string cargoTitle = labels is not null && labels.TryGetValue("gaugeCargo", out var cLbl) ? cLbl : "CARGO";
-        string sig = $"{hullPct:0.0}|{shieldsUp}|{fuelPct:0.0}|{cargoPct:0.0}|{modeTag}|{fuelLabel}|{cargoLabel}|{shdOn}|{fuelTitle}|{cargoTitle}";
+        string sig = $"{accent}|{secondary}|{hullPct:0.0}|{shieldsUp}|{fuelPct:0.0}|{cargoPct:0.0}|{modeTag}|{fuelLabel}|{cargoLabel}|{shdOn}|{fuelTitle}|{cargoTitle}";
         if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
 
         Children.Clear();
-        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
-        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
@@ -134,7 +138,7 @@ public sealed class ShipVitalsGaugeControl : Canvas
         Children.Add(AvionicsBrushHelper.BuildArcPath(cx1, cy, 37, 0, 359.5, AvionicsBrushHelper.AlphaBrush(muted, 42), 6));
 
         var shieldBrush = shieldsUp ? AvionicsBrushHelper.AlphaBrush(secondary, 235) : AvionicsBrushHelper.AlphaBrush(danger, 140);
-        var shieldArc = AvionicsBrushHelper.BuildArcPath(cx1, cy, 46, 210, shieldsUp ? 300 : 300, shieldBrush, shieldsUp ? 5 : 3);
+        var shieldArc = AvionicsBrushHelper.BuildArcPath(cx1, cy, 46, 210, 300, shieldBrush, shieldsUp ? 5 : 3);
         if (!shieldsUp)
             shieldArc.StrokeDashArray = new DoubleCollection { 3, 3 };
         Children.Add(shieldArc);
@@ -280,21 +284,22 @@ public sealed class HeaderMiniGaugeControl : Canvas
             return;
         }
 
-        string sig = $"{module.GaugeKind}|{module.Percent:0.0}|{module.SecondaryActive}|{module.ModeTag}";
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
+        double rawPct = double.IsFinite(module.Percent) ? module.Percent : 0.0;
+        string sig = $"{accent}|{secondary}|{module.GaugeKind}|{rawPct:0.0}|{module.SecondaryActive}|{module.ModeTag}";
         if (!force && string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
 
         Children.Clear();
-        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
-        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
         Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
 
         const double cx = 22, cy = 22;
-        double pct = Math.Clamp(module.Percent, 0, 100);
+        double pct = Math.Clamp(rawPct, 0, 100);
 
         if (string.Equals(module.GaugeKind, "pips", StringComparison.Ordinal))
         {
@@ -475,18 +480,21 @@ public sealed class AnnunciatorPanelControl : System.Windows.Controls.Primitives
         HorizontalAlignment = HorizontalAlignment.Stretch;
     }
 
+    private Color _lastAccent;
+
     public void Update(ShipState s, IReadOnlyDictionary<string, string>? labels = null, string langKey = "")
     {
-        if (_initialized && s.RawFlags == _lastFlags && string.Equals(langKey, _lastLangKey, StringComparison.Ordinal))
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        if (_initialized && s.RawFlags == _lastFlags && accent == _lastAccent && string.Equals(langKey, _lastLangKey, StringComparison.Ordinal))
             return;
         _initialized = true;
         _lastFlags = s.RawFlags;
+        _lastAccent = accent;
         _lastLangKey = langKey;
 
         string T(string key, string fb) => labels is not null && labels.TryGetValue(key, out var v) ? v : fb;
 
         Children.Clear();
-        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
@@ -549,18 +557,18 @@ public sealed class SurfaceHsiCompassControl : Canvas
 
     public void Update(double? headingDeg, double? targetBearingDeg, string distanceText, IReadOnlyDictionary<string, string>? labels = null)
     {
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         string cN = labels is not null && labels.TryGetValue("compassNorth", out var vN) ? vN : "N";
         string cE = labels is not null && labels.TryGetValue("compassEast", out var vE) ? vE : "E";
         string cS = labels is not null && labels.TryGetValue("compassSouth", out var vS) ? vS : "S";
         string cW = labels is not null && labels.TryGetValue("compassWest", out var vW) ? vW : "W";
-        string sig = $"{headingDeg:0}|{targetBearingDeg:0}|{distanceText}|{cN}{cE}{cS}{cW}";
+        string sig = $"{accent}|{secondary}|{headingDeg:0}|{targetBearingDeg:0}|{distanceText}|{cN}{cE}{cS}{cW}";
         if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
 
         Children.Clear();
-        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
-        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
         Color text = AvionicsBrushHelper.ResolveColor(this, "HudTextBrush", Colors.White);
@@ -700,17 +708,17 @@ public sealed class RouteFlightStripControl : Canvas
             return;
         }
 
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
         string fuelTip = labels is not null && labels.TryGetValue("routeFuelStar", out var fTip) ? fTip : "Fuel star";
         string noFuelTip = labels is not null && labels.TryGetValue("routeNonScoopable", out var nfTip) ? nfTip : "Non-scoopable";
         Visibility = Visibility.Visible;
         var slice = route.Count > 14 ? route.Take(14).ToList() : route.ToList();
-        string sig = $"{fuelTip}|" + string.Join("|", slice.Select(static r => $"{r.Index}:{r.StarClass}:{r.IsCurrentSystem}"));
+        string sig = $"{accent}|{fuelTip}|" + string.Join("|", slice.Select(static r => $"{r.Index}:{r.StarClass}:{r.IsCurrentSystem}"));
         if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
 
         Children.Clear();
-        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
@@ -824,24 +832,25 @@ public sealed class SegmentedBarControl : StackPanel
             return;
         }
 
-        double sum = segments.Sum(static s => Math.Max(0, s.Value));
-        double total = totalOverride.HasValue && totalOverride.Value > sum ? totalOverride.Value : sum;
-        if (total <= 0)
+        var validSegments = segments.Where(static s => double.IsFinite(s.Value) && s.Value > 0).ToList();
+        double sum = validSegments.Sum(static s => s.Value);
+        double total = totalOverride is double ov && double.IsFinite(ov) && ov > sum ? ov : sum;
+        if (!double.IsFinite(total) || total <= 0)
         {
             Visibility = Visibility.Collapsed;
             _lastSig = "";
             return;
         }
 
-        string sig = $"{total:0.##}|" + string.Join("|", segments.Select(static s => $"{s.Label}:{s.Value:0.##}"));
+        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
+        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
+        string sig = $"{accent}|{secondary}|{total:0.##}|" + string.Join("|", validSegments.Select(static s => $"{s.Label}:{s.Value:0.##}"));
         if (string.Equals(sig, _lastSig, StringComparison.Ordinal))
             return;
         _lastSig = sig;
         Visibility = Visibility.Visible;
         Children.Clear();
 
-        Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
-        Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
         Color danger = AvionicsBrushHelper.ResolveColor(this, "HudDangerBrush", Color.FromRgb(255, 46, 76));
         Color muted = AvionicsBrushHelper.ResolveColor(this, "HudMutedBrush", Color.FromRgb(138, 150, 168));
@@ -862,7 +871,7 @@ public sealed class SegmentedBarControl : StackPanel
         var legend = new WrapPanel { Orientation = Orientation.Horizontal };
 
         int idx = 0;
-        foreach (var seg in segments.Where(static s => s.Value > 0))
+        foreach (var seg in validSegments)
         {
             Color col = seg.CustomColor ?? palette[idx % palette.Length];
             barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(seg.Value, GridUnitType.Star) });
@@ -1005,13 +1014,25 @@ public sealed class AudioSpectrumVisualizerControl : Border
         _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(75) };
         _timer.Tick += (_, _) => StepAnimation();
         Unloaded += (_, _) => _timer.Stop();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && IsLoaded && _active)
+            {
+                if (!_timer.IsEnabled)
+                    _timer.Start();
+            }
+            else
+            {
+                _timer.Stop();
+            }
+        };
     }
 
     public void SetState(bool isActive, bool isDucked, string beaconLabel, string subtitle, double volume01 = 0.75)
     {
         _active = isActive;
         _ducked = isDucked;
-        _gain = Math.Clamp(volume01, 0.15, 1.0);
+        _gain = double.IsFinite(volume01) ? Math.Clamp(volume01, 0.15, 1.0) : 0.75;
         _beaconText.Text = beaconLabel;
         _subText.Text = subtitle;
 
@@ -1027,28 +1048,39 @@ public sealed class AudioSpectrumVisualizerControl : Border
 
         if (_active)
         {
-            if (!_timer.IsEnabled)
+            if (IsLoaded && IsVisible && !_timer.IsEnabled)
                 _timer.Start();
-            StepAnimation();
+            if (IsVisible)
+                StepAnimation();
         }
         else
         {
             _timer.Stop();
+            var idleBrush = AvionicsBrushHelper.AlphaBrush(muted, 80);
             for (int i = 0; i < _barCount; i++)
             {
                 _bars[i].Height = 4;
                 Canvas.SetTop(_bars[i], 30);
-                _bars[i].Fill = AvionicsBrushHelper.AlphaBrush(muted, 80);
+                _bars[i].Fill = idleBrush;
             }
         }
     }
 
     private void StepAnimation()
     {
+        if (!IsVisible || !IsLoaded)
+        {
+            _timer.Stop();
+            return;
+        }
+
         _tick += 0.34;
         Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
         Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         Color ok = AvionicsBrushHelper.ResolveColor(this, "HudOkBrush", Color.FromRgb(0, 230, 118));
+        var accentBrush = AvionicsBrushHelper.AlphaBrush(accent, 230);
+        var secondaryBrush = AvionicsBrushHelper.AlphaBrush(secondary, 230);
+        var okBrush = AvionicsBrushHelper.AlphaBrush(ok, 230);
         double duckScale = _ducked ? 0.38 : 1.0;
         float[]? liveBands = LiveBandsProvider?.Invoke();
 
@@ -1057,8 +1089,9 @@ public sealed class AudioSpectrumVisualizerControl : Border
             double h;
             if (liveBands is not null && liveBands.Length > 0)
             {
-                float bandVal = liveBands[i * liveBands.Length / _barCount];
-                h = Math.Clamp(4 + 28 * Math.Clamp(bandVal, 0f, 1f), 4, 32);
+                float rawBand = liveBands[i * liveBands.Length / _barCount];
+                float bandVal = float.IsFinite(rawBand) ? Math.Clamp(rawBand, 0f, 1f) : 0f;
+                h = Math.Clamp(4 + 28 * bandVal, 4, 32);
             }
             else
             {
@@ -1068,8 +1101,7 @@ public sealed class AudioSpectrumVisualizerControl : Border
             }
             _bars[i].Height = h;
             Canvas.SetTop(_bars[i], 34 - h);
-            Color col = h > 23 ? accent : (h > 14 ? secondary : ok);
-            _bars[i].Fill = AvionicsBrushHelper.AlphaBrush(col, 230);
+            _bars[i].Fill = h > 23 ? accentBrush : (h > 14 ? secondaryBrush : okBrush);
         }
     }
 }

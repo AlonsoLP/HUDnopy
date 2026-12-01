@@ -21,9 +21,7 @@ internal static class SpanshTranslations
         DictionaryTranslationCatalog.Load("spansh");
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
-        Catalog.TryGetValue(language, out var text)
-            ? text
-            : throw new ArgumentException($"Idioma de Spansh no compatible: {language}", nameof(language));
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     public static SpanshSystemDisplay Present(SpanshSystemDataState state, string language)
     {

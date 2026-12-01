@@ -65,6 +65,19 @@
 
         <Style TargetType="DataGridCell" BasedOn="{StaticResource HudDataGridCellStyle}" />
 
+        <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="MinHeight" Value="38" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Style.Triggers>
+                <Trigger Property="AcceptsReturn" Value="True">
+                    <Setter Property="VerticalContentAlignment" Value="Top" />
+                </Trigger>
+                <Trigger Property="IsReadOnly" Value="True">
+                    <Setter Property="MinHeight" Value="0" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
         <Style TargetType="DataGridRow">
             <Setter Property="MinHeight" Value="44" />
             <Setter Property="Cursor" Value="Hand" />
@@ -169,6 +182,12 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="border" Property="Background" Value="{DynamicResource HudAccentBrush}" />
                                 <Setter Property="Foreground" Value="#000000" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="border" Property="Opacity" Value="0.35" />
+                                <Setter TargetName="border" Property="BorderBrush" Value="{StaticResource HudMutedBrush}" />
+                                <Setter Property="Foreground" Value="{StaticResource HudMutedBrush}" />
+                                <Setter Property="Cursor" Value="No" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

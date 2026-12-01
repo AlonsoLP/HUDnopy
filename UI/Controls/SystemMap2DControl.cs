@@ -63,7 +63,19 @@ public sealed class SystemMap2DControl : Border
             return;
         }
 
-        string sig = $"{systemName}|{bodies.Count}|{string.Join(",", System.Linq.Enumerable.Select(System.Linq.Enumerable.Take(bodies, 60), static b => $"{b.Id}:{b.WasMapped}:{b.BiologicalSignalCount}:{b.DataSource}:{b.Stations.Count}:{b.Rings.Count}"))}";
+        var sigHash = new HashCode();
+        sigHash.Add(systemName, StringComparer.Ordinal);
+        sigHash.Add(bodies.Count);
+        foreach (var b in bodies)
+        {
+            sigHash.Add(b.Id);
+            sigHash.Add(b.WasMapped);
+            sigHash.Add(b.BiologicalSignalCount);
+            sigHash.Add(b.DataSource, StringComparer.Ordinal);
+            sigHash.Add(b.Stations.Count);
+            sigHash.Add(b.Rings.Count);
+        }
+        string sig = $"{systemName}|{bodies.Count}|{sigHash.ToHashCode()}";
         if (string.Equals(sig, _lastSignature, StringComparison.Ordinal))
             return;
         _lastSignature = sig;

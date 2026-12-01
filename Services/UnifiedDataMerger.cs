@@ -335,46 +335,6 @@ public static class UnifiedDataMerger
     }
 
     /// <summary>
-    /// Enriches active NavRoute.json jumps (Priority 1) with matching Spansh plotted route waypoints (Priority 2).
-    /// </summary>
-    public static List<UnifiedNavRouteStep> BuildUnifiedNavRoute(
-        IReadOnlyList<RouteWaypoint>? navRoute,
-        IReadOnlyList<SpanshRouteWaypoint>? spanshRoute)
-    {
-        var result = new List<UnifiedNavRouteStep>();
-        if (navRoute is null || navRoute.Count == 0)
-            return result;
-
-        var spanshBySystem = new Dictionary<string, SpanshRouteWaypoint>(StringComparer.OrdinalIgnoreCase);
-        if (spanshRoute is not null)
-        {
-            foreach (var wp in spanshRoute)
-            {
-                if (!string.IsNullOrWhiteSpace(wp.SystemName))
-                    spanshBySystem[wp.SystemName.Trim()] = wp;
-            }
-        }
-
-        foreach (var jump in navRoute)
-        {
-            spanshBySystem.TryGetValue((jump.StarSystem ?? "").Trim(), out var wp);
-            result.Add(new UnifiedNavRouteStep
-            {
-                StepNumber = jump.Index,
-                StarSystem = jump.StarSystem ?? "",
-                StarClass = jump.StarClass ?? "",
-                Scoopable = jump.IsFuelStar,
-                StepDistanceLy = jump.StepDistanceLy,
-                DistanceFromStartLy = jump.DistanceFromStartLy,
-                IsSpanshWaypoint = wp is not null,
-                SpanshDetail = wp is not null && !string.IsNullOrWhiteSpace(wp.Details) ? wp.Details : "—"
-            });
-        }
-
-        return result;
-    }
-
-    /// <summary>
     /// Collects instant (0 ms) local context for a star system along NavRoute.json:
     /// active missions, community goals, stored ships/modules, saved notes, surface bookmarks, and Spansh route notes.
     /// </summary>

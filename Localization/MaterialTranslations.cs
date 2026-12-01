@@ -32,9 +32,7 @@ internal static class MaterialTranslations
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
-        Catalog.TryGetValue(language, out var text)
-            ? text
-            : throw new ArgumentException($"Idioma de materiales no compatible: {language}", nameof(language));
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
     {
@@ -44,13 +42,13 @@ internal static class MaterialTranslations
             var text = LanguageCatalog.GetSection(language, "materials").Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count != Keys.Length ||
                 Keys.Any(key => !text.TryGetValue(key, out string? value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"El catálogo de materiales está incompleto para {language}.");
+                throw new InvalidDataException($"Materials catalog is incomplete for '{language}'.");
             foreach (string key in new[] { "inventory", "filtered" })
             {
                 string format = text[key];
                 if (!format.Contains("{0}", StringComparison.Ordinal) ||
                     (key == "filtered" && !format.Contains("{1}", StringComparison.Ordinal)))
-                    throw new InvalidDataException($"Formato de materiales incompleto: {language}/{key}.");
+                    throw new InvalidDataException($"Invalid materials format template: {language}/{key}.");
                 _ = string.Format(CultureInfo.InvariantCulture, format, 1, 2);
             }
             catalog.Add(language, new ReadOnlyDictionary<string, string>(text));

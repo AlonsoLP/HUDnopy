@@ -578,6 +578,8 @@ public partial class MainWindow
         SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["frontierDisconnected"]);
     }
 
+    private string _lastCarrierCargoSignature = "";
+
     private void UpdateFrontierCapiDataUi(ShipState s)
     {
         if (CarrierCargoCard is not null && GridCarrierCargo is not null)
@@ -585,7 +587,18 @@ public partial class MainWindow
             var unifiedCarrier = UnifiedDataMerger.BuildUnifiedCarrierInventory(s.CarrierCargo, s.CarrierMarketOrders);
             CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (unifiedCarrier.Count > 0)
-                GridCarrierCargo.ItemsSource = unifiedCarrier;
+            {
+                string sig = string.Join('|', unifiedCarrier.Select(static r => $"{r.Commodity}:{r.StockDisplay}:{r.OrderType}:{r.MarketSummary}"));
+                if (!string.Equals(sig, _lastCarrierCargoSignature, StringComparison.Ordinal))
+                {
+                    _lastCarrierCargoSignature = sig;
+                    GridCarrierCargo.ItemsSource = unifiedCarrier;
+                }
+            }
+            else
+            {
+                _lastCarrierCargoSignature = "";
+            }
         }
 
         if (CarrierServicesCard is not null && TxtCarrierServices is not null)

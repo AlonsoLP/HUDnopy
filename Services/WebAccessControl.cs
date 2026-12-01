@@ -18,10 +18,17 @@ namespace HUDnopy.Services;
 /// </summary>
 internal sealed class WebAccessControl
 {
+    private const int MaxTrackedIps = 256;
+    private sealed class LoginAttemptState
+    {
+        public int Failures;
+        public DateTimeOffset BlockedUntil;
+        public DateTimeOffset LastSeen;
+    }
+
     private readonly Lock _gate = new();
     private readonly Dictionary<string, DateTimeOffset> _sessions = new(StringComparer.Ordinal);
-    private int _failures;
-    private DateTimeOffset _blockedUntil;
+    private readonly Dictionary<string, LoginAttemptState> _attemptsByIp = new(StringComparer.OrdinalIgnoreCase);
 
     public string Code { get; private set; } = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
 
@@ -34,8 +41,7 @@ internal sealed class WebAccessControl
         {
             Code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
             _sessions.Clear();
-            _failures = 0;
-            _blockedUntil = DateTimeOffset.MinValue;
+            _attemptsByIp.Clear();
             return Code;
         }
     }
@@ -64,13 +70,37 @@ internal sealed class WebAccessControl
         }
     }
 
-    public bool TryLogin(string code, out string? token, out bool blocked)
+    public bool TryLogin(string code, string remoteIp, out string? token, out bool blocked)
     {
+        string ipKey = string.IsNullOrWhiteSpace(remoteIp) ? "unknown" : remoteIp.Trim();
         lock (_gate)
         {
             var now = DateTimeOffset.UtcNow;
             token = null;
-            blocked = now < _blockedUntil;
+
+            if (!_attemptsByIp.TryGetValue(ipKey, out var state))
+            {
+                if (_attemptsByIp.Count >= MaxTrackedIps)
+                {
+                    foreach (string stale in _attemptsByIp
+                        .Where(kv => kv.Value.BlockedUntil <= now && (now - kv.Value.LastSeen).TotalMinutes >= 10)
+                        .Select(kv => kv.Key)
+                        .ToArray())
+                    {
+                        _attemptsByIp.Remove(stale);
+                    }
+                    if (_attemptsByIp.Count >= MaxTrackedIps)
+                    {
+                        string oldest = _attemptsByIp.MinBy(kv => kv.Value.LastSeen).Key;
+                        _attemptsByIp.Remove(oldest);
+                    }
+                }
+                state = new LoginAttemptState { LastSeen = now };
+                _attemptsByIp[ipKey] = state;
+            }
+            state.LastSeen = now;
+
+            blocked = now < state.BlockedUntil;
             if (blocked)
                 return false;
 
@@ -78,15 +108,16 @@ internal sealed class WebAccessControl
             byte[] supplied = Encoding.UTF8.GetBytes(code);
             if (supplied.Length != expected.Length || !CryptographicOperations.FixedTimeEquals(supplied, expected))
             {
-                if (++_failures >= 5)
+                if (++state.Failures >= 5)
                 {
-                    _failures = 0;
-                    _blockedUntil = now.AddMinutes(1);
+                    state.Failures = 0;
+                    state.BlockedUntil = now.AddMinutes(1);
                     blocked = true;
                 }
                 return false;
             }
-            _failures = 0;
+            state.Failures = 0;
+            state.BlockedUntil = DateTimeOffset.MinValue;
             foreach (string expired in _sessions.Where(session => session.Value <= now).Select(session => session.Key).ToArray())
                 _sessions.Remove(expired);
             if (_sessions.Count >= 64)

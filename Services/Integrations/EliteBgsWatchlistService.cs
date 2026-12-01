@@ -152,12 +152,17 @@ public sealed class EliteBgsWatchlistService : IDisposable
                     using var doc = JsonDocument.Parse(json);
                     results.AddRange(ParseFactionResponse(doc.RootElement));
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
                 catch
                 {
                     // Skip transient failure for individual faction query.
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
             var ordered = results
                 .OrderBy(static i => i.FactionName, StringComparer.CurrentCultureIgnoreCase)
                 .ThenByDescending(static i => i.InfluencePercent)
@@ -165,16 +170,23 @@ public sealed class EliteBgsWatchlistService : IDisposable
 
             _fileWatcher.ApplyCapiEnrichment(state => state.WatchedBgsFactions = ordered);
 
+            var activeConflictKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in ordered.Where(static i => i.HasConflict))
             {
                 string key = $"{item.FactionName}|{item.SystemName}|{item.State}|{item.ActiveStates}|{item.PendingStates}";
+                activeConflictKeys.Add(key);
                 if (_notifiedConflicts.Add(key))
                     ConflictDetected?.Invoke(item);
             }
+            _notifiedConflicts.IntersectWith(activeConflictKeys);
 
             LastStatus = $"EliteBGS: {ordered.Count} presences ({DateTime.Now:HH:mm:ss})";
             WatchlistUpdated?.Invoke(ordered);
             return (true, ordered, LastStatus);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -285,9 +297,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
             return;
         _disposed = true;
         try { _loopCts.Cancel(); } catch (ObjectDisposedException) { }
-        _timer.Dispose();
-        _loopCts.Dispose();
+        try { _timer.Dispose(); } catch { }
         _httpClient.Dispose();
-        _refreshLock.Dispose();
     }
 }

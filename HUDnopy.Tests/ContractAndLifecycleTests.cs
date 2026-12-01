@@ -141,28 +141,67 @@ internal static partial class Program
         // 3. Basic structural balance check for Web/app.js (catches accidental brace/paren truncation)
         int braceDepth = 0, parenDepth = 0;
         bool inSingle = false, inDouble = false, inTemplate = false, inLineComment = false, inBlockComment = false;
+        bool inRegex = false, inRegexClass = false;
+        char lastNonWs = '\0';
+        string lastWord = "";
+        int wordStart = -1;
         for (int i = 0; i < js.Length; i++)
         {
             char c = js[i];
             char next = i + 1 < js.Length ? js[i + 1] : '\0';
             if (inLineComment) { if (c == '\n') inLineComment = false; continue; }
             if (inBlockComment) { if (c == '*' && next == '/') { inBlockComment = false; i++; } continue; }
-            if (inSingle) { if (c == '\\') { i++; continue; } if (c == '\'') inSingle = false; continue; }
-            if (inDouble) { if (c == '\\') { i++; continue; } if (c == '"') inDouble = false; continue; }
-            if (inTemplate) { if (c == '\\') { i++; continue; } if (c == '`') inTemplate = false; continue; }
+            if (inSingle) { if (c == '\\') { i++; continue; } if (c == '\'') { inSingle = false; lastNonWs = '\''; } continue; }
+            if (inDouble) { if (c == '\\') { i++; continue; } if (c == '"') { inDouble = false; lastNonWs = '"'; } continue; }
+            if (inTemplate) { if (c == '\\') { i++; continue; } if (c == '`') { inTemplate = false; lastNonWs = '`'; } continue; }
+            if (inRegex)
+            {
+                if (c == '\\') { i++; continue; }
+                if (c == '[') { inRegexClass = true; continue; }
+                if (inRegexClass) { if (c == ']') inRegexClass = false; continue; }
+                if (c == '/') { inRegex = false; lastNonWs = '/'; }
+                continue;
+            }
+
+            if (char.IsLetterOrDigit(c) || c == '_' || c == '$')
+            {
+                if (wordStart < 0) wordStart = i;
+            }
+            else if (wordStart >= 0)
+            {
+                lastWord = js.Substring(wordStart, i - wordStart);
+                wordStart = -1;
+            }
 
             if (c == '/' && next == '/') { inLineComment = true; i++; continue; }
             if (c == '/' && next == '*') { inBlockComment = true; i++; continue; }
-            if (c == '\'') { inSingle = true; continue; }
-            if (c == '"') { inDouble = true; continue; }
-            if (c == '`') { inTemplate = true; continue; }
+            if (c == '/' && (lastNonWs == '\0' ||
+                             "([,{=:;!&|?+-*%~^<>".Contains(lastNonWs) ||
+                             (char.IsLetterOrDigit(lastNonWs) &&
+                              lastWord is "return" or "case" or "throw" or "typeof" or "in" or "of" or "else" or "await" or "yield")))
+            {
+                inRegex = true;
+                inRegexClass = false;
+                continue;
+            }
+            if (c == '\'') { inSingle = true; lastWord = ""; continue; }
+            if (c == '"') { inDouble = true; lastWord = ""; continue; }
+            if (c == '`') { inTemplate = true; lastWord = ""; continue; }
 
             if (c == '{') braceDepth++;
             else if (c == '}') braceDepth--;
             else if (c == '(') parenDepth++;
             else if (c == ')') parenDepth--;
+
+            if (!char.IsWhiteSpace(c))
+            {
+                if (!char.IsLetterOrDigit(c) && c != '_' && c != '$')
+                    lastWord = "";
+                lastNonWs = c;
+            }
         }
         Assert(braceDepth == 0, $"Unbalanced braces in Web/app.js (depth={braceDepth}).");
+        Assert(parenDepth == 0, $"Unbalanced parentheses in Web/app.js (depth={parenDepth}).");
     }
 
     private static async Task TestOptInIsolationAndDisposeAsync()

@@ -53,8 +53,13 @@ public static class UpdateCheckService
             string tag = doc.RootElement.TryGetProperty("tag_name", out var tp) && tp.ValueKind == JsonValueKind.String
                 ? (tp.GetString() ?? "").Trim()
                 : "";
-            string htmlUrl = doc.RootElement.TryGetProperty("html_url", out var up) && up.ValueKind == JsonValueKind.String
+            string rawHtmlUrl = doc.RootElement.TryGetProperty("html_url", out var up) && up.ValueKind == JsonValueKind.String
                 ? (up.GetString() ?? ReleasesPageUrl)
+                : ReleasesPageUrl;
+            string htmlUrl = Uri.TryCreate(rawHtmlUrl, UriKind.Absolute, out var parsedUrl) &&
+                             parsedUrl.Scheme == Uri.UriSchemeHttps &&
+                             string.Equals(parsedUrl.Host, "github.com", StringComparison.OrdinalIgnoreCase)
+                ? parsedUrl.AbsoluteUri
                 : ReleasesPageUrl;
 
             if (string.IsNullOrWhiteSpace(tag))
@@ -67,6 +72,10 @@ public static class UpdateCheckService
                 : $"Up to date (v{current})";
             return new(true, newer, current, cleanLatest, htmlUrl, msg);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("UpdateCheck", "Release check failed", ex);
@@ -75,25 +84,40 @@ public static class UpdateCheckService
     }
 
     /// <summary>
-    /// Compares two semantic version strings (ignoring leading 'v' and pre-release suffixes).
+    /// Compares two semantic version strings (handling leading 'v', 2/3/4 segments, and pre-release vs stable).
     /// </summary>
     public static bool IsNewerVersion(string currentVersion, string latestTag)
     {
-        if (!TryParseCoreVersion(currentVersion, out var cur) || !TryParseCoreVersion(latestTag, out var lat))
+        if (!TryParseCoreVersion(currentVersion, out var cur, out bool curPre) ||
+            !TryParseCoreVersion(latestTag, out var lat, out bool latPre))
             return false;
-        return lat > cur;
+        if (lat != cur)
+            return lat > cur;
+        return curPre && !latPre;
     }
 
-    private static bool TryParseCoreVersion(string raw, out Version version)
+    private static bool TryParseCoreVersion(string raw, out Version version, out bool isPreRelease)
     {
-        version = new Version(0, 0, 0);
+        version = new Version(0, 0, 0, 0);
+        isPreRelease = false;
         if (string.IsNullOrWhiteSpace(raw))
             return false;
         string clean = raw.Trim().TrimStart('v', 'V');
-        int dash = clean.IndexOf('-');
-        if (dash >= 0) clean = clean[..dash];
         int plus = clean.IndexOf('+');
         if (plus >= 0) clean = clean[..plus];
-        return Version.TryParse(clean, out version!);
+        int dash = clean.IndexOf('-');
+        if (dash >= 0)
+        {
+            isPreRelease = true;
+            clean = clean[..dash];
+        }
+        if (!Version.TryParse(clean, out var parsed) || parsed is null)
+            return false;
+        version = new Version(
+            parsed.Major,
+            parsed.Minor,
+            parsed.Build < 0 ? 0 : parsed.Build,
+            parsed.Revision < 0 ? 0 : parsed.Revision);
+        return true;
     }
 }

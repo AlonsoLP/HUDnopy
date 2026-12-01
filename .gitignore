@@ -3,6 +3,8 @@ bin/
 obj/
 publish/
 dist/
+TestResults/
+test-results.xml
 installer/Output/
 .vs/
 *.user

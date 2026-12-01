@@ -7,6 +7,24 @@
 // Description: Live WebSocket client, MFD rendering, and COVAS AI web UI.
 // -----------------------------------------------------------------------------
 
+function formatNumber(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return '0';
+  try {
+    return num.toLocaleString(sectionLanguage || undefined);
+  } catch {
+    return String(num);
+  }
+}
+
+function formatText(template, ...args) {
+  let out = String(template ?? '');
+  for (let i = 0; i < args.length; i++) {
+    out = out.replaceAll(`{${i}}`, String(args[i] ?? ''));
+  }
+  return out;
+}
+
 let lastPayload = null;
 let lastDeckRenderKey = null;
 let hasAlertSnapshot = false;
@@ -34,11 +52,17 @@ let lastStatusMatrixKey = null;
 let cachedNumberFormatLang = null;
 let cachedNumberFormatter = null;
 let selectedGalnetIndex = 0;
-let webErrorReportsSent = 0;
+let webErrorWindowMinute = 0;
+let webErrorReportsInWindow = 0;
 
 function reportWebClientError(message, source, stack) {
-  if (webErrorReportsSent >= 10) return;
-  webErrorReportsSent++;
+  const nowMin = Math.floor(Date.now() / 60000);
+  if (nowMin !== webErrorWindowMinute) {
+    webErrorWindowMinute = nowMin;
+    webErrorReportsInWindow = 0;
+  }
+  if (webErrorReportsInWindow >= 5) return;
+  webErrorReportsInWindow++;
   try {
     const cleanStack = String(stack || '').replace(/https?:\/\/[^/\s)]+/gi, '').slice(0, 800);
     fetch('/api/client-error', {
@@ -208,7 +232,8 @@ function renderSpansh(view) {
     console.error('Falta la presentación de Spansh recibida del servidor.');
     return;
   }
-  const renderKey = JSON.stringify([sectionLanguage, view]);
+  const unifiedStations = Array.isArray(lastPayload && lastPayload.unifiedStations) ? lastPayload.unifiedStations : null;
+  const renderKey = JSON.stringify([sectionLanguage, view, unifiedStations]);
   if (renderKey === lastSpanshRenderKey) return;
   lastSpanshRenderKey = renderKey;
 
@@ -261,7 +286,6 @@ function renderSpansh(view) {
 
   // Unified System Stations (Journal + Spansh + EDSM)
   const spanshSecEl = document.getElementById('spanshSection');
-  const unifiedStations = Array.isArray(lastPayload && lastPayload.unifiedStations) ? lastPayload.unifiedStations : null;
   if (unifiedStations) {
     if (unifiedStations.length > 0 && spanshSecEl) spanshSecEl.hidden = false;
     renderRows('spanshStationsTableBody', unifiedStations,
@@ -363,9 +387,11 @@ const formatCount = value => {
 
 async function sendCmd(actionId) {
   playWebLocalClickSfx();
+  triggerWebHaptic(String(actionId || '').startsWith('Macro:') ? 'confirm' : 'tap');
   try {
     const res = await fetch('/api/command/' + encodeURIComponent(actionId), { method: 'POST' });
     const data = await res.json();
+    if (data && (data.success === false || data.ok === false)) triggerWebHaptic('warn');
     showToast(data.message || (inputTranslations ? inputTranslations.commandFallback.replace('{0}', actionId) : 'Comando: ' + actionId));
     if (data.state && lastPayload && data.sectionLanguage === sectionLanguage) {
       lastPayload.state = data.state;
@@ -376,6 +402,7 @@ async function sendCmd(actionId) {
     }
   } catch (e) {
     console.error('Command request failed:', e);
+    triggerWebHaptic('warn');
     showToast(inputTranslations ? inputTranslations.commandError : 'Error al enviar comando');
   }
 }
@@ -613,6 +640,15 @@ function renderState(payload) {
         element.title = value;
         element.setAttribute('aria-label', value);
       });
+      if (payload.uiTranslations) {
+        document.querySelectorAll('[data-ui-key]').forEach(element => {
+          const value = payload.uiTranslations[element.dataset.uiKey];
+          if (typeof value === 'string' && value) {
+            element.textContent = value;
+            element.lang = sectionLanguage;
+          }
+        });
+      }
       document.querySelectorAll('[data-flight-key]').forEach(element => {
         const value = flightTranslations[element.dataset.flightKey];
         if (typeof value !== 'string' || !value) {
@@ -722,8 +758,9 @@ function renderState(payload) {
   applyNavigationMenuPosition(payload.navigationMenuPosition);
   document.body.classList.toggle('hide-nav-labels', payload.hideNavigationMenuText === true);
   renderAlerts(payload);
-  document.getElementById('spanshSection').hidden = payload.spanshEnabled !== true;
-  if (payload.spanshEnabled === true) renderSpansh(payload.spanshView);
+  const hasUnifiedStations = Array.isArray(payload.unifiedStations) && payload.unifiedStations.length > 0;
+  document.getElementById('spanshSection').hidden = payload.spanshEnabled !== true && !hasUnifiedStations;
+  if (payload.spanshEnabled === true || hasUnifiedStations) renderSpansh(payload.spanshView);
   renderCarrier(payload.carrierView);
   const s = payload.state;
   if (!s) return;
@@ -773,7 +810,6 @@ function renderState(payload) {
     ? formatOperation('backpackCount', backpack.length)
     : operations.backpackWaiting;
   window.__lastUnifiedOnFoot = Array.isArray(payload.unifiedOnFoot) ? payload.unifiedOnFoot : [];
-  renderWebShipLockerFilter();
 
   renderMarket(payload);
 
@@ -1432,7 +1468,6 @@ function renderState(payload) {
   ], flightTranslations.modulesWaiting);
 
   const shipLocker = s.ShipLockerInventory || [];
-  window.__lastShipLocker = shipLocker;
   document.getElementById('shipLockerStatus').textContent = shipLocker.length === 0
     ? operations.shipLockerWaiting
     : formatOperation('shipLockerCount', shipLocker.length);
@@ -1526,7 +1561,12 @@ function renderState(payload) {
     f => f.DataSource || 'Journal'
   ], flightTranslations.bgsNoPowerplay);
 
-  const routeLy = parseFloat(document.getElementById('webCarrierRouteLy')?.value);
+  const routeLyEl = document.getElementById('webCarrierRouteLy');
+  if (routeLyEl && !routeLyEl.dataset.tritiumBound) {
+    routeLyEl.dataset.tritiumBound = '1';
+    routeLyEl.addEventListener('input', () => { if (lastPayload) renderState(lastPayload); });
+  }
+  const routeLy = parseFloat(routeLyEl?.value);
   const tritEl = document.getElementById('webCarrierTritiumResult');
   if (Number.isFinite(routeLy) && routeLy > 0) {
     const cap = s.Carrier?.Capacity || 0, free = s.Carrier?.FreeSpace || 0;
@@ -1834,6 +1874,16 @@ function renderState(payload) {
   if (autoCtxEl && typeof payload.autoContextDeck === 'boolean')
     autoCtxEl.checked = payload.autoContextDeck;
 
+  if (payload.autoContextDeck && payload.autoContextDeckTabId) {
+    if (payload.autoContextDeckTabId !== lastWebAutoContextTabId) {
+      lastWebAutoContextTabId = payload.autoContextDeckTabId;
+      activeSectionByTab.set('tab-deck', payload.autoContextDeckTabId);
+      lastDeckRenderKey = '';
+    }
+  } else {
+    lastWebAutoContextTabId = '';
+  }
+
   // Deck de controles
   if (Array.isArray(payload.deckTabs)) {
     renderCustomDeckTabs(payload.deckTabs);
@@ -2000,6 +2050,7 @@ function renderMaterials(state) {
 }
 
 const webDeckConfirmPending = new Map();
+let lastWebAutoContextTabId = '';
 
 function renderCustomDeckTabs(tabs) {
   const search = document.getElementById('deckSearch').value.trim().toLocaleLowerCase();
@@ -2009,6 +2060,7 @@ function renderCustomDeckTabs(tabs) {
 
   const container = document.getElementById('deckContainer');
   container.replaceChildren();
+  webDeckConfirmPending.clear();
   let renderedCount = 0;
 
   for (const tab of tabs) {
@@ -2066,7 +2118,7 @@ function renderCustomDeckTabs(tabs) {
           const exp = webDeckConfirmPending.get(b.Id) || 0;
           if (now > exp) {
             webDeckConfirmPending.set(b.Id, now + 2500);
-            titleSpan.textContent = '⚠ PULSA OTRA VEZ';
+            titleSpan.textContent = deckTranslations.confirmTapAgain || '⚠ TAP AGAIN';
             button.style.borderColor = '#EF4444';
             setTimeout(() => {
               if ((webDeckConfirmPending.get(b.Id) || 0) <= Date.now()) {
@@ -2079,6 +2131,7 @@ function renderCustomDeckTabs(tabs) {
           }
           webDeckConfirmPending.delete(b.Id);
           titleSpan.textContent = b.Label || b.ActionId;
+          button.style.borderColor = b.IsActive ? '#22C55E' : (b.AccentHex || '');
         }
         sendCmd(b.ActionId);
       });
@@ -2143,8 +2196,7 @@ function connectWs() {
       connectionKey = 'disconnected';
       badge.textContent = 'DISCONNECTED ↻';
       badge.style.cursor = 'pointer';
-      badge.onclick = () => { badge.onclick = null; badge.style.cursor = ''; checkWebMicrophoneAvailability();
-connectWs(); };
+      badge.onclick = () => { badge.onclick = null; badge.style.cursor = ''; connectWs(); };
       fetch('/api/state', { cache: 'no-store' }).then(response => {
         if (response.status === 401)
           location.replace('/login');
@@ -2219,45 +2271,6 @@ function appendWebAiChatBubble(who, msg) {
   webAiChatExportLines.push(`[${ts}] ${who}: ${String(msg).trim()}`);
 }
 
-function appendWebAiConfigProposal(proposal) {
-  const log = document.getElementById('webAiChatLog');
-  if (!log || !proposal) return;
-  const id = proposal.Id || proposal.id || '';
-  const question = proposal.QuestionSummary || proposal.questionSummary || '';
-  if (!id || !question) return;
-  const card = document.createElement('div');
-  card.className = 'ai-proposal-card';
-  const textEl = document.createElement('span');
-  textEl.textContent = `⚙ ${question}`;
-  const actionsEl = document.createElement('div');
-  actionsEl.className = 'ai-proposal-actions';
-  const okBtn = document.createElement('button');
-  okBtn.type = 'button';
-  okBtn.className = 'deck-button icon-action-btn';
-  okBtn.textContent = '✓';
-  okBtn.onclick = async () => {
-    okBtn.disabled = true;
-    try {
-      const res = await postWebJson('/api/ai/config-proposal/apply', { id });
-      actionsEl.remove();
-      textEl.textContent = res.success ? `✓ ${res.message || question}` : `⚠ ${res.message || 'Error'}`;
-      textEl.style.color = res.success ? 'var(--hud-accent)' : 'var(--hud-danger)';
-    } catch (err) {
-      okBtn.disabled = false;
-      showToast(`⚠ ${err}`);
-    }
-  };
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'deck-button icon-action-btn';
-  cancelBtn.textContent = '✕';
-  cancelBtn.onclick = () => card.remove();
-  actionsEl.append(okBtn, cancelBtn);
-  card.append(textEl, actionsEl);
-  log.append(card);
-  log.scrollTop = log.scrollHeight;
-}
-
 function copyWebAiChat() {
   if (!webAiChatExportLines.length) return;
   copyWebQuickText(webAiChatExportLines.join('\n\n'));
@@ -2325,7 +2338,7 @@ async function sendWebAiPrompt(overrideText) {
   try {
     const data = await postWebJson('/api/ai/ask', { prompt });
     append('COVAS', data.reply || '---');
-    if (Array.isArray(data.proposals) && data.proposals.length > 0) {
+    if (Array.isArray(data.proposals)) {
       renderWebCovasProposalPopup({ pendingAiProposals: data.proposals });
     }
   } catch (err) {
@@ -2411,6 +2424,7 @@ function toggleWebAiHandsFree() {
   const btn = document.getElementById('btnWebAiHandsFree');
   if (webAiHandsFreeActive) {
     webAiHandsFreeActive = false;
+    if (webAiHandsFreeRestartTimer) { clearTimeout(webAiHandsFreeRestartTimer); webAiHandsFreeRestartTimer = null; }
     if (webAiRecognition) { try { webAiRecognition.stop(); } catch { } }
     if (btn) {
       btn.textContent = '🎙';
@@ -2435,9 +2449,20 @@ function toggleWebAiHandsFree() {
 }
 
 let webWakeWordFollowUpUntilMs = 0;
+let webAiHandsFreeRestartTimer = null;
+
+function scheduleWebAiHandsFreeRestart(delayMs) {
+  if (!webAiHandsFreeActive) return;
+  if (webAiHandsFreeRestartTimer) clearTimeout(webAiHandsFreeRestartTimer);
+  webAiHandsFreeRestartTimer = setTimeout(() => {
+    webAiHandsFreeRestartTimer = null;
+    startWebAiHandsFreeLoop();
+  }, delayMs);
+}
 
 function startWebAiHandsFreeLoop() {
-  if (!webAiHandsFreeActive) return;
+  if (!webAiHandsFreeActive || webAiRecognition) return;
+  if (webAiHandsFreeRestartTimer) { clearTimeout(webAiHandsFreeRestartTimer); webAiHandsFreeRestartTimer = null; }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return;
   webAiRecognition = new SR();
@@ -2452,8 +2477,11 @@ function startWebAiHandsFreeLoop() {
     const inFollowUp = followUpEnabled && Date.now() <= webWakeWordFollowUpUntilMs;
     const wakeWord = String((lastPayload && lastPayload.aiWakeWord) || 'COVAS').trim();
     if (requireWake && !inFollowUp && wakeWord) {
-      const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-      if (!norm(transcript).includes(norm(wakeWord))) return;
+      const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+      const nt = norm(transcript);
+      const hasWake = nt.includes(norm(wakeWord));
+      const explicitProposalCmd = !!activeWebCovasProposalId && /^((tout|alle)\s+)?(confirmar|confirma|aceptar|acepta|aplicar|aplica|cancelar|cancela|descartar|descarta|rechazar|confirm|accept|apply|cancel|dismiss|reject|confirmer|accepter|appliquer|annuler|bestatigen|akzeptieren|anwenden|abbrechen|verwerfen|aceitar|подтвердить|применить|отменить|отклонить)(\s+(todo|todos|todas|all|tudo|все))?$/.test(nt);
+      if (!hasWake && !explicitProposalCmd) return;
     }
     if (requireWake && followUpEnabled) {
       webWakeWordFollowUpUntilMs = Date.now() + followUpSeconds * 1000;
@@ -2464,11 +2492,11 @@ function startWebAiHandsFreeLoop() {
   };
   webAiRecognition.onend = () => {
     webAiRecognition = null;
-    if (webAiHandsFreeActive) setTimeout(startWebAiHandsFreeLoop, 400);
+    scheduleWebAiHandsFreeRestart(400);
   };
   webAiRecognition.onerror = () => {
     webAiRecognition = null;
-    if (webAiHandsFreeActive) setTimeout(startWebAiHandsFreeLoop, 1000);
+    scheduleWebAiHandsFreeRestart(1000);
   };
   try { webAiRecognition.start(); } catch { }
 }
@@ -2478,7 +2506,7 @@ function setWebAiVisualizerListening(active) {
   const aiBeacon = document.getElementById('webAiVizBeacon');
   const aiSub = document.getElementById('webAiVizSub');
   if (!aiBox || !aiBeacon || !aiSub) return;
-  const fl = (lastPayload && lastPayload.flight) || {};
+  const fl = (lastPayload && (lastPayload.flightTranslations || lastPayload.flight)) || {};
   if (active) {
     aiBox.classList.add('active');
     aiBeacon.textContent = fl.vizListening || '● LISTENING';
@@ -2518,7 +2546,13 @@ function toggleWebAiVoice() {
     btn.textContent = '🎤';
     if (!webAiHandsFreeActive) setWebAiVisualizerListening(false);
   };
-  webAiRecognition.start();
+  try {
+    webAiRecognition.start();
+  } catch {
+    webAiRecognition = null;
+    if (btn) btn.textContent = '🎤';
+    if (!webAiHandsFreeActive) setWebAiVisualizerListening(false);
+  }
 }
 
 async function runWebTableQuery(url, statusId, tbodyId, loadingText, itemsKey, rowHtmlFn, statusFormatter) {
@@ -2668,13 +2702,13 @@ function updateWebSurfaceGuidance(stateArg) {
   const tLon = parseFloat((document.getElementById('webTargetLon')?.value || '').replace(',', '.'));
   if (!Number.isFinite(tLat) || !Number.isFinite(tLon)) {
     if (tapeEl) tapeEl.hidden = true;
-    guideEl.textContent = flightTranslations.surfaceGuidancePrompt || '';
+    guideEl.textContent = flightTranslations?.surfaceGuidancePrompt || '';
     return;
   }
 
   if (!s || !s.HasLatLong) {
     if (tapeEl) tapeEl.hidden = true;
-    guideEl.textContent = flightTranslations.noSurface || '';
+    guideEl.textContent = flightTranslations?.noSurface || '';
     return;
   }
 
@@ -2708,7 +2742,7 @@ function updateWebSurfaceGuidance(stateArg) {
     tapeEl.hidden = false;
   }
 
-  guideEl.textContent = `${arrow} ` + (flightTranslations.surfaceGuidanceResult || '{0}° · {1}')
+  guideEl.textContent = `${arrow} ` + (flightTranslations?.surfaceGuidanceResult || '{0}° · {1}')
     .replace('{0}', Math.round(bearing))
     .replace('{1}', distStr);
 }
@@ -2815,19 +2849,43 @@ let activeWebCovasProposalId = '';
 
 function renderWebCovasProposalPopup(payload) {
   const popup = document.getElementById('webCovasProposalPopup');
+  const tagEl = document.getElementById('webCovasProposalTag');
   const qEl = document.getElementById('webCovasProposalQuestion');
+  const allBtn = document.getElementById('btnWebApplyAllCovasProposals');
   if (!popup || !qEl) return;
   const list = Array.isArray(payload?.pendingAiProposals) ? payload.pendingAiProposals : [];
   if (!list.length) {
     activeWebCovasProposalId = '';
     popup.hidden = true;
+    if (allBtn) allBtn.hidden = true;
     return;
   }
-  const latest = list[list.length - 1];
-  activeWebCovasProposalId = latest.Id || latest.id || '';
-  qEl.textContent = latest.QuestionSummary || latest.questionSummary || '';
+  const next = list[0];
+  activeWebCovasProposalId = next.Id || next.id || '';
+  if (tagEl) tagEl.textContent = list.length > 1 ? `🤖 COVAS · 1/${list.length}` : '🤖 COVAS';
+  if (allBtn) allBtn.hidden = list.length <= 1;
+  qEl.textContent = next.QuestionSummary || next.questionSummary || '';
   popup.hidden = !activeWebCovasProposalId;
 }
+
+async function applyAllWebCovasProposals() {
+  const btn = document.getElementById('btnWebApplyAllCovasProposals');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postWebJson('/api/ai/config-proposal/apply-all', {});
+    triggerWebHaptic(res.success ? 'confirm' : 'warn');
+    showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
+    const popup = document.getElementById('webCovasProposalPopup');
+    if (popup) popup.hidden = true;
+    if (btn) btn.hidden = true;
+    activeWebCovasProposalId = '';
+  } catch (err) {
+    showToast(`⚠ ${err}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.applyAllWebCovasProposals = applyAllWebCovasProposals;
 
 async function applyWebCovasProposalPopup() {
   if (!activeWebCovasProposalId) return;
@@ -2836,6 +2894,7 @@ async function applyWebCovasProposalPopup() {
   if (btn) btn.disabled = true;
   try {
     const res = await postWebJson('/api/ai/config-proposal/apply', { id });
+    triggerWebHaptic(res.success ? 'confirm' : 'warn');
     showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
     const popup = document.getElementById('webCovasProposalPopup');
     if (popup) popup.hidden = true;
@@ -3557,13 +3616,13 @@ async function searchWebArdentMarket() {
 
 async function refreshWebEliteBgs() {
   const status = document.getElementById('webEliteBgsStatus');
-  if (status) status.textContent = 'EliteBGS...';
+  if (status) { status.hidden = false; status.textContent = 'EliteBGS...'; }
   try {
     const resp = await fetch('/api/bgs/refresh', { method: 'POST' });
     const data = await resp.json();
-    if (status) status.textContent = data.message || '';
+    if (status) { status.hidden = false; status.textContent = data.message || ''; }
   } catch (err) {
-    if (status) status.textContent = String(err);
+    if (status) { status.hidden = false; status.textContent = String(err); }
   }
 }
 
@@ -4038,7 +4097,7 @@ function renderWebCockpitRadio(status, stations, presets, opts, fl) {
         const active = st.Id && curId && st.Id.toLowerCase() === curId.toLowerCase();
         const label = st.Name.length > 18 ? `${st.Name.slice(0, 17)}…` : st.Name;
         const borderStyle = active ? 'border-color:var(--hud-accent);color:var(--hud-accent);' : '';
-        return `<button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;font-size:0.78rem;${borderStyle}" onclick="playWebRadioPreset('${escapeHtml(st.Id)}')">CH ${idx + 1} · ${escapeHtml(label)}</button>`;
+        return `<button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;font-size:0.78rem;${borderStyle}" data-station-id="${escapeHtml(st.Id)}" onclick="playWebRadioPreset(this.dataset.stationId)">CH ${idx + 1} · ${escapeHtml(label)}</button>`;
       }).join('');
     }
   }
@@ -4082,6 +4141,15 @@ function renderWebCockpitRadio(status, stations, presets, opts, fl) {
       npEl.textContent = status.NowPlaying
         ? `♪ ${status.NowPlaying}`
         : (status.IsPlaying ? `♪ ${status.StationName} · ${t('radioNowPlayingNone', 'Awaiting ICY transmission metadata...')}` : `♪ ${t('radioNowPlayingNone', 'Awaiting ICY transmission metadata...')}`);
+    }
+    const sleepSel = document.getElementById('webRadioSleepTimer');
+    if (sleepSel && document.activeElement !== sleepSel) {
+      const mins = Number(status.SleepTimerRemainingMinutes || 0);
+      if (mins <= 0) sleepSel.value = '0';
+      else {
+        const matchOpt = [...sleepSel.options].find(o => Number(o.value) >= mins && Number(o.value) > 0);
+        if (matchOpt) sleepSel.value = matchOpt.value;
+      }
     }
     const sleepSuffix = status.SleepTimerRemainingMinutes > 0 ? ` · ⏱ ${status.SleepTimerRemainingMinutes} min` : '';
     if (stEl) stEl.textContent = (status.IsDucked ? `${status.StatusMessage} (Ducked)` : (status.StatusMessage || 'Standby')) + sleepSuffix;
@@ -4379,8 +4447,10 @@ function openWebRowDetailFromTr(tr) {
   if (cells.length === 1 && cells[0].hasAttribute('colspan')) return;
 
   currentWebRowDetailTr = tr;
+  currentWebRowDetailTbodyId = tr.parentElement?.id || '';
   const rows = getNavigableWebTableRows(table);
   const rowIndex = Math.max(0, rows.indexOf(tr));
+  currentWebRowDetailRowIndex = rowIndex;
   const counterEl = document.getElementById('webRowDetailCounter');
   const prevBtn = document.getElementById('btnWebPrevRowDetail');
   const nextBtn = document.getElementById('btnWebNextRowDetail');
@@ -4478,7 +4548,7 @@ function openWebRowDetailFromTr(tr) {
     const body = stateObj.ExplorationBodies.find(b => b.BodyName === rawName || b.HierarchyName === fields[0]?.value);
     if (body) {
       if (typeof body.Landable === 'boolean') addWebFieldIfNew(dp.landable || 'Landable', body.Landable ? (dp.yes || 'Yes') : (dp.no || 'No'));
-      if (typeof body.SurfaceGravity === 'number') addWebFieldIfNew(dp.gravity || 'Gravity', `${body.SurfaceGravity.toFixed(2)} G`);
+      if (typeof body.SurfaceGravity === 'number') addWebFieldIfNew(dp.gravity || 'Gravity', `${(body.SurfaceGravity / 9.80665).toFixed(2)} G`);
       if (typeof body.SurfaceTemperatureKelvin === 'number') addWebFieldIfNew(dp.temperature || 'Temperature', `${Math.round(body.SurfaceTemperatureKelvin)} K`);
       addWebFieldIfNew(dp.atmosphere || 'Atmosphere', body.Atmosphere);
       addWebFieldIfNew(dp.volcanism || 'Volcanism', body.Volcanism);
@@ -4525,8 +4595,8 @@ function openWebRowDetailFromTr(tr) {
       addWebFieldIfNew(dp.vessel || 'Vessel', c.Vessel);
       if (c.MissionId) addWebFieldIfNew(dp.mission || 'Mission', dp.missionCargo || 'Mission cargo');
     }
-  } else if (detailTbodyId === 'materialsTableBody' && Array.isArray(stateObj.Materials)) {
-    const mat = stateObj.Materials.find(x => (x.DisplayName || x.Name) === fields[0]?.value || x.Name === fields[0]?.value);
+  } else if (detailTbodyId === 'materialsTableBody' && Array.isArray(stateObj.MaterialsInventory)) {
+    const mat = stateObj.MaterialsInventory.find(x => (x.DisplayName || x.Name) === fields[0]?.value || x.Name === fields[0]?.value);
     if (mat) {
       if (mat.CountWithCapacityDisplay) addWebFieldIfNew(dp.capacity || 'Capacity', mat.CountWithCapacityDisplay);
       if (mat.Grade) addWebFieldIfNew(dp.rarity || 'Rarity', `G${mat.Grade}`);
@@ -4637,9 +4707,9 @@ let currentWebRowDetailCovasBtn = null;
 
 function resolveWebCovasKind(tbodyId, category) {
   if (tbodyId === 'explorationBodiesTableBody') return 'body';
-  if (tbodyId === 'routeTableBody' || tbodyId === 'webSpanshStationsTableBody') return 'system';
-  if (tbodyId === 'missionsTableBody' || tbodyId === 'cgTableBody') return 'mission';
-  if (tbodyId === 'modulesTableBody' || tbodyId === 'engineersTableBody' || tbodyId === 'storedShipsTableBody' || tbodyId === 'storedModulesTableBody') return 'module';
+  if (tbodyId === 'routeTableBody' || tbodyId === 'spanshStationsTableBody') return 'system';
+  if (tbodyId === 'missionsTableBody' || tbodyId === 'webCommunityGoalsTableBody') return 'mission';
+  if (tbodyId === 'shipModulesTableBody' || tbodyId === 'engineersTableBody' || tbodyId === 'webStoredShipsTableBody' || tbodyId === 'webStoredModulesTableBody') return 'module';
   if (tbodyId === 'cargoTableBody' || tbodyId === 'materialsTableBody' || tbodyId === 'marketTableBody') return 'cargo';
   if (tbodyId === 'webGalnetTableBody') return 'galnet';
   const cat = String(category || '').toLowerCase();
@@ -4773,6 +4843,7 @@ function copyWebQuickText(text) {
 
 function openWebStandaloneDetail(category, title, fields, actions) {
   currentWebRowDetailTr = null;
+  currentWebDashboardCardIndex = -1;
   const prevBtn = document.getElementById('btnWebPrevRowDetail');
   const nextBtn = document.getElementById('btnWebNextRowDetail');
   const counterEl = document.getElementById('webRowDetailCounter');
@@ -4848,7 +4919,7 @@ function openWebHeaderModuleDetail(module) {
         .sort((a, b) => a.HealthPercent - b.HealthPercent).slice(0, 6)
         .map(m => `${m.DisplayName}: ${Math.round(m.HealthPercent)}%`);
       title = `${s.ShipName || ''} (${s.ShipType || ''})`.trim() || title;
-      fields.push({ label: dp.hull || 'Hull', value: `${Math.round((s.HullHealth || 0) * 100)}%` });
+      fields.push({ label: dp.hull || 'Hull', value: `${Math.round(Number(s.HullHealth) || 0)}%` });
       fields.push({ label: dp.shields || 'Shields', value: s.ShieldsUp ? (dp.shieldsUp || 'Up') : (dp.shieldsDown || 'Down') });
       fields.push({ label: dp.hardpoints || 'Hardpoints', value: s.HardpointsDeployed ? (dp.yes || 'Yes') : (dp.no || 'No') });
       fields.push({ label: dp.silentRunning || 'Silent running', value: s.SilentRunning ? (dp.yes || 'Yes') : (dp.no || 'No') });
@@ -4927,12 +4998,179 @@ function openWebHeaderModuleDetail(module) {
   openWebStandaloneDetail((module.Label || 'DETALLE').toUpperCase(), title, fields, actions);
 }
 
+const WEB_DASHBOARD_CARD_IDS = ['commander', 'location', 'vitals', 'session', 'alerts', 'route', 'activity'];
+let currentWebDashboardCardIndex = -1;
+
+function openWebDashboardCardDetail(index) {
+  const payload = lastPayload;
+  if (!payload || !payload.state) return;
+  const clamped = Math.max(0, Math.min(WEB_DASHBOARD_CARD_IDS.length - 1, index));
+  const cardId = WEB_DASHBOARD_CARD_IDS[clamped];
+  const s = payload.state;
+  const dp = payload.detailPopup || {};
+  const dash = payload.dashboardTranslations || payload.dashboard || {};
+  const fl = payload.flightTranslations || payload.flight || {};
+
+  let category = '';
+  let title = '---';
+  const fields = [];
+  const actions = [];
+
+  switch (cardId) {
+    case 'commander': {
+      category = (dash.commanderAndShip || 'COMMANDER & SHIP').toUpperCase();
+      title = s.CommanderName || 'CMDR';
+      fields.push({ label: dp.currentShip || 'Current ship', value: `${s.ShipName || '---'} (${s.ShipType || '---'} · ${s.ShipIdent || '---'})` });
+      fields.push({ label: 'CR', value: `${formatNumber(s.Credits || 0)} CR` });
+      fields.push({ label: dp.legalStatus || 'Legal status', value: s.LegalState || '—' });
+      if (s.PowerplaySummary) fields.push({ label: 'Powerplay', value: s.PowerplaySummary });
+      if (s.InaraProfile && s.InaraProfile.SquadronName) {
+        fields.push({ label: 'Squadron', value: s.InaraProfile.SquadronRank ? `${s.InaraProfile.SquadronName} (${s.InaraProfile.SquadronRank})` : s.InaraProfile.SquadronName });
+      }
+      if (s.Carrier && s.Carrier.Name) {
+        fields.push({ label: 'Fleet Carrier', value: `${s.Carrier.Name} (${s.Carrier.Callsign || ''}) · ${s.Carrier.System || ''}` });
+      }
+      const profileRows = Array.isArray(payload.operationsView?.profile) ? payload.operationsView.profile : [];
+      if (profileRows.length > 0) {
+        fields.push({ label: dp.summary || 'Summary', value: profileRows.slice(0, 8).map(r => `${r.name || r.Name || ''}: ${r.value || r.Value || ''}`).join('\n') });
+      }
+      const edsyUrl = payload.loadoutLinks?.edsyUrl || payload.loadoutLinks?.edsy;
+      const coriolisUrl = payload.loadoutLinks?.coriolisUrl || payload.loadoutLinks?.coriolis;
+      if (edsyUrl) {
+        actions.push({ label: fl.exportEdsy || '🔗 EDSY', onClick: () => window.open(edsyUrl, '_blank', 'noopener,noreferrer') });
+      }
+      if (coriolisUrl) {
+        actions.push({ label: fl.exportCoriolis || '🔗 Coriolis', onClick: () => window.open(coriolisUrl, '_blank', 'noopener,noreferrer') });
+      }
+      break;
+    }
+    case 'location': {
+      category = (dash.currentLocation || 'CURRENT LOCATION').toUpperCase();
+      title = (s.CurrentSystem && s.CurrentSystem !== '---') ? s.CurrentSystem : '—';
+      fields.push({ label: dp.system || 'System', value: title });
+      if (s.StationName) fields.push({ label: dp.station || 'Station', value: s.StationName });
+      if (s.BodyName) fields.push({ label: dp.body || 'Body', value: s.BodyName });
+      fields.push({ label: dp.security || 'Security', value: s.SecurityLevel || '—' });
+      fields.push({ label: dp.economy || 'Economy', value: s.Economy || '—' });
+      fields.push({ label: dp.allegiance || 'Allegiance', value: s.Allegiance || '—' });
+      if (s.HasLatLong) {
+        fields.push({ label: fl.surface || 'Surface', value: `${Number(s.Latitude || 0).toFixed(4)}°, ${Number(s.Longitude || 0).toFixed(4)}° · ${formatNumber(Math.round(s.Altitude || 0))} m · ${Math.round(s.Heading || 0)}°` });
+      }
+      if (Array.isArray(s.SystemFactions) && s.SystemFactions.length > 0) {
+        const facs = [...s.SystemFactions].sort((a, b) => (b.InfluencePercent || 0) - (a.InfluencePercent || 0)).slice(0, 5)
+          .map(f => `${f.Name}: ${(Number(f.InfluencePercent) || 0).toFixed(1)}% (${f.FactionState || '—'})`);
+        fields.push({ label: dp.faction || 'Faction', value: facs.join('\n') });
+      }
+      if (s.CurrentSystemNote) fields.push({ label: dp.note || 'Note', value: s.CurrentSystemNote });
+      if (title !== '—') {
+        actions.push({ label: `📋 ${title}`, onClick: () => copyWebQuickText(title) });
+        actions.push({ label: '🌐 Inara', onClick: () => window.open(`https://inara.cz/elite/starsystem/?search=${encodeURIComponent(title)}`, '_blank', 'noopener,noreferrer') });
+      }
+      break;
+    }
+    case 'vitals': {
+      category = (fl.resources || 'SHIP VITALS').toUpperCase();
+      title = `${s.ShipName || '---'} (${s.ShipType || '---'})`;
+      const fuelPct = s.FuelMax > 0 ? ((s.FuelMain / s.FuelMax) * 100) : 0;
+      fields.push({ label: dp.hull || 'Hull', value: `${Math.round(Number(s.HullHealth) || 0)}%` });
+      fields.push({ label: dp.shields || 'Shields', value: s.ShieldsUp ? (dp.shieldsUp || 'Active') : (dp.shieldsDown || 'Down') });
+      fields.push({ label: dp.mainTank || 'Main tank', value: `${Number(s.FuelMain || 0).toFixed(2)} / ${Number(s.FuelMax || 0).toFixed(2)} t (${fuelPct.toFixed(1)}%)` });
+      fields.push({ label: dp.reservoir || 'Reservoir', value: `${Number(s.FuelReservoir || 0).toFixed(2)} t` });
+      fields.push({ label: dp.occupancy || 'Cargo', value: `${s.CargoUsed || 0} / ${s.CargoCapacity || 0} t` });
+      fields.push({ label: 'PIPS', value: `SYS ${s.PipsSys ?? 0} · ENG ${s.PipsEng ?? 0} · WEP ${s.PipsWep ?? 0}` });
+      fields.push({ label: dp.hardpoints || 'Hardpoints', value: s.HardpointsDeployed ? (dp.yes || 'Yes') : (dp.no || 'No') });
+      fields.push({ label: dp.overheating || 'Overheating', value: s.OverHeating ? (dp.yes || 'Yes') : (dp.no || 'No') });
+      const damaged = (Array.isArray(s.ShipModules) ? s.ShipModules : [])
+        .filter(m => (Number(m.HealthPercent) || 100) < 99.5)
+        .sort((a, b) => (a.HealthPercent || 0) - (b.HealthPercent || 0))
+        .slice(0, 6)
+        .map(m => `${m.DisplayName}: ${Math.round(m.HealthPercent || 0)}%`);
+      fields.push({ label: dp.damagedModules || 'Damaged modules', value: damaged.length ? damaged.join('\n') : (dp.allModulesOk || 'All at 100%') });
+      break;
+    }
+    case 'session': {
+      category = (dash.sessionStatsTitle || 'SESSION SUMMARY').toUpperCase();
+      const net = Number(s.SessionStats?.NetCredits) || 0;
+      title = `${net >= 0 ? '+' : ''}${formatNumber(net)} CR`;
+      const sumEl = document.getElementById('webSessionStatsSummary');
+      const galEl = document.getElementById('webGalaxyStatusLine');
+      fields.push({ label: dp.summary || 'Summary', value: sumEl?.textContent || '—' });
+      fields.push({ label: dp.unsoldCarto || 'Unsold cartography', value: `${formatNumber(s.UnsoldCartographyCredits || 0)} CR` });
+      fields.push({ label: dp.unsoldExo || 'Unsold exobiology', value: `${formatNumber(s.UnsoldExobiologyCredits || 0)} CR` });
+      if (galEl && galEl.textContent) fields.push({ label: 'BGS / Galaxy', value: galEl.textContent });
+      actions.push({ label: dp.syncNow || 'Sync now', onClick: () => refreshWebGalaxyStatus() });
+      break;
+    }
+    case 'alerts': {
+      category = (dash.visualAlerts || 'VISUAL ALERTS').toUpperCase();
+      const alerts = Array.isArray(payload.alerts) ? payload.alerts : [];
+      title = alerts.length > 0 ? String(alerts.length) : 'OK';
+      if (alerts.length > 0) {
+        alerts.slice(0, 8).forEach(al => fields.push({ label: al.Title || al.title || 'Alert', value: al.Message || al.message || '' }));
+      } else {
+        const alEl = document.getElementById('alertList');
+        fields.push({ label: dp.state || 'State', value: alEl?.textContent || '—' });
+      }
+      break;
+    }
+    case 'route': {
+      category = (dash.nextRoute || 'NEXT ROUTE STAGE').toUpperCase();
+      const route = Array.isArray(s.NavRoute) ? s.NavRoute : [];
+      const dest = route.length > 0 ? (route[route.length - 1].StarSystem || '') : (s.JumpTargetSystem || '');
+      title = dest || '—';
+      fields.push({ label: dp.destination || 'Destination', value: title });
+      fields.push({ label: dp.jumpsRemaining || 'Jumps remaining', value: String(route.length > 0 ? Math.max(0, route.length - 1) : 0) });
+      if (s.JumpTargetSystem) {
+        const scoop = s.JumpTargetIsScoopable ? (dp.scoopable || 'Scoopable') : (dp.notScoopable || 'Non-scoopable');
+        fields.push({ label: dp.nextJump || 'Next jump', value: `${s.JumpTargetSystem} (${s.JumpTargetStarClass || '?'} · ${scoop})` });
+      }
+      if (typeof s.JumpsToNextFuelStar === 'number') fields.push({ label: dp.nextFuelStar || 'Next fuel star', value: String(s.JumpsToNextFuelStar) });
+      if (s.RouteHasNoFuelStar) fields.push({ label: dp.fuelWarning || 'Fuel warning', value: dp.noFuelStarWarning || 'No fuel star on route' });
+      const routeEl = document.getElementById('dashRoute');
+      if (routeEl && routeEl.textContent) fields.push({ label: dp.details || 'Details', value: routeEl.textContent });
+      const copyTarget = s.JumpTargetSystem || (title !== '—' ? title : '');
+      if (copyTarget) actions.push({ label: `📋 ${copyTarget}`, onClick: () => copyWebQuickText(copyTarget) });
+      break;
+    }
+    default: {
+      category = (dash.recentActivity || 'RECENT ACTIVITY').toUpperCase();
+      title = dash.recentActivity || 'Recent Activity';
+      const actEl = document.getElementById('dashActivity');
+      fields.push({ label: dp.summary || 'Summary', value: actEl?.textContent || '—' });
+      break;
+    }
+  }
+
+  openWebStandaloneDetail(category, title, fields, actions);
+  currentWebDashboardCardIndex = clamped;
+  const prevBtn = document.getElementById('btnWebPrevRowDetail');
+  const nextBtn = document.getElementById('btnWebNextRowDetail');
+  const counterEl = document.getElementById('webRowDetailCounter');
+  if (prevBtn) { prevBtn.hidden = false; prevBtn.disabled = clamped <= 0; }
+  if (nextBtn) { nextBtn.hidden = false; nextBtn.disabled = clamped >= WEB_DASHBOARD_CARD_IDS.length - 1; }
+  if (counterEl) { counterEl.hidden = false; counterEl.textContent = `${clamped + 1} / ${WEB_DASHBOARD_CARD_IDS.length}`; }
+}
+
+let currentWebRowDetailTbodyId = '';
+let currentWebRowDetailRowIndex = -1;
+
 function stepWebRowDetail(delta) {
-  if (!currentWebRowDetailTr) return;
-  const table = currentWebRowDetailTr.closest('table.hud-table');
+  if (currentWebDashboardCardIndex >= 0) {
+    const nextIdx = Math.min(WEB_DASHBOARD_CARD_IDS.length - 1, Math.max(0, currentWebDashboardCardIndex + delta));
+    if (nextIdx !== currentWebDashboardCardIndex) openWebDashboardCardDetail(nextIdx);
+    return;
+  }
+  let table = currentWebRowDetailTr?.closest('table.hud-table') || null;
+  if (!table && currentWebRowDetailTbodyId) {
+    table = document.getElementById(currentWebRowDetailTbodyId)?.closest('table.hud-table') || null;
+  }
+  if (!table) return;
   const rows = getNavigableWebTableRows(table);
   if (!rows.length) return;
-  const idx = rows.indexOf(currentWebRowDetailTr);
+  let idx = currentWebRowDetailTr ? rows.indexOf(currentWebRowDetailTr) : -1;
+  if (idx < 0 && currentWebRowDetailRowIndex >= 0) {
+    idx = Math.min(rows.length - 1, currentWebRowDetailRowIndex);
+  }
   const nextIdx = Math.min(rows.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + delta));
   if (nextIdx === idx) return;
   const nextTr = rows[nextIdx];
@@ -4944,6 +5182,9 @@ function stepWebRowDetail(delta) {
 window.stepWebRowDetail = stepWebRowDetail;
 
 function closeWebRowDetail() {
+  currentWebDashboardCardIndex = -1;
+  currentWebRowDetailTbodyId = '';
+  currentWebRowDetailRowIndex = -1;
   const overlay = document.getElementById('webRowDetailOverlay');
   if (overlay) overlay.hidden = true;
 }
@@ -4953,6 +5194,14 @@ function searchArdentFromRowDetail() {
   const commodity = (window.__webRowDetailArdentCommodity || '').trim();
   if (!commodity) return;
   closeWebRowDetail();
+  const invBtn = document.querySelector('nav.tabs button[onclick*="\'inventory\'"]');
+  if (invBtn) switchTab('inventory', invBtn);
+  const marketSec = document.querySelector('#tab-inventory .module-section[data-section-key="market"]');
+  if (marketSec) {
+    document.querySelectorAll('#tab-inventory .module-section').forEach(el => el.classList.toggle('active', el === marketSec));
+    activeSectionByTab.set('tab-inventory', marketSec.dataset.sectionTitle || null);
+    updateSectionTabs();
+  }
   const input = document.getElementById('webArdentCommodity');
   if (input) input.value = commodity;
   const sec = document.getElementById('webArdentMarketSection');
@@ -4980,7 +5229,16 @@ window.copyWebRowDetail = copyWebRowDetail;
 document.addEventListener('click', e => {
   if (e.target.closest('button, a, input, select, textarea')) return;
   const tr = e.target.closest('table.hud-table tbody tr');
-  if (tr) openWebRowDetailFromTr(tr);
+  if (tr) {
+    currentWebDashboardCardIndex = -1;
+    openWebRowDetailFromTr(tr);
+    return;
+  }
+  const dashCard = e.target.closest('.dashboard-tappable[data-dash-card]');
+  if (dashCard) {
+    const idx = WEB_DASHBOARD_CARD_IDS.indexOf(dashCard.getAttribute('data-dash-card') || '');
+    if (idx >= 0) openWebDashboardCardDetail(idx);
+  }
 });
 
 document.addEventListener('keydown', e => {
@@ -5003,12 +5261,12 @@ document.addEventListener('keydown', e => {
   let swipeStartX = null;
   let swipeStartY = null;
   card.addEventListener('touchstart', e => {
-    if (!currentWebRowDetailTr || !e.changedTouches || e.changedTouches.length !== 1) return;
+    if ((!currentWebRowDetailTr && currentWebDashboardCardIndex < 0) || !e.changedTouches || e.changedTouches.length !== 1) return;
     swipeStartX = e.changedTouches[0].clientX;
     swipeStartY = e.changedTouches[0].clientY;
   }, { passive: true });
   card.addEventListener('touchend', e => {
-    if (swipeStartX === null || swipeStartY === null || !currentWebRowDetailTr || !e.changedTouches || e.changedTouches.length !== 1) {
+    if (swipeStartX === null || swipeStartY === null || (!currentWebRowDetailTr && currentWebDashboardCardIndex < 0) || !e.changedTouches || e.changedTouches.length !== 1) {
       swipeStartX = null;
       swipeStartY = null;
       return;
@@ -5022,5 +5280,127 @@ document.addEventListener('keydown', e => {
     }
   }, { passive: true });
 })();
+let webHapticsEnabled = localStorage.getItem('hudnopy_web_haptics') !== '0';
+let webWakeLockSentinel = null;
+let webWakeLockDesired = localStorage.getItem('hudnopy_web_wakelock') === '1';
+let webWakeLockAutoFromFullscreen = false;
+
+function triggerWebHaptic(kind = 'tap') {
+  if (!webHapticsEnabled || typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+  try {
+    if (kind === 'confirm') navigator.vibrate([15, 35, 25]);
+    else if (kind === 'warn') navigator.vibrate([35, 30, 35]);
+    else navigator.vibrate(15);
+  } catch { }
+}
+
+function toggleWebHaptics(enabled) {
+  webHapticsEnabled = !!enabled;
+  localStorage.setItem('hudnopy_web_haptics', webHapticsEnabled ? '1' : '0');
+  if (webHapticsEnabled) triggerWebHaptic('tap');
+}
+window.toggleWebHaptics = toggleWebHaptics;
+
+function refreshWebFullscreenButton() {
+  const btn = document.getElementById('btnWebFullscreen');
+  if (!btn) return;
+  const supported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  btn.hidden = !supported;
+  if (!supported) return;
+  const active = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  btn.classList.toggle('active', active);
+  if (!active && webWakeLockAutoFromFullscreen) {
+    webWakeLockAutoFromFullscreen = false;
+    if (!webWakeLockDesired) releaseWebWakeLock();
+  }
+}
+
+async function toggleWebFullscreen() {
+  triggerWebHaptic('tap');
+  const active = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  try {
+    if (!active) {
+      const el = document.documentElement;
+      if (el.requestFullscreen) await el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      if ('wakeLock' in navigator && !webWakeLockDesired && !webWakeLockSentinel) {
+        webWakeLockAutoFromFullscreen = true;
+        await acquireWebWakeLock();
+      }
+    } else {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+    }
+  } catch { }
+  refreshWebFullscreenButton();
+}
+window.toggleWebFullscreen = toggleWebFullscreen;
+
+function refreshWebWakeLockButton() {
+  const btn = document.getElementById('btnWebWakeLock');
+  if (!btn) return;
+  const supported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
+  btn.hidden = !supported;
+  if (!supported) return;
+  btn.classList.toggle('active', !!webWakeLockSentinel || webWakeLockDesired || webWakeLockAutoFromFullscreen);
+}
+
+async function acquireWebWakeLock() {
+  if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+  try {
+    webWakeLockSentinel = await navigator.wakeLock.request('screen');
+    webWakeLockSentinel.addEventListener('release', () => {
+      webWakeLockSentinel = null;
+      refreshWebWakeLockButton();
+    });
+  } catch {
+    webWakeLockSentinel = null;
+  }
+  refreshWebWakeLockButton();
+}
+
+async function releaseWebWakeLock() {
+  if (webWakeLockSentinel) {
+    try { await webWakeLockSentinel.release(); } catch { }
+    webWakeLockSentinel = null;
+  }
+  refreshWebWakeLockButton();
+}
+
+async function toggleWebWakeLock() {
+  triggerWebHaptic('tap');
+  webWakeLockAutoFromFullscreen = false;
+  if (webWakeLockDesired || webWakeLockSentinel) {
+    webWakeLockDesired = false;
+    localStorage.setItem('hudnopy_web_wakelock', '0');
+    await releaseWebWakeLock();
+  } else {
+    webWakeLockDesired = true;
+    localStorage.setItem('hudnopy_web_wakelock', '1');
+    await acquireWebWakeLock();
+  }
+}
+window.toggleWebWakeLock = toggleWebWakeLock;
+
+function initWebPwaTools() {
+  const hapWrap = document.getElementById('webHapticsToggleWrap');
+  const hapChk = document.getElementById('webHapticsToggle');
+  if (hapWrap && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    hapWrap.hidden = false;
+    if (hapChk) hapChk.checked = webHapticsEnabled;
+  }
+  refreshWebFullscreenButton();
+  refreshWebWakeLockButton();
+  document.addEventListener('fullscreenchange', refreshWebFullscreenButton);
+  document.addEventListener('webkitfullscreenchange', refreshWebFullscreenButton);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && (webWakeLockDesired || webWakeLockAutoFromFullscreen) && !webWakeLockSentinel) {
+      acquireWebWakeLock();
+    }
+  });
+  if (webWakeLockDesired) acquireWebWakeLock();
+}
+
+initWebPwaTools();
 checkWebMicrophoneAvailability();
 connectWs();

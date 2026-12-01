@@ -22,7 +22,6 @@ public sealed class ProspectedMaterialItem
 {
     public string Name { get; set; } = "";
     public double Proportion { get; set; }
-    public string ProportionDisplay => $"{Proportion:0.0}%";
     internal ProspectedMaterialItem Snapshot() => (ProspectedMaterialItem)MemberwiseClone();
 }
 

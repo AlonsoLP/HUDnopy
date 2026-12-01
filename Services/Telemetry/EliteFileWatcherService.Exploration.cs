@@ -28,7 +28,7 @@ public partial class EliteFileWatcherService
 {
     private void UpdateExplorationBodyState(string eventType, JsonElement data, bool isHistoryRestore = false)
     {
-        if (eventType is "Location" or "FSDJump")
+        if (eventType is "Location" or "FSDJump" or "CarrierJump")
         {
             string? destination = GetJournalRawText(data, "StarSystem");
             string? eventSystemAddress = GetJournalIdentifier(data, "SystemAddress");
@@ -56,7 +56,7 @@ public partial class EliteFileWatcherService
             }
         }
 
-        if (eventType is "Location" or "Docked" or "ApproachSettlement" or "SupercruiseExit")
+        if (eventType is "Location" or "Docked" or "SupercruiseExit")
         {
             TryRecordLocalBodyStationOrSettlement(eventType, data);
         }
@@ -163,8 +163,10 @@ public partial class EliteFileWatcherService
             body.Periapsis = ReadJournalDouble(data, "Periapsis") ?? body.Periapsis;
             body.AxialTilt = ReadJournalDouble(data, "AxialTilt") ?? body.AxialTilt;
             body.TidalLock = GetJournalNullableBool(data, "TidalLock") ?? body.TidalLock;
-            body.Materials = ReadExplorationMaterials(data, "Materials", "Name", "Name_Localised");
-            body.AtmosphereComposition = ReadExplorationMaterials(data, "AtmosphereComposition", "Name", "Name_Localised");
+            if (data.TryGetProperty("Materials", out _))
+                body.Materials = ReadExplorationMaterials(data, "Materials", "Name", "Name_Localised");
+            if (data.TryGetProperty("AtmosphereComposition", out _))
+                body.AtmosphereComposition = ReadExplorationMaterials(data, "AtmosphereComposition", "Name", "Name_Localised");
             if (data.TryGetProperty("Composition", out var composition) &&
                 composition.ValueKind == JsonValueKind.Object)
             {
@@ -189,6 +191,7 @@ public partial class EliteFileWatcherService
             body.Landable = GetJournalNullableBool(data, "Landable") ?? body.Landable;
             body.WasDiscovered = GetJournalNullableBool(data, "WasDiscovered") ?? body.WasDiscovered;
             body.WasMapped = GetJournalNullableBool(data, "WasMapped") ?? body.WasMapped;
+            body.WasFootfalled = GetJournalNullableBool(data, "WasFootfalled") ?? body.WasFootfalled;
         }
         else if (eventType == "SAAScanComplete")
         {
@@ -259,8 +262,9 @@ public partial class EliteFileWatcherService
             string? rawSpecies = GetJournalRawText(data, "Species");
             string? rawGenus = GetJournalRawText(data, "Genus");
             string lookupKey = $"{rawSpecies} {rawGenus} {species} {genusName}".Trim();
-            if (scanType.Equals("Log", StringComparison.OrdinalIgnoreCase) ||
-                scanType.Equals("Sample", StringComparison.OrdinalIgnoreCase))
+            if (!isHistoryRestore &&
+                (scanType.Equals("Log", StringComparison.OrdinalIgnoreCase) ||
+                 scanType.Equals("Sample", StringComparison.OrdinalIgnoreCase)))
             {
                 bool isFirst = scanType.Equals("Log", StringComparison.OrdinalIgnoreCase);
                 string speciesDisplay = species ?? genusName ?? "";
@@ -310,7 +314,9 @@ public partial class EliteFileWatcherService
                     string exoKey = $"{id}:{rawSpecies ?? species ?? rawGenus ?? genusName ?? "organic"}";
                     if (_unsoldExobiologyKeys.Add(exoKey))
                     {
-                        bool firstFootfall = body.WasDiscovered == false || body.WasMapped == false;
+                        bool firstFootfall = body.WasFootfalled.HasValue
+                            ? !body.WasFootfalled.Value
+                            : (body.WasDiscovered == false || body.WasMapped == false);
                         _state.UnsoldExobiologyCredits += ExobiologyPredictor.EstimateSpeciesCredits(lookupKey, firstFootfall);
                     }
                 }
@@ -398,9 +404,6 @@ public partial class EliteFileWatcherService
 
     private void TryRecordLocalBodyStationOrSettlement(string eventType, JsonElement data)
     {
-        if (eventType == "ApproachSettlement")
-            return;
-
         if (eventType == "SupercruiseExit")
         {
             string? bodyType = GetJournalRawText(data, "BodyType");
@@ -618,6 +621,20 @@ public partial class EliteFileWatcherService
     {
         lock (_refreshLock)
         {
+            if (snapshot is not null)
+            {
+                string checkSysAddr = snapshot.Id64.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                string checkSysName = !string.IsNullOrWhiteSpace(snapshot.Name) ? snapshot.Name : _state.CurrentSystem;
+
+                // Ignore snapshots for a different system BEFORE purging the current system's Spansh bodies
+                if (!string.IsNullOrWhiteSpace(_state.SystemAddress) &&
+                    !string.Equals(_state.SystemAddress, checkSysAddr, StringComparison.Ordinal) &&
+                    !string.Equals(_state.CurrentSystem, checkSysName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+
             // Purge all Spansh-only rows first so disabling Spansh or changing systems leaves no stale entries
             var staleKeys = _explorationBodies
                 .Where(static kv => kv.Value.IsSpanshOnly)
@@ -625,6 +642,17 @@ public partial class EliteFileWatcherService
                 .ToList();
             foreach (string key in staleKeys)
                 _explorationBodies.Remove(key);
+            if (staleKeys.Count > 0 && _explorationBodyOrder.Count > 0)
+            {
+                var staleSet = new HashSet<string>(staleKeys, StringComparer.OrdinalIgnoreCase);
+                int remaining = _explorationBodyOrder.Count;
+                for (int i = 0; i < remaining; i++)
+                {
+                    string queued = _explorationBodyOrder.Dequeue();
+                    if (!staleSet.Contains(queued))
+                        _explorationBodyOrder.Enqueue(queued);
+                }
+            }
 
             if (snapshot is null)
             {
@@ -641,15 +669,6 @@ public partial class EliteFileWatcherService
 
             string sysAddr = snapshot.Id64.ToString(System.Globalization.CultureInfo.InvariantCulture);
             string sysName = !string.IsNullOrWhiteSpace(snapshot.Name) ? snapshot.Name : _state.CurrentSystem;
-
-            // Ignore snapshots for a different system if the commander already jumped away
-            if (!string.IsNullOrWhiteSpace(_state.SystemAddress) &&
-                !string.Equals(_state.SystemAddress, sysAddr, StringComparison.Ordinal) &&
-                !string.Equals(_state.CurrentSystem, sysName, StringComparison.OrdinalIgnoreCase))
-            {
-                RebuildExplorationBodiesSnapshot();
-                return;
-            }
 
             foreach (var sb in snapshot.Bodies)
             {
@@ -792,6 +811,9 @@ public partial class EliteFileWatcherService
                 return;
 
             journals = new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
+                .Where(info => !string.Equals(info.FullName, _currentJournalFile, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(static info => info.LastWriteTimeUtc)
+                .Take(40)
                 .OrderBy(static info => info.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
@@ -824,7 +846,7 @@ public partial class EliteFileWatcherService
 
                         string eventType = eventProperty.GetString() ?? "";
                         if (eventType is "Scan" or "FSSBodySignals" or "SAASignalsFound" or
-                            "SAAScanComplete" or "ScanOrganic" or "Location" or "Docked" or "ApproachSettlement" or "SupercruiseExit")
+                            "SAAScanComplete" or "ScanOrganic" or "Location" or "Docked" or "SupercruiseExit")
                             UpdateExplorationBodyState(eventType, data, isHistoryRestore: true);
                     }
                     catch (JsonException)
@@ -877,7 +899,7 @@ public partial class EliteFileWatcherService
             "SAAScanComplete" => ReadNumber("ProbesUsed") is long probes
                 ? ("mappingProbes", new object?[] { ReadText("BodyName"), probes })
                 : ("mapping", new object?[] { ReadText("BodyName") }),
-            "ScanOrganic" => ReadText("Body") is string body
+            "ScanOrganic" => (ReadText("BodyName", "Body") ?? ReadNumber("Body")?.ToString(System.Globalization.CultureInfo.InvariantCulture)) is string body
                 ? ("organicBody", new object?[] { ReadText("Species_Localised", "Species"), body })
                 : ("organic", new object?[] { ReadText("Species_Localised", "Species") }),
             "CodexEntry" => ReadText("Region") is string region

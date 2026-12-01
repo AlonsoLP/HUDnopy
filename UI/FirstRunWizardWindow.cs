@@ -40,6 +40,7 @@ public sealed class FirstRunWizardWindow : Window
     private readonly System.Windows.Controls.Button _btnNext;
     private int _stepIndex;
     private bool _importedGameTheme;
+    private readonly Func<(string? Accent, string? Secondary)>? _importedThemeGetter;
 
     public FirstRunWizardWindow(ConfigService configService, Window? owner = null, WebServerService? webServer = null)
     {
@@ -150,7 +151,14 @@ public sealed class FirstRunWizardWindow : Window
                 matchedPresetIdx = i;
         }
         _cmbTheme.SelectedIndex = matchedPresetIdx;
-        _cmbTheme.SelectionChanged += (_, _) => _importedGameTheme = false;
+        string? importedAccentHex = null;
+        string? importedSecondaryHex = null;
+        _cmbTheme.SelectionChanged += (_, _) =>
+        {
+            _importedGameTheme = false;
+            importedAccentHex = null;
+            importedSecondaryHex = null;
+        };
         _txtThemeImportStatus = MakeMutedLabel("");
         var btnImportGame = new System.Windows.Controls.Button { Content = "🎨 Import from Elite HUD / EDHM", MinHeight = 38, Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 4) };
         btnImportGame.SetResourceReference(StyleProperty, "HudButtonStyle");
@@ -159,17 +167,19 @@ public sealed class FirstRunWizardWindow : Window
             if (GameHudThemeImportService.TryImportGameTheme(out string acc, out string sec, out string src))
             {
                 _importedGameTheme = true;
-                _configService.Current.ThemeAccentHex = acc;
-                _configService.Current.ThemeSecondaryHex = sec;
-                _configService.ApplyThemeToApplication();
-                _txtThemeImportStatus.Text = $"✓ Imported {acc} / {sec} from {src}";
+                importedAccentHex = acc;
+                importedSecondaryHex = sec;
+                _txtThemeImportStatus.Text = $"✓ Imported {acc} / {sec} from {src} (will apply on Finish)";
             }
             else
             {
                 _importedGameTheme = false;
+                importedAccentHex = null;
+                importedSecondaryHex = null;
                 _txtThemeImportStatus.Text = "No GraphicsConfigurationOverride.xml or EDHM UI profile found.";
             }
         };
+        _importedThemeGetter = () => (importedAccentHex, importedSecondaryHex);
         _chkWebHud = new System.Windows.Controls.CheckBox
         {
             Content = "Auto-start embedded Web HUD server (for tablet / second monitor)",
@@ -190,7 +200,31 @@ public sealed class FirstRunWizardWindow : Window
         btnTrustCert.SetResourceReference(StyleProperty, "HudButtonStyle");
         void RefreshWizardCertUi()
         {
-            bool trusted = _webServer?.IsCertificateTrusted == true;
+            bool trusted;
+            if (_webServer is { IsRunning: true })
+            {
+                trusted = _webServer.IsCertificateTrusted;
+            }
+            else if (WebHttpsCertificate.HasSavedCertificate())
+            {
+                try
+                {
+                    var allAddresses = WebServerService.GetNetworkInterfaces()
+                        .SelectMany(static item => item.Addresses)
+                        .Distinct()
+                        .ToArray();
+                    var existingCert = WebHttpsCertificate.LoadOrCreate(allAddresses);
+                    trusted = WebHttpsCertificate.IsTrustedInCurrentUserRoot(existingCert);
+                }
+                catch
+                {
+                    trusted = false;
+                }
+            }
+            else
+            {
+                trusted = false;
+            }
             btnTrustCert.Content = trusted ? "🔓 Remove Trusted HTTPS Cert" : "🔒 Trust HTTPS Cert (PWA)";
             if (trusted)
                 txtCertStatus.Text = "✓ Local HTTPS certificate is trusted in Windows (PWA ready).";
@@ -210,7 +244,11 @@ public sealed class FirstRunWizardWindow : Window
                 }
                 else
                 {
-                    var cert = WebHttpsCertificate.LoadOrCreate(Array.Empty<System.Net.IPAddress>());
+                    var allAddresses = WebServerService.GetNetworkInterfaces()
+                        .SelectMany(static item => item.Addresses)
+                        .Distinct()
+                        .ToArray();
+                    var cert = WebHttpsCertificate.LoadOrCreate(allAddresses);
                     ok = WebHttpsCertificate.IsTrustedInCurrentUserRoot(cert)
                         ? WebHttpsCertificate.UntrustFromCurrentUserRoot(cert, out msg)
                         : WebHttpsCertificate.TrustInCurrentUserRoot(cert, out msg);
@@ -285,8 +323,16 @@ public sealed class FirstRunWizardWindow : Window
                 cfg.SelectedBindsFile = "";
             cfg.BindingsFolderPath = newBindsFolder;
         }
-        if (!_importedGameTheme &&
-            _cmbTheme.SelectedItem is ComboBoxItem { Tag: HudThemePreset preset })
+        if (_importedGameTheme && _importedThemeGetter is not null)
+        {
+            var (impAcc, impSec) = _importedThemeGetter();
+            if (!string.IsNullOrWhiteSpace(impAcc) && !string.IsNullOrWhiteSpace(impSec))
+            {
+                cfg.ThemeAccentHex = impAcc;
+                cfg.ThemeSecondaryHex = impSec;
+            }
+        }
+        else if (_cmbTheme.SelectedItem is ComboBoxItem { Tag: HudThemePreset preset })
         {
             cfg.ThemeAccentHex = preset.AccentHex;
             cfg.ThemeSecondaryHex = preset.SecondaryHex;
@@ -295,7 +341,14 @@ public sealed class FirstRunWizardWindow : Window
         cfg.EnableAiCopilot = _chkAiCopilot.IsChecked == true;
         cfg.EnableAutoUpdateCheck = _chkUpdateCheck.IsChecked == true;
         cfg.HasCompletedFirstRunWizard = true;
-        _configService.Save();
+        try
+        {
+            _configService.Save();
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Wizard", $"Failed to save wizard configuration: {ex.Message}");
+        }
         DialogResult = true;
         Close();
     }
@@ -330,7 +383,7 @@ public sealed class FirstRunWizardWindow : Window
         return tb;
     }
 
-    private static Grid BuildFolderPickerRow(System.Windows.Controls.TextBox targetBox, string description, Action onChanged)
+    private Grid BuildFolderPickerRow(System.Windows.Controls.TextBox targetBox, string description, Action onChanged)
     {
         var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -358,7 +411,11 @@ public sealed class FirstRunWizardWindow : Window
                     ? targetBox.Text.Trim()
                     : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             };
-            if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
+            var ownerHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var result = ownerHandle != IntPtr.Zero
+                ? dialog.ShowDialog(new Win32WindowOwner(ownerHandle))
+                : dialog.ShowDialog();
+            if (result == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
             {
                 targetBox.Text = dialog.SelectedPath;
                 onChanged();
@@ -367,5 +424,10 @@ public sealed class FirstRunWizardWindow : Window
         Grid.SetColumn(btnBrowse, 1);
         row.Children.Add(btnBrowse);
         return row;
+    }
+
+    private sealed class Win32WindowOwner(IntPtr handle) : System.Windows.Forms.IWin32Window
+    {
+        public IntPtr Handle => handle;
     }
 }

@@ -37,12 +37,8 @@ internal static class DashboardTranslations
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
 
-    public static IReadOnlyDictionary<string, string> ForLanguage(string language)
-    {
-        if (!Catalog.TryGetValue(language, out var text))
-            throw new ArgumentException($"Idioma de panel no compatible: {language}", nameof(language));
-        return text;
-    }
+    public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
     {
@@ -51,7 +47,7 @@ internal static class DashboardTranslations
         {
             var text = LanguageCatalog.GetSection(language, "dashboard").Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count != Keys.Length || Keys.Any(key => !text.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"El catálogo del panel está incompleto para {language}.");
+                throw new InvalidDataException($"Dashboard catalog is incomplete for '{language}'.");
             catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
         }
         return catalog;

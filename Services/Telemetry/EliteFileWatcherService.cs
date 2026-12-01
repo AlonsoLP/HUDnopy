@@ -133,6 +133,10 @@ public partial class EliteFileWatcherService : IDisposable
         {
             // Clean shutdown
         }
+        catch (ObjectDisposedException)
+        {
+            // Clean shutdown
+        }
     }
 
     private void OnConfigChanged(AppConfig cfg)
@@ -183,8 +187,14 @@ public partial class EliteFileWatcherService : IDisposable
                 .Select(static kv => kv.Key).ToList();
             foreach (string key in edsmBodyKeys) { _explorationBodies.Remove(key); changed = true; }
             if (edsmBodyKeys.Count > 0) RebuildExplorationBodiesSnapshot();
-            int removedFacs = _state.SystemFactions.RemoveAll(static f => string.Equals(f.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase));
-            if (removedFacs > 0) changed = true;
+            var remainingFacs = _state.SystemFactions
+                .Where(static f => !string.Equals(f.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (remainingFacs.Count != _state.SystemFactions.Count)
+            {
+                _state.SystemFactions = remainingFacs;
+                changed = true;
+            }
         }
 
         if (!cfg.EnableEliteBgsWatchlist && _state.WatchedBgsFactions.Count > 0)
@@ -221,30 +231,39 @@ public partial class EliteFileWatcherService : IDisposable
         var watchedNames = new HashSet<string>(
             _state.WatchedBgsFactions.Select(static f => f.FactionName),
             StringComparer.OrdinalIgnoreCase);
-        foreach (var fac in _state.SystemFactions)
-            fac.IsWatched = watchedNames.Contains(fac.Name);
+        _state.SystemFactions = _state.SystemFactions
+            .Select(f =>
+            {
+                var copy = f.Snapshot();
+                copy.IsWatched = watchedNames.Contains(copy.Name);
+                return copy;
+            })
+            .ToList();
     }
 
     private void SyncInaraProfileRowsLocked()
     {
-        _state.CommanderProfile.RemoveAll(static p => string.Equals(p.Category, "Inara", StringComparison.OrdinalIgnoreCase));
+        var updated = _state.CommanderProfile
+            .Where(static p => !string.Equals(p.Category, "Inara", StringComparison.OrdinalIgnoreCase))
+            .ToList();
         if (_state.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
         {
             if (!string.IsNullOrWhiteSpace(ip.SquadronName))
-                _state.CommanderProfile.Add(new ProfileValueItem
+                updated.Add(new ProfileValueItem
                 {
                     Category = "Inara",
                     Name = "Squadron",
                     Value = string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})"
                 });
             if (!string.IsNullOrWhiteSpace(ip.PreferredAllegiance))
-                _state.CommanderProfile.Add(new ProfileValueItem
+                updated.Add(new ProfileValueItem
                 {
                     Category = "Inara",
                     Name = "Allegiance",
                     Value = ip.PreferredAllegiance
                 });
         }
+        _state.CommanderProfile = updated;
     }
 
     private void InitializeWatcher()
@@ -288,6 +307,7 @@ public partial class EliteFileWatcherService : IDisposable
                     {
                         await System.Threading.Tasks.Task.Delay(40).ConfigureAwait(false);
                         Interlocked.Exchange(ref _watcherRefreshPending, 0);
+                        if (_disposed) return;
                         RefreshState(forcePublish: false);
                     }
                     catch (Exception ex)
@@ -328,8 +348,9 @@ public partial class EliteFileWatcherService : IDisposable
             {
                 ReadLatestJournal(folder);
             }
-            else if (!_hasCompletedInitialJournalLoad && _state.Carrier is null)
+            else if (!_hasCompletedInitialJournalLoad && !_hasAttemptedIdleCarrierRestore && _state.Carrier is null)
             {
+                _hasAttemptedIdleCarrierRestore = true;
                 RestoreCarrierHistoryFromRecentJournals(folder, "");
             }
             if (_lastJournalPosition != prevJournalPos || !string.Equals(_currentJournalFile, prevJournalFile, StringComparison.OrdinalIgnoreCase))
@@ -378,7 +399,7 @@ public partial class EliteFileWatcherService : IDisposable
                 ReadModulesInfoJson(Path.Combine(folder, "ModulesInfo.json"));
                 ReadShipLockerJson(Path.Combine(folder, "ShipLocker.json"));
                 ReadCarrierMaterialsJson(Path.Combine(folder, "FCMaterials.json"));
-                SyncCurrentSystemNote();
+                SyncCurrentSystemNoteLocked();
                 SyncSessionStatsToState();
                 if (cfg.CaptureUnhandledEvents)
                     ReadUnhandledJsonFiles(folder);
@@ -573,6 +594,17 @@ public partial class EliteFileWatcherService : IDisposable
 
     public void SyncCurrentSystemNote()
     {
+        lock (_refreshLock)
+        {
+            string prev = _state.CurrentSystemNote;
+            SyncCurrentSystemNoteLocked();
+            if (!string.Equals(prev, _state.CurrentSystemNote, StringComparison.Ordinal))
+                PublishState();
+        }
+    }
+
+    private void SyncCurrentSystemNoteLocked()
+    {
         string sys = _state.CurrentSystem ?? "";
         if (!string.IsNullOrWhiteSpace(sys) &&
             _configService.Current.SystemNotes.TryGetValue(sys, out string? note))
@@ -765,11 +797,14 @@ public partial class EliteFileWatcherService : IDisposable
                 if (IsHandledSnapshotFileName(info.Name))
                     continue;
 
-                if (_unhandledFileStamps.TryGetValue(info.FullName, out var stamp) &&
-                    stamp.Length == info.Length &&
-                    stamp.LastWriteUtcTicks == info.LastWriteTimeUtc.Ticks)
+                lock (_unhandledLock)
                 {
-                    continue;
+                    if (_unhandledFileStamps.TryGetValue(info.FullName, out var stamp) &&
+                        stamp.Length == info.Length &&
+                        stamp.LastWriteUtcTicks == info.LastWriteTimeUtc.Ticks)
+                    {
+                        continue;
+                    }
                 }
 
                 try
@@ -793,7 +828,10 @@ public partial class EliteFileWatcherService : IDisposable
                     }
                     string compactJson = Encoding.UTF8.GetString(compactStream.ToArray());
 
-                    _unhandledFileStamps[info.FullName] = (info.Length, info.LastWriteTimeUtc.Ticks);
+                    lock (_unhandledLock)
+                    {
+                        _unhandledFileStamps[info.FullName] = (info.Length, info.LastWriteTimeUtc.Ticks);
+                    }
                     RecordUnhandledMessage(
                         info.Name,
                         evt,
@@ -972,13 +1010,19 @@ public partial class EliteFileWatcherService : IDisposable
         }
     }
 
+    private volatile bool _disposed;
+    private bool _hasAttemptedIdleCarrierRestore;
+
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
         _configService.ConfigChanged -= OnConfigChanged;
         _inputSimulator.CommandExecuted -= OnCommandExecuted;
         try { _pollCts.Cancel(); } catch (ObjectDisposedException) { }
-        _pollTimer.Dispose();
-        _pollCts.Dispose();
-        _watcher?.Dispose();
+        try { _pollTimer.Dispose(); } catch { }
+        try { _watcher?.Dispose(); } catch { }
+        _watcher = null;
     }
 }

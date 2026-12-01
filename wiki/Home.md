@@ -1,6 +1,6 @@
 # HUDnopy Wiki
 
-> **Current Version:** `v0.5.0` *(2D System Map, Subspace Audio, 69 Alerts & Touch-First Immersion release: Interactive 2D Orbital System Map & Exobiology Radar, 69 native alerts in 7 collapsible role-based groups, 22-station Subspace Cockpit Radio with real 24-band FFT & 4-channel WASAPI Audio Mixer, Touch-First Control Deck Editor with `★ Favorites`, Galpedia station lore, Click-Through Tactical Overlay, Installable PWA with 1-click HTTPS trust, Resident Offline Whisper STT, First-Run Wizard, live External Services LED Health Monitor, sanitized Crash/Issue Diagnostics, and 35 automated CI test suites).*
+> **Current Version:** `v0.5.0` *(2D System Map, Subspace Audio, 69 Alerts & Touch-First Immersion release: Interactive 2D Orbital System Map & Exobiology Radar, 69 native alerts in 7 collapsible role-based groups, 21-station Subspace Cockpit Radio with real 24-band FFT & 4-channel WASAPI Audio Mixer, Touch-First Control Deck Editor with `★ Favorites`, Galpedia station lore, Click-Through Tactical Overlay, Installable PWA with 1-click HTTPS trust, Resident Offline Whisper STT, First-Run Wizard, live External Services LED Health Monitor, sanitized Crash/Issue Diagnostics, and 38 automated CI test suites).*
 
 Welcome to the official documentation for **HUDnopy** — an open-source Elite Dangerous telemetry HUD, Web MFD, Fleet Carrier manager, Spansh toolkit, and voice-enabled AI Copilot.
 
@@ -12,7 +12,7 @@ Welcome to the official documentation for **HUDnopy** — an open-source Elite D
 
 ### Cockpit Features
 2. **[Alerts, Audio and Subspace Radio](Alerts-Audio-and-Radio.md)**
-   - 69 native alerts in 7 collapsible groups, presets & thresholds, 4-channel WASAPI audio mixer, custom sound libraries, and 22-station Subspace Cockpit Radio with 24-band FFT.
+   - 69 native alerts in 7 collapsible groups, presets & thresholds, 4-channel WASAPI audio mixer, custom sound libraries, and 21-station Subspace Cockpit Radio with 24-band FFT.
 3. **[AI Copilot and Voice (COVAS, Whisper & Piper TTS)](AI-Copilot-and-Voice.md)**
    - Ollama/LM Studio, Google Gemini, or OpenAI-compatible providers; Push-to-Talk; Hands-Free VAD; Resident Offline Whisper STT; and Piper Neural TTS.
 4. **[Spansh and Commander Tools](Spansh-and-Commander-Tools.md)**

@@ -53,7 +53,7 @@ public sealed class FrontierCapiService : IDisposable
     private DateTimeOffset _maintenanceUntilUtc = DateTimeOffset.MinValue;
     private bool _hasSyncedFleetCarrier;
 
-    public bool IsConnected => _tokens is not null && !string.IsNullOrWhiteSpace(_tokens.RefreshToken);
+    public bool IsConnected => _tokens is { } t && !string.IsNullOrWhiteSpace(t.RefreshToken);
     public bool HasSyncedFleetCarrier => _hasSyncedFleetCarrier;
     public string LastStatus { get; private set; } = "";
     public event Action? StatusChanged;
@@ -176,7 +176,10 @@ public sealed class FrontierCapiService : IDisposable
             var contextTask = listener.GetContextAsync();
             var completed = await Task.WhenAny(contextTask, Task.Delay(Timeout.Infinite, timeoutCts.Token));
             if (completed != contextTask)
+            {
+                _ = contextTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 return (false, "Tiempo de espera agotado al autenticar con Frontier.");
+            }
 
             var context = await contextTask;
             receivedCode = context.Request.QueryString["code"];
@@ -223,10 +226,23 @@ public sealed class FrontierCapiService : IDisposable
             if (!resp.IsSuccessStatusCode)
                 return (false, $"Token Frontier HTTP {(int)resp.StatusCode}");
 
-            if (!ParseAndSaveTokens(body))
+            bool saved;
+            bool persistedToDisk;
+            await _tokenRefreshLock.WaitAsync(ct);
+            try
+            {
+                saved = ParseAndSaveTokens(body, out persistedToDisk);
+            }
+            finally
+            {
+                _tokenRefreshLock.Release();
+            }
+            if (!saved)
                 return (false, "Respuesta de token inválida de Frontier.");
 
-            UpdateStatus("Conectado con Frontier cAPI (tokens cifrados con DPAPI).");
+            UpdateStatus(persistedToDisk
+                ? "Conectado con Frontier cAPI (tokens cifrados con DPAPI)."
+                : "Conectado con Frontier cAPI (aviso: no se pudieron guardar los tokens en disco; solo activos en esta sesión).");
             var (_, syncMsg) = await SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked, ct);
             return (true, syncMsg);
         }
@@ -238,29 +254,42 @@ public sealed class FrontierCapiService : IDisposable
 
     public void Disconnect()
     {
-        _tokens = null;
-        try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
+        bool acquired = false;
+        try
+        {
+            acquired = _tokenRefreshLock.Wait(TimeSpan.FromMilliseconds(500));
+            _tokens = null;
+            try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
+        }
+        finally
+        {
+            if (acquired)
+                _tokenRefreshLock.Release();
+        }
         UpdateStatus("Desconectado de Frontier cAPI.");
     }
 
-    private async Task<string?> EnsureValidAccessTokenAsync(CancellationToken ct)
+    private async Task<string?> EnsureValidAccessTokenAsync(CancellationToken ct, bool forceRefresh = false)
     {
-        if (_tokens is null)
+        var currentTokens = _tokens;
+        if (_disposed || currentTokens is null)
             return null;
 
-        if (!string.IsNullOrWhiteSpace(_tokens.AccessToken) &&
-            DateTimeOffset.UtcNow < _tokens.ExpiresAtUtc.AddMinutes(-2))
+        if (!forceRefresh &&
+            !string.IsNullOrWhiteSpace(currentTokens.AccessToken) &&
+            DateTimeOffset.UtcNow < currentTokens.ExpiresAtUtc.AddMinutes(-2))
         {
-            return _tokens.AccessToken;
+            return currentTokens.AccessToken;
         }
 
         await _tokenRefreshLock.WaitAsync(ct);
         try
         {
             // Re-check after acquiring lock in case another caller just refreshed the rotating token
-            if (_tokens is null)
+            if (_disposed || _tokens is null)
                 return null;
-            if (!string.IsNullOrWhiteSpace(_tokens.AccessToken) &&
+            if (!forceRefresh &&
+                !string.IsNullOrWhiteSpace(_tokens.AccessToken) &&
                 DateTimeOffset.UtcNow < _tokens.ExpiresAtUtc.AddMinutes(-2))
             {
                 return _tokens.AccessToken;
@@ -277,10 +306,24 @@ public sealed class FrontierCapiService : IDisposable
                 new KeyValuePair<string, string>("refresh_token", _tokens.RefreshToken)
             });
             using var resp = await _httpClient.PostAsync($"{AuthBaseUrl}/token", form, ct);
-            if (!resp.IsSuccessStatusCode)
-                return null;
             string body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                if (resp.StatusCode == HttpStatusCode.BadRequest &&
+                    body.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
+                {
+                    AppDiagnosticsLogger.Warn("FrontierCapi", "OAuth2 refresh token rejected (invalid_grant); clearing stored tokens.");
+                    _tokens = null;
+                    try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
+                    UpdateStatus("Frontier cAPI: sesión expirada (reconecta en Ajustes).");
+                }
+                return null;
+            }
             return ParseAndSaveTokens(body) ? _tokens?.AccessToken : null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -293,8 +336,11 @@ public sealed class FrontierCapiService : IDisposable
         }
     }
 
-    private bool ParseAndSaveTokens(string json)
+    private bool ParseAndSaveTokens(string json) => ParseAndSaveTokens(json, out _);
+
+    private bool ParseAndSaveTokens(string json, out bool persistedToDisk)
     {
+        persistedToDisk = false;
         try
         {
             using var doc = JsonDocument.Parse(json);
@@ -311,7 +357,7 @@ public sealed class FrontierCapiService : IDisposable
                 RefreshToken = refresh,
                 ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(Math.Max(60, expiresIn))
             };
-            SaveTokensToDisk();
+            persistedToDisk = SaveTokensToDisk();
             return true;
         }
         catch
@@ -344,7 +390,7 @@ public sealed class FrontierCapiService : IDisposable
                 return (false, LastStatus);
             }
 
-            string CurrentToken() => !string.IsNullOrWhiteSpace(_tokens?.AccessToken) ? _tokens.AccessToken : token;
+            string CurrentToken() => _tokens is { } t && !string.IsNullOrWhiteSpace(t.AccessToken) ? t.AccessToken : token;
             var syncedParts = new List<string>();
 
             // 1. /profile (comandante + flota almacenada)
@@ -354,7 +400,7 @@ public sealed class FrontierCapiService : IDisposable
                 using (pDoc) ApplyProfileJson(pDoc.RootElement);
                 syncedParts.Add("Perfil/Flota");
             }
-            else if (pErr == "MAINTENANCE")
+            else if (pErr is "MAINTENANCE" or "RATELIMIT")
             {
                 return (false, LastStatus);
             }
@@ -377,7 +423,7 @@ public sealed class FrontierCapiService : IDisposable
                 _hasSyncedFleetCarrier = true;
                 syncedParts.Add("Portanaves");
             }
-            else if (fcErr == "MAINTENANCE")
+            else if (fcErr is "MAINTENANCE" or "RATELIMIT")
             {
                 return (false, LastStatus);
             }
@@ -387,28 +433,40 @@ public sealed class FrontierCapiService : IDisposable
             }
 
             // 3. /communitygoals
-            var (cgOk, cgDoc, _) = await GetCapiJsonAsync("/communitygoals", CurrentToken(), ct);
+            var (cgOk, cgDoc, cgErr) = await GetCapiJsonAsync("/communitygoals", CurrentToken(), ct);
             if (cgOk && cgDoc is not null)
             {
                 using (cgDoc) ApplyCommunityGoalsJson(cgDoc.RootElement);
                 syncedParts.Add("CGs");
             }
+            else if (cgErr is "MAINTENANCE" or "RATELIMIT")
+            {
+                return (false, LastStatus);
+            }
 
             // 4 & 5. /market and /shipyard when the commander is docked
             if (includeDockedEndpoints || _fileWatcher.State.Docked)
             {
-                var (mOk, mDoc, _) = await GetCapiJsonAsync("/market", CurrentToken(), ct);
+                var (mOk, mDoc, mErr) = await GetCapiJsonAsync("/market", CurrentToken(), ct);
                 if (mOk && mDoc is not null)
                 {
                     using (mDoc) ApplyMarketJson(mDoc.RootElement);
                     syncedParts.Add("Mercado");
                 }
+                else if (mErr is "MAINTENANCE" or "RATELIMIT")
+                {
+                    return (false, LastStatus);
+                }
 
-                var (sOk, sDoc, _) = await GetCapiJsonAsync("/shipyard", CurrentToken(), ct);
+                var (sOk, sDoc, sErr) = await GetCapiJsonAsync("/shipyard", CurrentToken(), ct);
                 if (sOk && sDoc is not null)
                 {
                     using (sDoc) ApplyShipyardJson(sDoc.RootElement);
                     syncedParts.Add("Astillero");
+                }
+                else if (sErr is "MAINTENANCE" or "RATELIMIT")
+                {
+                    return (false, LastStatus);
                 }
             }
 
@@ -440,9 +498,7 @@ public sealed class FrontierCapiService : IDisposable
 
                 if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
                 {
-                    if (_tokens is not null)
-                        _tokens.ExpiresAtUtc = DateTimeOffset.MinValue;
-                    string? refreshed = await EnsureValidAccessTokenAsync(ct);
+                    string? refreshed = await EnsureValidAccessTokenAsync(ct, forceRefresh: true);
                     if (!string.IsNullOrWhiteSpace(refreshed))
                     {
                         activeToken = refreshed;
@@ -819,6 +875,8 @@ public sealed class FrontierCapiService : IDisposable
     {
         if (!_configService.Current.EnableFrontierCapi || !IsConnected)
             return (false, 0, "Frontier cAPI is disabled or not connected.");
+        if (DateTimeOffset.UtcNow < _maintenanceUntilUtc)
+            return (false, 0, "Frontier cAPI is temporarily paused (maintenance/rate-limit).");
 
         string? token = await EnsureValidAccessTokenAsync(ct);
         if (string.IsNullOrWhiteSpace(token))
@@ -828,18 +886,44 @@ public sealed class FrontierCapiService : IDisposable
         string endpoint = $"/journal/{target:yyyy/MM/dd}";
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, CapiBaseUrl + endpoint);
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var resp = await _httpClient.SendAsync(req, ct);
-            if ((int)resp.StatusCode == 204)
-                return (true, 0, $"Frontier /journal ({target:yyyy-MM-dd}): no entries.");
-            if (!resp.IsSuccessStatusCode)
-                return (false, 0, $"Frontier /journal HTTP {(int)resp.StatusCode}");
+            string activeToken = token;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, CapiBaseUrl + endpoint);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", activeToken);
+                using var resp = await _httpClient.SendAsync(req, ct);
+                if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
+                {
+                    string? refreshed = await EnsureValidAccessTokenAsync(ct, forceRefresh: true);
+                    if (!string.IsNullOrWhiteSpace(refreshed))
+                    {
+                        activeToken = refreshed;
+                        continue;
+                    }
+                }
+                if ((int)resp.StatusCode == 418)
+                {
+                    _maintenanceUntilUtc = DateTimeOffset.UtcNow.AddMinutes(10);
+                    UpdateStatus("Frontier cAPI en mantenimiento (HTTP 418).");
+                    return (false, 0, LastStatus);
+                }
+                if ((int)resp.StatusCode == 429)
+                {
+                    _maintenanceUntilUtc = DateTimeOffset.UtcNow.AddMinutes(2);
+                    UpdateStatus("Frontier cAPI rate-limit (HTTP 429).");
+                    return (false, 0, LastStatus);
+                }
+                if ((int)resp.StatusCode == 204)
+                    return (true, 0, $"Frontier /journal ({target:yyyy-MM-dd}): no entries.");
+                if (!resp.IsSuccessStatusCode)
+                    return (false, 0, $"Frontier /journal HTTP {(int)resp.StatusCode}");
 
-            string raw = await resp.Content.ReadAsStringAsync(ct);
-            var (lines, summary) = SummarizeJournalLines(raw, target);
-            UpdateStatus(summary);
-            return (true, lines, summary);
+                string raw = await resp.Content.ReadAsStringAsync(ct);
+                var (lines, summary) = SummarizeJournalLines(raw, target);
+                UpdateStatus(summary);
+                return (true, lines, summary);
+            }
+            return (false, 0, "Frontier /journal unauthorized.");
         }
         catch (Exception ex)
         {
@@ -1024,19 +1108,30 @@ public sealed class FrontierCapiService : IDisposable
     // Windows CurrentUser DPAPI token protection (System.Security.Cryptography.ProtectedData)
     // =========================================================================
 
-    private void SaveTokensToDisk()
+    private bool SaveTokensToDisk()
     {
-        if (_tokens is null) return;
+        if (_tokens is null) return false;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_tokenFilePath)!);
             byte[] plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_tokens));
-            byte[] encrypted = ProtectedData.Protect(plain, optionalEntropy: null, DataProtectionScope.CurrentUser);
-            File.WriteAllBytes(_tokenFilePath, encrypted);
+            try
+            {
+                byte[] encrypted = ProtectedData.Protect(plain, optionalEntropy: null, DataProtectionScope.CurrentUser);
+                string tempPath = _tokenFilePath + ".tmp";
+                File.WriteAllBytes(tempPath, encrypted);
+                File.Move(tempPath, _tokenFilePath, overwrite: true);
+                return true;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("FrontierCapi", $"Failed to save DPAPI-protected cAPI tokens: {ex.Message}");
+            return false;
         }
     }
 
@@ -1083,11 +1178,14 @@ public sealed class FrontierCapiService : IDisposable
         StatusChanged?.Invoke();
     }
 
+    private volatile bool _disposed;
+
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         _httpClient.Dispose();
-        _syncLock.Dispose();
-        _tokenRefreshLock.Dispose();
     }
 }

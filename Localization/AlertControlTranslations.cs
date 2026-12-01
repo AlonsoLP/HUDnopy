@@ -39,12 +39,8 @@ internal static class AlertControlTranslations
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
 
-    public static IReadOnlyDictionary<string, string> ForLanguage(string language)
-    {
-        if (!Catalog.TryGetValue(language, out var text))
-            throw new ArgumentException($"Idioma de alertas no compatible: {language}", nameof(language));
-        return text;
-    }
+    public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
+        DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
     {
@@ -53,13 +49,13 @@ internal static class AlertControlTranslations
         {
             var text = LanguageCatalog.GetSection(language, "alertControls").Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count != Keys.Length || Keys.Any(key => !text.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"El catálogo de controles de alertas está incompleto para {language}.");
+                throw new InvalidDataException($"Alert controls catalog is incomplete for '{language}'.");
             foreach (string key in new[] { "showInfoName", "hideInfoName", "testSound", "testVoice" })
             {
                 if (!text[key].Contains("{0}", StringComparison.Ordinal))
-                    throw new InvalidDataException($"Falta el parámetro de {key} en el catálogo {language}.");
+                    throw new InvalidDataException($"Missing format placeholder for '{key}' in catalog '{language}'.");
                 try { _ = string.Format(text[key], "test"); }
-                catch (FormatException exception) { throw new InvalidDataException($"Formato inválido de {key} en el catálogo {language}.", exception); }
+                catch (FormatException exception) { throw new InvalidDataException($"Invalid format template for '{key}' in catalog '{language}'.", exception); }
             }
             catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
         }

@@ -53,7 +53,73 @@ public static class DeckLayoutService
 {
     public const string FavoritesTabId = "__favorites__";
 
+    /// <summary>
+    /// Shared synchronization root guarding AppConfig.DeckTabs and nested tab.Buttons
+    /// across WPF Deck Editor mutations, Web HUD snapshot reads, and ConfigService serialization.
+    /// </summary>
+    public static readonly object DeckTabsSyncRoot = new();
+
     public static readonly double[] SizeScalePresets = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0];
+
+    public static bool IsVirtualRadioAction(string? actionId) =>
+        !string.IsNullOrWhiteSpace(actionId) && (
+            actionId.Equals("RadioPlayStop", StringComparison.OrdinalIgnoreCase) ||
+            actionId.Equals("RadioNextStation", StringComparison.OrdinalIgnoreCase) ||
+            actionId.Equals("RadioPrevStation", StringComparison.OrdinalIgnoreCase) ||
+            actionId.Equals("RadioVolumeUp", StringComparison.OrdinalIgnoreCase) ||
+            actionId.Equals("RadioVolumeDown", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Returns a thread-safe deep snapshot of AppConfig.DeckTabs so background readers
+    /// (Web HUD / Kestrel / broadcasts) never enumerate lists while the Desktop editor mutates them.
+    /// </summary>
+    public static List<DeckTabDefinition> SnapshotDeckTabs(AppConfig cfg)
+    {
+        lock (DeckTabsSyncRoot)
+        {
+            if (cfg.DeckTabs is null || cfg.DeckTabs.Count == 0)
+                return new List<DeckTabDefinition>();
+
+            var copy = new List<DeckTabDefinition>(cfg.DeckTabs.Count);
+            foreach (var t in cfg.DeckTabs)
+            {
+                if (t is null) continue;
+                var btns = new List<CustomDeckButtonItem>(t.Buttons?.Count ?? 0);
+                if (t.Buttons is not null)
+                {
+                    foreach (var b in t.Buttons)
+                    {
+                        if (b is null) continue;
+                        btns.Add(new CustomDeckButtonItem
+                        {
+                            Id = b.Id ?? "",
+                            Label = b.Label ?? "",
+                            Icon = b.Icon ?? "⚡",
+                            ActionId = b.ActionId ?? "",
+                            AccentHex = b.AccentHex ?? "",
+                            Order = b.Order,
+                            IsVisible = b.IsVisible,
+                            IsFavorite = b.IsFavorite,
+                            RequireConfirmation = b.RequireConfirmation,
+                            SizeScale = b.SizeScale
+                        });
+                    }
+                }
+
+                copy.Add(new DeckTabDefinition
+                {
+                    Id = t.Id ?? "",
+                    Name = t.Name ?? "",
+                    Icon = t.Icon ?? "🎛",
+                    AutoContext = t.AutoContext ?? "",
+                    Order = t.Order,
+                    IsVisible = t.IsVisible,
+                    Buttons = btns
+                });
+            }
+            return copy;
+        }
+    }
 
     private static readonly JsonSerializerOptions ProfileJsonOptions = new()
     {
@@ -128,9 +194,12 @@ public static class DeckLayoutService
     /// </summary>
     public static List<DeckTabDefinition> EnsureEditableTabs(AppConfig cfg, BindingsService bindingsService)
     {
-        if (cfg.DeckTabs is null || cfg.DeckTabs.Count == 0)
-            cfg.DeckTabs = CreateDefaultTabs(bindingsService, cfg.InterfaceLanguage);
-        return cfg.DeckTabs;
+        lock (DeckTabsSyncRoot)
+        {
+            if (cfg.DeckTabs is null || cfg.DeckTabs.Count == 0)
+                cfg.DeckTabs = CreateDefaultTabs(bindingsService, cfg.InterfaceLanguage);
+            return cfg.DeckTabs;
+        }
     }
 
     /// <summary>
@@ -144,17 +213,22 @@ public static class DeckLayoutService
         bool hideUnassigned,
         string? searchQuery = null)
     {
-        var sourceTabs = cfg.UseCustomDeckLayout && cfg.DeckTabs is { Count: > 0 }
-            ? cfg.DeckTabs.Where(static t => t.IsVisible).OrderBy(static t => t.Order).ToList()
+        var savedTabsSnapshot = SnapshotDeckTabs(cfg);
+        var sourceTabs = cfg.UseCustomDeckLayout && savedTabsSnapshot.Count > 0
+            ? savedTabsSnapshot.Where(static t => t.IsVisible).OrderBy(static t => t.Order).ToList()
             : CreateDefaultTabs(bindingsService, uiLanguage);
 
         // If not yet using full custom layout, honor only explicit favorite flags saved in DeckTabs
         HashSet<string>? externalFavorites = null;
-        if (!cfg.UseCustomDeckLayout && cfg.DeckTabs is { Count: > 0 })
+        if (!cfg.UseCustomDeckLayout && savedTabsSnapshot.Count > 0)
         {
             externalFavorites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var b in cfg.DeckTabs.SelectMany(static t => t.Buttons).Where(static b => b.IsFavorite))
+            foreach (var b in savedTabsSnapshot
+                .SelectMany(static t => t.Buttons ?? Enumerable.Empty<CustomDeckButtonItem>())
+                .Where(static b => b is not null && b.IsFavorite && !string.IsNullOrWhiteSpace(b.ActionId)))
+            {
                 externalFavorites.Add(b.ActionId);
+            }
         }
 
         var bindingLookup = bindingsService.Bindings
@@ -169,18 +243,22 @@ public static class DeckLayoutService
         foreach (var tab in sourceTabs)
         {
             var resolvedButtons = new List<ResolvedDeckButton>();
-            foreach (var b in tab.Buttons.Where(static x => x.IsVisible && !string.IsNullOrWhiteSpace(x.ActionId)).OrderBy(static x => x.Order))
+            var tabButtons = tab.Buttons ?? new List<CustomDeckButtonItem>();
+            foreach (var b in tabButtons.Where(static x => x is not null && x.IsVisible && !string.IsNullOrWhiteSpace(x.ActionId)).OrderBy(static x => x.Order))
             {
                 bool isMacro = b.ActionId.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ||
                                b.ActionId.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase) ||
                                b.ActionId.Contains(',', StringComparison.Ordinal);
+                bool isRadio = IsVirtualRadioAction(b.ActionId);
 
                 bool hasBinding = bindingLookup.TryGetValue(b.ActionId, out var presented);
-                bool isAssigned = isMacro || (hasBinding && presented!.IsAssigned);
+                bool isAssigned = isMacro || isRadio || (hasBinding && presented!.CanSimulate);
                 if (hideUnassigned && !isAssigned)
                     continue;
 
-                string formattedBind = isMacro ? "MACRO" : (hasBinding ? presented!.FormattedBind : "—");
+                string formattedBind = isMacro ? "MACRO"
+                    : isRadio ? "RADIO"
+                    : (hasBinding ? presented!.FormattedBind : "—");
                 string label = string.IsNullOrWhiteSpace(b.Label)
                     ? (hasBinding ? presented!.DisplayName : b.ActionId)
                     : b.Label;
@@ -189,12 +267,13 @@ public static class DeckLayoutService
                     !label.Contains(q, StringComparison.OrdinalIgnoreCase) &&
                     !b.ActionId.Contains(q, StringComparison.OrdinalIgnoreCase) &&
                     !formattedBind.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                    !tab.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    !(tab.Name ?? "").Contains(q, StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 bool isFav = b.IsFavorite || (externalFavorites is not null && externalFavorites.Contains(b.ActionId));
+                string safeBtnId = string.IsNullOrWhiteSpace(b.Id) ? $"btn_{b.ActionId}" : b.Id;
                 var rb = new ResolvedDeckButton(
-                    Id: b.Id,
+                    Id: safeBtnId,
                     Label: label,
                     Icon: string.IsNullOrWhiteSpace(b.Icon) ? "⚡" : b.Icon,
                     ActionId: b.ActionId,
@@ -214,8 +293,8 @@ public static class DeckLayoutService
             if (resolvedButtons.Count > 0 || string.IsNullOrEmpty(q))
             {
                 resolvedTabs.Add(new ResolvedDeckTab(
-                    Id: tab.Id,
-                    Name: tab.Name,
+                    Id: string.IsNullOrWhiteSpace(tab.Id) ? Guid.NewGuid().ToString("N")[..8] : tab.Id,
+                    Name: string.IsNullOrWhiteSpace(tab.Name) ? "Deck" : tab.Name,
                     Icon: string.IsNullOrWhiteSpace(tab.Icon) ? "🎛" : tab.Icon,
                     AutoContext: tab.AutoContext ?? "",
                     IsFavoritesTab: false,
@@ -301,26 +380,69 @@ public static class DeckLayoutService
         try
         {
             var parsed = JsonSerializer.Deserialize<List<DeckTabDefinition>>(json, ProfileJsonOptions);
-            if (parsed is null || parsed.Count == 0)
+            if (parsed is null)
             {
                 error = "No valid deck tabs found in JSON file.";
                 return false;
             }
+
+            var sanitizedTabs = new List<DeckTabDefinition>();
+            var seenTabIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { FavoritesTabId };
+            var seenBtnIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             for (int i = 0; i < parsed.Count; i++)
             {
                 var t = parsed[i];
-                t.Id = string.IsNullOrWhiteSpace(t.Id) ? Guid.NewGuid().ToString("N")[..8] : t.Id.Trim();
-                t.Name = string.IsNullOrWhiteSpace(t.Name) ? $"Tab {i + 1}" : t.Name.Trim();
-                t.Order = i;
-                t.Buttons ??= new List<CustomDeckButtonItem>();
-                for (int j = 0; j < t.Buttons.Count; j++)
+                if (t is null) continue;
+
+                string tabId = (t.Id ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(tabId) || !seenTabIds.Add(tabId))
                 {
-                    var b = t.Buttons[j];
-                    b.Order = j;
-                    b.SizeScale = ClampSizeScale(b.SizeScale);
+                    do { tabId = "tab_" + Guid.NewGuid().ToString("N")[..8]; }
+                    while (!seenTabIds.Add(tabId));
                 }
+
+                t.Id = tabId;
+                t.Name = string.IsNullOrWhiteSpace(t.Name) ? $"Tab {sanitizedTabs.Count + 1}" : t.Name.Trim();
+                t.Icon = string.IsNullOrWhiteSpace(t.Icon) ? "🎛" : t.Icon.Trim();
+                t.AutoContext = (t.AutoContext ?? "").Trim();
+                t.Order = sanitizedTabs.Count;
+
+                var cleanButtons = new List<CustomDeckButtonItem>();
+                if (t.Buttons is not null)
+                {
+                    foreach (var b in t.Buttons)
+                    {
+                        if (b is null) continue;
+
+                        string btnId = (b.Id ?? "").Trim();
+                        if (string.IsNullOrWhiteSpace(btnId) || !seenBtnIds.Add(btnId))
+                        {
+                            do { btnId = "btn_" + Guid.NewGuid().ToString("N")[..8]; }
+                            while (!seenBtnIds.Add(btnId));
+                        }
+
+                        b.Id = btnId;
+                        b.ActionId = (b.ActionId ?? "").Trim();
+                        b.Label = (b.Label ?? "").Trim();
+                        b.Icon = string.IsNullOrWhiteSpace(b.Icon) ? "⚡" : b.Icon.Trim();
+                        b.AccentHex = (b.AccentHex ?? "").Trim();
+                        b.Order = cleanButtons.Count;
+                        b.SizeScale = ClampSizeScale(b.SizeScale);
+                        cleanButtons.Add(b);
+                    }
+                }
+                t.Buttons = cleanButtons;
+                sanitizedTabs.Add(t);
             }
-            tabs = parsed;
+
+            if (sanitizedTabs.Count == 0)
+            {
+                error = "No valid deck tabs found in JSON file.";
+                return false;
+            }
+
+            tabs = sanitizedTabs;
             return true;
         }
         catch (Exception ex)
