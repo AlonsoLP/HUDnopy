@@ -67,11 +67,14 @@ public sealed partial class AiCopilotService
         sb.AppendLine("Estilo de voz: texto natural sin Markdown ni emojis. Escribe unidades completas (créditos, toneladas, años luz, segundos luz, por ciento).");
         sb.AppendLine("Nunca confundas la nave actual con el portanaves (Fleet Carrier).");
 
-        if (cfg.AiCommanderMemory is { Count: > 0 })
+        List<string>? memorySnapshot;
+        lock (ConfigService.StateSyncRoot)
+            memorySnapshot = cfg.AiCommanderMemory is { Count: > 0 } ? cfg.AiCommanderMemory.TakeLast(15).ToList() : null;
+        if (memorySnapshot is { Count: > 0 })
         {
             sb.AppendLine();
             sb.AppendLine("=== MEMORIA DEL COMANDANTE ===");
-            foreach (string mem in cfg.AiCommanderMemory.TakeLast(15))
+            foreach (string mem in memorySnapshot)
                 sb.AppendLine($"- {mem}");
         }
 
@@ -130,12 +133,20 @@ public sealed partial class AiCopilotService
             sb.AppendLine(preInjected);
         }
 
-        if (!string.IsNullOrWhiteSpace(_lastExternalQuerySummary) &&
-            DateTimeOffset.UtcNow - _lastExternalQueryUtc <= TimeSpan.FromMinutes(5))
+        string? extSummary = null;
+        lock (_externalQueryLock)
+        {
+            if (!string.IsNullOrWhiteSpace(_lastExternalQuerySummary) &&
+                DateTimeOffset.UtcNow - _lastExternalQueryUtc <= TimeSpan.FromMinutes(5))
+            {
+                extSummary = _lastExternalQuerySummary;
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(extSummary))
         {
             sb.AppendLine();
             sb.AppendLine("=== ÚLTIMA CONSULTA EXTERNA (REFERENCIA PARA SEGUIMIENTO) ===");
-            sb.AppendLine(_lastExternalQuerySummary);
+            sb.AppendLine(extSummary);
         }
 
         return sb.ToString();
@@ -163,9 +174,11 @@ public sealed partial class AiCopilotService
                 "сводк", "отчет", "статус", "состояни", "сесси", "все",
                 "resumo", "relatorio", "sessao", "tudo");
 
-        bool mentionsCarrierName = !string.IsNullOrWhiteSpace(s.Carrier?.Name) &&
-            s.Carrier.Name.Length >= 3 &&
-            p.Contains(NormalizeVoiceMatchText(s.Carrier.Name, null), StringComparison.OrdinalIgnoreCase);
+        string normCarrier = string.IsNullOrWhiteSpace(s.Carrier?.Name)
+            ? ""
+            : NormalizeVoiceMatchText(s.Carrier.Name, null);
+        bool mentionsCarrierName = normCarrier.Length >= 3 &&
+            p.Contains(normCarrier, StringComparison.OrdinalIgnoreCase);
 
         bool wantGalnet = ContainsAny(p, "galnet", "notic", "news", "lore", "thargoid", "bolet", "actualidad", "artic",
             "actualit", "nouvell", "nachricht", "neuigkeit", "новост", "таргоид", "noticias", "novidad");
@@ -283,9 +296,12 @@ public sealed partial class AiCopilotService
                 .ToList();
             if (engMods.Count > 0) root["modules"] = engMods;
 
-            if (cfg.EngineeringWishlistBlueprints is { Count: > 0 })
+            List<string>? wishlistSnapshot;
+            lock (ConfigService.StateSyncRoot)
+                wishlistSnapshot = cfg.EngineeringWishlistBlueprints is { Count: > 0 } ? cfg.EngineeringWishlistBlueprints.ToList() : null;
+            if (wishlistSnapshot is { Count: > 0 })
             {
-                var missing = EngineeringWishlistService.Evaluate(cfg.EngineeringWishlistBlueprints, s)
+                var missing = EngineeringWishlistService.Evaluate(wishlistSnapshot, s)
                     .Where(static r => r.Missing > 0).Take(6)
                     .Select(static r => $"{r.MaterialName}:-{r.Missing}").ToList();
                 root["wishlist"] = missing.Count > 0 ? string.Join(",", missing) : "READY";
@@ -366,16 +382,20 @@ public sealed partial class AiCopilotService
                 root["inara"] = $"{ip.CommanderName} ({ip.SquadronName})";
         }
 
-        if (wantGalnet && _galnetService.Articles.Count > 0)
+        if (wantGalnet)
         {
-            var articles = new List<string>();
-            for (int i = 0; i < Math.Min(4, _galnetService.Articles.Count); i++)
+            var galnetArticles = _galnetService.Articles;
+            if (galnetArticles.Count > 0)
             {
-                var a = _galnetService.Articles[i];
-                string excerpt = a.Body.Length > 240 ? a.Body[..240] + "..." : a.Body;
-                articles.Add($"[#{i + 1}{(i == 0 ? " LATEST" : "")}] ({a.DateDisplay}) {a.Title}: {excerpt}");
+                var articles = new List<string>();
+                for (int i = 0; i < Math.Min(4, galnetArticles.Count); i++)
+                {
+                    var a = galnetArticles[i];
+                    string excerpt = a.Body.Length > 240 ? a.Body[..240] + "..." : a.Body;
+                    articles.Add($"[#{i + 1}{(i == 0 ? " LATEST" : "")}] ({a.DateDisplay}) {a.Title}: {excerpt}");
+                }
+                root["galnet"] = articles;
             }
-            root["galnet"] = articles;
         }
 
         if (wantSession)
@@ -690,8 +710,9 @@ public sealed partial class AiCopilotService
 
         foreach (var item in items)
         {
-            if (item.DisplayName.Length >= 4 &&
-                normalizedPrompt.Contains(NormalizeVoiceMatchText(item.DisplayName, null), StringComparison.OrdinalIgnoreCase))
+            string normDisplay = NormalizeVoiceMatchText(item.DisplayName ?? "", null);
+            if (normDisplay.Length >= 4 &&
+                normalizedPrompt.Contains(normDisplay, StringComparison.OrdinalIgnoreCase))
                 return item.DisplayName;
         }
         return null;
@@ -719,22 +740,26 @@ public sealed partial class AiCopilotService
 
         foreach (var mat in s.MaterialsInventory)
         {
-            if (mat.DisplayName.Length >= 5 &&
-                normalizedPrompt.Contains(NormalizeVoiceMatchText(mat.DisplayName, null), StringComparison.OrdinalIgnoreCase))
+            string normDisplay = NormalizeVoiceMatchText(mat.DisplayName ?? "", null);
+            if (normDisplay.Length >= 5 &&
+                normalizedPrompt.Contains(normDisplay, StringComparison.OrdinalIgnoreCase))
                 return mat.DisplayName;
-            if (mat.Name.Length >= 5 &&
-                normalizedPrompt.Contains(mat.Name, StringComparison.OrdinalIgnoreCase))
-                return mat.Name;
+            string rawMatName = (mat.Name ?? "").Trim();
+            if (rawMatName.Length >= 5 &&
+                normalizedPrompt.Contains(rawMatName, StringComparison.OrdinalIgnoreCase))
+                return rawMatName;
         }
 
         foreach (var item in s.ShipLockerInventory.Concat(s.BackpackInventory))
         {
-            if (item.DisplayName.Length >= 5 &&
-                normalizedPrompt.Contains(NormalizeVoiceMatchText(item.DisplayName, null), StringComparison.OrdinalIgnoreCase))
+            string normDisplay = NormalizeVoiceMatchText(item.DisplayName ?? "", null);
+            if (normDisplay.Length >= 5 &&
+                normalizedPrompt.Contains(normDisplay, StringComparison.OrdinalIgnoreCase))
                 return item.DisplayName;
-            if (item.Name.Length >= 5 &&
-                normalizedPrompt.Contains(item.Name, StringComparison.OrdinalIgnoreCase))
-                return item.Name;
+            string rawItemName = (item.Name ?? "").Trim();
+            if (rawItemName.Length >= 5 &&
+                normalizedPrompt.Contains(rawItemName, StringComparison.OrdinalIgnoreCase))
+                return rawItemName;
         }
         return null;
     }
@@ -840,37 +865,44 @@ public sealed partial class AiCopilotService
         return gen;
     }
 
-    private static string? ExtractGeminiReplyText(JsonElement root, bool preserveWhitespace = false)
+    internal static string? ExtractGeminiReplyText(JsonElement root, bool preserveWhitespace = false)
     {
-        if (!root.TryGetProperty("candidates", out var cands) ||
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("candidates", out var cands) ||
             cands.ValueKind != JsonValueKind.Array ||
             cands.GetArrayLength() == 0 ||
+            cands[0].ValueKind != JsonValueKind.Object ||
             !cands[0].TryGetProperty("content", out var cObj) ||
+            cObj.ValueKind != JsonValueKind.Object ||
             !cObj.TryGetProperty("parts", out var parts) ||
             parts.ValueKind != JsonValueKind.Array)
         {
             return null;
         }
 
-        string? fallback = null;
+        var sb = new StringBuilder();
         foreach (var part in parts.EnumerateArray())
         {
-            if (!part.TryGetProperty("text", out var txtProp) || txtProp.ValueKind != JsonValueKind.String)
+            if (part.ValueKind != JsonValueKind.Object ||
+                !part.TryGetProperty("text", out var txtProp) ||
+                txtProp.ValueKind != JsonValueKind.String)
+                continue;
+
+            bool isThought = part.TryGetProperty("thought", out var thProp) && thProp.ValueKind == JsonValueKind.True;
+            if (isThought)
                 continue;
 
             string raw = txtProp.GetString() ?? "";
             string text = preserveWhitespace ? raw : raw.Trim();
-            if (string.IsNullOrEmpty(text))
-                continue;
-
-            bool isThought = part.TryGetProperty("thought", out var thProp) && thProp.ValueKind == JsonValueKind.True;
-            if (!isThought)
-                return text;
-
-            fallback ??= text;
+            if (!string.IsNullOrEmpty(text))
+                sb.Append(text);
         }
 
-        return fallback;
+        if (sb.Length == 0)
+            return null;
+
+        string joined = sb.ToString();
+        return preserveWhitespace ? joined : joined.Trim();
     }
 
 }

@@ -24,7 +24,7 @@ internal static class OperationsTranslations
         DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     public static string Expiry(DateTimeOffset? expiry, string language) =>
-        expiry?.ToLocalTime().ToString("g", CultureInfo.GetCultureInfo(language)) ?? ForLanguage(language)["noExpiry"];
+        expiry?.ToLocalTime().ToString("g", CultureInfo.GetCultureInfo(LanguageCatalog.ResolveOrDefault(language))) ?? ForLanguage(language)["noExpiry"];
 
     public static string Remaining(DateTimeOffset? expiry, string language)
     {
@@ -99,7 +99,7 @@ internal sealed class OperationsValueConverter(string language, OperationsValue 
         (OperationsValue.MissionExpiry, MissionItem mission) => OperationsTranslations.Expiry(mission.Expiry, language),
         (OperationsValue.MissionRemaining, MissionItem mission) => OperationsTranslations.Remaining(mission.Expiry, language),
         (OperationsValue.PassengerType, PassengerItem passenger) => OperationsTranslations.PassengerType(passenger, language),
-        (OperationsValue.PassengerCount, PassengerItem passenger) => passenger.Count?.ToString("N0", CultureInfo.GetCultureInfo(language)) ?? "—",
+        (OperationsValue.PassengerCount, PassengerItem passenger) => passenger.Count?.ToString("N0", CultureInfo.GetCultureInfo(LanguageCatalog.ResolveOrDefault(language))) ?? "—",
         (OperationsValue.PassengerExpiry, PassengerItem passenger) => OperationsTranslations.Expiry(passenger.Expiry, language),
         (OperationsValue.BackpackType, BackpackItem item) => OperationsTranslations.BackpackType(item, language),
         (OperationsValue.MarketFlags, MarketCommodityItem item) => OperationsTranslations.MarketFlags(item, language),

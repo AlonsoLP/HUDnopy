@@ -52,8 +52,8 @@ public static class HeaderTelemetry
             ? $"{number(state.FuelMain)} / {number(state.FuelMax)} T ({number(fuelPct)}%)"
             : state.HasStatusTelemetry ? $"{number(state.FuelMain)} T ({dashboard["capacityUnconfirmed"]})" : "---";
 
-        double hullPct = state.HasHullTelemetry
-            ? Math.Clamp(state.HullHealth <= 1.0 && state.HullHealth > 0 ? state.HullHealth * 100.0 : state.HullHealth, 0, 100)
+        double hullPct = state.HasHullTelemetry && double.IsFinite(state.HullHealth)
+            ? Math.Clamp(state.HullHealth, 0, 100)
             : 0;
         string hullText = state.HasHullTelemetry ? $"{number(hullPct)}%" : "---";
         string shield = !state.HasShieldTelemetry ? "---"
@@ -81,9 +81,21 @@ public static class HeaderTelemetry
         string location = !string.IsNullOrEmpty(state.StationName) ? state.StationName
             : !string.IsNullOrEmpty(state.BodyName) ? state.BodyName
             : hasSession ? dashboard["deepSpace"] : "---";
-        string route = state.NavRoute.LastOrDefault(waypoint => !waypoint.IsCurrentSystem)?.StarSystem ?? "---";
+        int currentRouteIdx = -1;
+        if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
+        {
+            currentRouteIdx = state.NavRoute.FindIndex(waypoint =>
+                string.Equals(waypoint.StarSystem, state.CurrentSystem, StringComparison.OrdinalIgnoreCase));
+        }
+        if (currentRouteIdx < 0)
+            currentRouteIdx = state.NavRoute.FindIndex(static waypoint => waypoint.IsCurrentSystem);
 
-        int remainingJumps = state.NavRoute.Count(waypoint => !waypoint.IsCurrentSystem);
+        int remainingJumps = state.NavRoute.Count == 0
+            ? 0
+            : (currentRouteIdx >= 0 ? Math.Max(0, state.NavRoute.Count - 1 - currentRouteIdx) : state.NavRoute.Count);
+        string route = remainingJumps > 0
+            ? state.NavRoute[^1].StarSystem
+            : "---";
         string jumpsText = remainingJumps > 0 ? remainingJumps.ToString(culture) : "---";
 
         string targetText = "---";

@@ -42,15 +42,16 @@ internal static class CoreAlertTranslations
             return alert;
         if (localization is ActivityAlertLocalization activity)
             return ActivityAlertTranslations.Translate(alert, activity, language);
-        var text = ForLanguage(language);
+        string normLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        var text = ForLanguage(normLang);
 
         string title = alert.AlertId == "danger"
             ? text["dangerTitle"]
-            : AlertTranslations.GetName(alert.AlertId, language);
+            : AlertTranslations.GetName(alert.AlertId, normLang);
         return alert with
         {
             Title = title,
-            Message = string.Format(CultureInfo.GetCultureInfo(language), text[localization.MessageKey], localization.Arguments)
+            Message = string.Format(CultureInfo.GetCultureInfo(normLang), text[localization.MessageKey], localization.Arguments)
         };
     }
 

@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Xml;
 using System.Xml.Linq;
 using HUDnopy.Models;
 
@@ -31,6 +32,17 @@ public class BindingsService
     public event Action<List<GameBinding>>? BindingsUpdated;
 
     private record KnownAction(string ActionId, string DisplayName, string Category, string IconGlyph, string DefaultKey, string? DefaultMod = null);
+
+    [Flags]
+    private enum BindsSlotScope
+    {
+        None = 0,
+        General = 1,
+        Ship = 2,
+        Srv = 4,
+        OnFoot = 8,
+        All = General | Ship | Srv | OnFoot
+    }
 
     private static readonly List<KnownAction> KnownActions = new()
     {
@@ -136,12 +148,12 @@ public class BindingsService
             var parsedPresets = new List<string>();
             string? firstParsedFile = null;
 
-            foreach (string bindsFile in bindsFiles)
+            foreach (var (bindsFile, scope) in bindsFiles)
             {
                 if (!File.Exists(bindsFile))
                     continue;
 
-                if (ParseBindsXml(bindsFile, list, parsedActions, out string presetName))
+                if (ParseBindsXml(bindsFile, scope, list, parsedActions, out string presetName))
                 {
                     firstParsedFile ??= bindsFile;
                     if (!string.IsNullOrWhiteSpace(presetName) &&
@@ -183,7 +195,7 @@ public class BindingsService
 
             foreach (var macro in _configService.Current.CustomMacros ?? Enumerable.Empty<DeckMacroDefinition>())
             {
-                if (string.IsNullOrWhiteSpace(macro.Id) || string.IsNullOrWhiteSpace(macro.Name))
+                if (macro is null || string.IsNullOrWhiteSpace(macro.Id) || string.IsNullOrWhiteSpace(macro.Name))
                     continue;
                 string id = macro.Id.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ? macro.Id : "Macro:" + macro.Id;
                 if (list.Any(b => string.Equals(b.ActionId, id, StringComparison.OrdinalIgnoreCase)))
@@ -206,31 +218,38 @@ public class BindingsService
         BindingsUpdated?.Invoke(published);
     }
 
-    private List<string> ResolveActiveBindsFiles()
+    private List<(string FilePath, BindsSlotScope Scope)> ResolveActiveBindsFiles()
     {
-        var result = new List<string>();
+        var result = new List<(string FilePath, BindsSlotScope Scope)>();
         string folder = _configService.Current.BindingsFolderPath;
         string? selected = _configService.Current.SelectedBindsFile;
         if (!string.IsNullOrWhiteSpace(selected) &&
             selected.Trim().EndsWith(".binds", StringComparison.OrdinalIgnoreCase))
         {
-            string trimmedSelected = selected.Trim();
-            string candidate = Path.IsPathRooted(trimmedSelected)
-                ? trimmedSelected
-                : (!string.IsNullOrWhiteSpace(folder) ? Path.Combine(folder, trimmedSelected) : trimmedSelected);
-
-            bool pathAllowed = Path.IsPathRooted(trimmedSelected);
-            if (!pathAllowed && !string.IsNullOrWhiteSpace(folder))
+            try
             {
-                string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                string fullCandidate = Path.GetFullPath(candidate);
-                pathAllowed = fullCandidate.StartsWith(fullFolder, StringComparison.OrdinalIgnoreCase);
+                string trimmedSelected = selected.Trim();
+                bool isFullyQualified = Path.IsPathFullyQualified(trimmedSelected);
+                string candidate = isFullyQualified
+                    ? Path.GetFullPath(trimmedSelected)
+                    : (!string.IsNullOrWhiteSpace(folder) ? Path.GetFullPath(Path.Combine(folder, trimmedSelected)) : "");
+
+                bool pathAllowed = isFullyQualified;
+                if (!pathAllowed && !string.IsNullOrWhiteSpace(folder) && !string.IsNullOrEmpty(candidate))
+                {
+                    string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    pathAllowed = candidate.StartsWith(fullFolder, StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (pathAllowed && !string.IsNullOrEmpty(candidate) && File.Exists(candidate))
+                {
+                    result.Add((candidate, BindsSlotScope.All));
+                    return result;
+                }
             }
-
-            if (pathAllowed && File.Exists(candidate))
+            catch (Exception ex)
             {
-                result.Add(candidate);
-                return result;
+                AppDiagnosticsLogger.Warn("Bindings", $"Invalid selected .binds path '{selected}': {ex.Message}");
             }
         }
 
@@ -252,19 +271,53 @@ public class BindingsService
                     continue;
 
                 var lines = ReadLinesShared(startPath);
-                foreach (var presetName in lines.Distinct(StringComparer.OrdinalIgnoreCase))
+                if (lines.Count == 0)
+                    continue;
+
+                bool isMultiPreset = sf.Equals("StartPreset.4.start", StringComparison.OrdinalIgnoreCase) && lines.Count > 1;
+                var aggregatedScopes = new Dictionary<string, BindsSlotScope>(StringComparer.OrdinalIgnoreCase);
+                var orderedFiles = new List<string>();
+
+                for (int i = 0; i < lines.Count; i++)
                 {
+                    string presetName = lines[i];
                     var matching = allBindsFiles
                         .Where(path => IsAnchoredPresetFile(Path.GetFileName(path), presetName))
                         .OrderByDescending(File.GetLastWriteTimeUtc)
                         .FirstOrDefault();
 
-                    if (matching != null && !result.Contains(matching, StringComparer.OrdinalIgnoreCase))
-                        result.Add(matching);
+                    if (matching == null)
+                        continue;
+
+                    BindsSlotScope slotScope = !isMultiPreset
+                        ? BindsSlotScope.All
+                        : i switch
+                        {
+                            0 => BindsSlotScope.General,
+                            1 => BindsSlotScope.Ship,
+                            2 => BindsSlotScope.Srv,
+                            3 => BindsSlotScope.OnFoot,
+                            _ => BindsSlotScope.All
+                        };
+
+                    if (aggregatedScopes.TryGetValue(matching, out var existingScope))
+                    {
+                        aggregatedScopes[matching] = existingScope | slotScope;
+                    }
+                    else
+                    {
+                        aggregatedScopes[matching] = slotScope;
+                        orderedFiles.Add(matching);
+                    }
                 }
 
-                if (result.Count > 0)
+                if (orderedFiles.Count > 0)
+                {
+                    bool singleFile = orderedFiles.Count == 1;
+                    foreach (string filePath in orderedFiles)
+                        result.Add((filePath, singleFile ? BindsSlotScope.All : aggregatedScopes[filePath]));
                     return result;
+                }
             }
 
             // If not found via StartPreset, pick the most recently modified .binds file
@@ -272,7 +325,7 @@ public class BindingsService
                 .OrderByDescending(File.GetLastWriteTimeUtc)
                 .FirstOrDefault();
             if (latest != null)
-                result.Add(latest);
+                result.Add((latest, BindsSlotScope.All));
         }
         catch (Exception ex)
         {
@@ -308,8 +361,53 @@ public class BindingsService
                fileName.EndsWith(".binds", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool ActionMatchesScope(string actionName, BindsSlotScope scope)
+    {
+        if (scope == BindsSlotScope.All)
+            return true;
+
+        BindsSlotScope actionScope;
+        if (actionName.StartsWith("Humanoid", StringComparison.OrdinalIgnoreCase))
+        {
+            actionScope = BindsSlotScope.OnFoot;
+        }
+        else if (actionName.Contains("Buggy", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("ToggleDriveAssist", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("RecallDismissShip", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("VerticalThrustersButton", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("DriveSpeedAxis", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("SteerAxis", StringComparison.OrdinalIgnoreCase))
+        {
+            actionScope = BindsSlotScope.Srv;
+        }
+        else if (actionName.StartsWith("UI_", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.StartsWith("Cam", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.StartsWith("FreeCam", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.StartsWith("PhotoCamera", StringComparison.OrdinalIgnoreCase) ||
+                 (actionName.StartsWith("ExplorationFSS", StringComparison.OrdinalIgnoreCase) &&
+                  !actionName.Equals("ExplorationFSSEnter", StringComparison.OrdinalIgnoreCase)) ||
+                 actionName.StartsWith("ExplorationSAA", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.StartsWith("MultiCrew", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.StartsWith("GalnetAudio", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.StartsWith("HeadLook", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("Pause", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("FriendsMenu", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("MicrophoneMute", StringComparison.OrdinalIgnoreCase) ||
+                 actionName.Equals("HMDReset", StringComparison.OrdinalIgnoreCase))
+        {
+            actionScope = BindsSlotScope.General;
+        }
+        else
+        {
+            actionScope = BindsSlotScope.Ship;
+        }
+
+        return (scope & actionScope) != 0;
+    }
+
     private static bool ParseBindsXml(
         string filePath,
+        BindsSlotScope scope,
         List<GameBinding> targetList,
         HashSet<string> parsedActions,
         out string presetName)
@@ -318,7 +416,8 @@ public class BindingsService
         try
         {
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var doc = XDocument.Load(stream);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            var doc = XDocument.Load(reader);
             var root = doc.Root;
             if (root == null) return false;
 
@@ -328,6 +427,8 @@ public class BindingsService
             foreach (var element in root.Elements())
             {
                 string actionName = element.Name.LocalName;
+                if (!ActionMatchesScope(actionName, scope))
+                    continue;
                 var primary = element.Element("Primary");
                 var secondary = element.Element("Secondary");
 

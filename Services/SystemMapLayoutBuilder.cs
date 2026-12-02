@@ -190,9 +190,15 @@ public static partial class SystemMapLayoutBuilder
             if (!e.IsStar)
                 continue;
 
+            bool isPureCompanionLetterStar =
+                !string.IsNullOrEmpty(e.RelativeName) &&
+                PureStarLettersRegex().IsMatch(e.RelativeName) &&
+                !e.Body.ParentPlanetBodyId.HasValue;
+
             bool hasParentStarOrPlanet =
-                e.Body.ParentPlanetBodyId.HasValue ||
-                (e.Body.HostStarBodyId.HasValue && e.Body.HostStarBodyId != e.Body.BodyId);
+                !isPureCompanionLetterStar &&
+                (e.Body.ParentPlanetBodyId.HasValue ||
+                 (e.Body.HostStarBodyId.HasValue && e.Body.HostStarBodyId != e.Body.BodyId));
 
             bool looksLikeNumberedOrbitingStar =
                 !string.IsNullOrEmpty(e.RelativeName) &&
@@ -336,6 +342,7 @@ public static partial class SystemMapLayoutBuilder
 
         // Step 2: Attach every non-root body to either a direct parent body (moon/sub-moon)
         // or a LeftSpineBand (Root Star band or circumbinary × Barycentre band).
+        var parentOf = new Dictionary<TreeEntry, TreeEntry>(ReferenceEqualityComparer.Instance);
         foreach (var e in entries)
         {
             if (e.IsRootStar)
@@ -344,8 +351,24 @@ public static partial class SystemMapLayoutBuilder
             TreeEntry? directParent = ResolveDirectNonRootParent(e, entries, byBodyId, byRelName);
             if (directParent is not null && !directParent.IsRootStar && !ReferenceEquals(directParent, e))
             {
-                directParent.Children.Add(e);
-                continue;
+                bool createsCycle = false;
+                var cursor = directParent;
+                while (cursor is not null)
+                {
+                    if (ReferenceEquals(cursor, e))
+                    {
+                        createsCycle = true;
+                        break;
+                    }
+                    parentOf.TryGetValue(cursor, out cursor);
+                }
+
+                if (!createsCycle)
+                {
+                    parentOf[e] = directParent;
+                    directParent.Children.Add(e);
+                    continue;
+                }
             }
 
             // Top-level horizontal body: check if it orbits a multi-star barycentre (e.g. "69 Upsilon Tauri ABC 1")
@@ -710,17 +733,12 @@ public static partial class SystemMapLayoutBuilder
         List<SystemMapNode> nodes,
         List<SystemMapMoonBracket> moonBrackets)
     {
-        // Sort direct children by orbital order (SemiMajorAxisMeters when present, otherwise natural relative name
-        // token order "a", "b", "c"... and BodyId) so sibling moons always render in strict top-to-bottom orbital sequence!
+        // Sort direct children strictly by Stellar Forge BodyId then RelativeName (strict total order)
+        // so sibling moons and binary moon pairs stay adjacent in orbital order regardless of Spansh/local mixing.
         if (parent.Children.Count > 1)
         {
             parent.Children.Sort(static (a, b) =>
             {
-                if (a.Body.SemiMajorAxisMeters is double smaA && b.Body.SemiMajorAxisMeters is double smaB &&
-                    smaA > 0 && smaB > 0 && Math.Abs(smaA - smaB) > 1.0)
-                {
-                    return smaA.CompareTo(smaB);
-                }
                 int idA = a.Body.BodyId ?? int.MaxValue;
                 int idB = b.Body.BodyId ?? int.MaxValue;
                 int idCmp = idA.CompareTo(idB);
@@ -1027,13 +1045,20 @@ public static partial class SystemMapLayoutBuilder
     {
         if (string.IsNullOrWhiteSpace(bodyName))
             return "";
-        if (!string.IsNullOrWhiteSpace(sysPrefix) &&
-            bodyName.StartsWith(sysPrefix, StringComparison.OrdinalIgnoreCase) &&
-            bodyName.Length > sysPrefix.Length)
+        string trimmedBody = bodyName.Trim();
+        string trimmedSys = (sysPrefix ?? "").Trim();
+        if (trimmedSys.Length > 0)
         {
-            return bodyName[sysPrefix.Length..].Trim();
+            if (string.Equals(trimmedBody, trimmedSys, StringComparison.OrdinalIgnoreCase))
+                return "";
+            if (trimmedBody.Length > trimmedSys.Length &&
+                trimmedBody.StartsWith(trimmedSys, StringComparison.OrdinalIgnoreCase) &&
+                char.IsWhiteSpace(trimmedBody[trimmedSys.Length]))
+            {
+                return trimmedBody[trimmedSys.Length..].Trim();
+            }
         }
-        return bodyName.Trim();
+        return trimmedBody;
     }
 
     private static string ExtractStarKey(string relativeName)

@@ -10,7 +10,7 @@
     <RootNamespace>HUDnopy</RootNamespace>
     <AssemblyName>HUDnopy</AssemblyName>
     <Product>HUDnopy</Product>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>AlonsoLP</Authors>
     <Copyright>Copyright (c) 2026 AlonsoLP</Copyright>

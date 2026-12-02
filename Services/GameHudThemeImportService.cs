@@ -33,6 +33,10 @@ public static class GameHudThemeImportService
         string overrideXmlPath = Path.Combine(
             localAppData, "Frontier Developments", "Elite Dangerous", "Options", "Graphics", "GraphicsConfigurationOverride.xml");
 
+        bool hasDefaultXmlFallback = false;
+        string fallbackAccent = "#FF7100";
+        string fallbackSecondary = "#FFB300";
+
         if (File.Exists(overrideXmlPath))
         {
             try
@@ -40,8 +44,20 @@ public static class GameHudThemeImportService
                 string xml = File.ReadAllText(overrideXmlPath);
                 if (TryParseGraphicsOverrideXml(xml, out accentHex, out secondaryHex))
                 {
-                    sourceLabel = "GraphicsConfigurationOverride.xml";
-                    return true;
+                    // If the XML evaluates to the default identity orange matrix, prefer EDHM UI if present
+                    bool isDefaultIdentity =
+                        string.Equals(accentHex, "#FF7100", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(secondaryHex, "#FFB300", StringComparison.OrdinalIgnoreCase);
+
+                    if (!isDefaultIdentity)
+                    {
+                        sourceLabel = "GraphicsConfigurationOverride.xml";
+                        return true;
+                    }
+
+                    hasDefaultXmlFallback = true;
+                    fallbackAccent = accentHex;
+                    fallbackSecondary = secondaryHex;
                 }
             }
             catch
@@ -78,6 +94,14 @@ public static class GameHudThemeImportService
             }
         }
 
+        if (hasDefaultXmlFallback)
+        {
+            accentHex = fallbackAccent;
+            secondaryHex = fallbackSecondary;
+            sourceLabel = "GraphicsConfigurationOverride.xml";
+            return true;
+        }
+
         accentHex = "#FF7100";
         secondaryHex = "#FFB300";
         sourceLabel = "";
@@ -98,8 +122,10 @@ public static class GameHudThemeImportService
         try
         {
             var doc = XDocument.Parse(xmlContent);
-            var guiNode = doc.Descendants("Default").FirstOrDefault()
-                          ?? doc.Descendants("GUIColour").FirstOrDefault();
+            var guiColourNode = doc.Descendants("GUIColour").FirstOrDefault();
+            var guiNode = guiColourNode?.Element("Default")
+                          ?? guiColourNode
+                          ?? doc.Descendants("Default").FirstOrDefault();
             if (guiNode is null)
                 return false;
 
@@ -162,7 +188,8 @@ public static class GameHudThemeImportService
 
         if (double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
             double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
-            double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double z))
+            double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double z) &&
+            double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z))
         {
             vec = (x, y, z);
             return true;
@@ -181,9 +208,32 @@ public static class GameHudThemeImportService
         double outG = r * mR.Y + g * mG.Y + b * mB.Y;
         double outB = r * mR.Z + g * mG.Z + b * mB.Z;
 
-        int cr = (int)Math.Round(Math.Clamp(outR, 0.0, 1.0) * 255.0);
-        int cg = (int)Math.Round(Math.Clamp(outG, 0.0, 1.0) * 255.0);
-        int cb = (int)Math.Round(Math.Clamp(outB, 0.0, 1.0) * 255.0);
+        double clR = Math.Clamp(outR, 0.0, 1.0);
+        double clG = Math.Clamp(outG, 0.0, 1.0);
+        double clB = Math.Clamp(outB, 0.0, 1.0);
+
+        // Enforce minimum perceptual luminance so extreme matrices stay legible on HUD elements
+        double lum = 0.2126 * clR + 0.7152 * clG + 0.0722 * clB;
+        if (lum < 0.14)
+        {
+            if (lum > 1e-4)
+            {
+                double scale = 0.14 / lum;
+                clR = Math.Min(1.0, clR * scale);
+                clG = Math.Min(1.0, clG * scale);
+                clB = Math.Min(1.0, clB * scale);
+            }
+            else
+            {
+                clR = 0.14;
+                clG = 0.14;
+                clB = 0.14;
+            }
+        }
+
+        int cr = (int)Math.Round(clR * 255.0);
+        int cg = (int)Math.Round(clG * 255.0);
+        int cb = (int)Math.Round(clB * 255.0);
         return $"#{cr:X2}{cg:X2}{cb:X2}";
     }
 

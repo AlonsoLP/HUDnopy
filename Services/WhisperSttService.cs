@@ -73,6 +73,9 @@ public sealed partial class WhisperSttService : IDisposable
     private readonly HttpClient _http;
     private readonly HttpClient _localHttp;
     private readonly SemaphoreSlim _serverLock = new(1, 1);
+    private readonly Lock _serverProcLock = new();
+    private readonly CancellationTokenSource _disposeCts = new();
+    private int _serverGeneration;
     private Process? _serverProcess;
     private int _serverPort;
     private string _loadedModelId = "";
@@ -150,42 +153,24 @@ public sealed partial class WhisperSttService : IDisposable
     /// </summary>
     public void StopResidentServer()
     {
-        bool acquired = false;
-        try
+        Process? dead;
+        lock (_serverProcLock)
         {
-            acquired = _serverLock.Wait(TimeSpan.FromMilliseconds(500));
-            StopResidentServerLocked();
-        }
-        catch (ObjectDisposedException)
-        {
-            StopResidentServerLocked();
-        }
-        finally
-        {
-            if (acquired)
-            {
-                try { _serverLock.Release(); } catch (ObjectDisposedException) { }
-            }
-        }
-    }
-
-    private void StopResidentServerLocked()
-    {
-        try
-        {
-            if (_serverProcess is not null)
-            {
-                if (!_serverProcess.HasExited)
-                    _serverProcess.Kill(entireProcessTree: true);
-                _serverProcess.Dispose();
-            }
-        }
-        catch { }
-        finally
-        {
+            _serverGeneration++;
+            dead = _serverProcess;
             _serverProcess = null;
             _serverPort = 0;
             _loadedModelId = "";
+        }
+        if (dead is not null)
+        {
+            try
+            {
+                if (!dead.HasExited)
+                    dead.Kill(entireProcessTree: true);
+            }
+            catch { }
+            try { dead.Dispose(); } catch { }
         }
     }
 
@@ -292,10 +277,13 @@ public sealed partial class WhisperSttService : IDisposable
             ? "COVAS, Elite Dangerous, BGS, tick, FSD, Supercruise"
             : $"{promptHint.Trim()}, Elite Dangerous, BGS, tick, FSD, Supercruise";
 
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var sttCt = linkedCts.Token;
+
         // 1. Fast path: resident in-memory whisper-server.exe (zero model reload, zero temp WAV files)
         if (FindServerExecutablePath() is not null)
         {
-            var serverResult = await TryTranscribeViaResidentServerAsync(wavBytes, lang, modelId, modelPath, hint, ct);
+            var serverResult = await TryTranscribeViaResidentServerAsync(wavBytes, lang, modelId, modelPath, hint, sttCt);
             if (serverResult.Success)
                 return serverResult;
         }
@@ -304,7 +292,7 @@ public sealed partial class WhisperSttService : IDisposable
             return (false, "Whisper service is disposed.");
 
         // 2. Fallback path: one-shot whisper-cli.exe
-        return await TranscribeViaCliAsync(wavBytes, lang, modelPath, hint, ct);
+        return await TranscribeViaCliAsync(wavBytes, lang, modelPath, hint, sttCt);
     }
 
     private async Task<(bool Success, string Transcript)> TryTranscribeViaResidentServerAsync(
@@ -333,19 +321,24 @@ public sealed partial class WhisperSttService : IDisposable
 
             using var resp = await _localHttp.PostAsync($"http://127.0.0.1:{port}/inference", content, ct);
             if (!resp.IsSuccessStatusCode)
+            {
+                StopResidentServer();
                 return (false, "");
+            }
 
             string body = await resp.Content.ReadAsStringAsync(ct);
-            string rawText = body;
-            try
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                root.TryGetProperty("error", out _) ||
+                !root.TryGetProperty("text", out var tp) ||
+                tp.ValueKind != JsonValueKind.String)
             {
-                using var doc = JsonDocument.Parse(body);
-                if (doc.RootElement.TryGetProperty("text", out var tp))
-                    rawText = tp.GetString() ?? "";
+                StopResidentServer();
+                return (false, "");
             }
-            catch { }
 
-            string clean = SanitizeTranscript(rawText);
+            string clean = SanitizeTranscript(tp.GetString() ?? "");
             // An empty/blank-audio transcript is a valid inference result (silence/noise), not a server failure.
             return (true, clean);
         }
@@ -366,17 +359,27 @@ public sealed partial class WhisperSttService : IDisposable
         await _serverLock.WaitAsync(ct);
         try
         {
-            if (_serverProcess is { HasExited: false } &&
-                _serverPort > 0 &&
-                string.Equals(_loadedModelId, modelId, StringComparison.OrdinalIgnoreCase))
+            int myGen;
+            lock (_serverProcLock)
             {
-                return _serverPort;
+                if (_serverProcess is { HasExited: false } &&
+                    _serverPort > 0 &&
+                    string.Equals(_loadedModelId, modelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return _serverPort;
+                }
+                if (_disposed)
+                    return 0;
+                myGen = _serverGeneration;
             }
 
-            if (_disposed)
-                return 0;
-
-            StopResidentServerLocked();
+            StopResidentServer();
+            lock (_serverProcLock)
+            {
+                if (_disposed)
+                    return 0;
+                myGen = _serverGeneration;
+            }
 
             string? serverExe = FindServerExecutablePath();
             if (serverExe is null)
@@ -416,12 +419,15 @@ public sealed partial class WhisperSttService : IDisposable
                 {
                     if (await IsPortListeningAsync(port, ct))
                     {
-                        if (_disposed)
-                            return 0;
-                        _serverProcess = proc;
-                        _serverPort = port;
-                        _loadedModelId = modelId;
-                        promoted = true;
+                        lock (_serverProcLock)
+                        {
+                            if (_disposed || _serverGeneration != myGen)
+                                return 0;
+                            _serverProcess = proc;
+                            _serverPort = port;
+                            _loadedModelId = modelId;
+                            promoted = true;
+                        }
                         AppDiagnosticsLogger.Info("WhisperSttService", $"Resident whisper-server ready on 127.0.0.1:{port} ({modelId}).");
                         return port;
                     }
@@ -457,85 +463,103 @@ public sealed partial class WhisperSttService : IDisposable
             return (false, "Whisper offline executable not found. Click 'Install Whisper' in Settings -> COVAS AI.");
 
         string tempWav = Path.Combine(Path.GetTempPath(), $"hudnopy_stt_{Guid.NewGuid():N}.wav");
-        Process? procRef = null;
         try
         {
-            await File.WriteAllBytesAsync(tempWav, wavBytes, ct);
-
-            string safeHint = promptHint.Replace('\r', ' ').Replace('\n', ' ').Trim();
-            var psi = new ProcessStartInfo
-            {
-                FileName = exe,
-                WorkingDirectory = Path.GetDirectoryName(exe) ?? _rootDir,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add("-m");
-            psi.ArgumentList.Add(modelPath);
-            psi.ArgumentList.Add("-f");
-            psi.ArgumentList.Add(tempWav);
-            psi.ArgumentList.Add("-l");
-            psi.ArgumentList.Add(lang);
-            psi.ArgumentList.Add("-nt");
-            psi.ArgumentList.Add("--no-prints");
-            if (!string.IsNullOrWhiteSpace(safeHint))
-            {
-                psi.ArgumentList.Add("--prompt");
-                psi.ArgumentList.Add(safeHint);
-            }
-
-            using var proc = Process.Start(psi);
-            if (proc is null)
-                return (false, "Failed to start whisper-cli.exe.");
-            procRef = proc;
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
-
-            Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+            Process? proc = null;
             try
             {
-                await Task.WhenAll(proc.WaitForExitAsync(timeoutCts.Token), stdoutTask, stderrTask);
+                await File.WriteAllBytesAsync(tempWav, wavBytes, ct);
+
+                string safeHint = promptHint.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                var psi = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    WorkingDirectory = Path.GetDirectoryName(exe) ?? _rootDir,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("-m");
+                psi.ArgumentList.Add(modelPath);
+                psi.ArgumentList.Add("-f");
+                psi.ArgumentList.Add(tempWav);
+                psi.ArgumentList.Add("-l");
+                psi.ArgumentList.Add(lang);
+                psi.ArgumentList.Add("-nt");
+                psi.ArgumentList.Add("--no-prints");
+                if (!string.IsNullOrWhiteSpace(safeHint))
+                {
+                    psi.ArgumentList.Add("--prompt");
+                    psi.ArgumentList.Add(safeHint);
+                }
+
+                proc = Process.Start(psi);
+                if (proc is null)
+                    return (false, "Failed to start whisper-cli.exe.");
+
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
+
+                Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+                try
+                {
+                    await Task.WhenAll(proc.WaitForExitAsync(timeoutCts.Token), stdoutTask, stderrTask);
+                }
+                catch
+                {
+                    _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    _ = stderrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    throw;
+                }
+
+                string stdout = await stdoutTask;
+                string stderr = await stderrTask;
+                if (proc.ExitCode != 0)
+                {
+                    string detail = string.IsNullOrWhiteSpace(stderr) ? $"exit code {proc.ExitCode}" : stderr.Trim();
+                    AppDiagnosticsLogger.Warn("WhisperSttService", $"CLI transcription exited with code {proc.ExitCode}: {detail}");
+                    return (false, $"Whisper CLI error ({proc.ExitCode}).");
+                }
+
+                string clean = SanitizeTranscript(stdout);
+                return (true, clean);
             }
-            catch
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                _ = stderrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
                 throw;
             }
-
-            string stdout = await stdoutTask;
-            string stderr = await stderrTask;
-            if (proc.ExitCode != 0)
+            catch (OperationCanceledException)
             {
-                string detail = string.IsNullOrWhiteSpace(stderr) ? $"exit code {proc.ExitCode}" : stderr.Trim();
-                AppDiagnosticsLogger.Warn("WhisperSttService", $"CLI transcription exited with code {proc.ExitCode}: {detail}");
-                return (false, $"Whisper CLI error ({proc.ExitCode}).");
+                // Never leave an orphan whisper-cli.exe consuming CPU after a timeout or cancellation.
+                try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
+                return (false, "Whisper transcription timed out.");
             }
-
-            string clean = SanitizeTranscript(stdout);
-            return (true, clean);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            try { if (procRef is { HasExited: false }) procRef.Kill(entireProcessTree: true); } catch { }
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-            // Never leave an orphan whisper-cli.exe consuming CPU after a timeout or cancellation.
-            try { if (procRef is { HasExited: false }) procRef.Kill(entireProcessTree: true); } catch { }
-            return (false, "Whisper transcription timed out.");
-        }
-        catch (Exception ex)
-        {
-            try { if (procRef is { HasExited: false }) procRef.Kill(entireProcessTree: true); } catch { }
-            AppDiagnosticsLogger.Warn("WhisperSttService", $"CLI transcription failed: {ex.Message}");
-            return (false, $"Whisper error: {ex.Message}");
+            catch (Exception ex)
+            {
+                try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
+                AppDiagnosticsLogger.Warn("WhisperSttService", $"CLI transcription failed: {ex.Message}");
+                return (false, $"Whisper error: {ex.Message}");
+            }
+            finally
+            {
+                if (proc is not null)
+                {
+                    try
+                    {
+                        if (!proc.HasExited)
+                        {
+                            try { proc.Kill(entireProcessTree: true); } catch { }
+                            try { proc.WaitForExit(300); } catch { }
+                        }
+                    }
+                    catch { }
+                    try { proc.Dispose(); } catch { }
+                }
+            }
         }
         finally
         {
@@ -650,6 +674,7 @@ public sealed partial class WhisperSttService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         StopResidentServer();
         _http.Dispose();
         _localHttp.Dispose();

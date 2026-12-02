@@ -27,8 +27,9 @@ internal static class AlertSpeechTranslations
 
     public static string FormatAlert(AlertNotification alert, string language)
     {
-        var text = ForLanguage(language);
-        var culture = CultureInfo.GetCultureInfo(language);
+        string normLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        var text = ForLanguage(normLang);
+        var culture = CultureInfo.GetCultureInfo(normLang);
 
         if (alert.Localization is ActivityAlertLocalization activity)
             return FormatActivityAlert(activity, text, culture);
@@ -41,8 +42,9 @@ internal static class AlertSpeechTranslations
 
     public static string FormatPreview(AlertDefinition definition, AppConfig config, string language)
     {
-        var text = ForLanguage(language);
-        var culture = CultureInfo.GetCultureInfo(language);
+        string normLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        var text = ForLanguage(normLang);
+        var culture = CultureInfo.GetCultureInfo(normLang);
 
         return definition.Id switch
         {
@@ -407,7 +409,7 @@ internal static class AlertSpeechTranslations
                 return ActivityAlertTranslations.Format(culture.Name, localization.MessageKey, localization.Arguments);
 
             default:
-                return text["fssComplete"];
+                return ActivityAlertTranslations.Format(culture.Name, localization.MessageKey, localization.Arguments);
         }
     }
 

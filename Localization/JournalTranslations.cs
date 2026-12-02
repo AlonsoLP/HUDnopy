@@ -47,7 +47,7 @@ internal static class JournalTranslations
             };
             if (fallback.Length > 0) args[0] = text[fallback];
         }
-        var culture = CultureInfo.GetCultureInfo(language);
+        var culture = CultureInfo.GetCultureInfo(resolvedLang);
         if (entry.SummaryKey is "fssCount" or "soldEarnings")
             args[0] = ((long)args[0]!).ToString("N0", culture);
         else if (entry.SummaryKey == "mappingProbes")

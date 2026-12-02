@@ -26,14 +26,18 @@ namespace HUDnopy.Services;
 internal static class JsonElementExtensions
 {
     public static string? GetStr(JsonElement el, string prop) =>
-        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString()
+            : null;
 
     public static string? GetStr(JsonElement el, string parent, string prop) =>
-        el.TryGetProperty(parent, out var p) && p.ValueKind == JsonValueKind.Object ? GetStr(p, prop) : null;
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(parent, out var p) && p.ValueKind == JsonValueKind.Object
+            ? GetStr(p, prop)
+            : null;
 
     public static long? GetLong(JsonElement el, string prop)
     {
-        if (!el.TryGetProperty(prop, out var v))
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(prop, out var v))
             return null;
         if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long n))
             return n;
@@ -44,7 +48,7 @@ internal static class JsonElementExtensions
 
     public static int? GetInt(JsonElement el, string prop)
     {
-        if (!el.TryGetProperty(prop, out var v))
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(prop, out var v))
             return null;
         if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n))
             return n;
@@ -55,11 +59,13 @@ internal static class JsonElementExtensions
 
     public static double? GetDouble(JsonElement el, string prop)
     {
-        if (!el.TryGetProperty(prop, out var v))
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(prop, out var v))
             return null;
-        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out double n))
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out double n) && double.IsFinite(n))
             return n;
-        if (v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sn))
+        if (v.ValueKind == JsonValueKind.String &&
+            double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sn) &&
+            double.IsFinite(sn))
             return sn;
         return null;
     }
@@ -123,12 +129,13 @@ internal static class HttpClientHeaderDefaults
     /// Creates an <see cref="HttpClient"/> configured with the specified timeout, automatic GZip/Brotli decompression,
     /// DNS-safe connection pooling, transient idempotent GET/HEAD retries, and the unified HUDnopy User-Agent.
     /// </summary>
-    public static HttpClient CreateHttpClient(TimeSpan timeout, HttpMessageHandler? handler = null)
+    public static HttpClient CreateHttpClient(TimeSpan timeout, HttpMessageHandler? handler = null, bool allowAutoRedirect = true)
     {
         HttpMessageHandler innerHandler = handler
             ?? TestHttpHandlerFactory?.Invoke()
             ?? new SocketsHttpHandler
             {
+                AllowAutoRedirect = allowAutoRedirect,
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5)
             };
@@ -136,6 +143,80 @@ internal static class HttpClientHeaderDefaults
         var client = new HttpClient(retryHandler) { Timeout = timeout };
         client.DefaultRequestHeaders.UserAgent.Add(UserAgent);
         return client;
+    }
+
+    /// <summary>
+    /// Reads an HTTP response body up to <paramref name="maxBytes"/> bytes to prevent decompression bombs or OOM.
+    /// </summary>
+    public static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is long cl && cl > maxBytes)
+            throw new InvalidDataException($"HTTP response size ({cl} bytes) exceeds limit ({maxBytes} bytes).");
+
+        using var stream = await content.ReadAsStreamAsync(ct);
+        using var ms = new MemoryStream();
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(16384);
+        try
+        {
+            long totalRead = 0;
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct);
+                if (read == 0)
+                    break;
+                totalRead += read;
+                if (totalRead > maxBytes)
+                    throw new InvalidDataException($"HTTP response body exceeds {maxBytes} byte limit.");
+                ms.Write(buffer, 0, read);
+            }
+            return ms.ToArray();
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Reads a UTF-8 HTTP response string bounded by <paramref name="maxBytes"/>.
+    /// </summary>
+    public static async Task<string> ReadBoundedStringAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        byte[] bytes = await ReadBoundedBytesAsync(content, maxBytes, ct);
+        return System.Text.Encoding.UTF8.GetString(bytes);
+    }
+
+    /// <summary>
+    /// Parses a JSON document from an HTTP response bounded by <paramref name="maxBytes"/>.
+    /// </summary>
+    public static async Task<JsonDocument> ReadBoundedJsonAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        byte[] bytes = await ReadBoundedBytesAsync(content, maxBytes, ct);
+        return JsonDocument.Parse(bytes);
+    }
+
+    /// <summary>
+    /// Extracts a bounded Retry-After delay from HTTP 429/503 responses.
+    /// </summary>
+    public static TimeSpan? TryGetRetryAfterDelay(HttpResponseMessage response, TimeSpan maxDelay, TimeProvider? timeProvider = null)
+    {
+        var ra = response.Headers.RetryAfter;
+        if (ra is null)
+            return null;
+
+        TimeSpan? raw = null;
+        if (ra.Delta is TimeSpan delta && delta > TimeSpan.Zero)
+            raw = delta;
+        else if (ra.Date is DateTimeOffset date)
+        {
+            TimeSpan diff = date - (timeProvider ?? TimeProvider.System).GetUtcNow();
+            if (diff > TimeSpan.Zero)
+                raw = diff;
+        }
+
+        if (!raw.HasValue)
+            return null;
+        return raw.Value > maxDelay ? maxDelay : raw.Value;
     }
 
     /// <summary>
@@ -204,6 +285,24 @@ internal static class HttpClientHeaderDefaults
     /// </summary>
     public static string CleanCommanderName(string? raw) =>
         (raw ?? "").Replace("CMDR ", "", StringComparison.OrdinalIgnoreCase).Trim();
+
+    public static bool IsValidSystemName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        string trimmed = raw.Trim();
+        return !trimmed.Equals("---", StringComparison.Ordinal) &&
+               !trimmed.Equals("Unknown", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsValidCommanderName(string? raw)
+    {
+        string clean = CleanCommanderName(raw);
+        return !string.IsNullOrWhiteSpace(clean) &&
+               !clean.Equals("---", StringComparison.Ordinal) &&
+               !clean.Equals("DESCONOCIDO", StringComparison.OrdinalIgnoreCase) &&
+               !clean.Equals("UNKNOWN", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string ResolveAssemblyVersion()
     {

@@ -34,7 +34,7 @@ internal static class ExobiologyPredictor
         ("Fungoida", 300, 2_680_300),
         ("Osseus", 800, 3_156_300),
         ("Recepta", 150, 12_934_900),
-        ("Stratum", 500, 19_010_800),
+        ("Stratum", 500, 1_362_000),
         ("Tubus", 800, 5_727_600),
         ("Tussock", 200, 2_832_500),
         ("Anemone", 100, 1_499_900),
@@ -43,6 +43,42 @@ internal static class ExobiologyPredictor
         ("Crystalline", 100, 1_628_800),
         ("Amphora", 100, 3_626_400),
         ("Sinuous Tubers", 100, 1_514_500)
+    };
+
+    private static readonly (string Token, int DistanceMeters, long BaseCredits)[] HorizonsTokens =
+    {
+        ("_Sphere_", 100, 1_499_900),
+        ("Anémona", 100, 1_499_900),
+        ("Anêmona", 100, 1_499_900),
+        ("Anémone", 100, 1_499_900),
+        ("Seeanemone", 100, 1_499_900),
+        ("Анемон", 100, 1_499_900),
+        ("_Brancae_", 100, 1_593_700),
+        ("Árbol cerebral", 100, 1_593_700),
+        ("Árvore cerebral", 100, 1_593_700),
+        ("Arbre cérébral", 100, 1_593_700),
+        ("Hirnbaum", 100, 1_593_700),
+        ("Мозговое дерево", 100, 1_593_700),
+        ("_Cone_", 100, 1_471_900),
+        ("Montículo de corteza", 100, 1_471_900),
+        ("Montículo de casca", 100, 1_471_900),
+        ("Monticule d'écorce", 100, 1_471_900),
+        ("Rindenhügel", 100, 1_471_900),
+        ("Коровой бугор", 100, 1_471_900),
+        ("_Ground_Struct_Ice_", 100, 1_628_800),
+        ("Cristalin", 100, 1_628_800),
+        ("Kristallin", 100, 1_628_800),
+        ("Кристалл", 100, 1_628_800),
+        ("_Vents_", 100, 3_626_400),
+        ("Ánfora", 100, 3_626_400),
+        ("Ânfora", 100, 3_626_400),
+        ("Amphore", 100, 3_626_400),
+        ("Амфора", 100, 3_626_400),
+        ("_Tube_", 100, 1_514_500),
+        ("Tubérculos", 100, 1_514_500),
+        ("Tubercules", 100, 1_514_500),
+        ("Knollen", 100, 1_514_500),
+        ("Клубни", 100, 1_514_500)
     };
 
     public static int GetRequiredDistanceMeters(string? genusOrSpecies)
@@ -56,6 +92,12 @@ internal static class ExobiologyPredictor
                 return entry.DistanceMeters;
         }
 
+        foreach (var entry in HorizonsTokens)
+        {
+            if (genusOrSpecies.Contains(entry.Token, StringComparison.OrdinalIgnoreCase))
+                return entry.DistanceMeters;
+        }
+
         return 500;
     }
 
@@ -66,6 +108,18 @@ internal static class ExobiologyPredictor
         {
             if (genusOrSpecies.Contains("Tectonicas", StringComparison.OrdinalIgnoreCase))
                 baseValue = 19_010_800;
+            else if (genusOrSpecies.Contains("Cucumisis", StringComparison.OrdinalIgnoreCase))
+                baseValue = 16_202_800;
+            else if (genusOrSpecies.Contains("Laminamus", StringComparison.OrdinalIgnoreCase))
+                baseValue = 2_788_300;
+            else if (genusOrSpecies.Contains("Frigus", StringComparison.OrdinalIgnoreCase))
+                baseValue = 2_637_500;
+            else if (genusOrSpecies.Contains("Araneamus", StringComparison.OrdinalIgnoreCase) ||
+                     genusOrSpecies.Contains("Excutitus", StringComparison.OrdinalIgnoreCase))
+                baseValue = 2_448_900;
+            else if (genusOrSpecies.Contains("Limaxus", StringComparison.OrdinalIgnoreCase) ||
+                     genusOrSpecies.Contains("Paleas", StringComparison.OrdinalIgnoreCase))
+                baseValue = 1_362_000;
             else if (genusOrSpecies.Contains("Clypeus", StringComparison.OrdinalIgnoreCase) &&
                      genusOrSpecies.Contains("Speculumi", StringComparison.OrdinalIgnoreCase))
                 baseValue = 16_202_800;
@@ -80,12 +134,25 @@ internal static class ExobiologyPredictor
                 baseValue = 8_418_000;
             else
             {
+                bool matched = false;
                 foreach (var entry in GenusCatalog)
                 {
                     if (genusOrSpecies.Contains(entry.Genus, StringComparison.OrdinalIgnoreCase))
                     {
                         baseValue = entry.BaseCredits;
+                        matched = true;
                         break;
+                    }
+                }
+                if (!matched)
+                {
+                    foreach (var entry in HorizonsTokens)
+                    {
+                        if (genusOrSpecies.Contains(entry.Token, StringComparison.OrdinalIgnoreCase))
+                        {
+                            baseValue = entry.BaseCredits;
+                            break;
+                        }
                     }
                 }
             }
@@ -151,31 +218,42 @@ internal static class ExobiologyPredictor
         double? gravG = body.SurfaceGravity.HasValue ? body.SurfaceGravity.Value / 9.80665 : null;
 
         bool isHmc = planet.Contains("high metal content");
-        bool isRocky = planet.Contains("rocky");
-        bool isIcy = planet.Contains("icy");
+        bool isIcy = planet.Contains("icy") || planet.Contains("rocky ice");
+        bool isRocky = planet.Contains("rocky") && !planet.Contains("ice");
+        string atmoTrimmed = atmo.Trim();
+        bool hasAtmosphere = !string.IsNullOrWhiteSpace(atmoTrimmed) &&
+            !atmoTrimmed.Contains("none") &&
+            !atmoTrimmed.Contains("no atmosphere");
 
-        if (isHmc && temp >= 165 && (atmo.Contains("carbon") || atmo.Contains("ammonia") || atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("water") || atmo.Contains("oxygen")))
-            predicted.Add(("Stratum Tectonicas", 19_010_800));
-        if (atmo.Contains("oxygen") && temp >= 190 && temp <= 200 && isIcy)
-            predicted.Add(("Fonticulua Fluctus", 20_000_000));
-        if (atmo.Contains("water") && temp >= 190)
-            predicted.Add(("Clypeus", 8_418_000));
-        if ((atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("carbon")) && temp >= 190 && gravG.HasValue && gravG.Value < 0.27)
-            predicted.Add(("Recepta", 12_934_900));
-        if (atmo.Contains("argon") && isIcy && temp <= 150)
-            predicted.Add(("Electricae", 6_284_600));
-        if (!string.IsNullOrWhiteSpace(body.Volcanism) && !body.Volcanism.Equals("None", StringComparison.OrdinalIgnoreCase))
-            predicted.Add(("Fumerola", 7_528_000));
-        if (isRocky && temp >= 160 && temp <= 260)
-            predicted.Add(("Tussock", 2_832_500));
-        if (isRocky && temp >= 165 && (atmo.Contains("ammonia") || atmo.Contains("carbon")))
-            predicted.Add(("Aleoida", 3_385_200));
-        if (isHmc || isRocky)
-            predicted.Add(("Osseus", 3_156_300));
-        if (isIcy && (atmo.Contains("argon") || atmo.Contains("methane") || atmo.Contains("nitrogen")))
-            predicted.Add(("Fonticulua", 1_901_080));
+        if (hasAtmosphere)
+        {
+            if (isHmc && temp >= 165 && (atmo.Contains("carbon") || atmo.Contains("ammonia") || atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("water") || atmo.Contains("oxygen")))
+                predicted.Add(("Stratum Tectonicas", 19_010_800));
+            if (atmo.Contains("oxygen") && temp >= 143 && temp <= 200 && isIcy && (!gravG.HasValue || gravG.Value <= 0.27))
+                predicted.Add(("Fonticulua Fluctus", 20_000_000));
+            if (atmo.Contains("water") && temp >= 190)
+                predicted.Add(("Clypeus", 8_418_000));
+            if ((atmo.Contains("sulphur") || atmo.Contains("sulfur") || atmo.Contains("carbon")) && temp >= 190 && gravG.HasValue && gravG.Value < 0.27)
+                predicted.Add(("Recepta", 12_934_900));
+            if (atmo.Contains("argon") && isIcy && temp <= 150)
+                predicted.Add(("Electricae", 6_284_600));
+            if (!string.IsNullOrWhiteSpace(body.Volcanism) && !body.Volcanism.Equals("None", StringComparison.OrdinalIgnoreCase))
+                predicted.Add(("Fumerola", 7_528_000));
+            if (isRocky && temp >= 160 && temp <= 260)
+                predicted.Add(("Tussock", 2_832_500));
+            if (isRocky && temp >= 165 && (atmo.Contains("ammonia") || atmo.Contains("carbon")))
+                predicted.Add(("Aleoida", 3_385_200));
+            if (isHmc || isRocky)
+                predicted.Add(("Osseus", 3_156_300));
+            if (isIcy && (atmo.Contains("argon") || atmo.Contains("methane") || atmo.Contains("nitrogen")))
+                predicted.Add(("Fonticulua", 1_901_080));
 
-        predicted.Add(("Bacterium", 1_000_000));
+            predicted.Add(("Bacterium", 1_000_000));
+        }
+        else
+        {
+            predicted.Add(("Horizons Bio", 1_500_000));
+        }
 
         var top = predicted
             .GroupBy(static p => p.Name, StringComparer.OrdinalIgnoreCase)

@@ -347,7 +347,13 @@ public class ShipState
     public string ThemeAccentHex { get; set; } = "#FF7100";
     public string ThemeSecondaryHex { get; set; } = "#FFB300";
 
-    internal ShipState Snapshot() => (ShipState)MemberwiseClone();
+    internal ShipState Snapshot()
+    {
+        var copy = (ShipState)MemberwiseClone();
+        if (copy.Carrier is not null)
+            copy.Carrier = copy.Carrier.Snapshot();
+        return copy;
+    }
 
     internal static readonly CultureInfo EsCulture = CultureInfo.GetCultureInfo("es-ES");
 
@@ -367,7 +373,7 @@ public class RouteWaypoint
     public string StarClass { get; set; } = "";
     public double DistanceFromStartLy { get; set; }
     public double StepDistanceLy { get; set; }
-    public bool IsFuelStar => StarClass is "K" or "G" or "B" or "F" or "O" or "A" or "M";
+    public bool IsFuelStar => Services.EliteFileWatcherService.IsScoopableStarClass(StarClass);
     public string FuelStarIndicator => IsFuelStar ? "\u2713" : "\u2715";
     public bool IsCurrentSystem { get; set; }
 }

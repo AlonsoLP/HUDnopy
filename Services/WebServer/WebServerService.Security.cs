@@ -115,12 +115,16 @@ public partial class WebServerService
     /// </summary>
     public async Task<bool> BlockIpAsync(string ip)
     {
-        if (string.IsNullOrWhiteSpace(ip) || IsLoopbackIp(ip))
+        if (string.IsNullOrWhiteSpace(ip))
+            return false;
+        string normalized = WebAccessControl.NormalizeIpKey(ip);
+        if (IsLoopbackIp(normalized))
             return false;
 
-        _blockedIps[ip.Trim()] = 0;
+        _blockedIps[normalized] = 0;
+        _accessControl?.RevokeTokensForIp(normalized);
         var matching = _sockets
-            .Where(kv => string.Equals(kv.Value.RemoteAddress, ip.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Where(kv => string.Equals(kv.Value.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase))
             .Select(kv => kv.Key)
             .ToArray();
         foreach (Guid id in matching)
@@ -135,7 +139,10 @@ public partial class WebServerService
     /// </summary>
     public bool UnblockIp(string ip)
     {
-        if (string.IsNullOrWhiteSpace(ip) || !_blockedIps.TryRemove(ip.Trim(), out _))
+        if (string.IsNullOrWhiteSpace(ip))
+            return false;
+        string normalized = WebAccessControl.NormalizeIpKey(ip);
+        if (!_blockedIps.TryRemove(normalized, out _))
             return false;
         ServerStatusChanged?.Invoke();
         return true;
@@ -157,7 +164,10 @@ public partial class WebServerService
     /// <summary>
     /// Gracefully disconnects a single WebSocket HUD client by its identifier and revokes its session token.
     /// </summary>
-    private static async Task CloseClientSafelyAsync(WebSocketClient client)
+    private static async Task CloseClientSafelyAsync(
+        WebSocketClient client,
+        WebSocketCloseStatus status = WebSocketCloseStatus.PolicyViolation,
+        string reason = "Disconnected by host")
     {
         bool locked = false;
         try
@@ -166,7 +176,7 @@ public partial class WebServerService
             locked = await client.SendLock.WaitAsync(TimeSpan.FromMilliseconds(350), cts.Token).ConfigureAwait(false);
             if (locked && client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
-                await client.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Disconnected by host", cts.Token).ConfigureAwait(false);
+                await client.Socket.CloseOutputAsync(status, reason, cts.Token).ConfigureAwait(false);
             }
             else if (client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
@@ -221,11 +231,13 @@ public partial class WebServerService
         _accessControl?.RevokeAllSessions();
         var snapshot = _sockets.ToArray();
         int closed = 0;
-        foreach (var (id, client) in snapshot)
+        foreach (var (id, _) in snapshot)
         {
-            _sockets.TryRemove(id, out _);
-            await CloseClientSafelyAsync(client).ConfigureAwait(false);
-            closed++;
+            if (_sockets.TryRemove(id, out var removed))
+            {
+                await CloseClientSafelyAsync(removed).ConfigureAwait(false);
+                closed++;
+            }
         }
         ServerStatusChanged?.Invoke();
         return closed;
@@ -237,19 +249,45 @@ public partial class WebServerService
         string json = camelCase
             ? JsonSerializer.Serialize(payload, CamelCaseJsonOptions)
             : JsonSerializer.Serialize(payload);
-        return context.Response.WriteAsync(json);
+        return context.Response.WriteAsync(json, context.RequestAborted);
     }
 
     private static async Task<JsonDocument?> TryReadJsonBodyAsync(HttpContext context)
     {
         try
         {
-            return await JsonDocument.ParseAsync(context.Request.Body);
+            var doc = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                doc.Dispose();
+                return null;
+            }
+            return doc;
+        }
+        catch (BadHttpRequestException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {
             return null;
         }
+    }
+
+    private static bool? GetOptionalBool(JsonElement root, string prop)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(prop, out var el))
+            return null;
+        return el.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null
+        };
     }
 
     private static bool IsValidHexColor(string? hex) => ConfigService.IsValidHexColor(hex);
@@ -273,6 +311,8 @@ public partial class WebServerService
                 }
                 context.Response.Headers.CacheControl = "no-store";
                 context.Response.Headers.XContentTypeOptions = "nosniff";
+                context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                context.Response.Headers.XFrameOptions = "DENY";
                 context.Response.Headers.ContentSecurityPolicy =
                     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' https:; connect-src 'self' wss:; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
                 if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
@@ -310,6 +350,22 @@ public partial class WebServerService
                 try
                 {
                     await next(context);
+                }
+                catch (BadHttpRequestException ex) when (!context.RequestAborted.IsCancellationRequested)
+                {
+                    if (!context.Response.HasStarted)
+                    {
+                        context.Response.StatusCode = ex.StatusCode;
+                        await WriteJsonAsync(context, new { ok = false, message = "Invalid or oversized request." });
+                    }
+                }
+                catch (InvalidDataException) when (!context.RequestAborted.IsCancellationRequested)
+                {
+                    if (!context.Response.HasStarted)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { ok = false, message = "Malformed request body." });
+                    }
                 }
                 catch (Exception ex) when (!context.RequestAborted.IsCancellationRequested)
                 {

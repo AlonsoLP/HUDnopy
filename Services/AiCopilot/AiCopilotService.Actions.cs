@@ -37,7 +37,64 @@ public sealed partial class AiCopilotService
         "Macro:SilentEscape"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private async Task<string> ProcessEmbeddedActionsAsync(AppConfig cfg, string rawReply, bool isHandsFree = false)
+    internal static bool IsDangerousHandsFreeAction(AppConfig cfg, string? actionId, int depth = 0)
+    {
+        if (string.IsNullOrWhiteSpace(actionId))
+            return false;
+
+        string trimmed = actionId.Trim();
+        if (DangerousHandsFreeBindings.Contains(trimmed))
+            return true;
+
+        if (depth >= 3)
+            return false;
+
+        if (trimmed.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains(',', StringComparison.Ordinal))
+        {
+            string rawSeq = trimmed.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase) ? trimmed[4..] : trimmed;
+            foreach (string step in rawSeq.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (IsDangerousHandsFreeAction(cfg, step, depth + 1))
+                    return true;
+            }
+            return false;
+        }
+
+        if (trimmed.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase))
+        {
+            List<DeckMacroDefinition>? macrosSnapshot;
+            lock (ConfigService.StateSyncRoot)
+                macrosSnapshot = cfg.CustomMacros?.ToList();
+
+            var customMacro = macrosSnapshot?.FirstOrDefault(m =>
+                !string.IsNullOrWhiteSpace(m?.Id) &&
+                string.Equals(
+                    m.Id.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ? m.Id : "Macro:" + m.Id,
+                    trimmed,
+                    StringComparison.OrdinalIgnoreCase));
+            if (customMacro is not null && !string.IsNullOrWhiteSpace(customMacro.Steps))
+            {
+                foreach (string step in customMacro.Steps.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (IsDangerousHandsFreeAction(cfg, step, depth + 1))
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<string> ProcessEmbeddedActionsAsync(
+        AppConfig cfg,
+        string rawReply,
+        bool isHandsFree = false,
+        CancellationToken ct = default)
     {
         // Always strip any residual [[QUERY:...]] tags and extract safe [[PROPOSE_CONFIG|...]] proposals
         string sanitized = QueryTagRegex().Replace(rawReply, "").Trim();
@@ -50,20 +107,21 @@ public sealed partial class AiCopilotService
         string cleanText = ActionTagRegex().Replace(sanitized, "").Trim();
         var actionLogs = new List<string>();
 
-        foreach (Match m in matches)
+        foreach (Match m in matches.Cast<Match>().Take(8))
         {
+            ct.ThrowIfCancellationRequested();
             string kind = m.Groups[1].Value.Trim().ToUpperInvariant();
-            string param = m.Groups[2].Value.Trim();
+            string param = TrimOuterQuotes(m.Groups[2].Value);
 
             switch (kind)
             {
                 case "BIND":
-                    if (isHandsFree && DangerousHandsFreeBindings.Contains(param))
+                    if (isHandsFree && IsDangerousHandsFreeAction(cfg, param))
                     {
                         actionLogs.Add($"🛡 Seguridad manos libres: '{param}' bloqueado (usa Push-to-Talk o teclado para confirmar).");
                         break;
                     }
-                    var (ok, msg) = await _inputSimulator.ExecuteActionAsync(param);
+                    var (ok, msg) = await _inputSimulator.ExecuteActionAsync(param, ct);
                     actionLogs.Add(ok ? $"⚡ {msg}" : $"⚠ {msg}");
                     break;
 
@@ -93,17 +151,24 @@ public sealed partial class AiCopilotService
                         actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
                         break;
                     }
-                    SpanshServiceRequested?.Invoke(param);
-                    var state = _fileWatcher.State;
-                    var (sOk, results, sMsg) = await _spanshService.SearchNearestServicesAsync(param, state.CurrentSystem, state.StarPos);
-                    if (sOk && results.Count > 0)
+                    if (SpanshServiceRequested is not null)
                     {
-                        var top = results[0];
-                        actionLogs.Add($"🛰 {top.SystemName} — {top.StationName} ({top.DistanceDisplay}, Pad {top.LandingPad})");
+                        SpanshServiceRequested.Invoke(param);
+                        actionLogs.Add($"🛰 Buscando {param} en Spansh...");
                     }
                     else
                     {
-                        actionLogs.Add($"⚠ {sMsg}");
+                        var state = _fileWatcher.State;
+                        var (sOk, results, sMsg) = await _spanshService.SearchNearestServicesAsync(param, state.CurrentSystem, state.StarPos);
+                        if (sOk && results.Count > 0)
+                        {
+                            var top = results[0];
+                            actionLogs.Add($"🛰 {top.SystemName} — {top.StationName} ({top.DistanceDisplay}, Pad {top.LandingPad})");
+                        }
+                        else
+                        {
+                            actionLogs.Add($"⚠ {sMsg}");
+                        }
                     }
                     break;
 
@@ -193,7 +258,8 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "WISHLIST_CLEAR":
-                    _configService.Current.EngineeringWishlistBlueprints?.Clear();
+                    lock (ConfigService.StateSyncRoot)
+                        _configService.Current.EngineeringWishlistBlueprints?.Clear();
                     _configService.Save();
                     WishlistAddRequested?.Invoke("__CLEAR__");
                     actionLogs.Add("★ Lista de deseos de ingeniería vaciada.");
@@ -215,14 +281,14 @@ public sealed partial class AiCopilotService
                         string? lastError = null;
                         foreach (string step in seq)
                         {
-                            var (pipOk, pipMsg) = await _inputSimulator.ExecuteActionAsync(step);
+                            var (pipOk, pipMsg) = await _inputSimulator.ExecuteActionAsync(step, ct);
                             if (!pipOk)
                             {
                                 allOk = false;
                                 lastError = pipMsg;
                                 break;
                             }
-                            await Task.Delay(65);
+                            await Task.Delay(65, ct);
                         }
                         actionLogs.Add(allOk
                             ? $"⚡ Pips configurados: {preset}"
@@ -277,12 +343,20 @@ public sealed partial class AiCopilotService
                 case "REMEMBER":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        cfg.AiCommanderMemory ??= new List<string>();
-                        if (!cfg.AiCommanderMemory.Contains(param, StringComparer.OrdinalIgnoreCase))
+                        bool added = false;
+                        lock (ConfigService.StateSyncRoot)
                         {
-                            cfg.AiCommanderMemory.Add(param);
-                            if (cfg.AiCommanderMemory.Count > 20)
-                                cfg.AiCommanderMemory.RemoveAt(0);
+                            cfg.AiCommanderMemory ??= new List<string>();
+                            if (!cfg.AiCommanderMemory.Contains(param, StringComparer.OrdinalIgnoreCase))
+                            {
+                                cfg.AiCommanderMemory.Add(param);
+                                if (cfg.AiCommanderMemory.Count > 20)
+                                    cfg.AiCommanderMemory.RemoveAt(0);
+                                added = true;
+                            }
+                        }
+                        if (added)
+                        {
                             _configService.Save();
                             MemoryChanged?.Invoke();
                         }
@@ -291,9 +365,15 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "FORGET":
-                    if (!string.IsNullOrWhiteSpace(param) && cfg.AiCommanderMemory is { Count: > 0 })
+                    if (!string.IsNullOrWhiteSpace(param))
                     {
-                        int removed = cfg.AiCommanderMemory.RemoveAll(m => m.Contains(param, StringComparison.OrdinalIgnoreCase));
+                        int removed;
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            removed = cfg.AiCommanderMemory is { Count: > 0 }
+                                ? cfg.AiCommanderMemory.RemoveAll(m => m.Contains(param, StringComparison.OrdinalIgnoreCase))
+                                : 0;
+                        }
                         if (removed > 0)
                         {
                             _configService.Save();
@@ -314,7 +394,8 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "TRITIUM_CALC":
-                    if (double.TryParse(param.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double ly) && ly > 0)
+                    if (double.TryParse(param.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double ly) &&
+                        double.IsFinite(ly) && ly > 0 && ly <= 100_000)
                     {
                         TritiumCalcRequested?.Invoke(ly);
                         actionLogs.Add($"⛽ Calculadora de tritio actualizada: {ly:N0} AL");
@@ -332,14 +413,20 @@ public sealed partial class AiCopilotService
 
                 case "DELAY":
                     if (int.TryParse(param, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
-                        await Task.Delay(Math.Clamp(ms, 100, 5000));
+                        await Task.Delay(Math.Clamp(ms, 100, 5000), ct);
                     break;
 
                 case "NOTE":
                     string sys = _fileWatcher.State.CurrentSystem;
-                    if (!string.IsNullOrWhiteSpace(sys) && !string.IsNullOrWhiteSpace(param))
+                    if (!string.IsNullOrWhiteSpace(sys) &&
+                        !string.Equals(sys, "---", StringComparison.Ordinal) &&
+                        !string.IsNullOrWhiteSpace(param))
                     {
-                        _configService.Current.SystemNotes[sys] = param;
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            _configService.Current.SystemNotes[sys] = param;
+                        }
                         _configService.Save();
                         _fileWatcher.SyncCurrentSystemNote();
                         if (_configService.Current.EnableEdsmSync)
@@ -427,10 +514,28 @@ public sealed partial class AiCopilotService
                     if (_discord is not null)
                     {
                         var st = _fileWatcher.State;
-                        string links = !string.IsNullOrWhiteSpace(st.LastLoadoutJson)
-                            ? $"\n🔗 **[Open in EDSY]({ShipLoadoutExportService.BuildEdsyUrl(st.LastLoadoutJson)})** · **[Open in Coriolis]({ShipLoadoutExportService.BuildCoriolisUrl(st.LastLoadoutJson)})**"
-                            : "";
-                        string body = $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMax:0.0} t | **Cargo:** {st.CargoCapacity} t{links}";
+                        string body = $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMax:0.0} t | **Cargo:** {st.CargoCapacity} t";
+                        if (!string.IsNullOrWhiteSpace(st.LastLoadoutJson))
+                        {
+                            string? edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(st.LastLoadoutJson);
+                            string? coriolisUrl = ShipLoadoutExportService.BuildCoriolisUrl(st.LastLoadoutJson);
+                            var linkParts = new List<string>(2);
+                            if (!string.IsNullOrWhiteSpace(edsyUrl))
+                                linkParts.Add($"**[Open in EDSY]({edsyUrl})**");
+                            if (!string.IsNullOrWhiteSpace(coriolisUrl))
+                                linkParts.Add($"**[Open in Coriolis]({coriolisUrl})**");
+
+                            if (linkParts.Count > 0)
+                            {
+                                string fullLinks = $"\n🔗 {string.Join(" · ", linkParts)}";
+                                if (body.Length + fullLinks.Length <= 4096)
+                                    body += fullLinks;
+                                else if (!string.IsNullOrWhiteSpace(coriolisUrl) && body.Length + coriolisUrl.Length + 28 <= 4096)
+                                    body += $"\n🔗 **[Open in Coriolis]({coriolisUrl})**";
+                            }
+                        }
+                        if (body.Length > 4096)
+                            body = body[..4096];
                         var (dbOk, dbMsg) = await _discord.SendWebhookAsync($"🛠 {st.CommanderName} — Ship Loadout", body, 0x9B59B6);
                         actionLogs.Add(dbOk ? $"📨 {dbMsg}" : $"⚠ {dbMsg}");
                     }
@@ -603,9 +708,10 @@ public sealed partial class AiCopilotService
                                  TryParseFlexibleInt(radioArg[7..].Trim(), out int vol))
                         {
                             int clamped = Math.Clamp(vol, 0, 100);
-                            CockpitRadio.SetVolumePercent(clamped);
-                            ConfigProposalApplied?.Invoke();
-                            actionLogs.Add($"📻 Volumen de radio ajustado al {clamped}%.");
+                            EnqueueConfigProposal(
+                                "RadioVolumePercent",
+                                clamped.ToString(CultureInfo.InvariantCulture),
+                                FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "radio_volume", $"{clamped}%"));
                         }
                         else if (radioArg.Equals("play", StringComparison.OrdinalIgnoreCase) ||
                                  radioArg.Equals("on", StringComparison.OrdinalIgnoreCase))
@@ -695,9 +801,16 @@ public sealed partial class AiCopilotService
     /// <summary>
     /// Checks whether the commander's input matches an instant zero-LLM voice macro and executes it immediately.
     /// </summary>
-    private async Task<(bool Matched, string Reply)> TryExecuteVoiceMacroAsync(AppConfig cfg, string rawPrompt)
+    private async Task<(bool Matched, string Reply)> TryExecuteVoiceMacroAsync(
+        AppConfig cfg,
+        string rawPrompt,
+        bool isHandsFree = false)
     {
-        if (cfg.AiVoiceMacros is not { Count: > 0 } || string.IsNullOrWhiteSpace(rawPrompt))
+        List<VoiceMacroDefinition>? macrosSnapshot;
+        lock (ConfigService.StateSyncRoot)
+            macrosSnapshot = cfg.AiVoiceMacros?.ToList();
+
+        if (macrosSnapshot is not { Count: > 0 } || string.IsNullOrWhiteSpace(rawPrompt))
             return (false, "");
 
         string normalizedInput = NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord);
@@ -705,7 +818,7 @@ public sealed partial class AiCopilotService
             return (false, "");
 
         VoiceMacroDefinition? match = null;
-        foreach (var macro in cfg.AiVoiceMacros)
+        foreach (var macro in macrosSnapshot)
         {
             if (string.IsNullOrWhiteSpace(macro.TriggerPhrase) || string.IsNullOrWhiteSpace(macro.Steps))
                 continue;
@@ -741,9 +854,21 @@ public sealed partial class AiCopilotService
         if (match is null)
             return (false, "");
 
-        var steps = match.Steps.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var steps = match.Steps.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(32).ToList();
+        if (isHandsFree)
+        {
+            string? blockedStep = steps.FirstOrDefault(step =>
+                !step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase) &&
+                IsDangerousHandsFreeAction(cfg, step));
+            if (!string.IsNullOrWhiteSpace(blockedStep))
+            {
+                string blockedMsg = $"🛡 Seguridad manos libres: '{blockedStep}' bloqueado (usa Push-to-Talk o teclado para confirmar).";
+                return (true, blockedMsg);
+            }
+        }
+
         var logs = new List<string>();
-        foreach (string step in steps.Take(32))
+        foreach (string step in steps)
         {
             if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
             {
@@ -772,19 +897,31 @@ public sealed partial class AiCopilotService
 
     internal static string NormalizeVoiceMatchText(string text, string? wakeWord)
     {
+        if (string.IsNullOrWhiteSpace(text))
+            return "";
+
         string s = text.Trim().ToLowerInvariant();
-        if (!string.IsNullOrWhiteSpace(wakeWord))
+        string formD;
+        try
         {
-            string w = wakeWord.Trim().ToLowerInvariant();
-            if (s.StartsWith(w + " ", StringComparison.Ordinal) || s.StartsWith(w + ",", StringComparison.Ordinal))
-                s = s[w.Length..].TrimStart(' ', ',', ':', ';', '-', '¡', '!');
+            formD = s.Normalize(NormalizationForm.FormD);
+        }
+        catch (ArgumentException)
+        {
+            formD = s;
         }
 
-        // Remove diacritics and punctuation for robust Spanish/multilingual voice matching
-        string formD = s.Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder(formD.Length);
-        foreach (char c in formD)
+        for (int i = 0; i < formD.Length; i++)
         {
+            char c = formD[i];
+            // Preserve Cyrillic 'й' ('и' + combining breve U+0306 in FormD)
+            if (c == 'и' && i + 1 < formD.Length && formD[i + 1] == '\u0306')
+            {
+                sb.Append('й');
+                i++;
+                continue;
+            }
             var cat = CharUnicodeInfo.GetUnicodeCategory(c);
             if (cat == UnicodeCategory.NonSpacingMark)
                 continue;
@@ -793,9 +930,12 @@ public sealed partial class AiCopilotService
             else
                 sb.Append(' ');
         }
+
         string cleaned = MultiWhitespaceRegex().Replace(sb.ToString(), " ").Trim();
-        // Strip common leading conversational fillers so voice macros & instant queries match reliably
+        string normWake = string.IsNullOrWhiteSpace(wakeWord) ? "" : NormalizeVoiceMatchText(wakeWord, null);
+        string phonWake = string.IsNullOrEmpty(normWake) ? "" : NormalizePhonetic(normWake);
         string[] leadingFillers = ["por favor ", "oye ", "eh ", "please ", "hey ", "ok ", "okay ", "bitte ", "dis ", "ei "];
+
         bool stripped;
         do
         {
@@ -808,7 +948,36 @@ public sealed partial class AiCopilotService
                     stripped = true;
                 }
             }
+
+            if (!string.IsNullOrEmpty(normWake))
+            {
+                if (cleaned.Equals(normWake, StringComparison.Ordinal))
+                {
+                    cleaned = "";
+                    stripped = true;
+                }
+                else if (cleaned.StartsWith(normWake + " ", StringComparison.Ordinal))
+                {
+                    cleaned = cleaned[(normWake.Length + 1)..].TrimStart();
+                    stripped = true;
+                }
+                else if (!normWake.Contains(' ') && phonWake.Length >= 4)
+                {
+                    int firstSpace = cleaned.IndexOf(' ');
+                    string firstToken = firstSpace > 0 ? cleaned[..firstSpace] : cleaned;
+                    string phonFirst = NormalizePhonetic(firstToken);
+                    bool phoneticMatch = firstSpace > 0
+                        ? Math.Abs(phonFirst.Length - phonWake.Length) <= 1 && ComputeEditDistance(phonFirst, phonWake) <= 1
+                        : string.Equals(phonFirst, phonWake, StringComparison.Ordinal);
+                    if (phoneticMatch)
+                    {
+                        cleaned = firstSpace > 0 ? cleaned[(firstSpace + 1)..].TrimStart() : "";
+                        stripped = true;
+                    }
+                }
+            }
         } while (stripped);
+
         return cleaned;
     }
 

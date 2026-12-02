@@ -29,7 +29,7 @@ internal static class LanguageCatalog
     {
         string clean = (language ?? "").Trim().Replace('_', '-');
         string? match = Languages.FirstOrDefault(item => string.Equals(item, clean, StringComparison.OrdinalIgnoreCase));
-        if (match is null && clean.Length >= 2)
+        if (match is null && (clean.Length == 2 || (clean.Length > 2 && clean[2] == '-')))
         {
             // Also accept base ISO-639 codes ("en", "es", "fr", "de", "ru", "pt") and any regional variant ("en-US", "es-MX", "pt-PT")
             string prefix = clean[..2];
@@ -38,6 +38,9 @@ internal static class LanguageCatalog
         normalized = match ?? "";
         return match is not null;
     }
+
+    public static string ResolveOrDefault(string? language) =>
+        TryNormalize(language, out string normalized) ? normalized : "en-GB";
 
     public static JsonElement GetSection(string language, string section)
     {

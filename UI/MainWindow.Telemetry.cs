@@ -65,6 +65,10 @@ public partial class MainWindow
         GridSpanshStations.Columns[2].Header = display.StationBodyHeader;
         GridSpanshStations.Columns[3].Header = display.ArrivalHeader;
         GridSpanshStations.Columns[4].Header = display.FactionHeader;
+        var tableHeaders = TableHeaderTranslations.ForLanguage(_uiLanguage);
+        GridSpanshStations.Columns[5].Header = tableHeaders["economy"];
+        GridSpanshStations.Columns[6].Header = tableHeaders["details"];
+        GridSpanshStations.Columns[7].Header = tableHeaders["source"];
         GridSpanshStations.ItemsSource = unifiedStations;
         GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshServiceHealthUi();
@@ -86,7 +90,9 @@ public partial class MainWindow
             System.Windows.Automation.AutomationProperties.SetName(value, (string)value.ToolTip);
             System.Windows.Automation.AutomationProperties.SetName(progress, metric.Title);
             progress.Visibility = metric.Percent.HasValue ? Visibility.Visible : Visibility.Collapsed;
-            progress.Value = metric.Percent ?? 0;
+            progress.Value = metric.Percent is double pct && double.IsFinite(pct)
+                ? Math.Clamp(pct, 0, 100)
+                : 0;
         }
         SetMetric(display.Space, TxtCarrierSpaceTitle, TxtCarrierSpaceValue, CarrierSpaceProgress);
         SetMetric(display.Finance, TxtCarrierFinanceTitle, TxtCarrierFinanceValue, CarrierFinanceProgress);
@@ -312,17 +318,20 @@ public partial class MainWindow
         if (GridMaterials.SelectedItem is not MaterialItem selected)
             return;
 
-        var wishlist = _configService.Current.MaterialWishlist ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        if (wishlist.ContainsKey(selected.Id))
+        lock (ConfigService.StateSyncRoot)
         {
-            wishlist.Remove(selected.Id);
-        }
-        else
-        {
-            int target = int.TryParse(TxtWishlistTarget.Text.Trim(), out int parsed) && parsed > 0
-                ? Math.Min(parsed, selected.MaxCapacity)
-                : Math.Min(50, selected.MaxCapacity);
-            wishlist[selected.Id] = target;
+            var wishlist = _configService.Current.MaterialWishlist ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (wishlist.ContainsKey(selected.Id))
+            {
+                wishlist.Remove(selected.Id);
+            }
+            else
+            {
+                int target = int.TryParse(TxtWishlistTarget.Text.Trim(), out int parsed) && parsed > 0
+                    ? Math.Min(parsed, selected.MaxCapacity)
+                    : Math.Min(50, selected.MaxCapacity);
+                wishlist[selected.Id] = target;
+            }
         }
 
         _configService.Save();
@@ -367,7 +376,7 @@ public partial class MainWindow
 
         long usedCapacity = s.Carrier?.Capacity is long cap && s.Carrier?.FreeSpace is long free
             ? Math.Max(0, cap - free)
-            : (s.Carrier?.Cargo ?? 0);
+            : Math.Max(0, s.Carrier?.Cargo ?? 0);
         long fuel = Math.Max(0, s.Carrier?.Fuel ?? 0);
         string routeText = TxtCarrierRouteLy.Text.Trim();
         var key = (fuel, usedCapacity, routeText, _uiLanguage);
@@ -381,12 +390,13 @@ public partial class MainWindow
                 routeText.Replace(',', '.'),
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture,
-                out double totalLy) || totalLy <= 0)
+                out double totalLy) || !double.IsFinite(totalLy) || totalLy <= 0)
         {
             TxtCarrierTritiumResult.Text = flight["tritiumPrompt"];
             return;
         }
 
+        totalLy = Math.Min(totalLy, 100_000.0);
         long initialExtraMass = usedCapacity + fuel;
 
         int jumps = (int)Math.Ceiling(totalLy / 500.0);
@@ -397,7 +407,7 @@ public partial class MainWindow
         {
             double leg = Math.Min(500.0, remaining);
             remaining -= leg;
-            long stepCost = (long)Math.Round(5.0 + (leg / 4.0) * (1.0 + (usedCapacity + simFuel) / 25000.0));
+            long stepCost = (long)Math.Round(5.0 + (leg / 8.0) * (1.0 + (usedCapacity + simFuel) / 25000.0));
             totalTritium += stepCost;
             simFuel = Math.Max(0, simFuel - stepCost);
         }
@@ -406,8 +416,8 @@ public partial class MainWindow
         long depotSimFuel = fuel;
         while (depotSimFuel > 0)
         {
-            long legCost = (long)Math.Round(5.0 + (500.0 / 4.0) * (1.0 + (usedCapacity + depotSimFuel) / 25000.0));
-            if (depotSimFuel < legCost)
+            long legCost = (long)Math.Round(5.0 + (500.0 / 8.0) * (1.0 + (usedCapacity + depotSimFuel) / 25000.0));
+            if (legCost <= 0 || depotSimFuel < legCost)
                 break;
             depotSimFuel -= legCost;
             depotJumps++;
@@ -477,10 +487,14 @@ public partial class MainWindow
             return;
 
         string note = TxtSystemNote.Text.Trim();
-        if (string.IsNullOrEmpty(note))
-            _configService.Current.SystemNotes.Remove(sys);
-        else
-            _configService.Current.SystemNotes[sys] = note;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(note))
+                _configService.Current.SystemNotes.Remove(sys);
+            else
+                _configService.Current.SystemNotes[sys] = note;
+        }
         _configService.Save();
         _fileWatcher.SyncCurrentSystemNote();
         if (_configService.Current.EnableEdsmSync)
@@ -526,7 +540,11 @@ public partial class MainWindow
             string.IsNullOrWhiteSpace(TxtSystemNote.Text))
         {
             TxtSystemNote.Text = intel.RemoteComment;
-            _configService.Current.SystemNotes[intel.SystemName] = intel.RemoteComment;
+            lock (ConfigService.StateSyncRoot)
+            {
+                _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                _configService.Current.SystemNotes[intel.SystemName] = intel.RemoteComment;
+            }
             _configService.Save();
             _fileWatcher.SyncCurrentSystemNote();
         }
@@ -653,7 +671,17 @@ public partial class MainWindow
             }
             else
             {
-                static string Csv(string v) => "\"" + (v ?? "").Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+                static string Csv(string v)
+                {
+                    string safe = v ?? "";
+                    string trimmed = safe.TrimStart(' ');
+                    if (safe.Length > 0 && (safe[0] is '=' or '+' or '-' or '@' or '\t' or '\r' ||
+                        (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@' or '\t' or '\r')))
+                    {
+                        safe = "'" + safe;
+                    }
+                    return "\"" + safe.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+                }
                 var lines = new List<string> { "Timestamp,EventType,Summary" };
                 lines.AddRange(rows.Select(r => $"{Csv(r.Timestamp)},{Csv(r.EventType)},{Csv(r.Summary)}"));
                 File.WriteAllLines(dialog.FileName, lines, System.Text.Encoding.UTF8);
@@ -916,9 +944,32 @@ public partial class MainWindow
             return;
         }
 
+        if (url.Length > 2000)
+        {
+            try
+            {
+                System.Windows.Clipboard.SetText(url);
+                SetStatusBarMessage("📋 Loadout URL (>2000 chars) copied to clipboard");
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("Loadout.Export", $"Failed to copy long loadout URL: {ex.Message}");
+                SetStatusBarMessage($"⚠ {ex.Message}");
+            }
+            return;
+        }
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            SetStatusBarMessage($"⚠ {FlightTranslations.ForLanguage(_uiLanguage)["loadoutExportUnavailable"]}");
+            return;
+        }
+
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
         }
         catch (Exception ex)
         {

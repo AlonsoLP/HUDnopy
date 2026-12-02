@@ -196,6 +196,16 @@ public static class DeckLayoutService
     {
         lock (DeckTabsSyncRoot)
         {
+            if (cfg.DeckTabs is not null)
+            {
+                cfg.DeckTabs.RemoveAll(static t => t is null);
+                foreach (var tab in cfg.DeckTabs)
+                {
+                    tab.Buttons ??= new List<CustomDeckButtonItem>();
+                    tab.Buttons.RemoveAll(static b => b is null);
+                }
+            }
+
             if (cfg.DeckTabs is null || cfg.DeckTabs.Count == 0)
                 cfg.DeckTabs = CreateDefaultTabs(bindingsService, cfg.InterfaceLanguage);
             return cfg.DeckTabs;
@@ -386,16 +396,25 @@ public static class DeckLayoutService
                 return false;
             }
 
+            const int MaxImportTabs = 32;
+            const int MaxImportButtonsPerTab = 128;
+
+            static string Clamp(string? raw, int maxLen)
+            {
+                string trimmed = (raw ?? "").Trim();
+                return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
+            }
+
             var sanitizedTabs = new List<DeckTabDefinition>();
             var seenTabIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { FavoritesTabId };
             var seenBtnIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            for (int i = 0; i < parsed.Count; i++)
+            for (int i = 0; i < parsed.Count && sanitizedTabs.Count < MaxImportTabs; i++)
             {
                 var t = parsed[i];
                 if (t is null) continue;
 
-                string tabId = (t.Id ?? "").Trim();
+                string tabId = Clamp(t.Id, 64);
                 if (string.IsNullOrWhiteSpace(tabId) || !seenTabIds.Add(tabId))
                 {
                     do { tabId = "tab_" + Guid.NewGuid().ToString("N")[..8]; }
@@ -403,9 +422,12 @@ public static class DeckLayoutService
                 }
 
                 t.Id = tabId;
-                t.Name = string.IsNullOrWhiteSpace(t.Name) ? $"Tab {sanitizedTabs.Count + 1}" : t.Name.Trim();
-                t.Icon = string.IsNullOrWhiteSpace(t.Icon) ? "🎛" : t.Icon.Trim();
-                t.AutoContext = (t.AutoContext ?? "").Trim();
+                string tabName = Clamp(t.Name, 64);
+                t.Name = string.IsNullOrWhiteSpace(tabName) ? $"Tab {sanitizedTabs.Count + 1}" : tabName;
+                string tabIcon = Clamp(t.Icon, 16);
+                t.Icon = string.IsNullOrWhiteSpace(tabIcon) ? "🎛" : tabIcon;
+                string rawContext = (t.AutoContext ?? "").Trim().ToLowerInvariant();
+                t.AutoContext = rawContext is "combat" or "srv" or "onfoot" or "landing" ? rawContext : "";
                 t.Order = sanitizedTabs.Count;
 
                 var cleanButtons = new List<CustomDeckButtonItem>();
@@ -413,9 +435,15 @@ public static class DeckLayoutService
                 {
                     foreach (var b in t.Buttons)
                     {
+                        if (cleanButtons.Count >= MaxImportButtonsPerTab)
+                            break;
                         if (b is null) continue;
 
-                        string btnId = (b.Id ?? "").Trim();
+                        string actionId = Clamp(b.ActionId, 160);
+                        if (string.IsNullOrWhiteSpace(actionId))
+                            continue;
+
+                        string btnId = Clamp(b.Id, 64);
                         if (string.IsNullOrWhiteSpace(btnId) || !seenBtnIds.Add(btnId))
                         {
                             do { btnId = "btn_" + Guid.NewGuid().ToString("N")[..8]; }
@@ -423,10 +451,11 @@ public static class DeckLayoutService
                         }
 
                         b.Id = btnId;
-                        b.ActionId = (b.ActionId ?? "").Trim();
-                        b.Label = (b.Label ?? "").Trim();
-                        b.Icon = string.IsNullOrWhiteSpace(b.Icon) ? "⚡" : b.Icon.Trim();
-                        b.AccentHex = (b.AccentHex ?? "").Trim();
+                        b.ActionId = actionId;
+                        b.Label = Clamp(b.Label, 80);
+                        string btnIcon = Clamp(b.Icon, 16);
+                        b.Icon = string.IsNullOrWhiteSpace(btnIcon) ? "⚡" : btnIcon;
+                        b.AccentHex = ConfigService.NormalizeHex6(b.AccentHex) ?? "";
                         b.Order = cleanButtons.Count;
                         b.SizeScale = ClampSizeScale(b.SizeScale);
                         cleanButtons.Add(b);

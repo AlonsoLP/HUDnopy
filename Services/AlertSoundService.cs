@@ -24,7 +24,7 @@ public sealed record AlertSoundProfileOption(string Id, string Name)
     public override string ToString() => Name;
 }
 
-public sealed class AlertSoundService
+public sealed class AlertSoundService : IDisposable
 {
     private const int MinimumSampleRate = 8000;
     private const int MaximumSampleRate = 48000;
@@ -34,7 +34,9 @@ public sealed class AlertSoundService
     private static readonly System.Collections.Frozen.FrozenSet<string> SupportedExtensions =
         System.Collections.Frozen.FrozenSet.ToFrozenSet([".wav", ".mp3", ".aif", ".aiff", ".m4a", ".aac", ".wma", ".flac"], StringComparer.OrdinalIgnoreCase);
     private readonly string _baseDirectory = AppContext.BaseDirectory;
+    private readonly AlertService _alertService;
     private readonly ConfigService _configService;
+    private volatile bool _disposed;
     private readonly SoundLibrary _library;
     private readonly Dictionary<string, SoundProfile> _profiles;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _synthesizedWaveCache =
@@ -49,6 +51,7 @@ public sealed class AlertSoundService
 
     public AlertSoundService(AlertService alertService, ConfigService configService)
     {
+        _alertService = alertService;
         _configService = configService;
         var errors = SoundProfileTranslations.Errors(configService.Current.InterfaceLanguage);
         string libraryPath = Path.Combine(_baseDirectory, "Audio", "alert-sound-library.json");
@@ -88,7 +91,7 @@ public sealed class AlertSoundService
             {
                 configService.SaveChecked();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or System.Security.Cryptography.CryptographicException)
             {
                 MigrationError = ex.Message;
             }
@@ -138,8 +141,18 @@ public sealed class AlertSoundService
             Play(alert.AlertId, alert.Severity, preferences.SoundProfile);
     }
 
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _alertService.AlertTriggered -= OnAlertTriggered;
+    }
+
     private void Play(string alertId, AlertSeverity severity, string? selectedProfile)
     {
+        if (_disposed)
+            return;
         double volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts");
         if (volume <= 0.001)
             return;

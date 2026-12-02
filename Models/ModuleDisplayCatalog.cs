@@ -88,6 +88,8 @@ public static partial class ModuleDisplayCatalog
         ("beamlaser", "Beam Laser", "Láser de rayo", "Laser à rayon", "Strahlenlaser", "Лучевой лазер", "Laser de Feixe"),
         ("atmulticannon", "AX Multi-Cannon", "Multicañón AX", "Canon multiple AX", "AX-Mehrfachgeschütz", "АК-многоствольное орудие", "Multicanhão AX"),
         ("multicannon", "Multi-Cannon", "Multicañón", "Canon multiple", "Mehrfachgeschütz", "Многоствольное орудие", "Multicanhão"),
+        ("guardian_gausscannon", "Guardian Gauss Cannon", "Cañón Gauss Guardián", "Canon Gauss Guardian", "Guardian-Gaußkanone", "Пушка Гаусса Стражей", "Canhão Gauss Guardião"),
+        ("guardian_shardcannon", "Guardian Shard Cannon", "Cañón de esquirlas Guardián", "Canon à éclats Guardian", "Guardian-Splitterkanone", "Осколочное орудие Стражей", "Canhão de Estilhaços Guardião"),
         ("cannon", "Cannon", "Cañón", "Canon", "Kanone", "Пушка", "Canhão"),
         ("slugshot", "Fragment Cannon", "Cañón de fragmentación", "Canon à fragmentation", "Splitterkanone", "Залповое орудие", "Canhão de Fragmentação"),
         ("railgun", "Railgun", "Cañón de riel", "Canon électrique", "Railgun", "Рельсотрон", "Canhão Elétrico"),
@@ -102,9 +104,7 @@ public static partial class ModuleDisplayCatalog
         ("mining_subsurfdispl", "Sub-Surface Displacement Missile", "Misil de desplazamiento subsuperficial", "Missile de déplacement sub-surface", "Untergrund-Verdrängungsrakete", "Подповерхностная ракета", "Míssil de Deslocamento Subsuperficial"),
         ("mining_seismchrgwarhd", "Seismic Charge Launcher", "Lanzador de cargas sísmicas", "Lanceur de charges sismiques", "Seismischer Ladungswerfer", "Сейсмическая установка", "Lançador de Cargas Sísmicas"),
         ("mininglaser", "Mining Laser", "Láser de minería", "Laser minier", "Abbaulaser", "Проходческий лазер", "Laser de Mineração"),
-        ("guardian_gausscannon", "Guardian Gauss Cannon", "Cañón Gauss Guardián", "Canon Gauss Guardian", "Guardian-Gaußkanone", "Пушка Гаусса Стражей", "Canhão Gauss Guardião"),
         ("guardian_plasmalauncher", "Guardian Plasma Charger", "Cargador de plasma Guardián", "Chargeur à plasma Guardian", "Guardian-Plasmakanone", "Плазменная пушка Стражей", "Carregador de Plasma Guardião"),
-        ("guardian_shardcannon", "Guardian Shard Cannon", "Cañón de esquirlas Guardián", "Canon à éclats Guardian", "Guardian-Splitterkanone", "Осколочное орудие Стражей", "Canhão de Estilhaços Guardião"),
         ("causticsinklauncher", "Caustic Sink Launcher", "Eyector cáustico", "Éjecteur caustique", "Ätzmittel-Kühlkörperwerfer", "Пусковая установка поглотителей разъедания", "Lançador de Dissipador Cáustico"),
 
         // Utility Mounts
@@ -189,9 +189,10 @@ public static partial class ModuleDisplayCatalog
             _ => "Class"
         };
 
+        string catalogKey = ClassRegex().Replace(SizeRegex().Replace(lower, ""), "");
         foreach (var entry in Catalog)
         {
-            if (lower.Contains(entry.Key, StringComparison.Ordinal))
+            if (catalogKey.Contains(entry.Key, StringComparison.Ordinal))
             {
                 string friendly = lang switch
                 {

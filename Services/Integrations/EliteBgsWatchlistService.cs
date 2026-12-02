@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -37,7 +38,8 @@ public sealed class EliteBgsWatchlistService : IDisposable
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly HashSet<string> _notifiedConflicts = new(StringComparer.OrdinalIgnoreCase);
 
-    private bool _disposed;
+    private long _cooldownUntilTicks;
+    private int _disposed;
 
     public string LastStatus { get; private set; } = "";
     public event Action<IReadOnlyList<EliteBgsFactionWatchItem>>? WatchlistUpdated;
@@ -58,7 +60,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
         try
         {
             await Task.Delay(2000, _loopCts.Token);
-            if (!_disposed && _configService.Current.EnableEliteBgsWatchlist)
+            if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableEliteBgsWatchlist)
             {
                 try
                 {
@@ -108,7 +110,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
     /// </summary>
     public async Task<(bool Success, List<EliteBgsFactionWatchItem> Items, string Message)> RefreshAsync(CancellationToken ct = default)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<EliteBgsFactionWatchItem>(), "Service disposed");
 
         var cfg = _configService.Current;
@@ -132,27 +134,56 @@ public sealed class EliteBgsWatchlistService : IDisposable
             return (true, new List<EliteBgsFactionWatchItem>(), LastStatus);
         }
 
-        if (!await _refreshLock.WaitAsync(0, ct))
-            return (true, _fileWatcher.State.WatchedBgsFactions.ToList(), LastStatus);
-
+        CancellationTokenSource? linkedCts = null;
+        bool acquired = false;
         try
         {
-            var results = new List<EliteBgsFactionWatchItem>();
-            foreach (string factionName in factions)
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _loopCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            acquired = await _refreshLock.WaitAsync(0, effectiveCt);
+            if (!acquired)
+                return (true, _fileWatcher.State.WatchedBgsFactions.ToList(), LastStatus);
+
+            long cooldownTicks = Interlocked.Read(ref _cooldownUntilTicks);
+            if (cooldownTicks > DateTimeOffset.UtcNow.UtcTicks)
             {
-                ct.ThrowIfCancellationRequested();
+                var prev = _fileWatcher.State.WatchedBgsFactions.ToList();
+                LastStatus = "EliteBGS rate-limited (cooldown active)";
+                return (false, prev, LastStatus);
+            }
+
+            var results = new List<EliteBgsFactionWatchItem>();
+            var succeededFactions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool hitRateLimit = false;
+
+            for (int fIdx = 0; fIdx < factions.Count; fIdx++)
+            {
+                effectiveCt.ThrowIfCancellationRequested();
+                if (fIdx > 0 && HttpClientHeaderDefaults.TestHttpHandlerFactory is null)
+                    await Task.Delay(250, effectiveCt);
+
+                string factionName = factions[fIdx];
                 string url = $"{EliteBgsFactionsUrl}?name={Uri.EscapeDataString(factionName)}";
                 try
                 {
-                    using var resp = await _httpClient.GetAsync(url, ct);
+                    using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, effectiveCt);
+                    if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+                    {
+                        TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
+                            ?? TimeSpan.FromSeconds(30);
+                        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                        hitRateLimit = true;
+                        break;
+                    }
                     if (!resp.IsSuccessStatusCode)
                         continue;
 
-                    string json = await resp.Content.ReadAsStringAsync(ct);
-                    using var doc = JsonDocument.Parse(json);
+                    using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, effectiveCt);
                     results.AddRange(ParseFactionResponse(doc.RootElement));
+                    succeededFactions.Add(factionName);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested || _loopCts.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -162,7 +193,26 @@ public sealed class EliteBgsWatchlistService : IDisposable
                 }
             }
 
-            ct.ThrowIfCancellationRequested();
+            effectiveCt.ThrowIfCancellationRequested();
+            var previousItems = _fileWatcher.State.WatchedBgsFactions.ToList();
+            if (succeededFactions.Count == 0)
+            {
+                LastStatus = hitRateLimit
+                    ? "EliteBGS rate-limited (HTTP 429)"
+                    : "EliteBGS fetch failed (keeping cached presences)";
+                return (false, previousItems, LastStatus);
+            }
+
+            // Preserve cached presences for any individual faction whose query failed transiently
+            foreach (var prevItem in previousItems)
+            {
+                if (!succeededFactions.Contains(prevItem.FactionName) &&
+                    factions.Contains(prevItem.FactionName, StringComparer.OrdinalIgnoreCase))
+                {
+                    results.Add(prevItem);
+                }
+            }
+
             var ordered = results
                 .OrderBy(static i => i.FactionName, StringComparer.CurrentCultureIgnoreCase)
                 .ThenByDescending(static i => i.InfluencePercent)
@@ -175,28 +225,46 @@ public sealed class EliteBgsWatchlistService : IDisposable
             {
                 string key = $"{item.FactionName}|{item.SystemName}|{item.State}|{item.ActiveStates}|{item.PendingStates}";
                 activeConflictKeys.Add(key);
-                if (_notifiedConflicts.Add(key))
+                if (succeededFactions.Contains(item.FactionName) && _notifiedConflicts.Add(key))
                     ConflictDetected?.Invoke(item);
             }
-            _notifiedConflicts.IntersectWith(activeConflictKeys);
+            _notifiedConflicts.RemoveWhere(k =>
+            {
+                int sep = k.IndexOf('|');
+                string fac = sep > 0 ? k[..sep] : k;
+                return succeededFactions.Contains(fac) && !activeConflictKeys.Contains(k);
+            });
 
             LastStatus = $"EliteBGS: {ordered.Count} presences ({DateTime.Now:HH:mm:ss})";
-            WatchlistUpdated?.Invoke(ordered);
+            if (Volatile.Read(ref _disposed) == 0)
+                WatchlistUpdated?.Invoke(ordered);
             return (true, ordered, LastStatus);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {
-            throw;
+            return (false, _fileWatcher.State.WatchedBgsFactions.ToList(), "EliteBGS cancelled.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, new List<EliteBgsFactionWatchItem>(), "Service disposed");
         }
         catch (Exception ex)
         {
             LastStatus = $"EliteBGS error: {ex.Message}";
             AppDiagnosticsLogger.Warn("EliteBGS", LastStatus);
-            return (false, new List<EliteBgsFactionWatchItem>(), LastStatus);
+            return (false, _fileWatcher.State.WatchedBgsFactions.ToList(), LastStatus);
         }
         finally
         {
-            _refreshLock.Release();
+            if (acquired)
+            {
+                try { _refreshLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            linkedCts?.Dispose();
         }
     }
 
@@ -231,8 +299,11 @@ public sealed class EliteBgsWatchlistService : IDisposable
                 if (string.IsNullOrWhiteSpace(sysName))
                     continue;
 
-                double inf = p.TryGetProperty("influence", out var ip) && ip.ValueKind == JsonValueKind.Number
-                    ? Math.Round(ip.GetDouble() * 100.0, 1)
+                double inf = p.TryGetProperty("influence", out var ip) &&
+                             ip.ValueKind == JsonValueKind.Number &&
+                             ip.TryGetDouble(out double rawInf) &&
+                             double.IsFinite(rawInf)
+                    ? Math.Round(Math.Clamp(rawInf * 100.0, 0.0, 100.0), 1)
                     : 0.0;
                 string state = p.TryGetProperty("state", out var stp) && stp.ValueKind == JsonValueKind.String
                     ? stp.GetString() ?? "None"
@@ -293,11 +364,12 @@ public sealed class EliteBgsWatchlistService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
         try { _loopCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _timer.Dispose(); } catch { }
+        try { _refreshLock.Dispose(); } catch { }
+        try { _loopCts.Dispose(); } catch { }
         _httpClient.Dispose();
     }
 }

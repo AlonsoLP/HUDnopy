@@ -1089,8 +1089,8 @@
                                     </WrapPanel>
                                     <WrapPanel Margin="0,0,0,8">
                                         <ComboBox x:Name="CmbSpanshItemType" Width="105" SelectedIndex="0" Margin="0,0,6,6">
-                                            <ComboBoxItem Content="Módulo" Tag="module" />
-                                            <ComboBoxItem Content="Nave" Tag="ship" />
+                                            <ComboBoxItem Content="Módulo" local:UiText.Key="spanshTypeModule" Tag="module" />
+                                            <ComboBoxItem Content="Nave" local:UiText.Key="spanshTypeShip" Tag="ship" />
                                         </ComboBox>
                                         <TextBox x:Name="TxtSpanshItemQuery" Width="210" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" ToolTip="Ej: 5A Frame Shift Drive (SCO) o Anaconda" />
                                         <CheckBox x:Name="ChkSpanshLyrDiscount" Content="Li Yong-Rui (-15%)" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,8,6" />
@@ -1119,7 +1119,7 @@
                                     <TextBlock Text="EXPLORACIÓN PROFUNDA: CUERPOS, PORTANAVES (SPANSH) Y DSSA (EDASTRO)" local:UiText.Key="spanshDeepSearchTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,8" />
                                     <WrapPanel Margin="0,0,0,8">
                                         <TextBox x:Name="TxtSpanshBodyQuery" Width="180" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Ej: Selenium, Polonium, Antimony" />
-                                        <Button x:Name="BtnSearchSpanshBodies" Content="🪐 Buscar Cuerpos (Material)" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,10,6" Click="BtnSearchSpanshBodies_Click" />
+                                        <Button x:Name="BtnSearchSpanshBodies" Content="🪐 Buscar Cuerpos (Material)" local:UiText.Key="spanshSearchBodiesBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,10,6" Click="BtnSearchSpanshBodies_Click" />
                                         <ComboBox x:Name="CmbSpanshCarrierService" Width="155" SelectedIndex="0" Margin="0,0,6,6">
                                             <ComboBoxItem Content="Vista Genomics" Tag="Vista Genomics" />
                                             <ComboBoxItem Content="Universal Cartographics" Tag="Universal Cartographics" />
@@ -1127,8 +1127,8 @@
                                             <ComboBoxItem Content="Refuel" Tag="Refuel" />
                                             <ComboBoxItem Content="Shipyard" Tag="Shipyard" />
                                         </ComboBox>
-                                        <Button x:Name="BtnSearchSpanshCarriers" Content="🚢 Buscar Carriers" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,10,6" Click="BtnSearchSpanshCarriers_Click" />
-                                        <Button x:Name="BtnFetchNearestDssa" Content="🛰 DSSA Cercanos (EDAstro)" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnFetchNearestDssa_Click" />
+                                        <Button x:Name="BtnSearchSpanshCarriers" Content="🚢 Buscar Carriers" local:UiText.Key="spanshSearchCarriersBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,10,6" Click="BtnSearchSpanshCarriers_Click" />
+                                        <Button x:Name="BtnFetchNearestDssa" Content="🛰 DSSA Cercanos (EDAstro)" local:UiText.Key="edastroDssaBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnFetchNearestDssa_Click" />
                                     </WrapPanel>
                                     <TextBlock x:Name="TxtSpanshDeepSearchStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                                     <DataGrid x:Name="GridSpanshBodiesSearch" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed" MaxHeight="220" Margin="0,0,0,8"
@@ -1548,9 +1548,9 @@
                                 <WrapPanel>
                                     <TextBox x:Name="TxtShipLockerSearch" Width="210" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,8,4" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TxtShipLockerSearch_TextChanged" />
                                     <ComboBox x:Name="CmbOnFootLocationFilter" Width="165" MinHeight="38" SelectedIndex="0" Margin="0,0,0,4" SelectionChanged="CmbOnFootLocationFilter_SelectionChanged">
-                                        <ComboBoxItem Content="Todos" Tag="all" />
-                                        <ComboBoxItem Content="Mochila" Tag="backpack" />
-                                        <ComboBoxItem Content="Taquilla" Tag="locker" />
+                                        <ComboBoxItem Content="Todos" local:UiText.Key="onFootFilterAll" Tag="all" />
+                                        <ComboBoxItem Content="Mochila" local:UiText.Key="onFootFilterBackpack" Tag="backpack" />
+                                        <ComboBoxItem Content="Taquilla" local:UiText.Key="onFootFilterLocker" Tag="locker" />
                                     </ComboBox>
                                 </WrapPanel>
                             </StackPanel>
@@ -1630,10 +1630,10 @@
                                     <WrapPanel Margin="0,0,0,6">
                                         <TextBox x:Name="TxtArdentCommodity" Width="200" Margin="0,0,6,4" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Ej: Platinum, Tritium, Gold" />
                                         <ComboBox x:Name="CmbArdentMode" Width="135" SelectedIndex="0" Margin="0,0,6,4">
-                                            <ComboBoxItem Content="💰 Mejor Venta" Tag="sell" />
-                                            <ComboBoxItem Content="🛒 Mejor Compra" Tag="buy" />
+                                            <ComboBoxItem Content="💰 Mejor Venta" local:UiText.Key="ardentModeSell" Tag="sell" />
+                                            <ComboBoxItem Content="🛒 Mejor Compra" local:UiText.Key="ardentModeBuy" Tag="buy" />
                                         </ComboBox>
-                                        <Button x:Name="BtnSearchArdentMarket" Content="🔍 Consultar Ardent" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,4" Click="BtnSearchArdentMarket_Click" />
+                                        <Button x:Name="BtnSearchArdentMarket" Content="🔍 Consultar Ardent" local:UiText.Key="ardentSearchBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,4" Click="BtnSearchArdentMarket_Click" />
                                     </WrapPanel>
                                     <TextBlock x:Name="TxtArdentMarketStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                                     <DataGrid x:Name="GridArdentMarket" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed" MaxHeight="220"
@@ -2920,7 +2920,7 @@
                                                     <CheckBox x:Name="ChkAiArrivalBriefing" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,8" Click="ChkAiArrivalBriefing_Click">
                                                         <TextBlock Text="Briefing exprés al llegar a sistema (nota personal, portanaves, anarquía)" local:UiText.Key="aiArrivalBriefingToggle" TextWrapping="Wrap" />
                                                     </CheckBox>
-                                                    <TextBlock x:Name="TxtAiMemoryPreview" Foreground="{StaticResource HudSecondaryBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,4" />
+                                                    <TextBlock x:Name="TxtAiMemoryPreview" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,4" />
                                                 </StackPanel>
                                             </Expander>
                                         </Border>
@@ -3759,7 +3759,7 @@
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="HUDnopy" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="22" VerticalAlignment="Center" Margin="0,0,10,0" />
                                                 <Button x:Name="BtnAboutVersion" Style="{StaticResource HudButtonStyle}" Background="{DynamicResource HudAccentDimBrush}" BorderBrush="{DynamicResource HudAccentBrush}" MinHeight="38" Padding="12,4" VerticalAlignment="Center" Click="BtnOpenExternalUrl_Click">
-                                                    <TextBlock x:Name="TxtAboutVersion" Text="v0.5.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
+                                                    <TextBlock x:Name="TxtAboutVersion" Text="v0.6.0" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12.5" />
                                                 </Button>
                                             </StackPanel>
                                         </DockPanel>

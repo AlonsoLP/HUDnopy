@@ -130,13 +130,16 @@ public sealed partial class GalpediaService : IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly string _cachePath;
+    private readonly Func<bool> _isEnabled;
     private readonly ConcurrentDictionary<string, GalpediaEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _negativeCacheUntilUtc = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource _disposeCts = new();
     private readonly object _stateLock = new();
     private readonly object _fileLock = new();
     private GalpediaEntry? _currentEntry;
     private bool _isLoading;
     private string _lastAutoKey = "";
-    private bool _disposed;
+    private int _disposed;
 
     public event Action? EntryUpdated;
 
@@ -150,12 +153,13 @@ public sealed partial class GalpediaService : IDisposable
         get { lock (_stateLock) return _isLoading; }
     }
 
-    public GalpediaService(HttpClient? httpClient = null, string? customCachePath = null)
+    public GalpediaService(HttpClient? httpClient = null, string? customCachePath = null, Func<bool>? isEnabled = null)
     {
         _ownsHttp = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        _isEnabled = isEnabled ?? (static () => true);
+        _http = httpClient ?? HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
         if (_ownsHttp)
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("HUDnopy/0.5 (Elite Dangerous Telemetry HUD; https://github.com/AlonsoLP/HUDnopy)");
+            _http.DefaultRequestHeaders.UserAgent.TryParseAdd($"(Elite Dangerous Telemetry HUD; {HttpClientHeaderDefaults.RepositoryUrl})");
 
         _cachePath = customCachePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -232,7 +236,7 @@ public sealed partial class GalpediaService : IDisposable
     /// </summary>
     public void RequestAutoLookup(string? stationName, string language)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(stationName))
+        if (Volatile.Read(ref _disposed) != 0 || !_isEnabled() || string.IsNullOrWhiteSpace(stationName))
             return;
 
         string clean = stationName.Trim();
@@ -250,9 +254,28 @@ public sealed partial class GalpediaService : IDisposable
 
         _ = Task.Run(async () =>
         {
-            try { await LookupStationAsync(clean, language).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            try
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+
+                var entry = await LookupStationAsync(clean, language, _disposeCts.Token).ConfigureAwait(false);
+                if (!entry.Found && !_cache.ContainsKey(key))
+                {
+                    lock (_stateLock)
+                    {
+                        if (string.Equals(_lastAutoKey, key, StringComparison.OrdinalIgnoreCase))
+                            _lastAutoKey = "";
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ex is not ObjectDisposedException)
+            {
+                lock (_stateLock)
+                {
+                    if (string.Equals(_lastAutoKey, key, StringComparison.OrdinalIgnoreCase))
+                        _lastAutoKey = "";
+                }
                 AppDiagnosticsLogger.ExternalFailure("Galpedia", $"Background station lookup failed for '{clean}'", ex);
             }
         });
@@ -268,21 +291,14 @@ public sealed partial class GalpediaService : IDisposable
         string inaraUrl = BuildInaraStationUrl(cleanStation);
         string wikiLang = NormalizeWikiLanguage(language);
 
-        if (string.IsNullOrWhiteSpace(cleanStation))
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(cleanStation))
         {
             var empty = new GalpediaEntry("", "", "", "", "", "", "", inaraUrl, "", language, false);
             SetCurrentEntry(empty, false);
             return empty;
         }
 
-        string cacheKey = $"{wikiLang}|{cleanStation}";
-        if (_cache.TryGetValue(cacheKey, out var cached))
-        {
-            SetCurrentEntry(cached, false);
-            return cached;
-        }
-
-        // 1. Check curated Elite Dangerous iconic lore first
+        // 1. Check curated Elite Dangerous iconic lore first (works offline and beats stale cache)
         if (CuratedLore.TryGetValue(cleanStation, out var lore))
         {
             var loreEntry = new GalpediaEntry(
@@ -292,14 +308,34 @@ public sealed partial class GalpediaService : IDisposable
                 lore.Subtitle,
                 lore.Summary,
                 "Elite Lore",
-                lore.WikiUrl,
+                SanitizeHttpsUrl(lore.WikiUrl, "wikipedia.org", "elite-dangerous.fandom.com", "inara.cz"),
                 inaraUrl,
                 "",
                 language,
                 true);
-            SaveToCache(cacheKey, loreEntry);
+            SaveToCache($"{wikiLang}|{cleanStation}", loreEntry);
             SetCurrentEntry(loreEntry, false);
             return loreEntry;
+        }
+
+        string cacheKey = $"{wikiLang}|{cleanStation}";
+        if (_cache.TryGetValue(cacheKey, out var cached))
+        {
+            if (cached.Found ||
+                (_negativeCacheUntilUtc.TryGetValue(cacheKey, out var exp) && DateTimeOffset.UtcNow < exp))
+            {
+                SetCurrentEntry(cached, false);
+                return cached;
+            }
+            _cache.TryRemove(cacheKey, out _);
+            _negativeCacheUntilUtc.TryRemove(cacheKey, out _);
+        }
+
+        if (!_isEnabled())
+        {
+            var disabledEntry = new GalpediaEntry(cleanStation, "", cleanStation, "", "", "", "", inaraUrl, "", language, false);
+            SetCurrentEntry(disabledEntry, false);
+            return disabledEntry;
         }
 
         string subject = ExtractSubjectName(cleanStation);
@@ -312,14 +348,17 @@ public sealed partial class GalpediaService : IDisposable
 
         lock (_stateLock)
             _isLoading = true;
-        EntryUpdated?.Invoke();
+        RaiseEntryUpdated();
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        CancellationToken effectiveCt = linkedCts.Token;
 
         try
         {
             // 2. Try Wikipedia in active HUD language first, then fallback to English if needed
-            var (resolved, transientError) = await FetchFromWikipediaAsync(cleanStation, subject, wikiLang, language, inaraUrl, cancellationToken).ConfigureAwait(false);
+            var (resolved, transientError) = await FetchFromWikipediaAsync(cleanStation, subject, wikiLang, language, inaraUrl, effectiveCt).ConfigureAwait(false);
             if (resolved is null && !transientError && !string.Equals(wikiLang, "en", StringComparison.OrdinalIgnoreCase))
-                (resolved, transientError) = await FetchFromWikipediaAsync(cleanStation, subject, "en", language, inaraUrl, cancellationToken).ConfigureAwait(false);
+                (resolved, transientError) = await FetchFromWikipediaAsync(cleanStation, subject, "en", language, inaraUrl, effectiveCt).ConfigureAwait(false);
 
             resolved ??= new GalpediaEntry(cleanStation, subject, cleanStation, "", "", "", "", inaraUrl, "", language, false);
             if (!transientError)
@@ -328,7 +367,7 @@ public sealed partial class GalpediaService : IDisposable
                 SetCurrentEntry(resolved, false);
             return resolved;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _disposeCts.IsCancellationRequested)
         {
             if (Volatile.Read(ref _lookupSequence) == lookupSeq)
                 SetLoading(false);
@@ -365,21 +404,24 @@ public sealed partial class GalpediaService : IDisposable
             : subject;
 
         string searchUrl = $"https://{wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={Uri.EscapeDataString(searchQuery)}&srlimit=3&format=json";
-        using var searchResp = await _http.GetAsync(searchUrl, ct).ConfigureAwait(false);
+        using var searchResp = await _http.GetAsync(searchUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!searchResp.IsSuccessStatusCode)
         {
             int code = (int)searchResp.StatusCode;
             return (null, code == 429 || code >= 500);
         }
 
-        string searchJson = await searchResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        using var searchDoc = JsonDocument.Parse(searchJson);
+        using var searchDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(searchResp.Content, 512 * 1024, ct).ConfigureAwait(false);
         if (searchDoc.RootElement.ValueKind != JsonValueKind.Object ||
             !searchDoc.RootElement.TryGetProperty("query", out var queryEl) ||
             queryEl.ValueKind != JsonValueKind.Object ||
             !queryEl.TryGetProperty("search", out var resultsEl) ||
             resultsEl.ValueKind != JsonValueKind.Array)
             return (null, false);
+
+        string[] sigTokens = subject.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(static tok => tok.Length >= 3)
+            .ToArray();
 
         foreach (var item in resultsEl.EnumerateArray())
         {
@@ -389,9 +431,10 @@ public sealed partial class GalpediaService : IDisposable
             if (string.IsNullOrWhiteSpace(title))
                 continue;
 
-            // Ensure the candidate title actually relates to our subject token
-            if (!title.Contains(subject, StringComparison.OrdinalIgnoreCase) &&
-                !subject.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(tok => tok.Length < 3 || title.Contains(tok, StringComparison.OrdinalIgnoreCase)))
+            // Ensure the candidate title actually relates to our subject token(s)
+            bool tokenMatch = title.Contains(subject, StringComparison.OrdinalIgnoreCase) ||
+                (sigTokens.Length > 0 && sigTokens.All(tok => title.Contains(tok, StringComparison.OrdinalIgnoreCase)));
+            if (!tokenMatch)
                 continue;
 
             var (candidate, candTransient) = await TryGetSummaryAsync(stationName, subject, title, wikiLang, hudLanguage, inaraUrl, ct).ConfigureAwait(false);
@@ -412,15 +455,14 @@ public sealed partial class GalpediaService : IDisposable
         CancellationToken ct)
     {
         string url = $"https://{wikiLang}.wikipedia.org/api/rest_v1/page/summary/{Uri.EscapeDataString(pageTitle.Replace(' ', '_'))}";
-        using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
             int code = (int)resp.StatusCode;
             return (null, code == 429 || code >= 500);
         }
 
-        string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        using var doc = JsonDocument.Parse(json);
+        using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
             return (null, false);
@@ -435,20 +477,22 @@ public sealed partial class GalpediaService : IDisposable
         if (string.IsNullOrWhiteSpace(extract))
             return (null, false);
 
-        string articleUrl = "";
+        string rawArticleUrl = "";
         if (root.TryGetProperty("content_urls", out var cu) && cu.ValueKind == JsonValueKind.Object &&
             cu.TryGetProperty("desktop", out var desk) && desk.ValueKind == JsonValueKind.Object &&
             desk.TryGetProperty("page", out var pageEl) && pageEl.ValueKind == JsonValueKind.String)
         {
-            articleUrl = pageEl.GetString() ?? "";
+            rawArticleUrl = pageEl.GetString() ?? "";
         }
+        string articleUrl = SanitizeHttpsUrl(rawArticleUrl, "wikipedia.org", "elite-dangerous.fandom.com", "inara.cz");
 
-        string thumbUrl = "";
+        string rawThumbUrl = "";
         if (root.TryGetProperty("thumbnail", out var th) && th.ValueKind == JsonValueKind.Object &&
             th.TryGetProperty("source", out var srcEl) && srcEl.ValueKind == JsonValueKind.String)
         {
-            thumbUrl = srcEl.GetString() ?? "";
+            rawThumbUrl = srcEl.GetString() ?? "";
         }
+        string thumbUrl = SanitizeHttpsUrl(rawThumbUrl, "wikimedia.org", "wikipedia.org");
 
         string trimmedSummary = TrimSummary(extract, 520);
         return (new GalpediaEntry(
@@ -463,6 +507,27 @@ public sealed partial class GalpediaService : IDisposable
             thumbUrl,
             hudLanguage,
             true), false);
+    }
+
+    internal static string SanitizeHttpsUrl(string? rawUrl, params string[] allowedHostSuffixes)
+    {
+        string clean = (rawUrl ?? "").Trim();
+        if (!Uri.TryCreate(clean, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+            return "";
+
+        if (allowedHostSuffixes is { Length: > 0 })
+        {
+            bool hostOk = allowedHostSuffixes.Any(sfx =>
+                uri.Host.Equals(sfx, StringComparison.OrdinalIgnoreCase) ||
+                uri.Host.EndsWith("." + sfx, StringComparison.OrdinalIgnoreCase));
+            if (!hostOk)
+                return "";
+        }
+
+        return uri.AbsoluteUri;
     }
 
     private static string TrimSummary(string text, int maxChars)
@@ -488,24 +553,41 @@ public sealed partial class GalpediaService : IDisposable
 
     private void SetCurrentEntry(GalpediaEntry entry, bool loading)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         lock (_stateLock)
         {
             _currentEntry = entry;
             _isLoading = loading;
         }
-        EntryUpdated?.Invoke();
+        RaiseEntryUpdated();
     }
 
     private void SetLoading(bool loading)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         lock (_stateLock)
             _isLoading = loading;
-        EntryUpdated?.Invoke();
+        RaiseEntryUpdated();
+    }
+
+    private void RaiseEntryUpdated()
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+            EntryUpdated?.Invoke();
     }
 
     private void SaveToCache(string key, GalpediaEntry entry)
     {
         _cache[key] = entry;
+        if (!entry.Found)
+        {
+            _negativeCacheUntilUtc[key] = DateTimeOffset.UtcNow.AddMinutes(15);
+            return;
+        }
+
+        _negativeCacheUntilUtc.TryRemove(key, out _);
         if (_cache.Count > MaxCacheEntries)
         {
             foreach (string oldKey in _cache.Keys.Where(k => !string.Equals(k, key, StringComparison.OrdinalIgnoreCase)).Take(_cache.Count - MaxCacheEntries).ToList())
@@ -519,7 +601,10 @@ public sealed partial class GalpediaService : IDisposable
                 string? dir = Path.GetDirectoryName(_cachePath);
                 if (!string.IsNullOrWhiteSpace(dir))
                     Directory.CreateDirectory(dir);
-                string json = JsonSerializer.Serialize(_cache);
+                var persistent = _cache
+                    .Where(static kv => kv.Value is not null && kv.Value.Found)
+                    .ToDictionary(static kv => kv.Key, static kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                string json = JsonSerializer.Serialize(persistent);
                 string tempPath = _cachePath + ".tmp";
                 File.WriteAllText(tempPath, json);
                 File.Move(tempPath, _cachePath, overwrite: true);
@@ -542,7 +627,19 @@ public sealed partial class GalpediaService : IDisposable
             if (loaded is null)
                 return;
             foreach (var kv in loaded.Take(MaxCacheEntries))
-                _cache[kv.Key] = kv.Value;
+            {
+                if (kv.Value is null || !kv.Value.Found)
+                    continue;
+                var sanitized = kv.Value with
+                {
+                    ArticleUrl = SanitizeHttpsUrl(kv.Value.ArticleUrl, "wikipedia.org", "elite-dangerous.fandom.com", "inara.cz"),
+                    InaraUrl = SanitizeHttpsUrl(kv.Value.InaraUrl, "inara.cz") is { Length: > 0 } cleanInara
+                        ? cleanInara
+                        : BuildInaraStationUrl(kv.Value.StationName),
+                    ThumbnailUrl = SanitizeHttpsUrl(kv.Value.ThumbnailUrl, "wikimedia.org", "wikipedia.org")
+                };
+                _cache[kv.Key] = sanitized;
+            }
         }
         catch
         {
@@ -552,9 +649,10 @@ public sealed partial class GalpediaService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+        try { _disposeCts.Dispose(); } catch { }
         if (_ownsHttp)
             _http.Dispose();
     }

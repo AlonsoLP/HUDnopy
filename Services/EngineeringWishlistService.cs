@@ -52,8 +52,7 @@ public static class EngineeringWishlistService
             {
                 ["Arsenic"] = 5,
                 ["Chemical Manipulators"] = 5,
-                ["Datamined Wake Exceptions"] = 5,
-                ["Magnetic Emitter Coil"] = 2
+                ["Datamined Wake Exceptions"] = 5
             }),
         new EngineeringBlueprint("fsd_mass_manager", "FSD — Mass Manager (Experimental)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
@@ -199,7 +198,10 @@ public static class EngineeringWishlistService
         ["hyperspacetrajectories"] = "eccentrichyperspacetrajectories",
         ["securityfirmware"] = "securityfirmwarepatch",
         ["embeddedfirmware"] = "modifiedembeddedfirmware",
-        ["consumerfirmware"] = "modifiedconsumerfirmware"
+        ["consumerfirmware"] = "modifiedconsumerfirmware",
+        ["industrialfirmware"] = "crackedindustrialfirmware",
+        ["fedcorecomposites"] = "coredynamicscomposites",
+        ["fedproprietarycomposites"] = "proprietarycomposites"
     };
 
     private static bool MatchesName(string? candidate, string target)

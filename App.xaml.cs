@@ -26,6 +26,8 @@ namespace HUDnopy;
 public partial class App : System.Windows.Application
 {
     private int _crashDialogShown;
+    private int _recentDispatcherErrors;
+    private long _dispatcherErrorWindowStartTicks;
     private AppConfig? _activeConfig;
     private ApplicationServices? _services;
 
@@ -67,6 +69,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
+        try { (MainWindow as MainWindow)?.CleanupUiResourcesOnShutdown(); } catch { }
         try { _services?.Dispose(); } catch { }
         base.OnSessionEnding(e);
     }
@@ -77,7 +80,8 @@ public partial class App : System.Windows.Application
         {
             args.Handled = true;
             if (!IsCorruptedStateException(args.Exception) &&
-                Current?.MainWindow is MainWindow { IsLoaded: true } liveWin)
+                Current?.MainWindow is MainWindow { IsLoaded: true } liveWin &&
+                TryRecordRecoverableDispatcherException())
             {
                 // Recoverable UI dispatcher exception after startup: keep session alive and notify in status bar
                 AppDiagnosticsLogger.Error("WPF.Dispatcher", "Recovered unhandled UI dispatcher exception.", args.Exception);
@@ -111,6 +115,7 @@ public partial class App : System.Windows.Application
         try
         {
             PresentationTraceSources.Refresh();
+            PresentationTraceSources.FreezableSource.Switch.Level = SourceLevels.Error | SourceLevels.Critical;
             PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error | SourceLevels.Critical;
             PresentationTraceSources.DataBindingSource.Listeners.Add(new WpfBindingErrorTraceListener());
         }
@@ -141,11 +146,28 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private bool TryRecordRecoverableDispatcherException()
+    {
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        long windowStart = Volatile.Read(ref _dispatcherErrorWindowStartTicks);
+        if (windowStart == 0 || nowTicks - windowStart > TimeSpan.FromSeconds(5).Ticks)
+        {
+            Volatile.Write(ref _dispatcherErrorWindowStartTicks, nowTicks);
+            Volatile.Write(ref _recentDispatcherErrors, 1);
+            return true;
+        }
+
+        return Interlocked.Increment(ref _recentDispatcherErrors) < 5;
+    }
+
     private void HandleFatalException(Exception ex, string source)
     {
         AppDiagnosticsLogger.Error(source, "Unhandled fatal exception.", ex);
         if (Interlocked.Exchange(ref _crashDialogShown, 1) != 0)
             return;
+
+        // Release sockets, audio devices, file watchers, and logs before showing crash dialog / Restart button.
+        try { _services?.Dispose(); } catch { }
 
         // Detach any partially initialized / broken MainWindow before pumping ShowDialog()
         // so WPF's ContextLayoutManager does not re-trigger the same layout crash.

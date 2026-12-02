@@ -81,6 +81,7 @@ public class MissionItem
     public string Commodity { get; set; } = "";
     public int? Count { get; set; }
     public bool? PassengerMission { get; set; }
+    public bool PassengerWanted { get; set; }
     public int? PassengerCount { get; set; }
     public long? Reward { get; set; }
     public DateTimeOffset? Expiry { get; set; }

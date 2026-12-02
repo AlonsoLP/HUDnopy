@@ -89,6 +89,9 @@ public static class InputConstraint
         System.Windows.DataObject.RemovePastingHandler(tb, OnPasting);
 
         var mode = (InputConstraintMode)e.NewValue;
+        if (mode is InputConstraintMode.None or InputConstraintMode.Url or InputConstraintMode.NoWhitespace)
+            InputMethod.SetIsInputMethodEnabled(tb, true);
+
         if (mode == InputConstraintMode.None)
             return;
 
@@ -114,21 +117,71 @@ public static class InputConstraint
             e.Handled = true;
     }
 
+    private static bool TryGetDragOrPasteText(System.Windows.IDataObject data, out string raw)
+    {
+        if (data.GetDataPresent(System.Windows.DataFormats.UnicodeText))
+        {
+            raw = data.GetData(System.Windows.DataFormats.UnicodeText) as string ?? "";
+            return true;
+        }
+        if (data.GetDataPresent(System.Windows.DataFormats.Text))
+        {
+            raw = data.GetData(System.Windows.DataFormats.Text) as string ?? "";
+            return true;
+        }
+        raw = "";
+        return false;
+    }
+
     private static void OnPreviewDrop(object sender, System.Windows.DragEventArgs e)
     {
         if (sender is not System.Windows.Controls.TextBox tb)
             return;
 
-        if (!e.Data.GetDataPresent(System.Windows.DataFormats.Text))
+        if (tb.IsReadOnly)
         {
             e.Handled = true;
             return;
         }
 
-        string dropped = (e.Data.GetData(System.Windows.DataFormats.Text) as string ?? "").Trim();
-        string candidate = BuildCandidateText(tb, dropped);
-        if (!IsAllowedCandidate(candidate, GetMode(tb)))
+        if (!TryGetDragOrPasteText(e.Data, out string raw))
+        {
             e.Handled = true;
+            return;
+        }
+
+        string trimmed = raw.Trim();
+        string candidate = BuildCandidateText(tb, trimmed);
+        if (!IsAllowedCandidate(candidate, GetMode(tb)))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (!string.Equals(raw, trimmed, StringComparison.Ordinal))
+        {
+            e.Handled = true;
+            string current = tb.Text ?? "";
+            int selStart = Math.Clamp(tb.SelectionStart, 0, current.Length);
+            int selLen = Math.Clamp(tb.SelectionLength, 0, current.Length - selStart);
+            int dropIndex = tb.GetCharacterIndexFromPoint(e.GetPosition(tb), snapToText: true);
+            if (dropIndex >= 0 && (selLen == 0 || dropIndex < selStart || dropIndex > selStart + selLen))
+            {
+                tb.SelectionStart = dropIndex;
+                tb.SelectionLength = 0;
+                selStart = dropIndex;
+                selLen = 0;
+            }
+            string insert = trimmed;
+            if (tb.MaxLength > 0)
+            {
+                int available = Math.Max(0, tb.MaxLength - (current.Length - selLen));
+                if (insert.Length > available)
+                    insert = insert[..available];
+            }
+            tb.SelectedText = insert;
+            tb.CaretIndex = selStart + insert.Length;
+        }
     }
 
     private static void OnTextChanged(object sender, TextChangedEventArgs e)
@@ -173,16 +226,22 @@ public static class InputConstraint
         if (sender is not System.Windows.Controls.TextBox tb)
             return;
 
-        if (!e.DataObject.GetDataPresent(System.Windows.DataFormats.Text))
+        if (!TryGetDragOrPasteText(e.DataObject, out string raw))
         {
             e.CancelCommand();
             return;
         }
 
-        string pasted = (e.DataObject.GetData(System.Windows.DataFormats.Text) as string ?? "").Trim();
-        string candidate = BuildCandidateText(tb, pasted);
+        string trimmed = raw.Trim();
+        string candidate = BuildCandidateText(tb, trimmed);
         if (!IsAllowedCandidate(candidate, GetMode(tb)))
+        {
             e.CancelCommand();
+            return;
+        }
+
+        if (!string.Equals(raw, trimmed, StringComparison.Ordinal))
+            e.DataObject = new System.Windows.DataObject(System.Windows.DataFormats.UnicodeText, trimmed);
     }
 
     private static void OnLostFocus(object sender, RoutedEventArgs e)
@@ -233,7 +292,8 @@ public static class InputConstraint
                     return;
                 }
                 string normalized = raw.Replace(',', '.');
-                if (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double dblVal))
+                if (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double dblVal) &&
+                    double.IsFinite(dblVal))
                 {
                     double clamped = dblVal;
                     if (!double.IsNaN(min) && clamped < min) clamped = min;

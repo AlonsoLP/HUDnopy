@@ -43,8 +43,10 @@ public partial class MainWindow
             }
 
             _overlayWindow = new HudOverlayWindow(_configService);
+            _isOverlayOpen = true;
             _overlayWindow.Closed += (_, _) =>
             {
+                _isOverlayOpen = false;
                 UnregisterOverlayHotkey();
                 _overlayWindow = null;
                 if (BtnToggleOverlay is not null)
@@ -80,6 +82,7 @@ public partial class MainWindow
 
     private void CloseOverlayWindow()
     {
+        _isOverlayOpen = false;
         UnregisterOverlayHotkey();
         if (_overlayWindow is not null)
         {
@@ -568,6 +571,13 @@ public partial class MainWindow
             try { CmbRadioStation.SelectedValue = status.StationId; }
             finally { _suppressEvents = prev; }
         }
+        if (CmbRadioSleepTimer is not null && status.SleepTimerRemainingMinutes == 0 && CmbRadioSleepTimer.SelectedIndex != 0)
+        {
+            bool prev = _suppressEvents;
+            _suppressEvents = true;
+            try { CmbRadioSleepTimer.SelectedIndex = 0; }
+            finally { _suppressEvents = prev; }
+        }
         if (SldRadioVolume is not null)
         {
             bool prev = _suppressEvents;
@@ -607,8 +617,8 @@ public partial class MainWindow
     private void UpdateAvionicsVisuals(ShipState s)
     {
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
-        double hullPct = s.HasHullTelemetry
-            ? Math.Clamp(s.HullHealth <= 1.0 && s.HullHealth > 0 ? s.HullHealth * 100.0 : s.HullHealth, 0, 100)
+        double hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
+            ? Math.Clamp(s.HullHealth, 0, 100)
             : 0;
         double fuelPct = s.FuelMax > 0 ? Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100) : 0;
         double cargoPct = s.CargoCapacity > 0 ? Math.Clamp(s.CargoUsed / (double)s.CargoCapacity * 100.0, 0, 100) : 0;
@@ -735,6 +745,8 @@ public partial class MainWindow
             return;
         _configService.Current.RadioAutoDuckEnabled = ChkRadioAutoDuck.IsChecked == true;
         _configService.Save();
+        _cockpitRadio?.RefreshDuckingState();
+        _ = _webServer.BroadcastStateAsync();
     }
 
     private void ChkRadioOptions_Click(object sender, RoutedEventArgs e)
@@ -745,6 +757,7 @@ public partial class MainWindow
         if (ChkRadioCombatDuck is not null) _configService.Current.RadioCombatDuckEnabled = ChkRadioCombatDuck.IsChecked == true;
         if (ChkRadioWitchspaceStatic is not null) _configService.Current.RadioWitchspaceStaticEnabled = ChkRadioWitchspaceStatic.IsChecked == true;
         _configService.Save();
+        _cockpitRadio?.RefreshDuckingState();
         _ = _webServer.BroadcastStateAsync();
     }
 
@@ -841,6 +854,11 @@ public partial class MainWindow
     private int _currentRowDetailIndex = -1;
     private long _lastRowDetailClosedTick;
 
+    private static DependencyObject? GetParentSafe(DependencyObject cur) =>
+        cur is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+            ? System.Windows.Media.VisualTreeHelper.GetParent(cur)
+            : LogicalTreeHelper.GetParent(cur) ?? (cur is ContentElement ce ? ContentOperations.GetParent(ce) : null);
+
     private void OnAnyDataGridRowTapped(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         if (RowDetailOverlay?.Visibility == Visibility.Visible)
@@ -869,7 +887,7 @@ public partial class MainWindow
                 ShowDataGridRowDetailOverlay(grid, row.Item, idx);
                 return;
             }
-            cur = System.Windows.Media.VisualTreeHelper.GetParent(cur);
+            cur = GetParentSafe(cur);
         }
     }
 
@@ -1433,18 +1451,25 @@ public partial class MainWindow
         if (BtnOpenRowDetailInCovas is not null)
             BtnOpenRowDetailInCovas.Content = $"💬 {dp["openInCovas"]}";
 
-        SetAiBusy(true);
+        long turnGen = SetAiBusy(true);
         _aiStreamLineOpen = false;
+        _aiStreamReceivedChunkThisTurn = false;
+        _pendingVoiceCmdrBubble = false;
         try
         {
             AppendAiChatLine("CMDR", prompt);
             var (_, reply) = await _aiCopilot.AskAsync(prompt);
+            await FlushPendingAiStreamChunksAsync();
             if (!string.IsNullOrWhiteSpace(reply))
             {
                 FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
                 UpdateAiLatencyStatusBar();
-                if (TxtRowDetailCovasReply is not null)
+                if (TxtRowDetailCovasReply is not null &&
+                    RowDetailOverlay?.Visibility == Visibility.Visible &&
+                    string.Equals(_currentRowDetailCovasPrompt, prompt, StringComparison.Ordinal))
+                {
                     TxtRowDetailCovasReply.Text = reply;
+                }
             }
             else if (_aiStreamLineOpen)
             {
@@ -1459,13 +1484,18 @@ public partial class MainWindow
         {
             AppDiagnosticsLogger.Error("AI", "Unexpected error asking COVAS from touch detail popup.", ex);
             string safeMsg = AppDiagnosticsLogger.SanitizeText(ex.Message);
-            if (TxtRowDetailCovasReply is not null)
+            if (TxtRowDetailCovasReply is not null &&
+                RowDetailOverlay?.Visibility == Visibility.Visible &&
+                string.Equals(_currentRowDetailCovasPrompt, prompt, StringComparison.Ordinal))
+            {
                 TxtRowDetailCovasReply.Text = $"⚠ {safeMsg}";
+            }
             SetStatusBarMessage($"⚠ COVAS: {safeMsg}");
         }
         finally
         {
-            SetAiBusy(false);
+            if (_aiTurnGeneration == turnGen)
+                SetAiBusy(false);
         }
     }
 
@@ -1718,7 +1748,7 @@ public partial class MainWindow
         {
             if (src is System.Windows.Controls.Primitives.ButtonBase)
                 return;
-            src = System.Windows.Media.VisualTreeHelper.GetParent(src);
+            src = GetParentSafe(src);
         }
         int idx = Array.IndexOf(DashboardCardIds, cardId);
         if (idx < 0)
@@ -1769,10 +1799,10 @@ public partial class MainWindow
                 {
                     string? edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(state.LastLoadoutJson);
                     if (!string.IsNullOrWhiteSpace(edsyUrl))
-                        actions.Add((fl["exportEdsy"], () => OpenSafeExternalUrl(edsyUrl)));
+                        actions.Add((fl["exportEdsy"], () => OpenExternalLoadoutUrl(edsyUrl)));
                     string? coriolisUrl = ShipLoadoutExportService.BuildCoriolisUrl(state.LastLoadoutJson);
                     if (!string.IsNullOrWhiteSpace(coriolisUrl))
-                        actions.Add((fl["exportCoriolis"], () => OpenSafeExternalUrl(coriolisUrl)));
+                        actions.Add((fl["exportCoriolis"], () => OpenExternalLoadoutUrl(coriolisUrl)));
                 }
                 break;
 
@@ -1899,7 +1929,10 @@ public partial class MainWindow
 
     private static void OpenSafeExternalUrl(string url)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo))
             return;
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
     }
@@ -2107,9 +2140,12 @@ public partial class MainWindow
     private void BtnOpenGalpediaWiki_Click(object sender, RoutedEventArgs e)
     {
         string url = _galpedia.CurrentEntry?.ArticleUrl ?? "";
-        if (string.IsNullOrWhiteSpace(url))
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var wikiUri) ||
+            wikiUri.Scheme != Uri.UriSchemeHttps ||
+            !wikiUri.IsDefaultPort ||
+            !string.IsNullOrEmpty(wikiUri.UserInfo))
             return;
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(wikiUri.AbsoluteUri) { UseShellExecute = true }); }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Galpedia", $"Failed to open Wikipedia URL '{url}': {ex.Message}");

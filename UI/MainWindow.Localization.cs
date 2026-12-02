@@ -441,9 +441,10 @@ public partial class MainWindow
 
         if (state.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } exo)
         {
-            double pct = exo.RequiredDistanceMeters > 0
-                ? Math.Clamp((exo.CurrentDistanceMeters / exo.RequiredDistanceMeters) * 100.0, 0, 100)
+            double rawPct = exo.RequiredDistanceMeters > 0
+                ? (exo.CurrentDistanceMeters / exo.RequiredDistanceMeters) * 100.0
                 : 0;
+            double pct = double.IsFinite(rawPct) ? Math.Clamp(rawPct, 0, 100) : 0;
             TxtExobiologyTrackerTitle.Text = string.Format(
                 culture,
                 text["exoTrackerTitle"],
@@ -503,7 +504,7 @@ public partial class MainWindow
         {
             _configService.SetInterfaceLanguage(language);
         }
-        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
         {
             bool prevSuppress = _suppressEvents;
             _suppressEvents = true;

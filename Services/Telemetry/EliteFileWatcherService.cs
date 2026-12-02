@@ -44,6 +44,8 @@ public partial class EliteFileWatcherService : IDisposable
     private readonly Dictionary<string, UnhandledGameMessageItem> _unhandledGrouped = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<UnhandledGameMessageItem> _unhandledHistory = new();
     private readonly HashSet<string> _recordedUnhandledKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _recordedUnhandledKeyOrder = new();
+    private const int MaxRecordedUnhandledKeys = 2000;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _unhandledFileStamps = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(double Lat, double Lon)> _activeExoSampleCoords = new();
     private readonly Dictionary<string, long> _unsoldCartographyByBody = new(StringComparer.OrdinalIgnoreCase);
@@ -74,6 +76,8 @@ public partial class EliteFileWatcherService : IDisposable
     private bool _materialsChanged;
     private bool _missionsChanged;
     private int _watcherRefreshPending;
+    private int _watcherRefreshRequested;
+    private string _watchedJournalFolder = "";
     private static int? _cachedGameProcessId;
     private static long _lastProcessScanTick;
     private static readonly System.Net.Http.HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
@@ -137,6 +141,10 @@ public partial class EliteFileWatcherService : IDisposable
         {
             // Clean shutdown
         }
+        finally
+        {
+            try { _pollCts.Dispose(); } catch { }
+        }
     }
 
     private void OnConfigChanged(AppConfig cfg)
@@ -144,6 +152,17 @@ public partial class EliteFileWatcherService : IDisposable
         bool purged = false;
         lock (_refreshLock)
         {
+            if (!string.Equals(_watchedJournalFolder, cfg.JournalFolderPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _currentJournalFile = "";
+                _lastJournalPosition = 0;
+                _hasCompletedInitialJournalLoad = false;
+                _journalSessionActive = null;
+                _processMissingSinceUtc = null;
+                _currentSystemAddress = null;
+                _snapshotFileStamps.Clear();
+                CarrierJournal.Reset();
+            }
             InitializeWatcher();
             if (_materialsInventory.Count > 0)
                 _materialsChanged = true;
@@ -270,10 +289,14 @@ public partial class EliteFileWatcherService : IDisposable
     {
         try
         {
+            if (_disposed)
+                return;
+
             _watcher?.Dispose();
             _watcher = null;
 
             string path = _configService.Current.JournalFolderPath;
+            _watchedJournalFolder = path;
             if (!Directory.Exists(path)) return;
 
             _watcher = new FileSystemWatcher(path)
@@ -294,26 +317,50 @@ public partial class EliteFileWatcherService : IDisposable
 
     private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
-        if (e.Name == null) return;
+        if (_disposed || e.Name == null) return;
         if (IsHandledSnapshotFileName(e.Name) ||
             e.Name.StartsWith("Journal.", StringComparison.OrdinalIgnoreCase) ||
             (_configService.Current.CaptureUnhandledEvents && e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
         {
+            Interlocked.Exchange(ref _watcherRefreshRequested, 1);
             if (Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
             {
                 _ = System.Threading.Tasks.Task.Run(async () =>
                 {
+                    bool exitedCleanly = false;
                     try
                     {
-                        await System.Threading.Tasks.Task.Delay(40).ConfigureAwait(false);
-                        Interlocked.Exchange(ref _watcherRefreshPending, 0);
-                        if (_disposed) return;
-                        RefreshState(forcePublish: false);
+                        while (true)
+                        {
+                            if (Interlocked.Exchange(ref _watcherRefreshRequested, 0) == 1)
+                            {
+                                await System.Threading.Tasks.Task.Delay(40).ConfigureAwait(false);
+                                if (_disposed)
+                                    break;
+                                RefreshState(forcePublish: false);
+                                continue;
+                            }
+
+                            Interlocked.Exchange(ref _watcherRefreshPending, 0);
+                            if (!_disposed &&
+                                Volatile.Read(ref _watcherRefreshRequested) == 1 &&
+                                Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
+                            {
+                                continue;
+                            }
+
+                            exitedCleanly = true;
+                            break;
+                        }
                     }
                     catch (Exception ex)
                     {
-                        Interlocked.Exchange(ref _watcherRefreshPending, 0);
                         AppDiagnosticsLogger.Warn("FileWatcher", $"Error during debounced file refresh: {ex.Message}");
+                    }
+                    finally
+                    {
+                        if (!exitedCleanly)
+                            Interlocked.Exchange(ref _watcherRefreshPending, 0);
                     }
                 });
             }
@@ -397,6 +444,7 @@ public partial class EliteFileWatcherService : IDisposable
                 ReadShipyardJson(Path.Combine(folder, "Shipyard.json"));
                 TryEnsureEdsmShipyardFallback();
                 ReadModulesInfoJson(Path.Combine(folder, "ModulesInfo.json"));
+                ReadBackpackJson(Path.Combine(folder, "Backpack.json"));
                 ReadShipLockerJson(Path.Combine(folder, "ShipLocker.json"));
                 ReadCarrierMaterialsJson(Path.Combine(folder, "FCMaterials.json"));
                 SyncCurrentSystemNoteLocked();
@@ -414,10 +462,15 @@ public partial class EliteFileWatcherService : IDisposable
                 _stateDirty = true;
 
             DateTime nowUtc = DateTime.UtcNow;
-            if (_state.Carrier is not null && _state.Carrier.ClearExpiredJump(nowUtc))
+            if (_state.Carrier is not null)
             {
-                CarrierJournal.SyncFromExternal(_state.Carrier);
-                _stateDirty = true;
+                var nextCarrier = _state.Carrier.Snapshot();
+                if (nextCarrier.ClearExpiredJump(nowUtc))
+                {
+                    _state.Carrier = nextCarrier;
+                    CarrierJournal.SyncFromExternal(nextCarrier);
+                    _stateDirty = true;
+                }
             }
             bool carrierCountdownActive = _state.Carrier?.DepartureTime is DateTimeOffset dep && dep > nowUtc;
             bool heartbeatDue = isGameSessionActive && (nowUtc - _lastHeartbeatPublishUtc).TotalSeconds >= 15;
@@ -431,6 +484,9 @@ public partial class EliteFileWatcherService : IDisposable
             }
         }
     }
+
+    private void SyncPublishedStateSnapshot() =>
+        Volatile.Write(ref _publishedState, _state.Snapshot());
 
     private void PublishState()
     {
@@ -606,15 +662,16 @@ public partial class EliteFileWatcherService : IDisposable
     private void SyncCurrentSystemNoteLocked()
     {
         string sys = _state.CurrentSystem ?? "";
-        if (!string.IsNullOrWhiteSpace(sys) &&
-            _configService.Current.SystemNotes.TryGetValue(sys, out string? note))
+        string? note = null;
+        bool found = false;
+        if (!string.IsNullOrWhiteSpace(sys))
         {
-            _state.CurrentSystemNote = note ?? "";
+            lock (ConfigService.StateSyncRoot)
+            {
+                found = _configService.Current.SystemNotes?.TryGetValue(sys, out note) == true;
+            }
         }
-        else
-        {
-            _state.CurrentSystemNote = "";
-        }
+        _state.CurrentSystemNote = found ? (note ?? "") : "";
     }
 
     public void ApplyCapiEnrichment(Action<ShipState> mutator)
@@ -730,8 +787,14 @@ public partial class EliteFileWatcherService : IDisposable
 
         lock (_unhandledLock)
         {
-            if (!string.IsNullOrEmpty(occurrenceKey) && !_recordedUnhandledKeys.Add(occurrenceKey))
-                return;
+            if (!string.IsNullOrEmpty(occurrenceKey))
+            {
+                if (!_recordedUnhandledKeys.Add(occurrenceKey))
+                    return;
+                _recordedUnhandledKeyOrder.Enqueue(occurrenceKey);
+                while (_recordedUnhandledKeyOrder.Count > MaxRecordedUnhandledKeys)
+                    _recordedUnhandledKeys.Remove(_recordedUnhandledKeyOrder.Dequeue());
+            }
 
             string groupKey = $"{source}:{eventType}";
             if (_unhandledGrouped.TryGetValue(groupKey, out var existing))
@@ -860,6 +923,7 @@ public partial class EliteFileWatcherService : IDisposable
             {
                 var latestJournal = new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
                     .OrderByDescending(static info => info.LastWriteTimeUtc)
+                    .ThenByDescending(static info => info.Name, StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault();
 
                 if (latestJournal != null)
@@ -932,6 +996,7 @@ public partial class EliteFileWatcherService : IDisposable
             _unhandledGrouped.Clear();
             _unhandledHistory.Clear();
             _recordedUnhandledKeys.Clear();
+            _recordedUnhandledKeyOrder.Clear();
             _unhandledFileStamps.Clear();
             _unhandledBatchDirty = false;
             try
@@ -1022,7 +1087,10 @@ public partial class EliteFileWatcherService : IDisposable
         _inputSimulator.CommandExecuted -= OnCommandExecuted;
         try { _pollCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _pollTimer.Dispose(); } catch { }
-        try { _watcher?.Dispose(); } catch { }
-        _watcher = null;
+        lock (_refreshLock)
+        {
+            try { _watcher?.Dispose(); } catch { }
+            _watcher = null;
+        }
     }
 }

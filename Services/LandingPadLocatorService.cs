@@ -92,18 +92,19 @@ public static class LandingPadLocatorService
     private static readonly System.Collections.Frozen.FrozenDictionary<int, (int Clock, int Depth, string Size)> StarportPads =
         System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(new Dictionary<int, (int Clock, int Depth, string Size)>
     {
+        // Canonical 4, 4, 2, 5 pad-per-column layout across three 120-degree sectors
         [1] = (6, 1, "S"),  [2] = (6, 2, "L"),  [3] = (6, 3, "M"),  [4] = (6, 4, "S"),
         [5] = (7, 1, "S"),  [6] = (7, 2, "M"),  [7] = (7, 3, "S"),  [8] = (7, 4, "S"),
-        [9] = (8, 1, "L"),  [10] = (8, 2, "L"), [11] = (8, 3, "M"), [12] = (8, 4, "S"),
-        [13] = (9, 1, "S"), [14] = (9, 2, "S"), [15] = (9, 3, "M"),
+        [9] = (8, 1, "L"),  [10] = (8, 3, "L"),
+        [11] = (9, 1, "M"), [12] = (9, 2, "S"), [13] = (9, 2, "S"), [14] = (9, 3, "S"), [15] = (9, 4, "M"),
         [16] = (10, 1, "S"), [17] = (10, 2, "L"), [18] = (10, 3, "M"), [19] = (10, 4, "S"),
         [20] = (11, 1, "S"), [21] = (11, 2, "M"), [22] = (11, 3, "S"), [23] = (11, 4, "S"),
-        [24] = (12, 1, "L"), [25] = (12, 2, "L"), [26] = (12, 3, "M"), [27] = (12, 4, "S"),
-        [28] = (1, 1, "S"),  [29] = (1, 2, "S"),  [30] = (1, 3, "M"),
+        [24] = (12, 1, "L"), [25] = (12, 3, "L"),
+        [26] = (1, 1, "M"),  [27] = (1, 2, "S"),  [28] = (1, 2, "S"),  [29] = (1, 3, "S"),  [30] = (1, 4, "M"),
         [31] = (2, 1, "S"),  [32] = (2, 2, "L"),  [33] = (2, 3, "M"),  [34] = (2, 4, "S"),
         [35] = (3, 1, "S"),  [36] = (3, 2, "M"),  [37] = (3, 3, "S"),  [38] = (3, 4, "S"),
-        [39] = (4, 1, "L"),  [40] = (4, 2, "L"),  [41] = (4, 3, "M"),  [42] = (4, 4, "S"),
-        [43] = (5, 1, "S"),  [44] = (5, 2, "S"),  [45] = (5, 3, "M"),
+        [39] = (4, 1, "L"),  [40] = (4, 3, "L"),
+        [41] = (5, 1, "M"),  [42] = (5, 2, "S"),  [43] = (5, 2, "S"),  [44] = (5, 3, "S"),  [45] = (5, 4, "M"),
     });
 
     /// <summary>
@@ -111,12 +112,12 @@ public static class LandingPadLocatorService
     /// </summary>
     public static LandingPadInfo Resolve(int padNumber, string? stationType)
     {
-        bool isLargeStarport = string.IsNullOrWhiteSpace(stationType) ||
+        bool isLargeStarport = !string.IsNullOrWhiteSpace(stationType) && (
             stationType.Contains("Coriolis", StringComparison.OrdinalIgnoreCase) ||
             stationType.Contains("Orbis", StringComparison.OrdinalIgnoreCase) ||
             stationType.Contains("Ocellus", StringComparison.OrdinalIgnoreCase) ||
             stationType.Contains("Asteroid", StringComparison.OrdinalIgnoreCase) ||
-            stationType.Contains("Bernal", StringComparison.OrdinalIgnoreCase);
+            stationType.Contains("Bernal", StringComparison.OrdinalIgnoreCase));
 
         if (isLargeStarport && StarportPads.TryGetValue(padNumber, out var pad))
             return new LandingPadInfo(padNumber, pad.Clock, pad.Depth, pad.Size, true);

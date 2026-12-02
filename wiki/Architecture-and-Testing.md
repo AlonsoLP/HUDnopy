@@ -1,0 +1,96 @@
+# Architecture, Security Model & Testing
+
+---
+
+## High-Level Data Flow
+
+```text
+  Elite Dangerous (Status.json, Journal.*.01/02.log, Cargo/Market/Outfitting/Shipyard/Backpack/ModulesInfo/FCMaterials)
+         │
+         ▼
+  EliteFileWatcherService  ──► Publishes immutable Volatile ShipState snapshots + live GameEventHub
+         │
+         ├──► Desktop WPF UI (MainWindow + 10 UI partials, 7 UI/Controls, HudOverlayWindow)
+         │         └─ BeginUiDispatch + _windowLifetimeCts + CleanupUiResourcesOnShutdown()
+         │
+         ├──► AlertService (69 native rules, 7 categories) ─► AlertSpeechService (Piper TTS / SAPI) + AlertSoundService (NAudio 3.3)
+         │
+         ├──► AiCopilotService (11 instant 0 ms queries, 47 [[QUERY]], 45 [[ACTION]], Level 3 Proposals, Vision, VAD/PTT)
+         │
+         ├──► 10 Opt-In Integrations (cAPI, EDDN, EDSM, Inara, Spansh, EDCD Tick/EliteBGS, Ardent, EDAstro/Canonn, Galpedia, Discord)
+         │
+         └──► WebServerService (Kestrel HTTPS + WebSocket + Brotli/GZip) ─► Responsive Web MFD & PWA (Web/)
+```
+
+---
+
+## Complete Modular Repository Layout
+
+```text
+HUDnopy/
+├── App.xaml / App.xaml.cs               # Global exception circuit breaker, OnSessionEnding & Freezable trace filter
+├── MainWindow.xaml / .xaml.cs           # Main WPF cockpit shell, BeginUiDispatch, tray lifecycle & safe shutdown
+├── UI/
+│   ├── FirstRunWizardWindow.cs          # 4-step touch onboarding & theme/TLS setup wizard
+│   ├── HudOverlayWindow.cs              # WS_EX_TRANSPARENT + WS_EX_NOACTIVATE multi-monitor Click-Through overlay
+│   ├── MainWindow.AiCopilot.cs          # WhatsApp chat bubbles, Level 3 popup, PTT/VAD recorder & global hotkeys
+│   ├── MainWindow.DeckEditor.cs         # 4-accordion Deck Editor, macros & atomic 2 MB JSON export/import
+│   ├── MainWindow.Integrations.cs       # Community APIs, Connected Devices/IP Blocklist & cancellable startup sync
+│   ├── MainWindow.Localization.cs       # Recursive LogicalTree UI & DataGrid header/formatter translation binder
+│   ├── MainWindow.Operations.cs         # Surface compass, audio mixer, theme pickers, diagnostics & Support ZIP
+│   ├── MainWindow.SettingsAndAlerts.cs  # Alert accordions/thresholds (400 ms debounce), Piper controls, header modules & zoom
+│   ├── MainWindow.Spansh.cs             # Spansh plotters, CSV import (10 MB / 10k rows), trade, mining & GalNet
+│   ├── MainWindow.Telemetry.cs          # Telemetry tables, Tritium calc, safe CSV export (CWE-1236) & EDSY/Coriolis
+│   ├── MainWindow.V6Features.cs         # Universal Touch Detail Inspector (GetParentSafe), Ask COVAS inline & Radio/Overlay
+│   └── Controls/                        # SystemMap2DControl, ExobiologyRadarControl, AvionicsVisualControls, InputConstraint, SectionNavigationPanel, TableHeader, UiText
+├── Models/                              # ShipState (Volatile snapshots), ExplorationModels, OperationsModels, HeaderTelemetry, AlertModels, CarrierState, AppConfig
+├── Localization/                        # LanguageCatalog (boundary-safe TryNormalize + ResolveOrDefault), DictionaryTranslationCatalog & 22 typed *Translations catalogs
+├── Resources/Languages/                 # 6 JSON packs (en-GB, es-ES, fr-FR, de-DE, ru-RU, pt-BR) — 100% key & placeholder parity
+├── Services/
+│   ├── AiCopilot/                       # Partials: Prompt, Queries (47), ConfigProposals (Level 3, 36 keys), Actions (45), Providers
+│   ├── Integrations/                    # DiscordIntegrationService, EliteBgsWatchlistService, ArdentMarketService, EdastroCanonnService
+│   ├── Telemetry/                       # EliteFileWatcherService partials: Core, Snapshots, Journal, Exploration
+│   ├── WebServer/                       # Partials: Security, Endpoints, Snapshot
+│   ├── WebServerService.cs              # Kestrel _lifecycleLock, immutable record caches & /ws slot management
+│   ├── WebAccessControl.cs              # CSPRNG PIN, per-IP 256-entry lockout, IP-normalized token tracking & RevokeTokensForIp
+│   ├── ConfigService.cs                 # Atomic writes, Windows DPAPI secret encryption, %LocalAppData% fallback & StateSyncRoot
+│   ├── AlertService.cs / AlertSpeechService.cs / AlertSoundService.cs / AudioPlaybackHelper.cs / CockpitRadioService.cs
+│   ├── PiperTtsService.cs / WhisperSttService.cs
+│   ├── BindingsService.cs / InputSimulatorService.cs / DeckLayoutService.cs
+│   ├── CommunitySyncService.cs / FrontierCapiService.cs / SpanshSystemDataService.cs / GalaxyStatusService.cs / GalnetService.cs / GalpediaService.cs / UpdateCheckService.cs
+│   ├── AppDiagnosticsLogger.cs / JsonElementExtensions.cs / QrCodeGenerator.cs / GameHudThemeImportService.cs
+│   └── LandingPadLocatorService.cs / SurfaceNavigationService.cs / ExpeditionAnalyticsService.cs / EngineeringWishlistService.cs / ExobiologyPredictor.cs / ExplorationValueEstimator.cs / ShipLoadoutExportService.cs / UnifiedDataMerger.cs
+├── Web/                                 # index.html, styles.css, app.js, manifest.json, sw.js (hudnopy-shell-v0.6.0), icon.svg
+├── installer/                           # HUDnopy.iss (Inno Setup 6 per-user installer + [UninstallDelete])
+├── docs/                                # 6-language GitHub Pages site + hardened OAuth callback.html
+├── wiki/                                # 15 domain-structured Markdown docs + _Sidebar.md (synced by wiki-sync.yml)
+└── HUDnopy.Tests/                       # 46 zero-dependency automated CI regression suites + JUnit XML output
+```
+
+---
+
+## Concurrency, Snapshot Safety & Deterministic Shutdown
+
+- **Immutable Snapshot Swaps:** `EliteFileWatcherService` updates internal collections cleanly (copy-on-write lists, locked `SystemNotes`) and swaps `Volatile.Write(ref _publishedState, _state.Snapshot())` *prior* to invoking `GameEventHub.Publish` or `StateUpdated`.
+- **UI & Background Coordination:** Background notifications marshal through `BeginUiDispatch` checking `_isExplicitExit || Dispatcher.HasShutdownStarted`; async UI searches discard stale replies using monotonic `Interlocked` sequence counters.
+- **Lock-Free Native Audio Teardown:** `CockpitRadioService`, `AlertSpeechService`, `PiperTtsService`, and `WhisperSttService` detach handles under short locks and dispose unmanaged `WaveOut`, `WaveIn`, or child processes outside locks to prevent AB-BA deadlocks and orphan processes.
+- **Clean Shutdown Sequence:** `ExitApplicationDefinitively()` (and `App.OnSessionEnding` via `CleanupUiResourcesOnShutdown()`) flushes pending debounced timers, cancels `_windowLifetimeCts` / `_routeDetailEnrichCts`, tears down hotkeys, overlay, and GDI tray objects, awaits **Kestrel `StopAsync()` + `Dispose()` first** so no live Web request hits disposed services, and then disposes telemetry (`ShipState`) before audio and integrations in parallel.
+
+---
+
+## Security Architecture Summary
+
+- **DPAPI Fail-Closed Secrets:** API keys, Discord webhook URLs, and Frontier cAPI tokens encrypt via Windows `ProtectedData` (`CurrentUser`); failures fail closed instead of persisting plaintext.
+- **Strict Network & Browser Hardening:** RSA-2048 HTTPS, `HttpOnly; Secure; SameSite=Strict` cookies, per-IP brute-force lockouts & session revocation, `Origin` + `Sec-Fetch-Site` enforcement, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, strict CSP, RFC `q=0` compression compliance, `hudnopy-shell-v0.6.0` SW rules, HTTPS domain/scheme allowlists with redirect disabling on webhooks, and `CWE-1236` CSV formula neutralization.
+- **Input & Execution Containment:** Multi-preset `.binds` scope isolation, DTD-prohibited XML readers, validated `Process.Start` HTTPS launches, Set-1 scan code simulation scoped to *Elite Dangerous* windows, and recursive dangerous hands-free macro gating (`DangerousHandsFreeBindings`).
+
+---
+
+## Automated Verification (**46 CI Test Suites**)
+
+`HUDnopy.Tests` runs natively in CI (`.github/workflows/ci.yml` & `release.yml` alongside `node --check Web/app.js`, `Web/sw.js`, `docs/i18n.js`, `docs/app.js`) with zero external NuGet test packages:
+- **Suites #1–#10:** Nested 6-language JSON parity & `string.Format` placeholders (including `alerts` and `navigation`), `ModuleDisplayCatalog`, all 45 Landing Pads, Spherical Surface Math, 11 Engineering Wishlist blueprints, COVAS helpers, EDSY/Coriolis export, Expedition Analytics.
+- **Suites #11–#20:** Web HUD & WPF XAML contracts, synthetic Journal/Status/Cargo lifecycle, COVAS tags, `.binds` & `LanguageCatalog` boundary normalization, Desktop ↔ Web parity, v0.3.0 integrations, zero-network opt-in isolation & double-`Dispose`, Alerts & Exobiology math.
+- **Suites #21–#32:** Live Kestrel loopback HTTP/WebSocket concurrency stress, 12-event full session replay, mocked Spansh/EDSM/Ardent HTTP, DPAPI config round-trip, deterministic fuzzing, property-based invariants, 8-thread `EventHub` stress, EDDN privacy/dedup, LAN auth/CSP/429 security, External Data Unification, sanitized Support ZIP & WPF `MainWindow` STA layout smoke-test.
+- **Suites #33–#38:** v0.5.0 EDHM/Exo Radar/2D System Map/SemVer, Overlay/PWA/Deck/Whisper/Cockpit Radio, Galpedia, v0.6.0 COVAS Level 3 proposals/Voice Confirmation/BGS Tick, Touch Detail Inspector/Popup vs Banner routing/Web actions, DPAPI & macro cycle security.
+- **Suites #39–#46 *(Second-Round Deep Hardening, Blocks A–H)*:** Snapshot ordering, Odyssey `Backpack.json`, `±180°` antimeridian wrap, ICY regex & DSP `NaN` guards, COVAS hands-free & URI checks, Spansh/cAPI/Discord/UpdateCheck edge cases, ISO QR matrix & `InputConstraint` drop/paste, WebServer `q=0`/object-JSON/413/IP revocation, and Block H localization, `ParseGlobalHotkey`, `docs/callback.html`, CI & installer contracts.

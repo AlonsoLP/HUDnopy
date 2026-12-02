@@ -8,7 +8,7 @@
 ; -----------------------------------------------------------------------------
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.0"
+  #define MyAppVersion "0.6.0"
 #endif
 
 #ifndef MyAppTag
@@ -65,6 +65,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[UninstallDelete]
+Type: files; Name: "{app}\web-certificate.dat"
+Type: files; Name: "{app}\unhandled_events.jsonl"
+Type: files; Name: "{app}\*.tmp"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

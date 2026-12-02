@@ -53,71 +53,152 @@ public partial class WebServerService
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return;
                 }
-                using var socketCts = CancellationTokenSource.CreateLinkedTokenSource(_cts?.Token ?? CancellationToken.None);
-                if (expiry is not null)
+                CancellationTokenSource socketCts;
+                try
                 {
-                    TimeSpan remaining = expiry.Value - DateTimeOffset.UtcNow;
-                    if (remaining <= TimeSpan.Zero)
+                    var serverCts = _cts;
+                    if (serverCts is null || Volatile.Read(ref _disposed) != 0)
                     {
-                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                         return;
                     }
-                    socketCts.CancelAfter(remaining);
+                    socketCts = CancellationTokenSource.CreateLinkedTokenSource(serverCts.Token, context.RequestAborted);
                 }
-                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
-                if (_sockets.Count >= 32 ||
-                    _sockets.Values.Count(c => string.Equals(c.RemoteAddress, remoteIp, StringComparison.OrdinalIgnoreCase)) >= 8)
+                catch (ObjectDisposedException)
                 {
-                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     return;
                 }
 
-                using var ws = await context.WebSockets.AcceptWebSocketAsync();
-                var id = Guid.NewGuid();
-                string deviceLabel = ParseFriendlyDeviceLabel(context.Request.Headers.UserAgent.ToString());
-                string? sessionToken = context.Request.Cookies["hudnopy-session"];
-                var client = new WebSocketClient(ws, remoteIp, deviceLabel, sessionToken);
-                _sockets[id] = client;
-                ServerStatusChanged?.Invoke();
-
+                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
+                bool slotReserved = false;
                 try
                 {
-                    await SendToSocketAsync(client, BuildFullPayload());
-                    var buffer = new byte[1024];
-                    while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
+                    if (expiry is not null)
                     {
-                        var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token);
-                        if (result.MessageType == WebSocketMessageType.Close)
+                        TimeSpan remaining = expiry.Value - DateTimeOffset.UtcNow;
+                        if (remaining <= TimeSpan.Zero)
                         {
-                            if (ws.State == WebSocketState.CloseReceived)
-                                await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None);
+                            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                            return;
+                        }
+                        socketCts.CancelAfter(remaining);
+                    }
+
+                    lock (_wsSlotLock)
+                    {
+                        int ipCount = _wsCountByIp.TryGetValue(remoteIp, out int existing) ? existing : 0;
+                        if (_wsActiveCount >= 32 || ipCount >= 8)
+                        {
+                            context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                            return;
+                        }
+                        _wsActiveCount++;
+                        _wsCountByIp[remoteIp] = ipCount + 1;
+                        slotReserved = true;
+                    }
+
+                    using var ws = await context.WebSockets.AcceptWebSocketAsync();
+                    var id = Guid.NewGuid();
+                    string deviceLabel = ParseFriendlyDeviceLabel(context.Request.Headers.UserAgent.ToString());
+                    string? sessionToken = context.Request.Cookies["hudnopy-session"];
+                    var client = new WebSocketClient(ws, remoteIp, deviceLabel, sessionToken);
+                    _sockets[id] = client;
+                    ServerStatusChanged?.Invoke();
+
+                    try
+                    {
+                        await SendToSocketAsync(client, BuildFullPayload());
+                        var buffer = new byte[1024];
+                        while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
+                        {
+                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token);
+                            if (result.MessageType == WebSocketMessageType.Close)
+                            {
+                                await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.NormalClosure, "Closed", socketCts.Token);
+                                break;
+                            }
+                            // Web HUD clients never transmit unsolicited WS data frames; close on violation.
+                            await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Unsupported client frame", socketCts.Token);
                             break;
                         }
                     }
-                }
-                catch
-                {
-                    // Client disconnected
+                    catch
+                    {
+                        // Client disconnected
+                    }
+                    finally
+                    {
+                        if (_sockets.TryRemove(id, out var removed))
+                        {
+                            removed.Dispose();
+                            ServerStatusChanged?.Invoke();
+                        }
+                    }
                 }
                 finally
                 {
-                    if (_sockets.TryRemove(id, out var removed))
+                    if (slotReserved)
                     {
-                        removed.Dispose();
-                        ServerStatusChanged?.Invoke();
+                        lock (_wsSlotLock)
+                        {
+                            _wsActiveCount = Math.Max(0, _wsActiveCount - 1);
+                            if (_wsCountByIp.TryGetValue(remoteIp, out int count))
+                            {
+                                if (count <= 1)
+                                    _wsCountByIp.Remove(remoteIp);
+                                else
+                                    _wsCountByIp[remoteIp] = count - 1;
+                            }
+                        }
                     }
+                    socketCts.Dispose();
                 }
             });
     }
 
+    private static async Task CloseReceivedWebSocketAsync(
+        WebSocketClient client,
+        WebSocketCloseStatus status,
+        string reason,
+        CancellationToken ct)
+    {
+        if (client.Socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
+            return;
+        bool locked = false;
+        try
+        {
+            using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            closeCts.CancelAfter(TimeSpan.FromMilliseconds(400));
+            locked = await client.SendLock.WaitAsync(TimeSpan.FromMilliseconds(250), closeCts.Token).ConfigureAwait(false);
+            if (locked && client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                await client.Socket.CloseOutputAsync(status, reason, closeCts.Token).ConfigureAwait(false);
+            else if (client.Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                client.Socket.Abort();
+        }
+        catch
+        {
+            try { client.Socket.Abort(); } catch { }
+        }
+        finally
+        {
+            if (locked)
+            {
+                try { client.SendLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
     private object? GetCachedSystemMap(IReadOnlyList<ExplorationBodyItem> bodies, string currentSystem)
     {
-        var cached = _cachedSystemMap;
-        if (ReferenceEquals(cached.Source, bodies) && string.Equals(cached.System, currentSystem, StringComparison.Ordinal))
+        var cached = Volatile.Read(ref _cachedSystemMap);
+        if (cached is not null &&
+            ReferenceEquals(cached.Source, bodies) &&
+            string.Equals(cached.System, currentSystem, StringComparison.Ordinal))
             return cached.View;
 
         object? view = BuildSystemMapWebView(bodies, currentSystem);
-        _cachedSystemMap = (bodies, currentSystem, view);
+        Volatile.Write(ref _cachedSystemMap, new SystemMapCache(bodies, currentSystem, view));
         return view;
     }
 
@@ -126,8 +207,8 @@ public partial class WebServerService
         if (string.IsNullOrWhiteSpace(loadoutJson))
             return null;
 
-        var cached = _cachedLoadoutLinks;
-        if (string.Equals(cached.LoadoutJson, loadoutJson, StringComparison.Ordinal))
+        var cached = Volatile.Read(ref _cachedLoadoutLinks);
+        if (cached is not null && string.Equals(cached.LoadoutJson, loadoutJson, StringComparison.Ordinal))
             return cached.Links;
 
         object links = new
@@ -135,15 +216,15 @@ public partial class WebServerService
             edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(loadoutJson),
             coriolisUrl = ShipLoadoutExportService.BuildCoriolisUrl(loadoutJson)
         };
-        _cachedLoadoutLinks = (loadoutJson, links);
+        Volatile.Write(ref _cachedLoadoutLinks, new LoadoutLinksCache(loadoutJson, links));
         return links;
     }
 
     private IReadOnlyList<WishlistMaterialRow> GetCachedEngineeringWishlist(IReadOnlyList<string> blueprints, ShipState state)
     {
         string key = blueprints.Count == 0 ? "" : string.Join(",", blueprints);
-        var cached = _cachedWishlist;
-        if (cached.Rows is not null &&
+        var cached = Volatile.Read(ref _cachedWishlist);
+        if (cached is not null &&
             ReferenceEquals(cached.Mats, state.MaterialsInventory) &&
             ReferenceEquals(cached.Backpack, state.BackpackInventory) &&
             ReferenceEquals(cached.Locker, state.ShipLockerInventory) &&
@@ -151,7 +232,7 @@ public partial class WebServerService
             return cached.Rows;
 
         var rows = EngineeringWishlistService.Evaluate(blueprints, state);
-        _cachedWishlist = (state.MaterialsInventory, state.BackpackInventory, state.ShipLockerInventory, key, rows);
+        Volatile.Write(ref _cachedWishlist, new WishlistCache(state.MaterialsInventory, state.BackpackInventory, state.ShipLockerInventory, key, rows));
         return rows;
     }
 
@@ -159,7 +240,13 @@ public partial class WebServerService
     {
         string language = _configService.Current.InterfaceLanguage;
         var state = _fileWatcher.State;
-        var blueprints = _configService.Current.EngineeringWishlistBlueprints ?? new List<string>();
+        List<string> blueprints;
+        List<SurfaceBookmarkItem> surfaceBookmarksSnapshot;
+        lock (ConfigService.StateSyncRoot)
+        {
+            blueprints = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? new List<string>();
+            surfaceBookmarksSnapshot = _configService.Current.SurfaceBookmarks?.ToList() ?? new List<SurfaceBookmarkItem>();
+        }
         var radioStatus = CockpitRadio?.GetStatus();
         string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
         var resolvedDeckTabs = DeckLayoutService.BuildResolvedTabs(
@@ -239,7 +326,7 @@ public partial class WebServerService
             inaraSystemUrl = _configService.Current.EnableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
                 ? CommunitySyncService.BuildInaraDeepLink("system", state.CurrentSystem)
                 : "",
-            surfaceBookmarks = _configService.Current.SurfaceBookmarks ?? new List<SurfaceBookmarkItem>(),
+            surfaceBookmarks = surfaceBookmarksSnapshot,
             miningTargets = _configService.Current.MiningTargetMinerals ?? "",
             miningMinPercent = _configService.Current.MiningMinPercent,
             autoContextDeck = _configService.Current.AutoContextDeck,
@@ -286,11 +373,7 @@ public partial class WebServerService
             alerts = _alertService.Alerts,
             activeAlerts = _alertService.ActiveAlerts,
             alertToastDurationSeconds = Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15),
-            bannerAlertIds = _configService.Current.AlertPreferences
-                .Where(kv => kv.Value.VisualEnabled &&
-                             string.Equals(AlertChannelPreferences.NormalizeVisualStyle(kv.Value.VisualStyle), "banner", StringComparison.Ordinal))
-                .Select(kv => kv.Key)
-                .ToArray(),
+            bannerAlertIds = SnapshotBannerAlertIds(_configService.Current.AlertPreferences),
             galaxyStatus = _galaxyStatus.Current,
             landingPad = state.AssignedLandingPad is int pad && pad > 0
                 ? BuildLandingPadWebView(pad, state.AssignedLandingStation, state.AssignedLandingStationType, state.CurrentSystem, language)
@@ -308,11 +391,26 @@ public partial class WebServerService
         };
     }
 
+    private static string[] SnapshotBannerAlertIds(Dictionary<string, AlertChannelPreferences>? preferences)
+    {
+        if (preferences is null)
+            return Array.Empty<string>();
+        lock (ConfigService.StateSyncRoot)
+        {
+            return preferences
+                .Where(static kv => kv.Value is not null &&
+                                    kv.Value.VisualEnabled &&
+                                    string.Equals(AlertChannelPreferences.NormalizeVisualStyle(kv.Value.VisualStyle), "banner", StringComparison.Ordinal))
+                .Select(static kv => kv.Key)
+                .ToArray();
+        }
+    }
+
     private object[] GetCachedGalnetArticles()
     {
         var source = _galnetService.Articles;
-        var cached = _cachedGalnetArticles;
-        if (cached.Views is not null && ReferenceEquals(cached.Source, source))
+        var cached = Volatile.Read(ref _cachedGalnetArticles);
+        if (cached is not null && ReferenceEquals(cached.Source, source))
             return cached.Views;
 
         var views = source.Take(15).Select(static a => (object)new
@@ -321,7 +419,7 @@ public partial class WebServerService
             Date = a.DateDisplay,
             a.Body
         }).ToArray();
-        _cachedGalnetArticles = (source, views);
+        Volatile.Write(ref _cachedGalnetArticles, new GalnetArticlesCache(source, views));
         return views;
     }
 
@@ -414,94 +512,103 @@ public partial class WebServerService
             ? $"{(state.Colonisation.ConstructionProgress.Value * 100).ToString("0.#", culture)}%"
             : "---";
 
-        var marketFlagsCache = _cachedMarketFlags;
-        if (!ReferenceEquals(marketFlagsCache.Source, state.Market.Items) ||
+        var marketFlagsCache = Volatile.Read(ref _cachedMarketFlags);
+        if (marketFlagsCache is null ||
+            !ReferenceEquals(marketFlagsCache.Source, state.Market.Items) ||
             !string.Equals(marketFlagsCache.Language, language, StringComparison.Ordinal))
         {
-            marketFlagsCache = (state.Market.Items, language,
+            marketFlagsCache = new MarketFlagsCache(state.Market.Items, language,
                 state.Market.Items.Select(item => OperationsTranslations.MarketFlags(item, language)).ToArray());
-            _cachedMarketFlags = marketFlagsCache;
+            Volatile.Write(ref _cachedMarketFlags, marketFlagsCache);
         }
 
-        var explorationCache = _cachedExplorationBodies;
-        if (!ReferenceEquals(explorationCache.Source, state.ExplorationBodies) ||
+        var explorationCache = Volatile.Read(ref _cachedExplorationBodies);
+        if (explorationCache is null ||
+            !ReferenceEquals(explorationCache.Source, state.ExplorationBodies) ||
             !string.Equals(explorationCache.Language, language, StringComparison.Ordinal))
         {
-            explorationCache = (state.ExplorationBodies, language,
+            explorationCache = new ExplorationBodiesCache(state.ExplorationBodies, language,
                 state.ExplorationBodies.Select(body => ExplorationTranslations.Present(body, language)).ToArray());
-            _cachedExplorationBodies = explorationCache;
+            Volatile.Write(ref _cachedExplorationBodies, explorationCache);
         }
 
-        var profileCache = _cachedProfile;
-        if (!ReferenceEquals(profileCache.Source, state.CommanderProfile) ||
+        var profileCache = Volatile.Read(ref _cachedProfile);
+        if (profileCache is null ||
+            !ReferenceEquals(profileCache.Source, state.CommanderProfile) ||
             !string.Equals(profileCache.Language, language, StringComparison.Ordinal))
         {
-            profileCache = (state.CommanderProfile, language,
+            profileCache = new ProfileCache(state.CommanderProfile, language,
                 state.CommanderProfile.Select(item => ProfileTranslations.Present(item, language)).ToArray());
-            _cachedProfile = profileCache;
+            Volatile.Write(ref _cachedProfile, profileCache);
         }
 
-        var journalCache = _cachedJournalEvents;
-        if (!ReferenceEquals(journalCache.Source, state.RecentEvents) ||
+        var journalCache = Volatile.Read(ref _cachedJournalEvents);
+        if (journalCache is null ||
+            !ReferenceEquals(journalCache.Source, state.RecentEvents) ||
             !string.Equals(journalCache.Language, language, StringComparison.Ordinal))
         {
-            journalCache = (state.RecentEvents, language,
+            journalCache = new JournalEventsCache(state.RecentEvents, language,
                 state.RecentEvents.Select(entry => JournalTranslations.Present(entry, language)).ToArray());
-            _cachedJournalEvents = journalCache;
+            Volatile.Write(ref _cachedJournalEvents, journalCache);
         }
 
-        var cargoCache = _cachedCargoStates;
-        if (!ReferenceEquals(cargoCache.Source, state.CargoInventory) ||
+        var cargoCache = Volatile.Read(ref _cachedCargoStates);
+        if (cargoCache is null ||
+            !ReferenceEquals(cargoCache.Source, state.CargoInventory) ||
             !string.Equals(cargoCache.Language, language, StringComparison.Ordinal))
         {
-            cargoCache = (state.CargoInventory, language,
+            cargoCache = new CargoStatesCache(state.CargoInventory, language,
                 state.CargoInventory.Select(item => OperationsTranslations.CargoState(item, language)).ToArray());
-            _cachedCargoStates = cargoCache;
+            Volatile.Write(ref _cachedCargoStates, cargoCache);
         }
 
         int currentMinute = DateTimeOffset.UtcNow.Minute;
-        var missionsCache = _cachedMissionsView;
-        if (!ReferenceEquals(missionsCache.Source, state.ActiveMissions) ||
+        var missionsCache = Volatile.Read(ref _cachedMissionsView);
+        if (missionsCache is null ||
+            !ReferenceEquals(missionsCache.Source, state.ActiveMissions) ||
             !string.Equals(missionsCache.Language, language, StringComparison.Ordinal) ||
             (state.ActiveMissions.Count > 0 && missionsCache.Minute != currentMinute))
         {
-            missionsCache = (state.ActiveMissions, language, currentMinute,
+            missionsCache = new MissionsViewCache(state.ActiveMissions, language, currentMinute,
                 state.ActiveMissions.Select(item => (object)new
                 {
                     name = OperationsTranslations.MissionName(item, language),
                     expiry = OperationsTranslations.Expiry(item.Expiry, language),
                     remaining = OperationsTranslations.Remaining(item.Expiry, language)
                 }).ToArray());
-            _cachedMissionsView = missionsCache;
+            Volatile.Write(ref _cachedMissionsView, missionsCache);
         }
 
-        var passengersCache = _cachedPassengersView;
-        if (!ReferenceEquals(passengersCache.Source, state.PassengerManifest) ||
+        var passengersCache = Volatile.Read(ref _cachedPassengersView);
+        if (passengersCache is null ||
+            !ReferenceEquals(passengersCache.Source, state.PassengerManifest) ||
             !string.Equals(passengersCache.Language, language, StringComparison.Ordinal))
         {
-            passengersCache = (state.PassengerManifest, language,
+            passengersCache = new PassengersViewCache(state.PassengerManifest, language,
                 state.PassengerManifest.Select(item => OperationsTranslations.Expiry(item.Expiry, language)).ToArray(),
                 state.PassengerManifest.Select(item => OperationsTranslations.PassengerType(item, language)).ToArray());
-            _cachedPassengersView = passengersCache;
+            Volatile.Write(ref _cachedPassengersView, passengersCache);
         }
 
-        var backpackCache = _cachedBackpackTypes;
-        if (!ReferenceEquals(backpackCache.Source, state.BackpackInventory) ||
+        var backpackCache = Volatile.Read(ref _cachedBackpackTypes);
+        if (backpackCache is null ||
+            !ReferenceEquals(backpackCache.Source, state.BackpackInventory) ||
             !string.Equals(backpackCache.Language, language, StringComparison.Ordinal))
         {
-            backpackCache = (state.BackpackInventory, language,
+            backpackCache = new BackpackTypesCache(state.BackpackInventory, language,
                 state.BackpackInventory.Select(item => OperationsTranslations.BackpackType(item, language)).ToArray());
-            _cachedBackpackTypes = backpackCache;
+            Volatile.Write(ref _cachedBackpackTypes, backpackCache);
         }
 
-        var snapStatuses = _cachedSnapshotStatuses;
-        if (!ReferenceEquals(snapStatuses.Market, state.Market) ||
+        var snapStatuses = Volatile.Read(ref _cachedSnapshotStatuses);
+        if (snapStatuses is null ||
+            !ReferenceEquals(snapStatuses.Market, state.Market) ||
             !ReferenceEquals(snapStatuses.Outfitting, state.Outfitting) ||
             !ReferenceEquals(snapStatuses.Shipyard, state.Shipyard) ||
             !ReferenceEquals(snapStatuses.Colonisation, state.Colonisation) ||
             !string.Equals(snapStatuses.Language, language, StringComparison.Ordinal))
         {
-            snapStatuses = (
+            snapStatuses = new SnapshotStatusesCache(
                 state.Market,
                 state.Outfitting,
                 state.Shipyard,
@@ -512,7 +619,7 @@ public partial class WebServerService
                 OperationsTranslations.Snapshot(state.Shipyard.Timestamp, state.Shipyard.StationName, state.Shipyard.StarSystem, "shipyardUnavailable", language),
                 OperationsTranslations.Construction(state.Colonisation, language),
                 string.Format(OperationsTranslations.ForLanguage(language)["progress"], progress));
-            _cachedSnapshotStatuses = snapStatuses;
+            Volatile.Write(ref _cachedSnapshotStatuses, snapStatuses);
         }
 
         return new
@@ -542,37 +649,50 @@ public partial class WebServerService
         if (Interlocked.CompareExchange(ref _broadcastRunning, 1, 0) != 0)
             return;
 
-        try
+        while (true)
         {
-            while (Interlocked.Exchange(ref _broadcastRequested, 0) == 1)
+            try
             {
-                if (!IsRunning || _sockets.IsEmpty) return;
-
-                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
-                if (_lastBroadcastBytes is not null && bytes.AsSpan().SequenceEqual(_lastBroadcastBytes))
-                    continue;
-                _lastBroadcastBytes = bytes;
-
-                var snapshot = _sockets.ToArray();
-                if (snapshot.Length == 0) return;
-
-                // Broadcast in parallel with per-socket locks and individual send timeouts so a slow client never stalls others
-                var sendTasks = new Task[snapshot.Length];
-                for (int i = 0; i < snapshot.Length; i++)
+                while (Interlocked.Exchange(ref _broadcastRequested, 0) == 1)
                 {
-                    var (id, client) = snapshot[i];
-                    sendTasks[i] = SendBytesToClientAsync(id, client, bytes);
+                    if (!IsRunning || _sockets.IsEmpty) break;
+
+                    byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
+                    var prevBytes = Volatile.Read(ref _lastBroadcastBytes);
+                    if (prevBytes is not null && bytes.AsSpan().SequenceEqual(prevBytes))
+                        continue;
+                    Volatile.Write(ref _lastBroadcastBytes, bytes);
+
+                    var snapshot = _sockets.ToArray();
+                    if (snapshot.Length == 0) break;
+
+                    // Broadcast in parallel with per-socket locks and individual send timeouts so a slow client never stalls others
+                    var sendTasks = new Task[snapshot.Length];
+                    for (int i = 0; i < snapshot.Length; i++)
+                    {
+                        var (id, client) = snapshot[i];
+                        sendTasks[i] = SendBytesToClientAsync(id, client, bytes);
+                    }
+                    await Task.WhenAll(sendTasks);
                 }
-                await Task.WhenAll(sendTasks);
             }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            AppDiagnosticsLogger.Warn("WebServer", $"WebSocket broadcast failed: {ex.Message}");
-        }
-        finally
-        {
-            Interlocked.Exchange(ref _broadcastRunning, 0);
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppDiagnosticsLogger.Warn("WebServer", $"WebSocket broadcast failed: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _broadcastRunning, 0);
+            }
+
+            if (Volatile.Read(ref _broadcastRequested) == 1 &&
+                IsRunning &&
+                !_sockets.IsEmpty &&
+                Interlocked.CompareExchange(ref _broadcastRunning, 1, 0) == 0)
+            {
+                continue;
+            }
+            break;
         }
     }
 

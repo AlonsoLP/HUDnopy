@@ -55,6 +55,50 @@ let selectedGalnetIndex = 0;
 let webErrorWindowMinute = 0;
 let webErrorReportsInWindow = 0;
 
+function safeStorageGet(key, fallback = null) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, String(value));
+  } catch { }
+}
+
+function safeHttpsUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!/^https:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function safeCsvCell(value) {
+  const s = String(value ?? '');
+  const guarded = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${guarded.replace(/"/g, '""')}"`;
+}
+
+async function safeReadJson(resp) {
+  if (resp.status === 401) {
+    location.replace('/login');
+    return null;
+  }
+  try {
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
 function reportWebClientError(message, source, stack) {
   const nowMin = Math.floor(Date.now() / 60000);
   if (nowMin !== webErrorWindowMinute) {
@@ -390,10 +434,14 @@ async function sendCmd(actionId) {
   triggerWebHaptic(String(actionId || '').startsWith('Macro:') ? 'confirm' : 'tap');
   try {
     const res = await fetch('/api/command/' + encodeURIComponent(actionId), { method: 'POST' });
-    const data = await res.json();
-    if (data && (data.success === false || data.ok === false)) triggerWebHaptic('warn');
-    showToast(data.message || (inputTranslations ? inputTranslations.commandFallback.replace('{0}', actionId) : 'Comando: ' + actionId));
-    if (data.state && lastPayload && data.sectionLanguage === sectionLanguage) {
+    const data = await safeReadJson(res);
+    if (!data) {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return;
+    }
+    if (!res.ok || data.success === false || data.ok === false) triggerWebHaptic('warn');
+    showToast(data.message || (inputTranslations ? inputTranslations.commandFallback.replace('{0}', actionId) : 'Command: ' + actionId));
+    if (res.ok && data.state && lastPayload && data.sectionLanguage === sectionLanguage) {
       lastPayload.state = data.state;
       lastPayload.onFootStatus = data.onFootStatus;
       lastPayload.operationsView = data.operationsView;
@@ -403,7 +451,7 @@ async function sendCmd(actionId) {
   } catch (e) {
     console.error('Command request failed:', e);
     triggerWebHaptic('warn');
-    showToast(inputTranslations ? inputTranslations.commandError : 'Error al enviar comando');
+    showToast(inputTranslations ? inputTranslations.commandError : 'Error sending command');
   }
 }
 
@@ -509,11 +557,14 @@ async function refreshWebGalnet() {
   try { await fetch('/api/galnet/refresh', { method: 'POST' }); } catch { }
 }
 
+let galpediaLookupSeq = 0;
+
 async function lookupWebGalpedia() {
   const inp = document.getElementById('webGalpediaInput');
   const station = inp ? inp.value.trim() : '';
   const sumEl = document.getElementById('webGalpediaSummary');
   const fl = (lastPayload && lastPayload.flightTranslations) || {};
+  const mySeq = ++galpediaLookupSeq;
   if (sumEl) {
     sumEl.textContent = (fl.galpediaLoading || 'Searching Galpedia for {0}...').replace('{0}', station || '...');
   }
@@ -523,14 +574,18 @@ async function lookupWebGalpedia() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ station })
     });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data && data.entry && lastPayload) {
-        lastPayload.galpedia = { isLoading: false, entry: data.entry };
-        renderWebGalpedia(lastPayload);
-      }
+    const data = await safeReadJson(resp);
+    if (mySeq !== galpediaLookupSeq) return;
+    if (resp.ok && data && data.entry && lastPayload) {
+      lastPayload.galpedia = { isLoading: false, entry: data.entry };
+      renderWebGalpedia(lastPayload);
+    } else if (sumEl) {
+      sumEl.textContent = (data && data.message) || (fl.galpediaNotFound || 'No historical biography or lore entry found for {0}.').replace('{0}', station || '...');
     }
-  } catch { }
+  } catch (err) {
+    if (mySeq !== galpediaLookupSeq) return;
+    if (sumEl) sumEl.textContent = `⚠ ${err?.message || err}`;
+  }
 }
 
 async function speakWebGalpedia(stop) {
@@ -555,7 +610,8 @@ function renderWebGalpedia(payload) {
   const curStation = (payload && payload.state && payload.state.StationName) || '';
   if (inaraLink) {
     const targetStation = (entry && entry.StationName) || curStation;
-    inaraLink.href = (entry && entry.InaraUrl) || (targetStation ? `https://inara.cz/elite/station/?search=${encodeURIComponent(targetStation)}` : 'https://inara.cz/elite/stations/');
+    const rawInara = (entry && entry.InaraUrl) || (targetStation ? `https://inara.cz/elite/station/?search=${encodeURIComponent(targetStation)}` : 'https://inara.cz/elite/stations/');
+    inaraLink.href = safeHttpsUrl(rawInara) || '#';
   }
   if (g && g.isLoading) {
     headEl.hidden = true;
@@ -581,8 +637,9 @@ function renderWebGalpedia(payload) {
   headEl.hidden = false;
   sumEl.textContent = entry.Summary || '';
   if (wikiLink) {
-    wikiLink.href = entry.ArticleUrl || '#';
-    wikiLink.hidden = !entry.ArticleUrl;
+    const safeWikiUrl = /^https:\/\//i.test(entry.ArticleUrl || '') ? entry.ArticleUrl : '';
+    wikiLink.href = safeWikiUrl || '#';
+    wikiLink.hidden = !safeWikiUrl;
   }
 }
 
@@ -619,7 +676,7 @@ function renderState(payload) {
       operationsTranslations = payload.operationsTranslations;
       explorationTranslations = payload.explorationTranslations;
       inputTranslations = payload.inputTranslations;
-      document.getElementById('connBadge').textContent = inputTranslations[connectionKey];
+      document.getElementById('connBadge').textContent = inputTranslations[connectionKey] || document.getElementById('connBadge').textContent;
       document.getElementById('sectionTabs').setAttribute('aria-label', inputTranslations.moduleSections);
       deckTranslations = payload.deckTranslations;
       const deckSearch = document.getElementById('deckSearch');
@@ -894,9 +951,11 @@ function renderState(payload) {
     if (links && (links.edsyUrl || links.coriolisUrl)) {
       const edsy = document.getElementById('webEdsyLink');
       const cor = document.getElementById('webCoriolisLink');
-      if (edsy && links.edsyUrl) edsy.href = links.edsyUrl;
-      if (cor && links.coriolisUrl) cor.href = links.coriolisUrl;
-      loadoutRow.hidden = false;
+      const safeEdsy = safeHttpsUrl(links.edsyUrl);
+      const safeCor = safeHttpsUrl(links.coriolisUrl);
+      if (edsy) { edsy.href = safeEdsy || '#'; edsy.hidden = !safeEdsy; }
+      if (cor) { cor.href = safeCor || '#'; cor.hidden = !safeCor; }
+      loadoutRow.hidden = !(safeEdsy || safeCor);
     } else {
       loadoutRow.hidden = true;
     }
@@ -971,8 +1030,9 @@ function renderState(payload) {
       edsmBadge.textContent = '';
     }
     if (inaraLink) {
-      inaraLink.href = inaraUrl || '#';
-      inaraLink.hidden = !inaraUrl;
+      const safeInara = safeHttpsUrl(inaraUrl);
+      inaraLink.href = safeInara || '#';
+      inaraLink.hidden = !safeInara;
     }
     edsmCard.hidden = !edsmBadge.textContent && !inaraUrl;
   }
@@ -1208,6 +1268,7 @@ function renderState(payload) {
       td.textContent = '---';
       tr.appendChild(td);
       galnetTbody.appendChild(tr);
+      if (galnetBodyEl) galnetBodyEl.textContent = '';
     } else {
       articles.forEach((art, idx) => {
         const tr = document.createElement('tr');
@@ -1227,7 +1288,7 @@ function renderState(payload) {
         tr.appendChild(tdDate);
         tr.appendChild(tdTitle);
         galnetTbody.appendChild(tr);
-        if (idx === selectedGalnetIndex && galnetBodyEl && !galnetBodyEl.textContent) {
+        if (idx === selectedGalnetIndex && galnetBodyEl) {
           galnetBodyEl.textContent = `${art.Title}\n(${art.Date})\n\n${art.Body || ''}`;
         }
       });
@@ -1569,22 +1630,23 @@ function renderState(payload) {
   const routeLy = parseFloat(routeLyEl?.value);
   const tritEl = document.getElementById('webCarrierTritiumResult');
   if (Number.isFinite(routeLy) && routeLy > 0) {
+    const clampedRouteLy = Math.min(routeLy, 100000);
     const cap = s.Carrier?.Capacity || 0, free = s.Carrier?.FreeSpace || 0;
     const usedCapacity = cap > 0 ? Math.max(0, cap - free) : (s.Carrier?.Cargo || 0);
     const fuel = Math.max(0, s.Carrier?.Fuel || 0);
     const initialExtraMass = usedCapacity + fuel;
-    const jumps = Math.ceil(routeLy / 500);
-    let rem = routeLy, totalT = 0, simFuel = fuel;
+    const jumps = Math.ceil(clampedRouteLy / 500);
+    let rem = clampedRouteLy, totalT = 0, simFuel = fuel;
     for (let i = 0; i < jumps; i++) {
       const leg = Math.min(500, rem);
       rem -= leg;
-      const stepCost = Math.round(5 + (leg / 4) * (1 + (usedCapacity + simFuel) / 25000));
+      const stepCost = Math.round(5 + (leg / 8) * (1 + (usedCapacity + simFuel) / 25000));
       totalT += stepCost;
       simFuel = Math.max(0, simFuel - stepCost);
     }
     let depotJumps = 0, depotFuel = fuel;
     while (depotFuel > 0) {
-      const legCost = Math.round(5 + (500 / 4) * (1 + (usedCapacity + depotFuel) / 25000));
+      const legCost = Math.round(5 + (500 / 8) * (1 + (usedCapacity + depotFuel) / 25000));
       if (depotFuel < legCost) break;
       depotFuel -= legCost;
       depotJumps++;
@@ -1636,8 +1698,8 @@ function renderState(payload) {
     const matrixEl = document.getElementById('statusMatrix');
     matrixEl.innerHTML = flags.map(f => `
         <div class="flag-btn ${f.on ? 'on' : ''} ${f.danger ? 'danger' : ''}">
-          <div style="font-weight:700;font-size:0.84rem;">${f.name}</div>
-          <div class="state-dot">${f.on ? '● ' + flightTranslations.active : '○ ' + flightTranslations.inactive}</div>
+          <div style="font-weight:700;font-size:0.84rem;">${escapeHtml(f.name)}</div>
+          <div class="state-dot">${escapeHtml(f.on ? '● ' + flightTranslations.active : '○ ' + flightTranslations.inactive)}</div>
         </div>
       `).join('');
   }
@@ -1714,15 +1776,16 @@ function renderState(payload) {
   } else {
     missions.forEach((mission, index) => {
       const row = document.createElement('tr');
+      const mv = (view.missions && view.missions[index]) || {};
       const expiry = mission.Expiry ? new Date(mission.Expiry) : null;
       const remainingMs = expiry ? expiry.getTime() - Date.now() : null;
       const values = [
-        view.missions[index].name,
+        mv.name || mission.LocalisedName || mission.Name || '',
         mission.DestinationSystem,
         mission.DestinationStation,
         mission.ObjectiveDisplay,
-        view.missions[index].expiry,
-        view.missions[index].remaining
+        mv.expiry || '',
+        mv.remaining || ''
       ];
       values.forEach(value => {
         const cell = document.createElement('td');
@@ -1790,7 +1853,7 @@ function renderState(payload) {
   } else {
     explorationBodies.forEach((body, index) => {
       const row = document.createElement('tr');
-      const presentation = view.explorationBodies[index];
+      const presentation = (view.explorationBodies && view.explorationBodies[index]) || {};
       [
         body.HierarchyName || body.BodyName,
         body.BodyType,
@@ -1951,7 +2014,11 @@ function renderProfile(payload) {
       if (ip.SquadronName) parts.push(ip.SquadronRank ? `${ip.SquadronName} (${ip.SquadronRank})` : ip.SquadronName);
       if (ip.PreferredAllegiance) parts.push(ip.PreferredAllegiance);
       inaraText.textContent = parts.join('  ·  ');
-      if (inaraLink) inaraLink.href = ip.InaraUrl || '#';
+      if (inaraLink) {
+        const safeInara = safeHttpsUrl(ip.InaraUrl);
+        inaraLink.href = safeInara || '#';
+        inaraLink.hidden = !safeInara;
+      }
       inaraCard.hidden = false;
     } else {
       inaraCard.hidden = true;
@@ -2158,18 +2225,85 @@ function renderCustomDeckTabs(tabs) {
   updateSectionTabs();
 }
 
+let activeWs = null;
+let wsReconnectTimer = null;
+let wsBackoffMs = 1500;
+let wsEpoch = 0;
+
+function clearWsReconnectTimer() {
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+}
+
+function setConnBadgeReconnectable(isReconnectable) {
+  const badge = document.getElementById('connBadge');
+  if (!badge) return;
+  badge.classList.toggle('reconnectable', !!isReconnectable);
+  if (isReconnectable) {
+    badge.style.cursor = 'pointer';
+    badge.onclick = () => {
+      badge.onclick = null;
+      badge.classList.remove('reconnectable');
+      badge.style.cursor = '';
+      wsBackoffMs = 1500;
+      connectWs();
+    };
+  } else {
+    badge.onclick = null;
+    badge.style.cursor = '';
+  }
+}
+
+function markWebWsBlocked() {
+  clearWsReconnectTimer();
+  connectionKey = 'blocked';
+  const badge = document.getElementById('connBadge');
+  if (!badge) return;
+  setConnBadgeReconnectable(false);
+  badge.textContent = (inputTranslations && inputTranslations.blocked) || 'BLOCKED';
+  badge.style.color = 'var(--hud-danger)';
+  badge.style.borderColor = 'var(--hud-danger)';
+}
+
+function scheduleWsReconnect() {
+  if (connectionKey === 'blocked') return;
+  clearWsReconnectTimer();
+  const delay = wsBackoffMs;
+  wsBackoffMs = Math.min(30000, Math.round(wsBackoffMs * 1.6));
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    connectWs();
+  }, delay);
+}
+
 function connectWs() {
+  clearWsReconnectTimer();
+  if (activeWs) {
+    try { activeWs.close(); } catch { }
+    activeWs = null;
+  }
+  const myEpoch = ++wsEpoch;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  activeWs = ws;
   const badge = document.getElementById('connBadge');
 
   ws.onopen = () => {
+    if (myEpoch !== wsEpoch) {
+      try { ws.close(); } catch { }
+      return;
+    }
+    wsBackoffMs = 1500;
     connectionKey = 'connected';
-    badge.textContent = inputTranslations ? inputTranslations[connectionKey] : 'WEB CONECTADA';
+    setConnBadgeReconnectable(false);
+    badge.textContent = (inputTranslations && inputTranslations[connectionKey]) || 'WEB CONNECTED';
     badge.style.color = 'var(--hud-accent)';
     badge.style.borderColor = 'var(--hud-accent)';
   };
   ws.onmessage = (ev) => {
+    if (myEpoch !== wsEpoch) return;
     try {
       const data = JSON.parse(ev.data);
       if (data && data.type === 'radio_spectrum' && Array.isArray(data.bands)) {
@@ -2188,37 +2322,57 @@ function connectWs() {
     }
   };
   ws.onclose = (ev) => {
+    if (activeWs === ws) activeWs = null;
+    if (myEpoch !== wsEpoch) return;
     badge.style.color = 'var(--hud-danger)';
     badge.style.borderColor = 'var(--hud-danger)';
     // Code 1008 (PolicyViolation) means the desktop host explicitly disconnected or blocked this client:
     // stop auto-reconnecting so the disconnect button actually keeps the client offline until manual reconnect.
     if (ev && ev.code === 1008) {
       connectionKey = 'disconnected';
-      badge.textContent = 'DISCONNECTED ↻';
-      badge.style.cursor = 'pointer';
-      badge.onclick = () => { badge.onclick = null; badge.style.cursor = ''; connectWs(); };
+      badge.textContent = (inputTranslations && inputTranslations.disconnected) || 'DISCONNECTED ↻';
+      setConnBadgeReconnectable(true);
       fetch('/api/state', { cache: 'no-store' }).then(response => {
+        if (myEpoch !== wsEpoch) return;
         if (response.status === 401)
           location.replace('/login');
         else if (response.status === 403)
-          badge.textContent = 'BLOCKED';
+          markWebWsBlocked();
       }, () => {});
       return;
     }
+    setConnBadgeReconnectable(false);
     connectionKey = 'reconnecting';
-    badge.textContent = inputTranslations ? inputTranslations[connectionKey] : 'RECONECTANDO';
+    badge.textContent = (inputTranslations && inputTranslations[connectionKey]) || 'RECONNECTING';
     fetch('/api/state', { cache: 'no-store' }).then(response => {
+      if (myEpoch !== wsEpoch) return;
       if (response.status === 401)
         location.replace('/login');
+      else if (response.status === 403)
+        markWebWsBlocked();
       else
-        setTimeout(connectWs, 2500);
-    }, () => setTimeout(connectWs, 2500));
+        scheduleWsReconnect();
+    }, () => {
+      if (myEpoch === wsEpoch) scheduleWsReconnect();
+    });
   };
 }
 
-fetch('/api/state')
-  .then(r => r.json())
-  .then(renderState)
+fetch('/api/state', { cache: 'no-store' })
+  .then(async r => {
+    if (r.status === 401) {
+      location.replace('/login');
+      return null;
+    }
+    if (r.status === 403) {
+      markWebWsBlocked();
+      document.body.classList.add('localized');
+      return null;
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  })
+  .then(data => { if (data) renderState(data); })
   .catch(error => {
     console.error('Unable to load state:', error);
     reportWebClientError(error && error.message ? error.message : String(error), 'fetch(/api/state)', error && error.stack ? error.stack : '');
@@ -2285,7 +2439,7 @@ function exportWebAiChat() {
   a.href = url;
   a.download = `HUDnopy-COVAS-${new Date().toISOString().slice(0, 10)}.md`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function postWebJson(url, payload) {
@@ -2294,6 +2448,10 @@ async function postWebJson(url, payload) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload ?? {})
   });
+  if (resp.status === 401) {
+    location.replace('/login');
+    return { ok: false, success: false, message: 'HTTP 401' };
+  }
   let data = null;
   try {
     data = await resp.json();
@@ -2307,37 +2465,51 @@ async function postWebJson(url, payload) {
 }
 
 async function sendWebAiVision() {
+  if (webAiBusy) return;
   const input = document.getElementById('webAiPrompt');
   const prompt = (input?.value || '').trim();
   if (input) input.value = '';
   const append = (who, msg) => appendWebAiChatBubble(who, msg);
   append('CMDR', prompt ? `👁 ${prompt}` : '👁');
   const btn = document.getElementById('btnWebAiVision');
+  const sendBtn = document.getElementById('btnWebAiSend');
+  webAiBusy = true;
   if (btn) btn.disabled = true;
+  if (sendBtn) sendBtn.disabled = true;
+  refreshWebRowDetailCovasButtonState();
   try {
     const data = await postWebJson('/api/ai/vision', { prompt });
     append('COVAS', data.reply || '---');
   } catch (err) {
     append('COVAS', String(err));
   } finally {
+    webAiBusy = false;
     if (btn) btn.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
+    refreshWebRowDetailCovasButtonState();
   }
 }
 
-async function sendWebAiPrompt(overrideText) {
+async function sendWebAiPrompt(overrideText, options) {
+  if (webAiBusy) return;
   const input = document.getElementById('webAiPrompt');
   const prompt = (overrideText ?? input.value).trim();
   if (!prompt) return;
-  input.value = '';
+  if (overrideText === undefined || overrideText === null) {
+    input.value = '';
+  }
   const append = (who, msg) => appendWebAiChatBubble(who, msg);
   append('CMDR', prompt);
   const btn = document.getElementById('btnWebAiSend');
   webAiBusy = true;
   if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   try {
-    const data = await postWebJson('/api/ai/ask', { prompt });
-    append('COVAS', data.reply || '---');
+    const isHandsFree = !!(options && options.isHandsFree);
+    const data = await postWebJson('/api/ai/ask', { prompt, isHandsFree });
+    if (typeof data.reply === 'string' && data.reply.trim()) {
+      append('COVAS', data.reply);
+    }
     if (Array.isArray(data.proposals)) {
       renderWebCovasProposalPopup({ pendingAiProposals: data.proposals });
     }
@@ -2345,7 +2517,7 @@ async function sendWebAiPrompt(overrideText) {
     append('COVAS', String(err));
   } finally {
     webAiBusy = false;
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
     if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
   }
 }
@@ -2418,14 +2590,28 @@ function openWebInaraCurrentSystem() {
   window.open(`https://inara.cz/elite/starsystem/?search=${encodeURIComponent(sys)}`, '_blank', 'noopener');
 }
 
+function detachWebAiRecognition() {
+  const prev = webAiRecognition;
+  webAiRecognition = null;
+  if (!prev) return;
+  prev.onresult = null;
+  prev.onend = null;
+  prev.onerror = null;
+  try {
+    if (typeof prev.abort === 'function') prev.abort();
+    else prev.stop();
+  } catch { }
+}
+
 function toggleWebAiHandsFree() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { showToast(inputTranslations?.webSpeechUnsupported || 'Web Speech API is not supported in this browser'); return; }
   const btn = document.getElementById('btnWebAiHandsFree');
+  const micBtn = document.getElementById('btnWebAiMic');
   if (webAiHandsFreeActive) {
     webAiHandsFreeActive = false;
     if (webAiHandsFreeRestartTimer) { clearTimeout(webAiHandsFreeRestartTimer); webAiHandsFreeRestartTimer = null; }
-    if (webAiRecognition) { try { webAiRecognition.stop(); } catch { } }
+    detachWebAiRecognition();
     if (btn) {
       btn.textContent = '🎙';
       btn.style.background = '';
@@ -2436,6 +2622,8 @@ function toggleWebAiHandsFree() {
     if (typeof setWebAiVisualizerListening === 'function') setWebAiVisualizerListening(false);
     return;
   }
+  detachWebAiRecognition();
+  if (micBtn) micBtn.textContent = '🎤';
   webAiHandsFreeActive = true;
   if (btn) {
     btn.textContent = '🟢';
@@ -2465,10 +2653,13 @@ function startWebAiHandsFreeLoop() {
   if (webAiHandsFreeRestartTimer) { clearTimeout(webAiHandsFreeRestartTimer); webAiHandsFreeRestartTimer = null; }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return;
-  webAiRecognition = new SR();
-  webAiRecognition.lang = sectionLanguage || 'en-GB';
-  webAiRecognition.interimResults = false;
-  webAiRecognition.onresult = e => {
+  const rec = new SR();
+  webAiRecognition = rec;
+  rec.lang = sectionLanguage || 'en-GB';
+  rec.interimResults = false;
+  let hadRecoverableError = false;
+  rec.onresult = e => {
+    if (webAiRecognition !== rec) return;
     const transcript = e.results?.[0]?.[0]?.transcript || '';
     if (!transcript) return;
     const requireWake = !!(lastPayload && lastPayload.aiRequireWakeWord);
@@ -2488,17 +2679,33 @@ function startWebAiHandsFreeLoop() {
     } else {
       webWakeWordFollowUpUntilMs = 0;
     }
-    sendWebAiPrompt(transcript);
+    sendWebAiPrompt(transcript, { isHandsFree: true });
   };
-  webAiRecognition.onend = () => {
+  rec.onend = () => {
+    if (webAiRecognition !== rec) return;
     webAiRecognition = null;
-    scheduleWebAiHandsFreeRestart(400);
+    if (webAiHandsFreeActive && !hadRecoverableError && !webAiHandsFreeRestartTimer)
+      scheduleWebAiHandsFreeRestart(400);
   };
-  webAiRecognition.onerror = () => {
+  rec.onerror = ev => {
+    if (webAiRecognition !== rec) return;
     webAiRecognition = null;
-    scheduleWebAiHandsFreeRestart(1000);
+    const errCode = ev && ev.error ? String(ev.error) : '';
+    if (errCode === 'not-allowed' || errCode === 'service-not-allowed' || errCode === 'audio-capture') {
+      if (webAiHandsFreeActive) toggleWebAiHandsFree();
+      showToast(`⚠ ${errCode}`);
+      return;
+    }
+    hadRecoverableError = true;
+    if (webAiHandsFreeActive) scheduleWebAiHandsFreeRestart(1000);
   };
-  try { webAiRecognition.start(); } catch { }
+  try {
+    rec.start();
+  } catch (err) {
+    if (webAiRecognition === rec) webAiRecognition = null;
+    if (webAiHandsFreeActive) toggleWebAiHandsFree();
+    showToast(`⚠ ${err?.message || 'Speech recognition failed'}`);
+  }
 }
 
 function setWebAiVisualizerListening(active) {
@@ -2521,54 +2728,67 @@ function setWebAiVisualizerListening(active) {
 function toggleWebAiVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { showToast(inputTranslations?.webSpeechUnsupported || 'Web Speech API is not supported in this browser'); return; }
+  if (webAiHandsFreeActive) toggleWebAiHandsFree();
   const btn = document.getElementById('btnWebAiMic');
   if (webAiRecognition) {
-    webAiRecognition.stop();
+    detachWebAiRecognition();
+    if (btn) btn.textContent = '🎤';
     setWebAiVisualizerListening(false);
     return;
   }
-  webAiRecognition = new SR();
-  webAiRecognition.lang = sectionLanguage || 'en-GB';
-  webAiRecognition.interimResults = false;
-  btn.textContent = '⏹';
+  const rec = new SR();
+  webAiRecognition = rec;
+  rec.lang = sectionLanguage || 'en-GB';
+  rec.interimResults = false;
+  if (btn) btn.textContent = '⏹';
   setWebAiVisualizerListening(true);
-  webAiRecognition.onresult = e => {
+  rec.onresult = e => {
+    if (webAiRecognition !== rec) return;
     const transcript = e.results?.[0]?.[0]?.transcript || '';
     if (transcript) sendWebAiPrompt(transcript);
   };
-  webAiRecognition.onend = () => {
+  rec.onend = () => {
+    if (webAiRecognition !== rec) return;
     webAiRecognition = null;
-    btn.textContent = '🎤';
+    if (btn) btn.textContent = '🎤';
     if (!webAiHandsFreeActive) setWebAiVisualizerListening(false);
   };
-  webAiRecognition.onerror = () => {
+  rec.onerror = () => {
+    if (webAiRecognition !== rec) return;
     webAiRecognition = null;
-    btn.textContent = '🎤';
+    if (btn) btn.textContent = '🎤';
     if (!webAiHandsFreeActive) setWebAiVisualizerListening(false);
   };
   try {
-    webAiRecognition.start();
+    rec.start();
   } catch {
-    webAiRecognition = null;
+    if (webAiRecognition === rec) webAiRecognition = null;
     if (btn) btn.textContent = '🎤';
     if (!webAiHandsFreeActive) setWebAiVisualizerListening(false);
   }
 }
 
+const webTableQuerySeqByTarget = new Map();
+
 async function runWebTableQuery(url, statusId, tbodyId, loadingText, itemsKey, rowHtmlFn, statusFormatter) {
   const status = document.getElementById(statusId);
   const tbody = document.getElementById(tbodyId);
+  const seqKey = tbodyId || statusId;
+  const mySeq = (webTableQuerySeqByTarget.get(seqKey) || 0) + 1;
+  webTableQuerySeqByTarget.set(seqKey, mySeq);
   if (status) status.textContent = loadingText;
   if (tbody) tbody.innerHTML = '';
   try {
     const resp = await fetch(url);
-    const data = await resp.json();
+    const data = await safeReadJson(resp);
+    if (webTableQuerySeqByTarget.get(seqKey) !== mySeq) return null;
     if (!resp.ok) {
       const errMsg = data?.message || `HTTP ${resp.status}`;
       if (status) status.textContent = `⚠ ${errMsg}`;
       showToast(`⚠ ${errMsg}`);
-      return;
+      return null;
     }
+    if (!data) return null;
     if (status) status.textContent = statusFormatter ? statusFormatter(data) : (data.message || '');
     const items = data[itemsKey];
     if (tbody && Array.isArray(items)) {
@@ -2576,9 +2796,12 @@ async function runWebTableQuery(url, statusId, tbodyId, loadingText, itemsKey, r
       const wrap = tbody.closest('.table-scroll');
       if (wrap) wrap.hidden = items.length === 0;
     }
+    return data;
   } catch (err) {
+    if (webTableQuerySeqByTarget.get(seqKey) !== mySeq) return null;
     if (status) status.textContent = `⚠ ${String(err)}`;
     showToast(`⚠ ${String(err)}`);
+    return null;
   }
 }
 
@@ -2624,11 +2847,16 @@ async function plotWebSpanshRoute() {
   const mode = document.getElementById('webSpanshRouteMode')?.value || 'neutron';
   const dest = (document.getElementById('webSpanshRouteDest')?.value || '').trim();
   const range = document.getElementById('webSpanshRouteRange')?.value || '50';
-  await runWebTableQuery(
+  const data = await runWebTableQuery(
     `/api/spansh/route?mode=${encodeURIComponent(mode)}&to=${encodeURIComponent(dest)}&range=${encodeURIComponent(range)}`,
     'webSpanshRouteStatus', 'webSpanshRouteTableBody', 'Spansh Route...', 'waypoints',
     w => `<tr><td>${escapeHtml(String(w.index || ''))}</td><td>${escapeHtml(w.systemName || '')}</td><td>${escapeHtml(w.distanceDisplay || '')}</td><td>${escapeHtml(w.details || '')}</td></tr>`
   );
+  if (data && Array.isArray(data.waypoints) && data.waypoints.length > 0 &&
+      document.getElementById('webSpanshAutoCopy')?.checked && navigator.clipboard) {
+    const firstSys = data.waypoints[0]?.systemName;
+    if (firstSys) navigator.clipboard.writeText(firstSys).catch(() => { });
+  }
 }
 
 async function plotWebSpanshTrade() {
@@ -2664,7 +2892,11 @@ async function fetchWebEdsmIntel() {
   el.textContent = 'EDSM...';
   try {
     const resp = await fetch('/api/edsm/intel');
-    const data = await resp.json();
+    const data = await safeReadJson(resp);
+    if (!resp.ok || !data) {
+      el.textContent = (data && data.message) || `EDSM HTTP ${resp.status}`;
+      return;
+    }
     if (data.success && data.intel) {
       const i = data.intel;
       const notePart = i.remoteComment ? ` · 📝 ${i.remoteComment}` : '';
@@ -2700,13 +2932,13 @@ function updateWebSurfaceGuidance(stateArg) {
 
   const tLat = parseFloat((document.getElementById('webTargetLat')?.value || '').replace(',', '.'));
   const tLon = parseFloat((document.getElementById('webTargetLon')?.value || '').replace(',', '.'));
-  if (!Number.isFinite(tLat) || !Number.isFinite(tLon)) {
+  if (!Number.isFinite(tLat) || tLat < -90 || tLat > 90 || !Number.isFinite(tLon) || tLon < -180 || tLon > 180) {
     if (tapeEl) tapeEl.hidden = true;
     guideEl.textContent = flightTranslations?.surfaceGuidancePrompt || '';
     return;
   }
 
-  if (!s || !s.HasLatLong) {
+  if (!s || !s.HasLatLong || !Number.isFinite(s.Latitude) || !Number.isFinite(s.Longitude)) {
     if (tapeEl) tapeEl.hidden = true;
     guideEl.textContent = flightTranslations?.noSurface || '';
     return;
@@ -2719,14 +2951,17 @@ function updateWebSurfaceGuidance(stateArg) {
   const dLat = (tLat - s.Latitude) * toRad;
   const y = Math.sin(dLon) * Math.cos(lat2);
   const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
-  const bearing = ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
-  const radius = s.PlanetRadius > 1000 ? s.PlanetRadius : 1500000;
+  const rawBearing = ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+  const bearing = Number.isFinite(rawBearing) ? rawBearing : 0;
+  const radius = Number.isFinite(s.PlanetRadius) && s.PlanetRadius > 1000 ? s.PlanetRadius : 1500000;
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  const distM = radius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  const rawDistM = radius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  const distM = Number.isFinite(rawDistM) && rawDistM >= 0 ? rawDistM : 0;
   const distStr = distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${Math.round(distM)} m`;
 
-  const heading = Number.isFinite(s.Heading) ? s.Heading : 0;
-  const delta = ((bearing - heading + 540) % 360) - 180;
+  const rawHeading = Number.isFinite(s.Heading) ? s.Heading : 0;
+  const heading = ((rawHeading % 360) + 360) % 360;
+  const delta = (((bearing - heading + 540) % 360) + 360) % 360 - 180;
   const arrow = delta < -25 ? '◀◀' : delta < -4 ? '◀' : delta <= 4 ? '▲' : delta <= 25 ? '▶' : '▶▶';
 
   if (tapeEl) {
@@ -2736,8 +2971,8 @@ function updateWebSurfaceGuidance(stateArg) {
     chars[center] = '│';
     const offset = Math.round(Math.max(-center, Math.min(center, delta / 9)));
     chars[center + offset] = '◆';
-    const hdgPad = String(Math.round(heading) % 360).padStart(3, '0');
-    const brgPad = String(Math.round(bearing) % 360).padStart(3, '0');
+    const hdgPad = String(((Math.round(heading) % 360) + 360) % 360).padStart(3, '0');
+    const brgPad = String(((Math.round(bearing) % 360) + 360) % 360).padStart(3, '0');
     tapeEl.textContent = `${arrow}  [${chars.join('')}]  HDG ${hdgPad}°  ▸  BRG ${brgPad}°`;
     tapeEl.hidden = false;
   }
@@ -2800,27 +3035,45 @@ function renderWebSurfaceBookmarks(bookmarks) {
   const tbody = document.getElementById('webSurfaceBookmarksTableBody');
   if (!tbody) return;
   tbody.innerHTML = (bookmarks || []).map(b => {
-    const lat = b.latitude ?? b.Latitude ?? 0;
-    const lon = b.longitude ?? b.Longitude ?? 0;
+    const latRaw = Number(b.latitude ?? b.Latitude);
+    const lonRaw = Number(b.longitude ?? b.Longitude);
+    const lat = Number.isFinite(latRaw) ? latRaw : 0;
+    const lon = Number.isFinite(lonRaw) ? lonRaw : 0;
     const lbl = b.label ?? b.Label ?? '';
-    return `<tr><td>${escapeHtml(b.systemName ?? b.SystemName ?? '')}</td><td>${escapeHtml(b.bodyName ?? b.BodyName ?? '')}</td><td>${escapeHtml(lbl)}</td><td>${lat.toFixed(3)}, ${lon.toFixed(3)}</td><td><button class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" onclick="event.stopPropagation();navigateWebBookmark(${lat},${lon})">🧭</button> <button class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" onclick="event.stopPropagation();deleteWebSurfaceBookmark(decodeURIComponent('${encodeURIComponent(lbl).replace(/'/g, '%27')}'))">🗑</button></td></tr>`;
+    return `<tr><td>${escapeHtml(b.systemName ?? b.SystemName ?? '')}</td><td>${escapeHtml(b.bodyName ?? b.BodyName ?? '')}</td><td>${escapeHtml(lbl)}</td><td>${lat.toFixed(3)}, ${lon.toFixed(3)}</td><td><div class="bookmark-actions-cell"><button class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" onclick="event.stopPropagation();navigateWebBookmark(${lat},${lon})">🧭</button><button class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" onclick="event.stopPropagation();deleteWebSurfaceBookmark(decodeURIComponent('${encodeURIComponent(lbl).replace(/'/g, '%27')}'))">🗑</button></div></td></tr>`;
   }).join('');
 }
 
 async function runWebAiQuick(action) {
   const log = document.getElementById('webAiChatLog');
   if (action === 'clear') {
-    await postWebJson('/api/ai/quick', { action: 'clear' });
-    webAiChatExportLines.length = 0;
-    if (log) log.replaceChildren();
+    try {
+      await postWebJson('/api/ai/quick', { action: 'clear' });
+      webAiChatExportLines.length = 0;
+      if (log) log.replaceChildren();
+    } catch (err) {
+      showToast(`⚠ ${String(err)}`);
+    }
     return;
   }
+  if (webAiBusy) return;
+  webAiBusy = true;
+  const sendBtn = document.getElementById('btnWebAiSend');
+  const visionBtn = document.getElementById('btnWebAiVision');
+  if (sendBtn) sendBtn.disabled = true;
+  if (visionBtn) visionBtn.disabled = true;
+  refreshWebRowDetailCovasButtonState();
   try {
     appendWebAiChatBubble('CMDR', `⚡ ${action}`);
     const data = await postWebJson('/api/ai/quick', { action });
     appendWebAiChatBubble('COVAS', data.reply || '---');
   } catch (err) {
     appendWebAiChatBubble('COVAS', `⚠ ${err}`);
+  } finally {
+    webAiBusy = false;
+    if (sendBtn) sendBtn.disabled = false;
+    if (visionBtn) visionBtn.disabled = false;
+    refreshWebRowDetailCovasButtonState();
   }
 }
 
@@ -2875,10 +3128,7 @@ async function applyAllWebCovasProposals() {
     const res = await postWebJson('/api/ai/config-proposal/apply-all', {});
     triggerWebHaptic(res.success ? 'confirm' : 'warn');
     showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
-    const popup = document.getElementById('webCovasProposalPopup');
-    if (popup) popup.hidden = true;
-    if (btn) btn.hidden = true;
-    activeWebCovasProposalId = '';
+    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] });
   } catch (err) {
     showToast(`⚠ ${err}`);
   } finally {
@@ -2896,9 +3146,7 @@ async function applyWebCovasProposalPopup() {
     const res = await postWebJson('/api/ai/config-proposal/apply', { id });
     triggerWebHaptic(res.success ? 'confirm' : 'warn');
     showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
-    const popup = document.getElementById('webCovasProposalPopup');
-    if (popup) popup.hidden = true;
-    activeWebCovasProposalId = '';
+    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] });
   } catch (err) {
     showToast(`⚠ ${err}`);
   } finally {
@@ -2909,11 +3157,16 @@ window.applyWebCovasProposalPopup = applyWebCovasProposalPopup;
 
 async function dismissWebCovasProposalPopup() {
   const id = activeWebCovasProposalId;
-  const popup = document.getElementById('webCovasProposalPopup');
-  if (popup) popup.hidden = true;
-  activeWebCovasProposalId = '';
-  if (!id) return;
-  try { await postWebJson('/api/ai/config-proposal/dismiss', { id }); } catch { }
+  if (!id) {
+    renderWebCovasProposalPopup({ pendingAiProposals: [] });
+    return;
+  }
+  try {
+    const res = await postWebJson('/api/ai/config-proposal/dismiss', { id });
+    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] });
+  } catch {
+    renderWebCovasProposalPopup({ pendingAiProposals: [] });
+  }
 }
 window.dismissWebCovasProposalPopup = dismissWebCovasProposalPopup;
 
@@ -3222,8 +3475,8 @@ function renderWebAvionicsVisuals(payload) {
   const t = (k, fb) => (fl && fl[k]) ? fl[k] : fb;
   const langKey = sectionLanguage || '';
 
-  const rawHull = typeof s.HullHealth === 'number' ? s.HullHealth : 0;
-  const hullPct = s.HasHullTelemetry ? Math.min(100, Math.max(0, rawHull <= 1 && rawHull > 0 ? rawHull * 100 : rawHull)) : 0;
+  const rawHull = typeof s.HullHealth === 'number' && Number.isFinite(s.HullHealth) ? s.HullHealth : 0;
+  const hullPct = s.HasHullTelemetry ? Math.min(100, Math.max(0, rawHull)) : 0;
   const fuelCap = Number(s.FuelMax) || 0;
   const fuelPct = fuelCap > 0 ? Math.min(100, Math.max(0, (Number(s.FuelMain) || 0) / fuelCap * 100)) : 0;
   const cargoCap = Number(s.CargoCapacity) || 0;
@@ -3262,7 +3515,7 @@ function renderWebAvionicsVisuals(payload) {
 
   const hsiHost = document.getElementById('webSurfaceHsi');
   if (hsiHost) {
-    const hasHdg = s.HasLatLong && typeof s.Heading === 'number';
+    const hasHdg = s.HasLatLong && Number.isFinite(s.Heading);
     const hdg = hasHdg ? s.Heading : 0;
     const cx = 64, cy = 64, r = 52;
     const cN = t('compassNorth', 'N'), cE = t('compassEast', 'E'), cS = t('compassSouth', 'S'), cW = t('compassWest', 'W');
@@ -3389,24 +3642,65 @@ async function toggleSelectedWebMaterialWishlist() {
     return;
   }
   const target = Number(document.getElementById('webWishlistTarget')?.value || 50) || 50;
-  await fetch('/api/materials/wishlist/toggle', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ materialId, target })
-  });
+  try {
+    const resp = await fetch('/api/materials/wishlist/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ materialId, target })
+    });
+    if (resp.status === 401) { location.replace('/login'); return; }
+    if (!resp.ok) showToast(`⚠ HTTP ${resp.status}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
 }
 
 async function toggleWebAutoContextDeck(enabled) {
-  await fetch('/api/deck/auto-context', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled: Boolean(enabled) })
-  });
+  try {
+    const resp = await fetch('/api/deck/auto-context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: Boolean(enabled) })
+    });
+    if (resp.status === 401) { location.replace('/login'); return; }
+    if (!resp.ok) showToast(`⚠ HTTP ${resp.status}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+function parseCsvRow(line) {
+  const cols = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cols.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(cur.trim());
+  return cols;
 }
 
 function importWebSpanshCsv(input) {
   const file = input?.files?.[0];
   if (!file) return;
+  if (file.size > 2 * 1024 * 1024) {
+    showToast('⚠ CSV too large (max 2 MB)');
+    input.value = '';
+    return;
+  }
   const reader = new FileReader();
   reader.onload = () => {
     const lines = String(reader.result || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -3414,8 +3708,9 @@ function importWebSpanshCsv(input) {
     const status = document.getElementById('webSpanshRouteStatus');
     if (!tbody || lines.length < 2) return;
     const rows = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map(c => c.replace(/^"|"$/g, '').trim());
+    const maxRows = Math.min(lines.length, 5001);
+    for (let i = 1; i < maxRows; i++) {
+      const cols = parseCsvRow(lines[i]);
       if (!cols[0]) continue;
       rows.push({ index: i, systemName: cols[0], distanceDisplay: cols[1] ? `${cols[1]} LY` : '—', details: cols.slice(2).filter(Boolean).join(' · ') });
     }
@@ -3432,8 +3727,14 @@ function importWebSpanshCsv(input) {
 }
 
 async function resetWebSessionStats() {
-  await fetch('/api/session/reset', { method: 'POST' });
-  showToast(dashboardTranslations?.sessionReset || 'Session reset');
+  try {
+    const resp = await fetch('/api/session/reset', { method: 'POST' });
+    if (resp.status === 401) { location.replace('/login'); return; }
+    if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
+    showToast(dashboardTranslations?.sessionReset || 'Session reset');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
 }
 
 async function refreshWebJournalFiles() {
@@ -3442,7 +3743,8 @@ async function refreshWebJournalFiles() {
   const prev = sel.value || '';
   try {
     const resp = await fetch('/api/journal/files');
-    const data = await resp.json();
+    const data = await safeReadJson(resp);
+    if (!resp.ok || !data) return;
     sel.replaceChildren();
     const liveOpt = document.createElement('option');
     liveOpt.value = '';
@@ -3458,16 +3760,20 @@ async function refreshWebJournalFiles() {
   } catch { }
 }
 
+let webJournalHistorySeq = 0;
+
 async function onWebJournalHistoryChange() {
   const sel = document.getElementById('webJournalHistorySelect');
   if (!sel) return;
   const file = sel.value || '';
   webViewingHistoricalJournal = Boolean(file);
+  const mySeq = ++webJournalHistorySeq;
   try {
     const url = file ? `/api/journal/events?file=${encodeURIComponent(file)}` : '/api/journal/events';
     const resp = await fetch(url);
-    const data = await resp.json();
-    if (data.success && Array.isArray(data.events)) {
+    const data = await safeReadJson(resp);
+    if (mySeq !== webJournalHistorySeq || Boolean(file) !== webViewingHistoricalJournal) return;
+    if (resp.ok && data && data.success && Array.isArray(data.events)) {
       webCurrentJournalEvents = data.events;
       const eventColumns = [ev => ev.Timestamp, ev => ev.EventType, ev => ev.Summary];
       renderTableRows('journalTableBody', data.events, eventColumns, explorationTranslations?.journalEmpty || '');
@@ -3492,8 +3798,7 @@ function exportWebJournal(format) {
     content = JSON.stringify(rows, null, 2);
     mime = 'application/json;charset=utf-8';
   } else {
-    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    content = 'Timestamp,EventType,Summary\n' + rows.map(r => [esc(r.Timestamp), esc(r.EventType), esc(r.Summary)].join(',')).join('\n');
+    content = 'Timestamp,EventType,Summary\n' + rows.map(r => [safeCsvCell(r.Timestamp), safeCsvCell(r.EventType), safeCsvCell(r.Summary)].join(',')).join('\n');
     mime = 'text/csv;charset=utf-8';
   }
   const blob = new Blob([content], { type: mime });
@@ -3522,7 +3827,11 @@ async function analyzeWebExpedition() {
   el.textContent = inputTranslations?.webAnalyzingJournals || 'Analyzing journals...';
   try {
     const resp = await fetch('/api/expedition/analyze', { method: 'POST' });
-    const data = await resp.json();
+    const data = await safeReadJson(resp);
+    if (!resp.ok || !data) {
+      el.textContent = `⚠ ${(data && data.message) || ('HTTP ' + resp.status)}`;
+      return;
+    }
     if (data.success && data.stats) {
       const st = data.stats;
       el.textContent = `Journals: ${st.journalsScanned} · Jumps: ${st.totalJumps} (${Number(st.totalDistanceLy || 0).toFixed(1)} LY) · Systems: ${st.uniqueSystems} · ELW/WW/AW: ${st.earthLikeWorlds}/${st.waterWorlds}/${st.ammoniaWorlds} · Exo: ${st.organicsAnalysed} · Missions: ${st.missionsCompleted}`;
@@ -3535,20 +3844,37 @@ async function analyzeWebExpedition() {
 }
 
 async function resetWebCombatSession() {
-  await fetch('/api/combat/reset', { method: 'POST' });
-  showToast(inputTranslations?.webCombatReset || 'Combat session reset');
+  try {
+    const resp = await fetch('/api/combat/reset', { method: 'POST' });
+    if (resp.status === 401) { location.replace('/login'); return; }
+    if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
+    showToast(inputTranslations?.webCombatReset || 'Combat session reset');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
 }
 
 async function resetWebMiningSession() {
-  await fetch('/api/mining/reset', { method: 'POST' });
-  showToast(inputTranslations?.webMiningReset || 'Mining session reset');
+  try {
+    const resp = await fetch('/api/mining/reset', { method: 'POST' });
+    if (resp.status === 401) { location.replace('/login'); return; }
+    if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
+    showToast(inputTranslations?.webMiningReset || 'Mining session reset');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
 }
 
 async function saveWebMiningFilter() {
   const targets = document.getElementById('webMiningTargets')?.value || '';
   const minPercent = parseInt(document.getElementById('webMiningMinPercent')?.value || '25', 10) || 25;
-  await postWebJson('/api/mining/filter', { targets, minPercent });
-  showToast(inputTranslations?.webMiningFilterApplied || 'Mining filter applied');
+  try {
+    const res = await postWebJson('/api/mining/filter', { targets, minPercent });
+    if (res && res.success !== false)
+      showToast(inputTranslations?.webMiningFilterApplied || 'Mining filter applied');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
 }
 
 async function updateWebWishlist(action) {
@@ -3619,8 +3945,11 @@ async function refreshWebEliteBgs() {
   if (status) { status.hidden = false; status.textContent = 'EliteBGS...'; }
   try {
     const resp = await fetch('/api/bgs/refresh', { method: 'POST' });
-    const data = await resp.json();
-    if (status) { status.hidden = false; status.textContent = data.message || ''; }
+    const data = await safeReadJson(resp);
+    if (status) {
+      status.hidden = false;
+      status.textContent = (data && data.message) || (resp.ok ? '' : `HTTP ${resp.status}`);
+    }
   } catch (err) {
     if (status) { status.hidden = false; status.textContent = String(err); }
   }
@@ -3722,13 +4051,21 @@ function renderWebExoRadar(exo) {
   const maxR = Math.min(cx, cy) - 10;
   ctx.clearRect(0, 0, w, h);
 
-  const req = Math.max(50, Number(exo.RequiredDistanceMeters || 500));
+  const rawReq = Number(exo.RequiredDistanceMeters);
+  const req = Math.max(50, Number.isFinite(rawReq) && rawReq > 0 ? rawReq : 500);
   const points = Array.isArray(exo.SamplePoints) ? exo.SamplePoints : [];
-  let maxDist = req * 1.4;
+  let maxDist = req * 1.65;
   for (const p of points) {
-    if (p && p.DistanceMeters > maxDist) maxDist = p.DistanceMeters * 1.15;
+    if (!p) continue;
+    const dist = Number(p.DistanceMeters);
+    const rx = Number(p.RelativeX);
+    const ry = Number(p.RelativeY);
+    const relDist = Number.isFinite(rx) && Number.isFinite(ry) ? Math.hypot(rx, ry) : 0;
+    const pointExtent = Math.max(Number.isFinite(dist) ? dist : 0, relDist);
+    if (pointExtent * 1.15 > maxDist) maxDist = pointExtent * 1.15;
   }
   const pxPerM = maxR / maxDist;
+  const minCircleR = req * pxPerM;
 
   // Concentric range rings
   ctx.strokeStyle = 'rgba(255,255,255,0.12)';
@@ -3739,6 +4076,13 @@ function renderWebExoRadar(exo) {
     ctx.arc(cx, cy, maxR * frac, 0, Math.PI * 2);
     ctx.stroke();
   }
+  // Exact minimum CCR distance ring centered on player
+  ctx.strokeStyle = 'rgba(255, 200, 80, 0.48)';
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.arc(cx, cy, minCircleR, 0, Math.PI * 2);
+  ctx.stroke();
   ctx.setLineDash([]);
 
   // Crosshairs
@@ -3749,7 +4093,8 @@ function renderWebExoRadar(exo) {
   ctx.stroke();
 
   // Rotated compass N indicator (heading-up)
-  const headingRad = ((Number(exo.PlayerHeadingDegrees || 0)) * Math.PI) / 180;
+  const rawHeading = Number(exo.PlayerHeadingDegrees);
+  const headingRad = ((Number.isFinite(rawHeading) ? rawHeading : 0) * Math.PI) / 180;
   const nx = cx - Math.sin(headingRad) * (maxR - 2);
   const ny = cy - Math.cos(headingRad) * (maxR - 2);
   ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--hud-accent') || '#FF7100';
@@ -3759,11 +4104,15 @@ function renderWebExoRadar(exo) {
   ctx.fillText('N', nx, ny);
 
   // Sample points & minimum genetic diversity circles
-  const minCircleR = req * pxPerM;
-  for (const p of points) {
-    const sx = cx + Number(p.RelativeX || 0) * pxPerM;
-    const sy = cy - Number(p.RelativeY || 0) * pxPerM;
-    const cleared = Number(p.DistanceMeters || 0) >= req;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (!p) continue;
+    const rx = Number(p.RelativeX);
+    const ry = Number(p.RelativeY);
+    const dist = Number(p.DistanceMeters);
+    const sx = cx + (Number.isFinite(rx) ? rx : 0) * pxPerM;
+    const sy = cy - (Number.isFinite(ry) ? ry : 0) * pxPerM;
+    const cleared = Number.isFinite(dist) && dist >= req;
 
     ctx.beginPath();
     ctx.arc(sx, sy, minCircleR, 0, Math.PI * 2);
@@ -3777,6 +4126,14 @@ function renderWebExoRadar(exo) {
     ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
     ctx.fillStyle = cleared ? '#42D674' : '#FF4C4C';
     ctx.fill();
+
+    const rawIdx = Number(p.Index);
+    const idxLabel = `#${Number.isFinite(rawIdx) ? rawIdx : (i + 1)}`;
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = 'bold 9px Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(idxLabel, sx + 5, sy - 4);
   }
 
   // Center player heading triangle (pointing UP)
@@ -3812,7 +4169,8 @@ function renderWebSystemMap(mapData) {
   }
 
   sec.hidden = false;
-  const sig = `${mapData.width}x${mapData.height}|` + nodes.map(n => `${n.shortLabel}:${n.fillHex}:${n.isStar ? 1 : 0}:${n.isBarycentre ? 1 : 0}:${n.isAsteroidBelt ? 1 : 0}:${n.stationCount || 0}:${n.hasBioHalo ? 1 : 0}:${n.isSpanshOnly ? 1 : 0}`).join('|');
+  const sig = `${mapData.width}x${mapData.height}|s${(mapData.spineLines || []).length}|b${(mapData.brackets || []).length}|m${(mapData.moonBrackets || []).length}|` +
+    nodes.map(n => `${n.x},${n.y},${n.radiusPx}:${n.bodyName || ''}:${n.shortLabel || ''}:${n.bodyType || ''}:${n.starType || ''}:${n.fillHex}:${n.strokeHex}:${n.atmosphereHaloHex || ''}:${n.isStar ? 1 : 0}:${n.isRootStar ? 1 : 0}:${n.isBarycentre ? 1 : 0}:${n.isAsteroidBelt ? 1 : 0}:${n.isEarthLike ? 1 : 0}:${n.isHighGravity ? 1 : 0}:${n.hasRings ? 1 : 0}:${n.stationCount || 0}:${n.stationsSummary || ''}:${n.hasBioHalo ? 1 : 0}:${n.isSpanshOnly ? 1 : 0}:${n.parentIndex ?? -1}`).join('|');
   if (sig === lastWebSystemMapSig) return;
   lastWebSystemMapSig = sig;
 
@@ -4043,11 +4401,15 @@ function renderWebSystemMap(mapData) {
       const tbody = document.getElementById('explorationBodiesTableBody');
       if (!tbody) return;
       const rows = [...tbody.querySelectorAll('tr')].filter(r => r.children.length > 1);
-      const targetName = (n.bodyName || n.shortLabel || '').trim().toLowerCase();
-      let matchTr = rows.find(r => {
-        const cellText = (r.children[0]?.textContent || '').replace(/^[└─\s]+/, '').trim().toLowerCase();
-        return cellText === targetName || (targetName && cellText.endsWith(targetName));
-      }) || rows[idx] || rows[0];
+      const targetFull = (n.bodyName || '').trim().toLowerCase();
+      const targetShort = (n.shortLabel || '').trim().toLowerCase();
+      const cleanCell = r => (r.children[0]?.textContent || '').replace(/^[└─\s]+/, '').trim().toLowerCase();
+      const matchTr = (targetFull && rows.find(r => cleanCell(r) === targetFull))
+        || (targetShort && rows.find(r => cleanCell(r) === targetShort))
+        || (targetFull && rows.find(r => {
+          const c = cleanCell(r);
+          return c.endsWith(' ' + targetFull) || targetFull.endsWith(' ' + c);
+        }));
       if (matchTr) {
         openWebRowDetailFromTr(matchTr);
       }
@@ -4095,7 +4457,8 @@ function renderWebCockpitRadio(status, stations, presets, opts, fl) {
       lastWebRadioPresetsSig = pSig;
       presetsHost.innerHTML = presets.map((st, idx) => {
         const active = st.Id && curId && st.Id.toLowerCase() === curId.toLowerCase();
-        const label = st.Name.length > 18 ? `${st.Name.slice(0, 17)}…` : st.Name;
+        const rawName = String(st.Name || st.Id || '');
+        const label = rawName.length > 18 ? `${rawName.slice(0, 17)}…` : rawName;
         const borderStyle = active ? 'border-color:var(--hud-accent);color:var(--hud-accent);' : '';
         return `<button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;font-size:0.78rem;${borderStyle}" data-station-id="${escapeHtml(st.Id)}" onclick="playWebRadioPreset(this.dataset.stationId)">CH ${idx + 1} · ${escapeHtml(label)}</button>`;
       }).join('');
@@ -4173,8 +4536,8 @@ function applyWebLiveSpectrum(boxId, barsId, bands) {
 
 let webAudioMixerState = {};
 let webLocalAudioCtx = null;
-let webLocalSfxEnabled = localStorage.getItem('hudnopy_web_local_sfx') === '1';
-let webLocalRadioMirror = localStorage.getItem('hudnopy_web_local_radio') === '1';
+let webLocalSfxEnabled = safeStorageGet('hudnopy_web_local_sfx') === '1';
+let webLocalRadioMirror = safeStorageGet('hudnopy_web_local_radio') === '1';
 let webLocalRadioCurrentUrl = '';
 
 function playWebLocalClickSfx() {
@@ -4201,14 +4564,14 @@ function playWebLocalClickSfx() {
 
 function toggleWebLocalSfx(enabled) {
   webLocalSfxEnabled = !!enabled;
-  localStorage.setItem('hudnopy_web_local_sfx', webLocalSfxEnabled ? '1' : '0');
+  safeStorageSet('hudnopy_web_local_sfx', webLocalSfxEnabled ? '1' : '0');
   if (webLocalSfxEnabled) playWebLocalClickSfx();
 }
 window.toggleWebLocalSfx = toggleWebLocalSfx;
 
 function toggleWebLocalRadioMirror(enabled) {
   webLocalRadioMirror = !!enabled;
-  localStorage.setItem('hudnopy_web_local_radio', webLocalRadioMirror ? '1' : '0');
+  safeStorageSet('hudnopy_web_local_radio', webLocalRadioMirror ? '1' : '0');
   syncWebLocalRadioMirror(lastPayload && lastPayload.radioStatus, lastPayload && lastPayload.radioStations);
 }
 window.toggleWebLocalRadioMirror = toggleWebLocalRadioMirror;
@@ -4216,16 +4579,20 @@ window.toggleWebLocalRadioMirror = toggleWebLocalRadioMirror;
 function syncWebLocalRadioMirror(status, stations) {
   const audioEl = document.getElementById('webLocalRadioAudio');
   if (!audioEl) return;
-  if (!webLocalRadioMirror || !status || !status.IsPlaying) {
+  const st = (webLocalRadioMirror && status && status.IsPlaying && Array.isArray(stations))
+    ? stations.find(x => x.Id === status.StationId)
+    : null;
+  const url = st && st.StreamUrl ? safeHttpsUrl(st.StreamUrl) : null;
+  if (!url) {
     if (!audioEl.paused) audioEl.pause();
     if (audioEl.src) { audioEl.removeAttribute('src'); audioEl.load(); }
     webLocalRadioCurrentUrl = '';
     return;
   }
-  const st = Array.isArray(stations) ? stations.find(x => x.Id === status.StationId) : null;
-  const url = st && st.StreamUrl ? st.StreamUrl : '';
-  if (!url) return;
-  const vol = Math.max(0, Math.min(1, (Number(status.VolumePercent) || 45) / 100));
+  const rawVol = status.VolumePercent ?? 45;
+  const parsedVol = Number.isFinite(Number(rawVol)) ? Number(rawVol) : 45;
+  const isMuted = !!(webAudioMixerState && (webAudioMixerState.radioMuted || webAudioMixerState.masterMuted));
+  const vol = isMuted ? 0 : Math.max(0, Math.min(1, parsedVol / 100));
   audioEl.volume = status.IsDucked ? vol * 0.25 : vol;
   if (webLocalRadioCurrentUrl !== url) {
     webLocalRadioCurrentUrl = url;
@@ -4241,9 +4608,9 @@ function renderWebAudioMixer(mixer, radioStatus, radioStations) {
   const radCb = document.getElementById('webLocalRadioToggle');
   if (sfxCb) sfxCb.checked = webLocalSfxEnabled;
   if (radCb) radCb.checked = webLocalRadioMirror;
+  if (mixer) webAudioMixerState = mixer;
   syncWebLocalRadioMirror(radioStatus, radioStations);
   if (!mixer) return;
-  webAudioMixerState = mixer;
   const applyMuteSlider = (sliderId, minusId, plusId, valId, muteBtnId, savedVal, muted) => {
     const s = document.getElementById(sliderId);
     const m = document.getElementById(minusId);
@@ -4474,29 +4841,32 @@ function openWebRowDetailFromTr(tr) {
 
   // Cross-enrich NavRoute row with Spansh plotted waypoint + async local/EDSM/Spansh system intel
   const tbodyId = tr.parentElement?.id || '';
+  const opTr = operationsTranslations || {};
   let routeSystemNameToEnrich = '';
+  let routeSystemNameForCopy = '';
   let routeBaseFieldsSnapshot = null;
   let routeBaseSources = ['NavRoute.json'];
   if (tbodyId === 'routeTableBody' && fields.length > 1) {
     routeSystemNameToEnrich = (fields[1].value || '').trim();
+    routeSystemNameForCopy = routeSystemNameToEnrich;
     const sysNameLower = routeSystemNameToEnrich.toLowerCase();
     const spanshRows = [...document.querySelectorAll('#webSpanshRouteTableBody tr')];
     const matchRow = spanshRows.find(r => r.children.length >= 4 && (r.children[1].textContent || '').trim().toLowerCase() === sysNameLower);
     if (matchRow) {
       const det = (matchRow.children[3].textContent || '').trim();
-      if (det) fields.push({ label: 'Ruta Spansh', value: det });
+      if (det) fields.push({ label: opTr.routeSpanshTitle || 'Spansh Route', value: det });
       routeBaseSources.push('Spansh Route');
     }
     routeBaseFieldsSnapshot = fields.map(f => ({ label: f.label, value: f.value }));
     const cachedIntel = window.__routeSystemIntelCache && window.__routeSystemIntelCache[sysNameLower];
     if (cachedIntel) {
-      cachedIntel.fields.forEach(f => fields.push(f));
-      const allSrc = [...new Set([...routeBaseSources, ...(cachedIntel.sources || [])])];
-      fields.push({ label: 'Origen', value: allSrc.join(' + ') });
+      (Array.isArray(cachedIntel.fields) ? cachedIntel.fields : []).forEach(f => fields.push(f));
+      const allSrc = [...new Set([...routeBaseSources, ...(Array.isArray(cachedIntel.sources) ? cachedIntel.sources : [])])];
+      fields.push({ label: opTr.routeIntelSource || 'Source', value: allSrc.join(' + ') });
       routeSystemNameToEnrich = '';
     } else {
-      fields.push({ label: 'Inteligencia externa', value: 'Consultando EDSM / Spansh...' });
-      fields.push({ label: 'Origen', value: routeBaseSources.join(' + ') });
+      fields.push({ label: opTr.routeIntelSection || 'External Intel', value: opTr.routeIntelLoading || 'Querying EDSM / Spansh...' });
+      fields.push({ label: opTr.routeIntelSource || 'Source', value: routeBaseSources.join(' + ') });
     }
   }
 
@@ -4666,8 +5036,8 @@ function openWebRowDetailFromTr(tr) {
   }).join('');
 
   currentWebRowDetailText = `${category}: ${title}\n` + fields.map(f => `${f.label}: ${f.value}`).join('\n');
-  if (routeSystemNameToEnrich) {
-    const sysCopy = routeSystemNameToEnrich;
+  if (routeSystemNameForCopy) {
+    const sysCopy = routeSystemNameForCopy;
     rowContextActions.push({ label: `📋 ${sysCopy}`, onClick: () => copyWebQuickText(sysCopy) });
   }
   const covasBox = document.getElementById('webRowDetailCovasBox');
@@ -4688,7 +5058,7 @@ function openWebRowDetailFromTr(tr) {
         if (currentWebRowDetailTr !== targetTr || overlay.hidden) return;
         const merged = [...routeBaseFieldsSnapshot, ...(Array.isArray(data.fields) ? data.fields : [])];
         const allSrc = [...new Set([...routeBaseSources, ...(Array.isArray(data.sources) ? data.sources : [])])];
-        merged.push({ label: 'Origen', value: allSrc.join(' + ') });
+        merged.push({ label: opTr.routeIntelSource || 'Source', value: allSrc.join(' + ') });
         fieldsEl.innerHTML = merged.map(f => {
           const wide = String(f.value || '').length > 48 || String(f.value || '').includes('\n') ? ' wide' : '';
           return `<div class="row-detail-field${wide}">` +
@@ -4766,9 +5136,15 @@ function refreshWebRowDetailCovasButtonState() {
     : `🤖 ${dp.askCovas || 'Ask COVAS'}`;
 }
 
+let rowDetailCovasSeq = 0;
+
 async function askWebCovasFromRowDetail() {
   if (webAiBusy || !currentWebRowDetailCovasPrompt || !canShowWebRowDetailCovas()) return;
   const prompt = currentWebRowDetailCovasPrompt;
+  const mySeq = ++rowDetailCovasSeq;
+  const targetTr = currentWebRowDetailTr;
+  const targetDashIdx = currentWebDashboardCardIndex;
+  const overlay = document.getElementById('webRowDetailOverlay');
   const dp = (lastPayload && lastPayload.detailPopup) || {};
   const box = document.getElementById('webRowDetailCovasBox');
   const replyEl = document.getElementById('webRowDetailCovasReply');
@@ -4788,11 +5164,13 @@ async function askWebCovasFromRowDetail() {
     const data = await postWebJson('/api/ai/ask', { prompt });
     const reply = data.reply || '---';
     appendLog('COVAS', reply);
-    if (replyEl) replyEl.textContent = reply;
+    const sameTarget = mySeq === rowDetailCovasSeq && currentWebRowDetailTr === targetTr && currentWebDashboardCardIndex === targetDashIdx && overlay && !overlay.hidden;
+    if (replyEl && sameTarget) replyEl.textContent = reply;
   } catch (err) {
     const errText = `⚠ ${String(err)}`;
     appendLog('COVAS', errText);
-    if (replyEl) replyEl.textContent = errText;
+    const sameTarget = mySeq === rowDetailCovasSeq && currentWebRowDetailTr === targetTr && currentWebDashboardCardIndex === targetDashIdx && overlay && !overlay.hidden;
+    if (replyEl && sameTarget) replyEl.textContent = errText;
   } finally {
     webAiBusy = false;
     if (sendBtn) sendBtn.disabled = false;
@@ -5034,8 +5412,8 @@ function openWebDashboardCardDetail(index) {
       if (profileRows.length > 0) {
         fields.push({ label: dp.summary || 'Summary', value: profileRows.slice(0, 8).map(r => `${r.name || r.Name || ''}: ${r.value || r.Value || ''}`).join('\n') });
       }
-      const edsyUrl = payload.loadoutLinks?.edsyUrl || payload.loadoutLinks?.edsy;
-      const coriolisUrl = payload.loadoutLinks?.coriolisUrl || payload.loadoutLinks?.coriolis;
+      const edsyUrl = safeHttpsUrl(payload.loadoutLinks?.edsyUrl || payload.loadoutLinks?.edsy || '');
+      const coriolisUrl = safeHttpsUrl(payload.loadoutLinks?.coriolisUrl || payload.loadoutLinks?.coriolis || '');
       if (edsyUrl) {
         actions.push({ label: fl.exportEdsy || '🔗 EDSY', onClick: () => window.open(edsyUrl, '_blank', 'noopener,noreferrer') });
       }
@@ -5221,7 +5599,7 @@ async function copyWebRowDetail() {
   if (!currentWebRowDetailText) return;
   try {
     await navigator.clipboard.writeText(currentWebRowDetailText);
-    showToast('✓ Copiado');
+    showToast((inputTranslations && inputTranslations.webCopied) || '✓ Copied');
   } catch { }
 }
 window.copyWebRowDetail = copyWebRowDetail;
@@ -5280,9 +5658,9 @@ document.addEventListener('keydown', e => {
     }
   }, { passive: true });
 })();
-let webHapticsEnabled = localStorage.getItem('hudnopy_web_haptics') !== '0';
+let webHapticsEnabled = safeStorageGet('hudnopy_web_haptics') !== '0';
 let webWakeLockSentinel = null;
-let webWakeLockDesired = localStorage.getItem('hudnopy_web_wakelock') === '1';
+let webWakeLockDesired = safeStorageGet('hudnopy_web_wakelock') === '1';
 let webWakeLockAutoFromFullscreen = false;
 
 function triggerWebHaptic(kind = 'tap') {
@@ -5296,7 +5674,7 @@ function triggerWebHaptic(kind = 'tap') {
 
 function toggleWebHaptics(enabled) {
   webHapticsEnabled = !!enabled;
-  localStorage.setItem('hudnopy_web_haptics', webHapticsEnabled ? '1' : '0');
+  safeStorageSet('hudnopy_web_haptics', webHapticsEnabled ? '1' : '0');
   if (webHapticsEnabled) triggerWebHaptic('tap');
 }
 window.toggleWebHaptics = toggleWebHaptics;
@@ -5372,11 +5750,11 @@ async function toggleWebWakeLock() {
   webWakeLockAutoFromFullscreen = false;
   if (webWakeLockDesired || webWakeLockSentinel) {
     webWakeLockDesired = false;
-    localStorage.setItem('hudnopy_web_wakelock', '0');
+    safeStorageSet('hudnopy_web_wakelock', '0');
     await releaseWebWakeLock();
   } else {
     webWakeLockDesired = true;
-    localStorage.setItem('hudnopy_web_wakelock', '1');
+    safeStorageSet('hudnopy_web_wakelock', '1');
     await acquireWebWakeLock();
   }
 }

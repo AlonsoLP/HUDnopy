@@ -34,16 +34,17 @@ public partial class EliteFileWatcherService
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var doc = JsonDocument.Parse(fs);
             var root = doc.RootElement;
+            uint parsedFlags = 0;
             bool hasFlagsNumber = root.TryGetProperty("Flags", out var flagsProp) &&
-                flagsProp.ValueKind == JsonValueKind.Number;
+                flagsProp.ValueKind == JsonValueKind.Number &&
+                flagsProp.TryGetUInt32(out parsedFlags);
 
-            if (hasFlagsNumber)
-                _state.RawFlags = flagsProp.GetUInt32();
-            else
-                _state.RawFlags = 0;
+            _state.RawFlags = hasFlagsNumber ? parsedFlags : 0;
 
-            if (root.TryGetProperty("Flags2", out var flags2Prop) && flags2Prop.ValueKind == JsonValueKind.Number)
-                _state.RawFlags2 = flags2Prop.GetUInt32();
+            if (root.TryGetProperty("Flags2", out var flags2Prop) &&
+                flags2Prop.ValueKind == JsonValueKind.Number &&
+                flags2Prop.TryGetUInt32(out uint parsedFlags2))
+                _state.RawFlags2 = parsedFlags2;
             else
                 _state.RawFlags2 = 0;
 
@@ -64,29 +65,36 @@ public partial class EliteFileWatcherService
 
             if (root.TryGetProperty("Pips", out var pipsProp) &&
                 pipsProp.ValueKind == JsonValueKind.Array &&
-                pipsProp.GetArrayLength() >= 3)
+                pipsProp.GetArrayLength() >= 3 &&
+                pipsProp[0].ValueKind == JsonValueKind.Number && pipsProp[0].TryGetInt32(out int p0) &&
+                pipsProp[1].ValueKind == JsonValueKind.Number && pipsProp[1].TryGetInt32(out int p1) &&
+                pipsProp[2].ValueKind == JsonValueKind.Number && pipsProp[2].TryGetInt32(out int p2))
             {
-                _state.PipsSys = pipsProp[0].GetInt32() / 2.0;
-                _state.PipsEng = pipsProp[1].GetInt32() / 2.0;
-                _state.PipsWep = pipsProp[2].GetInt32() / 2.0;
+                _state.PipsSys = p0 / 2.0;
+                _state.PipsEng = p1 / 2.0;
+                _state.PipsWep = p2 / 2.0;
             }
 
-            if (root.TryGetProperty("FireGroup", out var fgProp))
-                _state.FireGroup = fgProp.GetInt32();
+            if (root.TryGetProperty("FireGroup", out var fgProp) &&
+                fgProp.ValueKind == JsonValueKind.Number && fgProp.TryGetInt32(out int fg))
+                _state.FireGroup = fg;
 
-            if (root.TryGetProperty("GuiFocus", out var gfProp))
-                _state.GuiFocus = gfProp.GetInt32();
+            if (root.TryGetProperty("GuiFocus", out var gfProp) &&
+                gfProp.ValueKind == JsonValueKind.Number && gfProp.TryGetInt32(out int gf))
+                _state.GuiFocus = gf;
 
             if (root.TryGetProperty("Fuel", out var fuelProp) && fuelProp.ValueKind == JsonValueKind.Object)
             {
                 bool hasMain = false;
-                if (fuelProp.TryGetProperty("FuelMain", out var fm) && fm.ValueKind == JsonValueKind.Number)
+                if (fuelProp.TryGetProperty("FuelMain", out var fm) &&
+                    fm.ValueKind == JsonValueKind.Number && fm.TryGetDouble(out double fmVal) && double.IsFinite(fmVal))
                 {
-                    _state.FuelMain = Math.Round(fm.GetDouble(), 2);
+                    _state.FuelMain = Math.Round(fmVal, 2);
                     hasMain = true;
                 }
-                if (fuelProp.TryGetProperty("FuelReservoir", out var fr) && fr.ValueKind == JsonValueKind.Number)
-                    _state.FuelReservoir = Math.Round(fr.GetDouble(), 2);
+                if (fuelProp.TryGetProperty("FuelReservoir", out var fr) &&
+                    fr.ValueKind == JsonValueKind.Number && fr.TryGetDouble(out double frVal) && double.IsFinite(frVal))
+                    _state.FuelReservoir = Math.Round(frVal, 2);
                 _state.HasFuelTelemetry = hasMain;
             }
             else
@@ -94,32 +102,39 @@ public partial class EliteFileWatcherService
                 _state.HasFuelTelemetry = false;
             }
 
-            if (root.TryGetProperty("Cargo", out var cargoProp))
-                _state.CargoUsed = (int)Math.Round(cargoProp.GetDouble());
+            if (root.TryGetProperty("Cargo", out var cargoProp) &&
+                cargoProp.ValueKind == JsonValueKind.Number && cargoProp.TryGetDouble(out double cargoVal) && double.IsFinite(cargoVal))
+                _state.CargoUsed = (int)Math.Round(cargoVal);
 
-            if (root.TryGetProperty("LegalState", out var legalProp))
+            if (root.TryGetProperty("LegalState", out var legalProp) && legalProp.ValueKind == JsonValueKind.String)
                 _state.LegalState = legalProp.GetString() ?? "Clean";
 
-            if (root.TryGetProperty("Balance", out var balProp))
-                _state.Credits = balProp.GetInt64();
+            if (root.TryGetProperty("Balance", out var balProp) &&
+                balProp.ValueKind == JsonValueKind.Number && balProp.TryGetInt64(out long balVal))
+                _state.Credits = balVal;
 
-            if (root.TryGetProperty("BodyName", out var bodyProp))
+            if (root.TryGetProperty("BodyName", out var bodyProp) && bodyProp.ValueKind == JsonValueKind.String)
                 _state.BodyName = bodyProp.GetString() ?? "";
 
-            if (root.TryGetProperty("Latitude", out var latProp))
-                _state.Latitude = Math.Round(latProp.GetDouble(), 4);
+            if (root.TryGetProperty("Latitude", out var latProp) &&
+                latProp.ValueKind == JsonValueKind.Number && latProp.TryGetDouble(out double latVal) && double.IsFinite(latVal))
+                _state.Latitude = Math.Round(latVal, 4);
 
-            if (root.TryGetProperty("Longitude", out var lonProp))
-                _state.Longitude = Math.Round(lonProp.GetDouble(), 4);
+            if (root.TryGetProperty("Longitude", out var lonProp) &&
+                lonProp.ValueKind == JsonValueKind.Number && lonProp.TryGetDouble(out double lonVal) && double.IsFinite(lonVal))
+                _state.Longitude = Math.Round(lonVal, 4);
 
-            if (root.TryGetProperty("Altitude", out var altProp))
-                _state.Altitude = Math.Round(altProp.GetDouble(), 1);
+            if (root.TryGetProperty("Altitude", out var altProp) &&
+                altProp.ValueKind == JsonValueKind.Number && altProp.TryGetDouble(out double altVal) && double.IsFinite(altVal))
+                _state.Altitude = Math.Round(altVal, 1);
 
-            if (root.TryGetProperty("Heading", out var headProp))
-                _state.Heading = Math.Round(headProp.GetDouble(), 0);
+            if (root.TryGetProperty("Heading", out var headProp) &&
+                headProp.ValueKind == JsonValueKind.Number && headProp.TryGetDouble(out double headVal) && double.IsFinite(headVal))
+                _state.Heading = Math.Round(headVal, 0);
             if (root.TryGetProperty("PlanetRadius", out var radiusProp) &&
                 radiusProp.ValueKind == JsonValueKind.Number &&
-                radiusProp.TryGetDouble(out double planetRadius))
+                radiusProp.TryGetDouble(out double planetRadius) &&
+                double.IsFinite(planetRadius))
                 _state.PlanetRadius = planetRadius;
 
             if (root.TryGetProperty("Destination", out var destProp) &&
@@ -223,7 +238,10 @@ public partial class EliteFileWatcherService
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             MarkSnapshotFileRead(path);
             if (_hasCompletedInitialJournalLoad && hadStamp)
+            {
+                SyncPublishedStateSnapshot();
                 SnapshotFileUpdated?.Invoke("NavRoute", doc.RootElement.Clone());
+            }
         }
         catch
         {
@@ -318,7 +336,10 @@ public partial class EliteFileWatcherService
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             MarkSnapshotFileRead(path);
             if (_hasCompletedInitialJournalLoad && hadStamp)
+            {
+                SyncPublishedStateSnapshot();
                 SnapshotFileUpdated?.Invoke("Market", root.Clone());
+            }
         }
         catch
         {
@@ -367,7 +388,10 @@ public partial class EliteFileWatcherService
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             MarkSnapshotFileRead(path);
             if (_hasCompletedInitialJournalLoad && hadStamp)
+            {
+                SyncPublishedStateSnapshot();
                 SnapshotFileUpdated?.Invoke("Outfitting", root.Clone());
+            }
         }
         catch
         {
@@ -452,7 +476,10 @@ public partial class EliteFileWatcherService
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             MarkSnapshotFileRead(path);
             if (_hasCompletedInitialJournalLoad && hadStamp)
+            {
+                SyncPublishedStateSnapshot();
                 SnapshotFileUpdated?.Invoke("Shipyard", root.Clone());
+            }
         }
         catch
         {
@@ -685,6 +712,7 @@ public partial class EliteFileWatcherService
         fileName.Equals("Outfitting.json", StringComparison.OrdinalIgnoreCase) ||
         fileName.Equals("Shipyard.json", StringComparison.OrdinalIgnoreCase) ||
         fileName.Equals("ModulesInfo.json", StringComparison.OrdinalIgnoreCase) ||
+        fileName.Equals("Backpack.json", StringComparison.OrdinalIgnoreCase) ||
         fileName.Equals("ShipLocker.json", StringComparison.OrdinalIgnoreCase) ||
         fileName.Equals("FCMaterials.json", StringComparison.OrdinalIgnoreCase);
 
@@ -699,7 +727,6 @@ public partial class EliteFileWatcherService
             if (!root.TryGetProperty("Modules", out var modulesProp) || modulesProp.ValueKind != JsonValueKind.Array)
                 return;
 
-            var seenSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var module in modulesProp.EnumerateArray())
             {
                 string slot = ReadJsonString(module, "Slot");
@@ -707,7 +734,6 @@ public partial class EliteFileWatcherService
                 if (string.IsNullOrWhiteSpace(slot) || string.IsNullOrWhiteSpace(item))
                     continue;
 
-                seenSlots.Add(slot);
                 if (!_shipModulesBySlot.TryGetValue(slot, out var existing) ||
                     !string.Equals(existing.Item, item, StringComparison.OrdinalIgnoreCase))
                 {
@@ -726,19 +752,49 @@ public partial class EliteFileWatcherService
                     existing.Priority = prio + 1;
             }
 
-            if (seenSlots.Count > 0)
-            {
-                var removedSlots = _shipModulesBySlot.Keys.Where(k => !seenSlots.Contains(k)).ToList();
-                foreach (string removed in removedSlots)
-                    _shipModulesBySlot.Remove(removed);
-            }
-
+            // Note: ModulesInfo.json only reports powered/panel modules (omitting bulkheads, cargo racks, fuel tanks, HRPs),
+            // so do not purge passive Loadout slots missing from ModulesInfo.json.
             SyncShipModulesToState();
             MarkSnapshotFileRead(path);
         }
         catch
         {
             // Ignorar lectura concurrente
+        }
+    }
+
+    private void ReadBackpackJson(string path)
+    {
+        if (!ShouldReadSnapshotFile(path)) return;
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var doc = JsonDocument.Parse(fs);
+            ParseBackpackElement(doc.RootElement);
+            MarkSnapshotFileRead(path);
+        }
+        catch
+        {
+            // Ignorar lectura concurrente
+        }
+    }
+
+    private void ParseBackpackElement(JsonElement data)
+    {
+        var items = new List<BackpackItem>();
+        foreach (string category in new[] { "Items", "Components", "Consumables", "Data" })
+            AppendBackpackItems(items, data, category);
+        if (items.Count > 0 ||
+            data.TryGetProperty("Items", out _) ||
+            data.TryGetProperty("Components", out _) ||
+            data.TryGetProperty("Consumables", out _) ||
+            data.TryGetProperty("Data", out _))
+        {
+            _state.BackpackInventory = items
+                .Where(static i => i.Count > 0)
+                .OrderBy(static i => i.Type, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(static i => i.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
         }
     }
 
@@ -821,7 +877,10 @@ public partial class EliteFileWatcherService
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             MarkSnapshotFileRead(path);
             if (_hasCompletedInitialJournalLoad && hadStamp)
+            {
+                SyncPublishedStateSnapshot();
                 SnapshotFileUpdated?.Invoke("FCMaterials", root.Clone());
+            }
         }
         catch
         {

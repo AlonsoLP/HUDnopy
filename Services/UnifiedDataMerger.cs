@@ -84,9 +84,11 @@ public static class UnifiedDataMerger
                 MyReputation = fac.MyReputation,
                 ActiveStates = !string.IsNullOrWhiteSpace(bgsMatch?.ActiveStates) ? bgsMatch.ActiveStates : "—",
                 PendingStates = !string.IsNullOrWhiteSpace(bgsMatch?.PendingStates) ? bgsMatch.PendingStates : "—",
-                UpdatedDisplay = bgsMatch is not null && bgsMatch.UpdatedAtUtc != default
-                    ? bgsMatch.UpdatedAtUtc.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)
-                    : (isLocalJournal ? "Live" : "EDSM"),
+                UpdatedDisplay = isLocalJournal
+                    ? "Live"
+                    : (bgsMatch is not null && bgsMatch.UpdatedAtUtc != default
+                        ? bgsMatch.UpdatedAtUtc.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)
+                        : "EDSM"),
                 IsWatched = fac.IsWatched || bgsMatch is not null,
                 IsInCurrentSystem = true,
                 DataSource = string.Join(" + ", sources)
@@ -99,7 +101,7 @@ public static class UnifiedDataMerger
             {
                 if (string.IsNullOrWhiteSpace(w.FactionName)) continue;
                 string key = $"{w.FactionName.Trim()}|{w.SystemName.Trim()}";
-                if (usedWatchKeys.Contains(key)) continue;
+                if (!usedWatchKeys.Add(key)) continue;
 
                 bool sameSystem = !string.IsNullOrWhiteSpace(currentSystem) &&
                     string.Equals(w.SystemName.Trim(), currentSystem.Trim(), StringComparison.OrdinalIgnoreCase);
@@ -310,6 +312,7 @@ public static class UnifiedDataMerger
             }
         }
 
+        var extraOrderRows = new List<UnifiedCarrierItem>();
         if (orders is not null)
         {
             foreach (var o in orders)
@@ -321,16 +324,44 @@ public static class UnifiedDataMerger
                     row = new UnifiedCarrierItem { Commodity = key };
                     byName[key] = row;
                 }
-                row.OrderType = o.OrderType;
-                row.OrderQuantity = o.Quantity;
-                row.OrderPrice = o.Price;
+
+                if (string.IsNullOrWhiteSpace(row.OrderType) ||
+                    string.Equals(row.OrderType, o.OrderType, StringComparison.OrdinalIgnoreCase))
+                {
+                    row.OrderType = o.OrderType;
+                    row.OrderQuantity = o.Quantity;
+                    row.OrderPrice = o.Price;
+                }
+                else
+                {
+                    var existingExtra = extraOrderRows.FirstOrDefault(r =>
+                        string.Equals(r.Commodity, key, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(r.OrderType, o.OrderType, StringComparison.OrdinalIgnoreCase));
+                    if (existingExtra is not null)
+                    {
+                        existingExtra.OrderQuantity = o.Quantity;
+                        existingExtra.OrderPrice = o.Price;
+                    }
+                    else
+                    {
+                        extraOrderRows.Add(new UnifiedCarrierItem
+                        {
+                            Commodity = row.Commodity,
+                            OrderType = o.OrderType,
+                            OrderQuantity = o.Quantity,
+                            OrderPrice = o.Price
+                        });
+                    }
+                }
             }
         }
 
         return byName.Values
+            .Concat(extraOrderRows)
             .OrderByDescending(static i => !string.IsNullOrWhiteSpace(i.OrderType))
             .ThenByDescending(static i => i.StockQuantity)
             .ThenBy(static i => i.Commodity, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static i => i.OrderType, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
@@ -390,17 +421,23 @@ public static class UnifiedDataMerger
             if (!sources.Contains("Journal/cAPI")) sources.Add("Journal/cAPI");
         }
 
-        if (config.SystemNotes is not null &&
-            config.SystemNotes.TryGetValue(sys, out string? note) &&
-            !string.IsNullOrWhiteSpace(note))
+        string? note = null;
+        List<SurfaceBookmarkItem> bookmarks;
+        lock (ConfigService.StateSyncRoot)
+        {
+            if (config.SystemNotes is not null)
+                config.SystemNotes.TryGetValue(sys, out note);
+            bookmarks = (config.SurfaceBookmarks ?? new List<SurfaceBookmarkItem>())
+                .Where(b => string.Equals((b.SystemName ?? "").Trim(), sys, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        if (!string.IsNullOrWhiteSpace(note))
         {
             fields.Add(("Nota personal", note.Trim()));
             if (!sources.Contains("Notas")) sources.Add("Notas");
         }
 
-        var bookmarks = (config.SurfaceBookmarks ?? new List<SurfaceBookmarkItem>())
-            .Where(b => string.Equals((b.SystemName ?? "").Trim(), sys, StringComparison.OrdinalIgnoreCase))
-            .ToList();
         if (bookmarks.Count > 0)
         {
             fields.Add(("Marcadores superficie", string.Join(", ", bookmarks.Take(4).Select(static b => $"{b.Label} ({b.BodyName})"))));

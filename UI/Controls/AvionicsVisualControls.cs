@@ -557,6 +557,9 @@ public sealed class SurfaceHsiCompassControl : Canvas
 
     public void Update(double? headingDeg, double? targetBearingDeg, string distanceText, IReadOnlyDictionary<string, string>? labels = null)
     {
+        headingDeg = headingDeg is double h && double.IsFinite(h) ? h : null;
+        targetBearingDeg = targetBearingDeg is double b && double.IsFinite(b) ? b : null;
+
         Color accent = AvionicsBrushHelper.ResolveColor(this, "HudAccentBrush", Color.FromRgb(255, 113, 0));
         Color secondary = AvionicsBrushHelper.ResolveColor(this, "HudSecondaryBrush", Color.FromRgb(0, 212, 255));
         string cN = labels is not null && labels.TryGetValue("compassNorth", out var vN) ? vN : "N";
@@ -580,7 +583,7 @@ public sealed class SurfaceHsiCompassControl : Canvas
             Height = r * 2,
             Stroke = AvionicsBrushHelper.AlphaBrush(accent, 140),
             StrokeThickness = 1.4,
-            Fill = new SolidColorBrush(Color.FromRgb(7, 10, 15))
+            Fill = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(7, 10, 15), 255)
         };
         SetLeft(ring, cx - r);
         SetTop(ring, cy - r);
@@ -878,7 +881,7 @@ public sealed class SegmentedBarControl : StackPanel
             var rect = new Border
             {
                 Background = AvionicsBrushHelper.AlphaBrush(col, 220),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(8, 10, 14)),
+                BorderBrush = AvionicsBrushHelper.AlphaBrush(Color.FromRgb(8, 10, 14), 255),
                 BorderThickness = new Thickness(0, 0, 1, 0),
                 ToolTip = $"{seg.Label}: {seg.Value:0.#} ({seg.Value / total * 100:0.#}%)"
             };
@@ -1013,6 +1016,11 @@ public sealed class AudioSpectrumVisualizerControl : Border
 
         _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(75) };
         _timer.Tick += (_, _) => StepAnimation();
+        Loaded += (_, _) =>
+        {
+            if (IsVisible && _active && !_timer.IsEnabled)
+                _timer.Start();
+        };
         Unloaded += (_, _) => _timer.Stop();
         IsVisibleChanged += (_, _) =>
         {

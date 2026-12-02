@@ -1,33 +1,60 @@
-# HUDnopy Wiki
+# HUDnopy Documentation
 
-> **Current Version:** `v0.5.0` *(2D System Map, Subspace Audio, 69 Alerts & Touch-First Immersion release: Interactive 2D Orbital System Map & Exobiology Radar, 69 native alerts in 7 collapsible role-based groups, 21-station Subspace Cockpit Radio with real 24-band FFT & 4-channel WASAPI Audio Mixer, Touch-First Control Deck Editor with `★ Favorites`, Galpedia station lore, Click-Through Tactical Overlay, Installable PWA with 1-click HTTPS trust, Resident Offline Whisper STT, First-Run Wizard, live External Services LED Health Monitor, sanitized Crash/Issue Diagnostics, and 38 automated CI test suites).*
+> **Current Version:** `v0.6.0` — **Touch-First Cockpit UX, COVAS Level 3 Config Proposals, Unified Settings & Deep Security Hardening.**
+> Verified against the full codebase: **7 operational views (28 sub-sections)** + **10 Desktop Settings sub-tabs (44 accordions)**, **14 Header Telemetry Modules**, **Universal Touch Detail Inspector**, **69 native alerts** in 7 collapsible groups, **21-station Subspace Cockpit Radio**, **11-voice Piper Neural TTS daemon**, **Offline Whisper STT (`tiny`/`base`)**, **36 whitelisted COVAS Level 3 config keys**, **21 Exobiology genera (`100–1000 m`)**, **7 Spansh route modes**, **11 Engineering Wishlist blueprints**, **10 opt-in community integrations**, **Windows DPAPI encryption**, and **46 automated CI regression test suites**.
 
-Welcome to the official documentation for **HUDnopy** — an open-source Elite Dangerous telemetry HUD, Web MFD, Fleet Carrier manager, Spansh toolkit, and voice-enabled AI Copilot.
+HUDnopy is an open-source, local-first Windows companion application for **Elite Dangerous** featuring a native **.NET 10 / WPF** desktop telemetry HUD, an embedded **ASP.NET Core Kestrel HTTPS + WebSocket** responsive Web MFD & PWA for tablets/second monitors, a streaming multi-provider AI Copilot (**COVAS**), and verified **6-language localization** (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
+
+---
+
+## Highlights in v0.6.0
+
+- **Universal Touch Detail Inspector & Tappable Cockpit:** Every Dashboard KPI card (all 7), Header Telemetry Module (all 14), DataGrid/Web table row, bottom status bar text, and External Services Health card opens the frameless `RowDetailOverlay` with horizontal swipe / `◀` / `▶` navigation, contextual 1-tap actions, inline **`🤖 Ask COVAS`**, and 94+ localized popup labels (`DetailPopupTranslations`).
+- **14 Compact Header Modules & Upgraded Circular Vitals:** Unified `44×44` circular `hullShield`, `fuel`, and `cargo` gauges plus vertical 3-column `SYS | ENG | WEP` power pips (`SYS/ENG/WEP` localized in all 6 languages), `jumps`, `target`, `missions`, `unsold`, galactic `utcClock`, and live `radio` — toggled from a collapsible `Essential / All / None` chip selector.
+- **COVAS Level 3 Config Auditor, WhatsApp Chat Bubbles & Voice Ergonomics:** On-demand secret-free config auditing (`QueryAppConfigAudit`), floating FIFO confirmation popup across every tab (`1/N` queue, 120s TTL, `✓✓ Apply All`, zero-LLM 6-language voice confirm/dismiss across **36 whitelisted keys**), WhatsApp-style bubbles with double-tap copy, pinned 18-band live Goertzel microphone spectrum, **Hot-Plug Mic Auto-Disable**, **PTT Auto-Stop**, phonetic/Levenshtein fuzzy **Wake Word** + opt-in **Follow-Up Window (5–60 s)**, and `900 ms` **Barge-In** pre-buffer protection.
+- **Unified Settings Redesign, Connected Devices & PWA Polish:** Holographic **Settings → About** (`24 FPS` animations auto-paused when hidden + `EnableUiVisualEffects` toggle), single-column touch typography (`12 / 12.5 / 14 pt`, `MinHeight="38"`+), exclusive persisted accordions per tab, **Per-Alert Exclusive Popup vs Top Banner** visual style + dismissible `×` banner, **Settings → Web Server** **Connected Devices & Session IP Blocklist** (with `1008` disconnect + `RevokeTokensForIp`), and tablet/mobile PWA **Fullscreen (`⛶`)**, smart **Screen Wake Lock (`☀`)**, **Haptic Feedback**, and `hudnopy-shell-v0.6.0` Service Worker.
+- **Second-Round Deep Hardening (Blocks A–H, 46 CI Suites):** Multi-part Journal rollover, `±180°` antimeridian Exobiology sample projection, `InMainShip` alert gating, recursive hands-free macro safety, multi-preset `.binds` scope isolation, Windows DPAPI secret storage, RFC `Accept-Encoding q=0` compliance, CSV formula-injection neutralization (`CWE-1236`), and **46 automated CI regression suites**.
+
+---
+
+## Feature Parity Matrix (Desktop vs. Web HUD)
+
+| Feature Area | Exact Location | Desktop WPF | Web HUD / PWA |
+| --- | --- | :---: | :---: |
+| **Live Header Bar (14 Modules)** | Global top bar | ✅ | ✅ |
+| **Dashboard (7 KPI Cards & 45-Pad Locator)** | **Dashboard** (`summary`, `alerts-activity`) | ✅ | ✅ |
+| **Ship Status, Systems, Modules (EDSY/Coriolis), On-Foot, Combat & Massacres** | **Flight** (`5` sub-sections) | ✅ | ✅ |
+| **Current System, Galpedia, Route + Spansh 7-Mode Plotter, 2D Map, Exobiology Radar, Surface Compass, Fleet Carrier & Spansh Searches** | **Navigation** (`6` sub-sections) | ✅ | ✅ |
+| **Missions, Passengers, Mining Prospector + Pristine Rings, Colonisation + Suppliers** | **Operations** (`4` sub-sections) | ✅ | ✅ |
+| **Cargo, Materials, Engineers & Wishlist, Backpack/Locker, Market (+ Ardent & Spansh Trade), Outfitting, Shipyard (+ EDSM Fallback)** | **Inventory** (`7` sub-sections) | ✅ | ✅ |
+| **COVAS AI Copilot, GalNet, Cockpit Radio, Exploration Milestones, Journal/Expedition Analytics, Commander Profile** | **Activity** (`6` sub-sections) | ✅ | ✅ |
+| **Touch Control Deck** (`★ Favorites` + 4 Auto-Contexts: `combat`, `srv`, `onfoot`, `landing` + Manual) | **Controls** (`controls`) | ✅ | ✅ |
+| **Universal Touch Detail Inspector** + Inline `🤖 Ask COVAS` | Any KPI card / Header / Row / Status bar | ✅ | ✅ |
+| **COVAS Level 3 Floating Popup** + Voice Confirm | Global top-center across all views | ✅ | ✅ |
+| **Settings** (Themes, Game Paths, Web Server, Integrations, AI, Audio/Radio, Alerts, Deck Editor, Diagnostics, About) | **Settings** (`10` sub-tabs, `44` accordions) | ✅ | ❌ *(Host-only security)* |
+
+---
 
 ## Documentation Index
 
 ### Getting Started
-1. **[Installation and Configuration](Installation-and-Configuration.md)**
-   - Building from source, First-Run Wizard, game folder paths, HUD/EDHM themes, font scaling, and Click-Through Tactical Overlay.
+- **[Installation & Setup](Installation-and-Setup.md)** — Requirements, Installer/Portable/Source builds (**46 suites**), `%LocalAppData%` fallback, First-Run Wizard, **7 exact HUD Theme Presets**, **4 XML/EDHM import paths**, fluid font scale, `InputConstraint`, and holographic **About**.
+- **[Cockpit UI & Navigation Guide](Cockpit-UI-Guide.md)** — Complete guided tour of all **7 operational views (28 sub-sections)**, all **7 Dashboard KPI cards**, all **14 Header Telemetry Modules**, the **Universal Touch Detail Inspector**, **Click-Through Tactical Overlay (`Ctrl+Alt+O`)**, and the **10 Settings sub-tabs (44 accordions)**.
 
-### Cockpit Features
-2. **[Alerts, Audio and Subspace Radio](Alerts-Audio-and-Radio.md)**
-   - 69 native alerts in 7 collapsible groups, presets & thresholds, 4-channel WASAPI audio mixer, custom sound libraries, and 21-station Subspace Cockpit Radio with 24-band FFT.
-3. **[AI Copilot and Voice (COVAS, Whisper & Piper TTS)](AI-Copilot-and-Voice.md)**
-   - Ollama/LM Studio, Google Gemini, or OpenAI-compatible providers; Push-to-Talk; Hands-Free VAD; Resident Offline Whisper STT; and Piper Neural TTS.
-4. **[Spansh and Commander Tools](Spansh-and-Commander-Tools.md)**
-   - Interactive 2D Orbital System Map, 2D Exobiology Radar, Row Detail HUD Popup, Spansh route/trade/mining plotters, Galpedia, and Fleet Carrier tritium calculator.
-5. **[Keybindings and Control Deck](Keybindings-and-Control-Deck.md)**
-   - `.binds` profile parsing, Touch-First Control Deck Editor (`Settings → Deck`), `★ Favorites`, automatic context switching, and multi-step macros.
+### Flight, Exploration & Operations
+- **[Flight, Combat & Docking](Flight-Combat-and-Docking.md)** — Ship systems, **45-pad Landing Pad Locator**, **EDSY/Coriolis** export, **Combat & Massacres** (`Flight`), On-Foot vitals, **Spherical Surface Compass & Bookmarks**, and **Journal / Historical Expedition Analytics** (safe CSV/JSON/Markdown exports).
+- **[Exploration, 2D Map & Exobiology](Exploration-Map-and-Exobiology.md)** — **2D Orbital System Map**, **2D Exobiology Sample Radar**, full table of **21 Exobiology Genera (`100–1000 m`) & payouts**, **6 Body Anomaly Detectors**, and **Universal Cartographics** calculation formulas.
+- **[Operations, Inventory & Fleet Carrier](Operations-Inventory-and-Carrier.md)** — Missions, Passengers, Mining Prospector, Colonisation, Cargo/Market/Outfitting/Shipyard, Materials + **11 curated Engineering Wishlist blueprints**, and full **Fleet Carrier Manager** (Tritium curve, runway & concurrent cAPI orders).
+- **[Spansh, GalNet & Galpedia](Spansh-GalNet-and-Galpedia.md)** — All **7 Spansh Route Plotters**, CSV Import, Nearest Services, Ship/Module LYR `-15%`, Deep Body & Carrier/DSSA searches, Trade, 8 Pristine Mining Minerals, **GalNet**, and **Galpedia** (`Navigation → Current System`).
 
-### Integrations & Web
-6. **[Web HUD and Security](Web-HUD-and-Security.md)**
-   - Embedded Kestrel HTTPS/WebSocket server, installable PWA with 1-click local HTTPS trust, access modes, session codes, VPN binding, certificate fingerprint verification, and QR pairing.
-7. **[Frontier cAPI and Community Sync](Frontier-cAPI-and-Community-Sync.md)**
-   - Frontier Companion API (OAuth 2.0 + PKCE + DPAPI), EDDN, EDSM, Inara, Galpedia, External Services LED Health Monitor, and toggle-off data hygiene.
+### Voice, Audio, Alerts & Controls
+- **[Alerts System (69 Native Alerts)](Alerts-System.md)** — Complete catalog of all **69 native alerts across 7 groups**, default **Popup (55) vs Banner (14)** routing, **15 dismissible condition alerts**, **7 presets**, **8 numeric thresholds**, **15 built-in sound profiles**, and **8 custom audio formats**.
+- **[Audio Mixer & Cockpit Radio](Audio-Mixer-and-Cockpit-Radio.md)** — **4-Channel NAudio 3.3 WASAPI Mixer**, Voice DSP, Roger Beep, and **Subspace Cockpit Radio** (**complete table of all 21 stations `101.4–169.4 MHz`**, 3 exact DSP filters, 24-band FFT, ducking, Sleep Timer, browser mirror).
+- **[COVAS AI Copilot & Voice Pipeline](COVAS-AI-and-Voice.md)** — Ollama/Gemini/OpenAI setup, WhatsApp chat bubbles, **18-band mic equalizer**, **11 zero-LLM queries**, **47 `[[QUERY]]`**, **45 `[[ACTION]]`**, **Level 3 Auditor & all 36 whitelisted config keys**, PTT + Auto-Stop, VAD + Barge-In, Hot-Plug Mic, Fuzzy Wake Word + Follow-Up, **Whisper (`tiny`/`base`)**, and **11 Piper Neural TTS voices**.
+- **[Keybindings, Macros & Control Deck](Keybindings-and-Control-Deck.md)** — Multi-preset `.binds` scope isolation, DirectInput Set-1 hardware scan codes, **Control Deck Editor** (`★ Favorites`, **4 Auto-Contexts**, **5 virtual Radio actions**), **4 built-in macros**, **4 default voice macros**, and **4 `DangerousHandsFreeBindings`**.
 
-### Reference & Support
-8. **[Diagnostics and Troubleshooting](Diagnostics-and-Troubleshooting.md)**
-   - Live session issues log, unified sanitized Crash/Issue Wizard, privacy-safe Support ZIP exports, and common troubleshooting.
-9. **[Architecture](Architecture.md)**
-   - Codebase layout, telemetry ingestion pipeline, event bus, thread safety, and security architecture.
+### Web HUD, Integrations & Reference
+- **[Web HUD, PWA & Network Security](Web-HUD-and-Security.md)** — Access modes (`local`/`code`/`vpn`), **Connected Devices & Session IP Blocklist**, Installable PWA (`hudnopy-shell-v0.6.0`, Fullscreen, Wake Lock, Haptics, `.cer`), QR pairing, HTTP/WS limits, CSP/CSRF headers, and `docs/callback.html`.
+- **[Frontier cAPI & 10 Opt-In Integrations](Frontier-cAPI-and-Integrations.md)** — OAuth 2.0 + PKCE + DPAPI tokens, **EDDN** (14 schemas), **EDSM**, **Inara**, **Spansh**, **EDCD BGS Tick (`tick.edcd.io`) + EliteBGS v5**, **Ardent**, **EDAstro DSSA & Canonn**, **Discord**, **Galpedia**, Legacy/Beta protections, and LED Health Monitor.
+- **[Diagnostics & Troubleshooting](Diagnostics-and-Troubleshooting.md)** — **Settings → Diagnostics** 3 accordions, `ExternalFailure` logging, Crash Dialog, exact `AppDiagnosticsLogger` redaction rules, Support ZIP, and full troubleshooting guide.
+- **[Architecture, Security & Testing](Architecture-and-Testing.md)** — Modular codebase map (`Services/AiCopilot/*`, `Services/WebServer/*`, `Services/Telemetry/*`, `UI/MainWindow.*.cs`), concurrency/immutable snapshots, deterministic shutdown order, DPAPI security model, and **46 automated CI test suites**.

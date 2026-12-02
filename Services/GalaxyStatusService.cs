@@ -48,9 +48,9 @@ public sealed class GalaxyStatusService : IDisposable
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
     private GalaxyStatusSnapshot _current = GalaxyStatusSnapshot.Empty;
-    private bool _disposed;
+    private int _disposed;
 
-    public GalaxyStatusSnapshot Current => _current;
+    public GalaxyStatusSnapshot Current => Volatile.Read(ref _current);
 
     /// <summary>
     /// Raised whenever server status or BGS tick data is refreshed.
@@ -69,7 +69,7 @@ public sealed class GalaxyStatusService : IDisposable
         try
         {
             await Task.Delay(1500, _loopCts.Token);
-            if (!_disposed)
+            if (Volatile.Read(ref _disposed) == 0)
             {
                 try
                 {
@@ -104,47 +104,55 @@ public sealed class GalaxyStatusService : IDisposable
     /// </summary>
     public async Task<GalaxyStatusSnapshot> RefreshAsync(CancellationToken ct = default)
     {
-        if (_disposed)
-            return _current;
+        if (Volatile.Read(ref _disposed) != 0)
+            return Current;
 
-        bool acquired;
+        CancellationTokenSource? linkedCts = null;
+        bool acquired = false;
         try
         {
-            acquired = await _refreshLock.WaitAsync(0, ct);
-        }
-        catch (ObjectDisposedException)
-        {
-            return _current;
-        }
-        if (!acquired)
-            return _current;
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _loopCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
 
-        try
-        {
-            var serverTask = FetchServerStatusAsync(ct);
-            var tickTask = FetchLastBgsTickAsync(ct);
+            acquired = await _refreshLock.WaitAsync(0, effectiveCt);
+            if (!acquired)
+                return Current;
+
+            var serverTask = FetchServerStatusAsync(effectiveCt);
+            var tickTask = FetchLastBgsTickAsync(effectiveCt);
             await Task.WhenAll(serverTask, tickTask);
 
             var (msg, type, lastUpd) = await serverTask;
             DateTimeOffset? tickUtc = await tickTask;
 
-            _current = new GalaxyStatusSnapshot(
-                string.IsNullOrWhiteSpace(msg) ? _current.ServerMessage : msg,
-                string.IsNullOrWhiteSpace(type) ? _current.ServerType : type,
-                string.IsNullOrWhiteSpace(lastUpd) ? _current.ServerLastUpdate : lastUpd,
-                tickUtc ?? _current.LastBgsTickUtc,
+            var prev = Current;
+            bool gotServer = !string.IsNullOrWhiteSpace(msg) || !string.IsNullOrWhiteSpace(type) || !string.IsNullOrWhiteSpace(lastUpd);
+            if ((!gotServer && !tickUtc.HasValue) || Volatile.Read(ref _disposed) != 0)
+                return prev;
+
+            var next = new GalaxyStatusSnapshot(
+                string.IsNullOrWhiteSpace(msg) ? prev.ServerMessage : msg,
+                string.IsNullOrWhiteSpace(type) ? prev.ServerType : type,
+                string.IsNullOrWhiteSpace(lastUpd) ? prev.ServerLastUpdate : lastUpd,
+                tickUtc ?? prev.LastBgsTickUtc,
                 DateTimeOffset.UtcNow);
 
-            StatusUpdated?.Invoke(_current);
-            return _current;
+            Volatile.Write(ref _current, next);
+            if (Volatile.Read(ref _disposed) == 0)
+                StatusUpdated?.Invoke(next);
+            return next;
         }
         catch
         {
-            return _current;
+            return Current;
         }
         finally
         {
-            _refreshLock.Release();
+            if (acquired)
+            {
+                try { _refreshLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            linkedCts?.Dispose();
         }
     }
 
@@ -152,12 +160,11 @@ public sealed class GalaxyStatusService : IDisposable
     {
         try
         {
-            using var resp = await _httpClient.GetAsync(EdsmServerStatusUrl, ct);
+            using var resp = await _httpClient.GetAsync(EdsmServerStatusUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode)
                 return ("", "", "");
 
-            string json = await resp.Content.ReadAsStringAsync(ct);
-            using var doc = JsonDocument.Parse(json);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return ("", "", "");
@@ -174,6 +181,10 @@ public sealed class GalaxyStatusService : IDisposable
 
             return (message, type, lastUpdate);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
             return ("", "", "");
@@ -185,10 +196,10 @@ public sealed class GalaxyStatusService : IDisposable
         // Primary: Official EDCD Tick Detector (https://tick.edcd.io/api/tick -> ISO 8601 UTC string)
         try
         {
-            using var resp = await _httpClient.GetAsync(EdcdTickUrl, ct);
+            using var resp = await _httpClient.GetAsync(EdcdTickUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             if (resp.IsSuccessStatusCode)
             {
-                string raw = (await resp.Content.ReadAsStringAsync(ct)).Trim();
+                string raw = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct)).Trim();
                 string? candidate = raw;
                 if (raw.StartsWith('"'))
                 {
@@ -199,10 +210,13 @@ public sealed class GalaxyStatusService : IDisposable
                 else if (raw.StartsWith('{'))
                 {
                     using var doc = JsonDocument.Parse(raw);
-                    if (doc.RootElement.TryGetProperty("TIME", out var tp) && tp.ValueKind == JsonValueKind.String)
-                        candidate = tp.GetString();
-                    else if (doc.RootElement.TryGetProperty("time", out var t2) && t2.ValueKind == JsonValueKind.String)
-                        candidate = t2.GetString();
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        if (doc.RootElement.TryGetProperty("TIME", out var tp) && tp.ValueKind == JsonValueKind.String)
+                            candidate = tp.GetString();
+                        else if (doc.RootElement.TryGetProperty("time", out var t2) && t2.ValueKind == JsonValueKind.String)
+                            candidate = t2.GetString();
+                    }
                 }
 
                 if (!string.IsNullOrWhiteSpace(candidate) &&
@@ -212,6 +226,10 @@ public sealed class GalaxyStatusService : IDisposable
                 }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
             // Ignore transient network failures; fall back to EliteBGS v5 below.
@@ -220,11 +238,10 @@ public sealed class GalaxyStatusService : IDisposable
         // Fallback: EliteBGS v5 ticks endpoint
         try
         {
-            using var resp = await _httpClient.GetAsync(EliteBgsTicksUrl, ct);
+            using var resp = await _httpClient.GetAsync(EliteBgsTicksUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             if (resp.IsSuccessStatusCode)
             {
-                string json = await resp.Content.ReadAsStringAsync(ct);
-                using var doc = JsonDocument.Parse(json);
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct);
                 var root = doc.RootElement;
 
                 JsonElement? firstEntry = null;
@@ -256,6 +273,10 @@ public sealed class GalaxyStatusService : IDisposable
                 }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
             // Ignore transient network failures; previous cached value remains valid.
@@ -266,11 +287,12 @@ public sealed class GalaxyStatusService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
         try { _loopCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _timer.Dispose(); } catch { }
+        try { _refreshLock.Dispose(); } catch { }
+        try { _loopCts.Dispose(); } catch { }
         _httpClient.Dispose();
     }
 }

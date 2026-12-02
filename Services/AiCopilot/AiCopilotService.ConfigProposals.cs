@@ -96,7 +96,9 @@ public sealed partial class AiCopilotService
             return (0, "No pending proposals.");
 
         int applied = 0;
+        int failed = 0;
         string lastMsg = "";
+        string lastErr = "";
         foreach (string id in ids)
         {
             var (ok, msg) = ApplyConfigProposal(id);
@@ -105,10 +107,17 @@ public sealed partial class AiCopilotService
                 applied++;
                 lastMsg = msg;
             }
+            else
+            {
+                failed++;
+                lastErr = msg;
+            }
         }
-        return applied > 0
-            ? (applied, applied == 1 ? lastMsg : $"{applied} COVAS changes applied.")
-            : (0, "Proposals expired or already applied.");
+        if (applied > 0 && failed > 0)
+            return (applied, $"{applied} COVAS changes applied ({failed} failed: {lastErr}).");
+        if (applied > 0)
+            return (applied, applied == 1 ? lastMsg : $"{applied} COVAS changes applied.");
+        return (0, string.IsNullOrWhiteSpace(lastErr) ? "Proposals expired or already applied." : lastErr);
     }
 
     public int DismissAllConfigProposals()
@@ -171,7 +180,7 @@ public sealed partial class AiCopilotService
         // 3. Explicit single-proposal dismiss verbs (safe even without wake word when a popup is open)
         if (normalized is "cancelar" or "cancela" or "cancelo" or "descartar" or "descarta" or "descarto"
             or "rechazar" or "rechaza" or "denegar" or "no apliques" or "no confirmar" or "no cambiar"
-            or "cancel" or "dismiss" or "reject" or "abort" or "no cancel" or "dont apply" or "do not apply"
+            or "cancel" or "dismiss" or "reject" or "abort" or "no cancel" or "dont apply" or "don t apply" or "do not apply"
             or "annuler" or "rejeter" or "refuser"
             or "abbrechen" or "verwerfen" or "ablehnen"
             or "отменить" or "отмена" or "отклонить"
@@ -279,26 +288,41 @@ public sealed partial class AiCopilotService
         if (string.IsNullOrWhiteSpace(text) || !text.Contains("PROPOSAL_", StringComparison.OrdinalIgnoreCase))
             return;
 
+        var matches = ProposalActionTagRegex().Matches(text);
+        if (matches.Count == 0)
+            return;
+
+        var actions = matches
+            .Select(static m => (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Trim().ToUpperInvariant())
+            .Where(static a => !string.IsNullOrEmpty(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        text = ProposalActionTagRegex().Replace(text, "").Trim();
+
         var pending = GetPendingConfigProposals();
-        if (text.Contains("[[PROPOSAL_CONFIRM_ALL]]", StringComparison.OrdinalIgnoreCase))
+        if (pending.Count == 0)
+            return;
+
+        foreach (string act in actions)
         {
-            text = text.Replace("[[PROPOSAL_CONFIRM_ALL]]", "", StringComparison.OrdinalIgnoreCase).Trim();
-            if (pending.Count > 0) ApplyAllConfigProposals();
-        }
-        if (text.Contains("[[PROPOSAL_CONFIRM]]", StringComparison.OrdinalIgnoreCase))
-        {
-            text = text.Replace("[[PROPOSAL_CONFIRM]]", "", StringComparison.OrdinalIgnoreCase).Trim();
-            if (pending.Count > 0) ApplyConfigProposal(pending[0].Id);
-        }
-        if (text.Contains("[[PROPOSAL_DISMISS_ALL]]", StringComparison.OrdinalIgnoreCase))
-        {
-            text = text.Replace("[[PROPOSAL_DISMISS_ALL]]", "", StringComparison.OrdinalIgnoreCase).Trim();
-            if (pending.Count > 0) DismissAllConfigProposals();
-        }
-        if (text.Contains("[[PROPOSAL_DISMISS]]", StringComparison.OrdinalIgnoreCase))
-        {
-            text = text.Replace("[[PROPOSAL_DISMISS]]", "", StringComparison.OrdinalIgnoreCase).Trim();
-            if (pending.Count > 0) DismissConfigProposal(pending[0].Id);
+            switch (act)
+            {
+                case "PROPOSAL_CONFIRM_ALL":
+                    ApplyAllConfigProposals();
+                    break;
+                case "PROPOSAL_CONFIRM":
+                    var remConfirm = GetPendingConfigProposals();
+                    if (remConfirm.Count > 0) ApplyConfigProposal(remConfirm[0].Id);
+                    break;
+                case "PROPOSAL_DISMISS_ALL":
+                    DismissAllConfigProposals();
+                    break;
+                case "PROPOSAL_DISMISS":
+                    var remDismiss = GetPendingConfigProposals();
+                    if (remDismiss.Count > 0) DismissConfigProposal(remDismiss[0].Id);
+                    break;
+            }
         }
     }
 
@@ -358,21 +382,21 @@ public sealed partial class AiCopilotService
         return match.Success && double.TryParse(match.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out result);
     }
 
-    private static bool TryParseFlexibleBool(string raw, out bool result)
+    internal static bool TryParseFlexibleBool(string raw, out bool result, bool allowMuteWords = false)
     {
         result = false;
         if (string.IsNullOrWhiteSpace(raw)) return false;
         string s = raw.Trim().ToLowerInvariant();
         if (s is "true" or "on" or "1" or "yes" or "sí" or "si" or "oui" or "ja" or "ein" or "sim" or "да" or "вкл"
-            or "activar" or "activer" or "aktivieren" or "ativar" or "включить" or "enabled"
-            or "mute" or "silenciar" or "muet" or "stumm" or "mudo" or "тихо")
+            or "activar" or "activer" or "aktivieren" or "ativar" or "включить" or "enabled" ||
+            (allowMuteWords && s is "mute" or "silenciar" or "muet" or "stumm" or "mudo" or "тихо"))
         {
             result = true;
             return true;
         }
         if (s is "false" or "off" or "0" or "no" or "non" or "nein" or "aus" or "não" or "nao" or "нет" or "выкл"
-            or "desactivar" or "désactiver" or "desactiver" or "deaktivieren" or "desativar" or "выключить" or "disabled"
-            or "unmute")
+            or "desactivar" or "désactiver" or "desactiver" or "deaktivieren" or "desativar" or "выключить" or "disabled" ||
+            (allowMuteWords && s is "unmute"))
         {
             result = false;
             return true;
@@ -397,6 +421,12 @@ public sealed partial class AiCopilotService
                            : isRu ? $"Изменить скорость речи на {arg}?"
                            : isPt ? $"Alterar a velocidade da voz para {arg}?"
                            : $"Set speech rate to {arg}?",
+            "radio_volume" => isEs ? $"¿Ajustar el volumen de la radio al {arg}?"
+                            : isFr ? $"Régler le volume de la radio sur {arg} ?"
+                            : isDe ? $"Radiolautstärke auf {arg} einstellen?"
+                            : isRu ? $"Установить громкость радио на {arg}?"
+                            : isPt ? $"Definir volume do rádio para {arg}?"
+                            : $"Set radio volume to {arg}?",
             "bgs_add" => isEs ? $"¿Añadir \"{arg}\" al seguimiento BGS?"
                        : isFr ? $"Ajouter « {arg} » au suivi BGS ?"
                        : isDe ? $"„{arg}“ zur BGS-Überwachung hinzufügen?"
@@ -478,7 +508,8 @@ public sealed partial class AiCopilotService
             case "audioalertsmuted":
             case "audioradiomuted":
             case "audiorogerbeepenabled":
-                if (TryParseFlexibleBool(val, out bool b))
+                bool allowMute = key.Trim().EndsWith("muted", StringComparison.OrdinalIgnoreCase);
+                if (TryParseFlexibleBool(val, out bool b, allowMute))
                 {
                     normalizedValue = b ? "true" : "false";
                     return true;
@@ -520,7 +551,18 @@ public sealed partial class AiCopilotService
         }
     }
 
-    private void EnqueueConfigProposal(string key, string value, string questionSummary)
+    private static readonly FrozenSet<string> GenericBgsFactionWords = new[]
+    {
+        "corporation", "united", "empire", "federal", "federation", "alliance", "system", "systems",
+        "party", "future", "silver", "league", "cartel", "brotherhood", "company", "holdings",
+        "group", "network", "solutions", "industries", "galactic", "interstellar", "blue", "gold",
+        "green", "purple", "crimson", "jet", "mob", "mafia", "gang", "crew", "clan", "order",
+        "church", "council", "union", "front", "movement", "libre", "free", "people", "citizens",
+        "workers", "miners", "traders", "transport", "mining", "energy", "dynamic", "advanced",
+        "national", "imperial", "independent", "regulatory", "state", "pilot", "pilots", "syndicate"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    internal void EnqueueConfigProposal(string key, string value, string questionSummary)
     {
         if (!AllowedConfigProposalKeys.Contains(key) || string.IsNullOrWhiteSpace(questionSummary))
             return;
@@ -528,13 +570,19 @@ public sealed partial class AiCopilotService
             return;
 
         var proposal = new AiConfigProposal(Guid.NewGuid().ToString("N")[..10], key.Trim(), normalizedValue, questionSummary.Trim());
+        bool isMultiFactionProposal =
+            proposal.Key.Equals("AddBgsFaction", StringComparison.OrdinalIgnoreCase) ||
+            proposal.Key.Equals("RemoveBgsFaction", StringComparison.OrdinalIgnoreCase);
+
         lock (_proposalLock)
         {
             PruneExpiredConfigProposalsUnsafe();
             if (_pendingConfigProposals.Count > 30)
                 _pendingConfigProposals.Clear();
-            // Replace any older pending proposal targeting the same setting key
-            _pendingConfigProposals.RemoveAll(e => e.Proposal.Key.Equals(proposal.Key, StringComparison.OrdinalIgnoreCase));
+            // Deduplicate multi-faction proposals by (Key, Value), single-value settings by Key
+            _pendingConfigProposals.RemoveAll(e =>
+                e.Proposal.Key.Equals(proposal.Key, StringComparison.OrdinalIgnoreCase) &&
+                (!isMultiFactionProposal || e.Proposal.Value.Equals(proposal.Value, StringComparison.OrdinalIgnoreCase)));
             _pendingConfigProposals.Add((proposal, Environment.TickCount64));
         }
         ConfigProposalSuggested?.Invoke(proposal);
@@ -573,10 +621,17 @@ public sealed partial class AiCopilotService
             _pendingConfigProposals.RemoveAt(idx);
         }
 
+        (bool Success, string Message) FailProposal(string msg)
+        {
+            ConfigProposalApplied?.Invoke();
+            return (false, msg);
+        }
+
         var cfg = _configService.Current;
         string key = proposal.Key.Trim();
         string val = proposal.Value.Trim();
-        static bool ParseBool(string s) => TryParseFlexibleBool(s, out bool b) && b;
+        bool allowMuteWords = key.EndsWith("muted", StringComparison.OrdinalIgnoreCase);
+        bool ParseBool(string s) => TryParseFlexibleBool(s, out bool b, allowMuteWords) && b;
 
         switch (key.ToLowerInvariant())
         {
@@ -585,10 +640,11 @@ public sealed partial class AiCopilotService
                 if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
                     _ = _eliteBgsWatchlist.RefreshAsync();
                 else if (!cfg.EnableEliteBgsWatchlist)
-                    _fileWatcher.State.WatchedBgsFactions.Clear();
+                    _fileWatcher.ApplyCapiEnrichment(static s => s.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>());
                 break;
             case "addbgsfaction":
-                if (string.IsNullOrWhiteSpace(val)) return (false, "Empty faction name.");
+                if (string.IsNullOrWhiteSpace(val)) return FailProposal("Empty faction name.");
+                lock (ConfigService.StateSyncRoot)
                 {
                     var list = (cfg.EliteBgsWatchedFactions ?? "")
                         .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -597,33 +653,52 @@ public sealed partial class AiCopilotService
                         list.Add(val);
                     cfg.EliteBgsWatchedFactions = string.Join(", ", list);
                     cfg.EnableEliteBgsWatchlist = true;
-                    if (_eliteBgsWatchlist is not null) _ = _eliteBgsWatchlist.RefreshAsync();
                 }
+                if (_eliteBgsWatchlist is not null) _ = _eliteBgsWatchlist.RefreshAsync();
                 break;
             case "removebgsfaction":
-                if (!string.IsNullOrWhiteSpace(val))
+                if (string.IsNullOrWhiteSpace(val)) return FailProposal("Empty faction name.");
                 {
-                    var list = (cfg.EliteBgsWatchedFactions ?? "")
-                        .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        .ToList();
-                    bool MatchesFaction(string existing, string target)
+                    static bool MatchesFaction(string existing, string target)
                     {
-                        if (existing.Contains(target, StringComparison.OrdinalIgnoreCase) ||
-                            target.Contains(existing, StringComparison.OrdinalIgnoreCase))
+                        string t = target.Trim();
+                        string e = existing.Trim();
+                        if (e.Equals(t, StringComparison.OrdinalIgnoreCase))
                             return true;
-                        string normA = NormalizeVoiceMatchText(existing, null);
-                        string normB = NormalizeVoiceMatchText(target, null);
+
+                        string normA = NormalizeVoiceMatchText(e, null);
+                        string normB = NormalizeVoiceMatchText(t, null);
+                        var wordsBAll = normB.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        bool targetOnlyGeneric = wordsBAll.Length > 0 && wordsBAll.All(GenericBgsFactionWords.Contains);
+
+                        if (!targetOnlyGeneric && t.Length >= 3 && e.Length >= 3 &&
+                            (e.Contains(t, StringComparison.OrdinalIgnoreCase) ||
+                             t.Contains(e, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            return true;
+                        }
                         if (normA.Length >= 4 && normB.Length >= 4 && ComputeEditDistance(normA, normB) <= 2)
                             return true;
-                        // Match shared distinctive surname/word (>= 5 chars, e.g. "Jeremy Archer" vs "Jerome Archer")
-                        var wordsA = normA.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 5);
-                        var wordsB = normB.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 5).ToHashSet(StringComparer.Ordinal);
+                        // Match shared distinctive non-generic surname/word (>= 5 chars, e.g. "Jeremy Archer" vs "Jerome Archer")
+                        var wordsA = normA.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                            .Where(static w => w.Length >= 5 && !GenericBgsFactionWords.Contains(w));
+                        var wordsB = normB.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                            .Where(static w => w.Length >= 5 && !GenericBgsFactionWords.Contains(w))
+                            .ToHashSet(StringComparer.Ordinal);
                         return wordsA.Any(wordsB.Contains);
                     }
-                    int removed = list.RemoveAll(f => MatchesFaction(f, val));
-                    if (removed == 0 && list.Count == 1)
-                        list.Clear();
-                    cfg.EliteBgsWatchedFactions = string.Join(", ", list);
+                    int removedCount;
+                    lock (ConfigService.StateSyncRoot)
+                    {
+                        var list = (cfg.EliteBgsWatchedFactions ?? "")
+                            .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .ToList();
+                        removedCount = list.RemoveAll(f => MatchesFaction(f, val));
+                        if (removedCount > 0)
+                            cfg.EliteBgsWatchedFactions = string.Join(", ", list);
+                    }
+                    if (removedCount == 0)
+                        return FailProposal($"Faction '{val}' not found in BGS watchlist.");
                     if (_eliteBgsWatchlist is not null) _ = _eliteBgsWatchlist.RefreshAsync();
                 }
                 break;
@@ -643,7 +718,7 @@ public sealed partial class AiCopilotService
                 break;
             case "airequirewakeword": cfg.AiRequireWakeWord = ParseBool(val); break;
             case "aiwakeword":
-                if (val.Length is < 2 or > 24) return (false, "Wake word must be 2-24 chars.");
+                if (val.Length is < 2 or > 24) return FailProposal("Wake word must be 2-24 chars.");
                 cfg.AiWakeWord = val;
                 break;
             case "aiwakewordfollowupenabled":
@@ -651,7 +726,7 @@ public sealed partial class AiCopilotService
                 if (!cfg.AiWakeWordFollowUpEnabled) ClearWakeWordFollowUpWindow();
                 break;
             case "aiwakewordfollowupseconds":
-                if (!TryParseFlexibleInt(val, out int fSecs)) return (false, "Invalid seconds.");
+                if (!TryParseFlexibleInt(val, out int fSecs)) return FailProposal("Invalid seconds.");
                 cfg.AiWakeWordFollowUpSeconds = Math.Clamp(fSecs, 5, 60);
                 break;
             case "aipttautostoponsilence": cfg.AiPttAutoStopOnSilence = ParseBool(val); break;
@@ -662,11 +737,11 @@ public sealed partial class AiCopilotService
                 break;
             case "whispermodelid":
                 if (!val.Equals("tiny", StringComparison.OrdinalIgnoreCase) && !val.Equals("base", StringComparison.OrdinalIgnoreCase))
-                    return (false, "Unsupported Whisper model.");
+                    return FailProposal("Unsupported Whisper model.");
                 cfg.WhisperModelId = val.ToLowerInvariant();
                 break;
             case "audiomastervolumepercent":
-                if (!TryParseFlexibleInt(val, out int mVol)) return (false, "Invalid master volume.");
+                if (!TryParseFlexibleInt(val, out int mVol)) return FailProposal("Invalid master volume.");
                 cfg.AudioMasterVolumePercent = Math.Clamp(mVol, 0, 100);
                 if (cfg.AudioMasterVolumePercent > 0) cfg.AudioMasterMuted = false;
                 CockpitRadio?.RefreshMixerGain();
@@ -677,7 +752,7 @@ public sealed partial class AiCopilotService
                 CockpitRadio?.RefreshMixerGain();
                 break;
             case "audiovoicevolumepercent":
-                if (!TryParseFlexibleInt(val, out int vol)) return (false, "Invalid volume.");
+                if (!TryParseFlexibleInt(val, out int vol)) return FailProposal("Invalid volume.");
                 cfg.AudioVoiceVolumePercent = Math.Clamp(vol, 0, 100);
                 if (cfg.AudioVoiceVolumePercent > 0) cfg.AudioVoiceMuted = false;
                 break;
@@ -686,13 +761,13 @@ public sealed partial class AiCopilotService
                 if (cfg.AudioVoiceMuted) _speechService.StopSpeaking();
                 break;
             case "alertsoundvolumepercent":
-                if (!TryParseFlexibleInt(val, out int aVol)) return (false, "Invalid alerts volume.");
+                if (!TryParseFlexibleInt(val, out int aVol)) return FailProposal("Invalid alerts volume.");
                 cfg.AlertSoundVolumePercent = Math.Clamp(aVol, 0, 100);
                 if (cfg.AlertSoundVolumePercent > 0) cfg.AudioAlertsMuted = false;
                 break;
             case "audioalertsmuted": cfg.AudioAlertsMuted = ParseBool(val); break;
             case "radiovolumepercent":
-                if (!TryParseFlexibleInt(val, out int rVol)) return (false, "Invalid radio volume.");
+                if (!TryParseFlexibleInt(val, out int rVol)) return FailProposal("Invalid radio volume.");
                 cfg.RadioVolumePercent = Math.Clamp(rVol, 0, 100);
                 if (cfg.RadioVolumePercent > 0) cfg.AudioRadioMuted = false;
                 CockpitRadio?.SetVolumePercent(cfg.RadioVolumePercent);
@@ -703,35 +778,35 @@ public sealed partial class AiCopilotService
                 CockpitRadio?.RefreshMixerGain();
                 break;
             case "speechrate":
-                if (!TryParseFlexibleInt(val, out int sr)) return (false, "Invalid speech rate.");
+                if (!TryParseFlexibleInt(val, out int sr)) return FailProposal("Invalid speech rate.");
                 cfg.SpeechRate = Math.Clamp(sr, -5, 5);
                 break;
             case "audiovoicedspmode":
                 string dsp = val.ToLowerInvariant();
-                if (dsp is not ("natural" or "covas" or "eva")) return (false, "Invalid DSP mode.");
+                if (dsp is not ("natural" or "covas" or "eva")) return FailProposal("Invalid DSP mode.");
                 cfg.AudioVoiceDspMode = dsp;
                 break;
             case "audiorogerbeepenabled": cfg.AudioRogerBeepEnabled = ParseBool(val); break;
             case "fuellowthresholdpercent":
-                if (!TryParseFlexibleInt(val, out int fl)) return (false, "Invalid fuel threshold.");
+                if (!TryParseFlexibleInt(val, out int fl)) return FailProposal("Invalid fuel threshold.");
                 cfg.FuelLowThresholdPercent = Math.Clamp(fl, 10, 60);
                 if (cfg.FuelCriticalThresholdPercent >= cfg.FuelLowThresholdPercent)
                     cfg.FuelCriticalThresholdPercent = Math.Max(5, cfg.FuelLowThresholdPercent - 5);
                 break;
             case "fuelcriticalthresholdpercent":
-                if (!TryParseFlexibleInt(val, out int fc)) return (false, "Invalid critical fuel threshold.");
+                if (!TryParseFlexibleInt(val, out int fc)) return FailProposal("Invalid critical fuel threshold.");
                 cfg.FuelCriticalThresholdPercent = Math.Clamp(fc, 5, Math.Min(30, Math.Max(5, cfg.FuelLowThresholdPercent - 1)));
                 break;
             case "hullcriticalthresholdpercent":
-                if (!TryParseFlexibleInt(val, out int hc)) return (false, "Invalid hull threshold.");
+                if (!TryParseFlexibleInt(val, out int hc)) return FailProposal("Invalid hull threshold.");
                 cfg.HullCriticalThresholdPercent = Math.Clamp(hc, 15, 80);
                 break;
             case "highgravitythresholdg":
-                if (!TryParseFlexibleDouble(val, out double hg)) return (false, "Invalid gravity threshold.");
+                if (!TryParseFlexibleDouble(val, out double hg)) return FailProposal("Invalid gravity threshold.");
                 cfg.HighGravityThresholdG = Math.Round(Math.Clamp(hg, 0.5, 5.0), 1);
                 break;
             default:
-                return (false, $"Setting '{key}' is not modifiable by COVAS.");
+                return FailProposal($"Setting '{key}' is not modifiable by COVAS.");
         }
 
         _configService.Save();
@@ -745,7 +820,10 @@ public sealed partial class AiCopilotService
     internal string QueryAppConfigAudit()
     {
         var cfg = _configService.Current;
-        string watched = string.IsNullOrWhiteSpace(cfg.EliteBgsWatchedFactions) ? "(ninguna)" : cfg.EliteBgsWatchedFactions.Trim();
+        string rawWatched;
+        lock (ConfigService.StateSyncRoot)
+            rawWatched = cfg.EliteBgsWatchedFactions ?? "";
+        string watched = string.IsNullOrWhiteSpace(rawWatched) ? "(ninguna)" : rawWatched.Trim();
         return
             $"Configuración actual de HUDnopy (sin claves secretas): " +
             $"Idioma={cfg.InterfaceLanguage}, Escala={cfg.DesktopFontScalePercent}%, " +

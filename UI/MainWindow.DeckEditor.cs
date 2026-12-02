@@ -857,9 +857,10 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(label))
             label = actionId;
         string icon = string.IsNullOrWhiteSpace(TxtDeckBtnIcon?.Text) ? "⚡" : TxtDeckBtnIcon.Text.Trim();
-        string hex = TxtDeckBtnAccentHex?.Text?.Trim() ?? "";
-        if (!string.IsNullOrEmpty(hex) && !hex.StartsWith('#'))
-            hex = "#" + hex;
+        string rawHex = TxtDeckBtnAccentHex?.Text?.Trim() ?? "";
+        string hex = string.IsNullOrWhiteSpace(rawHex)
+            ? ""
+            : (ConfigService.NormalizeHex6(rawHex) ?? "");
 
         double sizeScale = DeckLayoutService.ClampSizeScale(_editorSelectedSizeScale);
 
@@ -1084,8 +1085,16 @@ public partial class MainWindow
                 snapshot = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
             string json = DeckLayoutService.ExportTabsJson(snapshot);
             string tempPath = dlg.FileName + ".tmp";
-            await File.WriteAllTextAsync(tempPath, json);
-            File.Move(tempPath, dlg.FileName, overwrite: true);
+            try
+            {
+                await File.WriteAllTextAsync(tempPath, json);
+                File.Move(tempPath, dlg.FileName, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
             SetStatusBarMessage($"✓ Deck profile exported to {Path.GetFileName(dlg.FileName)}.");
         });
 
@@ -1098,6 +1107,12 @@ public partial class MainWindow
                 Filter = "JSON files (*.json)|*.json"
             };
             if (dlg.ShowDialog() != Forms.DialogResult.OK) return;
+            var fileInfo = new FileInfo(dlg.FileName);
+            if (fileInfo.Length > 2 * 1024 * 1024)
+            {
+                SetStatusBarMessage("⚠ Deck profile file exceeds maximum 2 MB limit.");
+                return;
+            }
             string json = await File.ReadAllTextAsync(dlg.FileName);
             if (!DeckLayoutService.TryImportTabsJson(json, out var imported, out string error))
             {

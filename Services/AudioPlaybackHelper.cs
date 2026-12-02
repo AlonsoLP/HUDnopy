@@ -353,12 +353,16 @@ public static class AudioPlaybackHelper
             {
                 int ch = i % _channels;
                 float s = buffer[i];
+                if (!float.IsFinite(s))
+                    s = 0f;
 
                 if (_dspMode != "natural")
                 {
                     s = _hp[ch].Transform(s);
                     s = _lp[ch].Transform(s);
                     s = _peak[ch].Transform(s);
+                    if (!float.IsFinite(s))
+                        s = 0f;
                     if (_dspMode == "covas")
                     {
                         float delayed = _delayBuf[_delayPos];
@@ -382,6 +386,8 @@ public static class AudioPlaybackHelper
                     _rogerSamplesRemaining--;
                 }
 
+                if (!float.IsFinite(s))
+                    s = 0f;
                 float preFader = s;
                 buffer[i] = s * _gain;
 
@@ -421,7 +427,7 @@ public static class AudioPlaybackHelper
                 }
                 double rms = count > 0 ? Math.Sqrt(sumSq / count) : 0.0;
                 double db = 20.0 * Math.Log10(rms + 1e-6) + 12.0 * (b / (double)(BandCount - 1));
-                float norm = (float)Math.Clamp((db + 52.0) / 40.0, 0.0, 1.0);
+                float norm = double.IsFinite(db) ? (float)Math.Clamp((db + 52.0) / 40.0, 0.0, 1.0) : 0f;
                 _bands[b] = norm > _bands[b] ? _bands[b] * 0.25f + norm * 0.75f : _bands[b] * 0.74f + norm * 0.26f;
             }
         }

@@ -56,6 +56,13 @@ internal static partial class Program
         if (!string.IsNullOrWhiteSpace(_filter))
             Console.WriteLine($"Filter: \"{_filter}\"");
 
+        string prevLogsDir = AppDiagnosticsLogger.LogsDirectory;
+        string testLogsDir = Path.Combine(Path.GetTempPath(), $"hudnopy_test_logs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(testLogsDir);
+        AppDiagnosticsLogger.LogsDirectory = testLogsDir;
+        try
+        {
+
         RunTest("1. Localization: 6-language JSON 100% key parity (baseline: en-GB)", TestLocalizationParity);
         RunTest("2. Localization: string.Format placeholder parity across all 6 languages", TestLocalizationFormatPlaceholders);
         RunTest("3. Default Config: English (en-GB) is primary default language", TestDefaultLanguageIsEnglish);
@@ -94,6 +101,23 @@ internal static partial class Program
         RunTest("36. v0.6.0 COVAS Proposals, Voice Confirmation, Wake Word, 6-Language Triggers & BGS Tick", TestV060CovasProposalsVoiceAndTriggers);
         await RunTestAsync("37. v0.6.0 Regression: DetailPopupTranslations, Alert Banner/Popup Styles & Web HUD Actions", TestV060DetailPopupAlertsAndWebActionsAsync);
         await RunTestAsync("38. Security & Safety Hardening: ConfigService DPAPI, InputSimulator Macro Recursion & Per-IP Lockout", TestSecurityAndSafetyHardeningAsync);
+        await RunTestAsync("39. Block A Telemetry & Models Hardening: Snapshot Order, Backpack/Modules, Antimeridian, Hull & Merger", TestBlockATelemetryAndModelHardeningAsync);
+        await RunTestAsync("40. Block B Alerts, Audio & Radio Hardening: Shields/SRV/Dismissal, Raw Materials, ICY & DSP NaN", TestBlockBAlertsAudioAndRadioHardeningAsync);
+        await RunTestAsync("41. Block C COVAS Hardening: Hands-Free Seq/Macro Gate, Thought Skip, URL Security, BGS & Dispose", TestBlockCCovasHardeningAsync);
+        await RunTestAsync("42. Block D Exploration, Map, Exobiology, Nav & Calculators Hardening", TestBlockDExplorationMapNavAndCalculatorsAsync);
+        await RunTestAsync("43. Block E Integrations, Discord, Galpedia, Spansh, CAPI & Update Hardening", TestBlockEIntegrationsHardeningAsync);
+        await RunTestAsync("44. Block F Controls, Bindings, Input, QR, Security & Config Hardening", TestBlockFControlsInputSecurityConfigAsync);
+        await RunTestAsync("45. Block G WebServer Concurrency, Security, Endpoints, Web HUD & PWA Hardening", TestBlockGWebServerAndPwaHardeningAsync);
+        await RunTestAsync("46. Block H Desktop UI, Localization, Docs & Installer Hardening", TestBlockHDesktopUiLocalizationAndDocsAsync);
+        }
+        finally
+        {
+            AppDiagnosticsLogger.LogsDirectory = prevLogsDir;
+            WebHttpsCertificate.DisposeCachedCertificate();
+            string leakedCert = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
+            try { if (File.Exists(leakedCert)) File.Delete(leakedCert); } catch { }
+            try { if (Directory.Exists(testLogsDir)) Directory.Delete(testLogsDir, recursive: true); } catch { }
+        }
 
         totalSw.Stop();
         if (!string.IsNullOrWhiteSpace(_junitPath))
@@ -220,11 +244,18 @@ internal static partial class Program
             if (sec.Value.ValueKind != JsonValueKind.Object)
                 continue;
             var entries = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var prop in sec.Value.EnumerateObject())
+            void Collect(string prefix, JsonElement obj)
             {
-                if (prop.Value.ValueKind == JsonValueKind.String)
-                    entries[prop.Name] = prop.Value.GetString() ?? "";
+                foreach (var prop in obj.EnumerateObject())
+                {
+                    string key = prefix.Length == 0 ? prop.Name : $"{prefix}.{prop.Name}";
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                        entries[key] = prop.Value.GetString() ?? "";
+                    else if (prop.Value.ValueKind == JsonValueKind.Object)
+                        Collect(key, prop.Value);
+                }
             }
+            Collect("", sec.Value);
             sections[sec.Name] = entries;
         }
         CachedLanguageSections[lang] = sections;
@@ -730,6 +761,8 @@ internal static partial class Program
         {
             var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
             cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            cfg.Current.JournalFolderPath = tempDir;
             var bindings = new BindingsService(cfg);
             var inputSim = new InputSimulatorService(bindings, cfg);
             var hub = new GameEventHub();
@@ -979,7 +1012,7 @@ internal static partial class Program
                     var app = new HUDnopy.App();
                     app.InitializeComponent();
                 }
-                var cfgSvc = new ConfigService();
+                var cfgSvc = new ConfigService(Path.Combine(smokeTempDir, "config.json"));
                 cfgSvc.Current.JournalFolderPath = smokeTempDir;
                 cfgSvc.Current.BindingsFolderPath = smokeTempDir;
                 cfgSvc.Current.CaptureUnhandledEvents = false;
@@ -990,26 +1023,13 @@ internal static partial class Program
                 cfgSvc.Current.EnableEliteBgsWatchlist = false;
                 cfgSvc.Current.EnableEdastroDssa = false;
                 cfgSvc.Current.EnableDiscord = false;
-                var services = new ApplicationServices(cfgSvc);
+                using var services = new ApplicationServices(cfgSvc);
                 var win = new HUDnopy.MainWindow(services);
                 win.Measure(new System.Windows.Size(1280, 720));
                 win.Arrange(new System.Windows.Rect(0, 0, 1280, 720));
                 win.UpdateLayout();
                 win.Close();
-                services.ShipState.Dispose();
-                services.CommunitySync.Dispose();
-                services.FrontierCapi.Dispose();
-                services.GalaxyStatus.Dispose();
-                services.Galnet.Dispose();
-                services.EliteBgsWatchlist.Dispose();
-                services.ArdentMarket.Dispose();
-                services.EdastroCanonn.Dispose();
-                services.Discord.Dispose();
-                services.AiCopilot.Dispose();
-                services.CockpitRadio.Dispose();
-                services.WhisperStt.Dispose();
-                services.PiperTts.Dispose();
-                services.WebServer.Dispose();
+                services.Dispose();
             }
             catch (Exception ex)
             {
@@ -1419,7 +1439,9 @@ internal static partial class Program
             Assert(File.Exists(tmpCache), "Galpedia disk cache file was not persisted.");
 
             // 4. COVAS AI new local query handlers (Loadout, Target, ServicesHealth, Radio, Bookmarks, Galpedia)
-            var testCfg = new ConfigService();
+            var testCfg = new ConfigService(Path.Combine(Path.GetDirectoryName(tmpCache)!, $"cfg_galpedia_{Guid.NewGuid():N}.json"));
+            testCfg.Current.JournalFolderPath = Path.GetDirectoryName(tmpCache)!;
+            testCfg.Current.CaptureUnhandledEvents = false;
             testCfg.Current.EnableGalpedia = true;
             testCfg.Current.SystemNotes["Sol"] = "Capital de la Federación";
             using var appSvcs = new TestAiQueryFixture(testCfg, svc);
@@ -1448,6 +1470,8 @@ internal static partial class Program
         try
         {
             var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
             cfg.Current.EnableAiCopilot = true;
             cfg.Current.AiSpeakReplies = false; // Silent in tests
             cfg.Current.AudioMasterVolumePercent = 100;
@@ -1598,6 +1622,8 @@ internal static partial class Program
         {
             var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
             cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            cfg.Current.JournalFolderPath = tempDir;
             cfg.Current.WebAccessMode = "local";
             cfg.Current.WebServerPort = port;
             cfg.Current.EnableSpanshSystemData = false;
@@ -1734,6 +1760,8 @@ internal static partial class Program
             _galnet.Dispose();
             _comm.Dispose();
             _spansh.Dispose();
+            _speech.Dispose();
+            _alerts.Dispose();
             _piper.Dispose();
             _watcher.Dispose();
         }

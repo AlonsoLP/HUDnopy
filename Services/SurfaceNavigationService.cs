@@ -39,7 +39,9 @@ public static class SurfaceNavigationService
         double lon2Deg,
         double planetRadiusMeters)
     {
-        if (planetRadiusMeters <= 0 || !double.IsFinite(planetRadiusMeters))
+        if (planetRadiusMeters <= 0 || !double.IsFinite(planetRadiusMeters) ||
+            !double.IsFinite(lat1Deg) || !double.IsFinite(lon1Deg) ||
+            !double.IsFinite(lat2Deg) || !double.IsFinite(lon2Deg))
             return 0;
 
         double lat1 = DegreesToRadians(lat1Deg);
@@ -63,6 +65,10 @@ public static class SurfaceNavigationService
         double lat2Deg,
         double lon2Deg)
     {
+        if (!double.IsFinite(lat1Deg) || !double.IsFinite(lon1Deg) ||
+            !double.IsFinite(lat2Deg) || !double.IsFinite(lon2Deg))
+            return 0;
+
         double lat1 = DegreesToRadians(lat1Deg);
         double lat2 = DegreesToRadians(lat2Deg);
         double dLon = DegreesToRadians(lon2Deg - lon1Deg);
@@ -84,12 +90,13 @@ public static class SurfaceNavigationService
         double targetLonDeg,
         double planetRadiusMeters)
     {
-        double radius = planetRadiusMeters > 1000 ? planetRadiusMeters : DefaultPlanetRadiusMeters;
+        double radius = double.IsFinite(planetRadiusMeters) && planetRadiusMeters > 1000 ? planetRadiusMeters : DefaultPlanetRadiusMeters;
+        double safeHeading = double.IsFinite(currentHeadingDeg) ? ((currentHeadingDeg % 360.0) + 360.0) % 360.0 : 0;
         double distanceMeters = CalculateDistanceMeters(currentLatDeg, currentLonDeg, targetLatDeg, targetLonDeg, radius);
         double bearing = CalculateBearingDegrees(currentLatDeg, currentLonDeg, targetLatDeg, targetLonDeg);
 
         // Signed turn angle (-180..+180)
-        double delta = ((bearing - currentHeadingDeg + 540.0) % 360.0) - 180.0;
+        double delta = (((bearing - safeHeading + 540.0) % 360.0) + 360.0) % 360.0 - 180.0;
 
         string arrow = delta switch
         {
@@ -100,15 +107,19 @@ public static class SurfaceNavigationService
             _ => "▶▶"
         };
 
-        string tape = BuildCompassTape(currentHeadingDeg, bearing);
+        string tape = BuildCompassTape(safeHeading, bearing);
         return new SurfaceNavigationSolution(bearing, delta, distanceMeters, arrow, tape);
     }
 
     /// <summary>
     /// Formats a surface distance in meters or kilometers.
     /// </summary>
-    public static string FormatDistance(double meters) =>
-        meters >= 1000.0 ? $"{meters / 1000.0:0.00} km" : $"{meters:0} m";
+    public static string FormatDistance(double meters)
+    {
+        if (!double.IsFinite(meters) || meters < 0)
+            meters = 0;
+        return meters >= 1000.0 ? $"{meters / 1000.0:0.00} km" : $"{meters:0} m";
+    }
 
     private static string BuildCompassTape(double headingDeg, double targetBearingDeg)
     {
@@ -120,12 +131,14 @@ public static class SurfaceNavigationService
         int center = slots / 2;
         chars[center] = '│';
 
-        double delta = ((targetBearingDeg - headingDeg + 540.0) % 360.0) - 180.0;
+        double safeHeading = double.IsFinite(headingDeg) ? ((headingDeg % 360.0) + 360.0) % 360.0 : 0;
+        double safeBearing = double.IsFinite(targetBearingDeg) ? ((targetBearingDeg % 360.0) + 360.0) % 360.0 : 0;
+        double delta = (((safeBearing - safeHeading + 540.0) % 360.0) + 360.0) % 360.0 - 180.0;
         int offset = (int)Math.Round(Math.Clamp(delta / 9.0, -center, center));
         chars[center + offset] = '◆';
 
-        int hdgRounded = (int)Math.Round(headingDeg) % 360;
-        int brgRounded = (int)Math.Round(targetBearingDeg) % 360;
+        int hdgRounded = (((int)Math.Round(safeHeading) % 360) + 360) % 360;
+        int brgRounded = (((int)Math.Round(safeBearing) % 360) + 360) % 360;
         return $"[{new string(chars)}]  HDG {hdgRounded:000}°  ▸  BRG {brgRounded:000}°";
     }
 

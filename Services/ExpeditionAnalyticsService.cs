@@ -145,8 +145,13 @@ public static class ExpeditionAnalyticsService
                             {
                                 case "FSDJump":
                                     local.Jumps++;
-                                    if (root.TryGetProperty("JumpDist", out var jd) && jd.TryGetDouble(out double d))
+                                    if (root.TryGetProperty("JumpDist", out var jd) &&
+                                        jd.ValueKind == JsonValueKind.Number &&
+                                        jd.TryGetDouble(out double d) &&
+                                        double.IsFinite(d) && d >= 0)
+                                    {
                                         local.TotalLy += d;
+                                    }
                                     if (root.TryGetProperty("StarSystem", out var ss) && ss.ValueKind == JsonValueKind.String)
                                     {
                                         string name = ss.GetString() ?? "";
@@ -190,13 +195,13 @@ public static class ExpeditionAnalyticsService
 
                                 case "MissionCompleted":
                                     local.Missions++;
-                                    if (root.TryGetProperty("Reward", out var rew) && rew.TryGetInt64(out long rCr))
+                                    if (root.TryGetProperty("Reward", out var rew) && rew.ValueKind == JsonValueKind.Number && rew.TryGetInt64(out long rCr) && rCr > 0)
                                         local.Earnings += rCr;
                                     break;
 
                                 case "SellExplorationData":
                                 case "MultiSellExplorationData":
-                                    if (root.TryGetProperty("TotalEarnings", out var te) && te.TryGetInt64(out long teCr))
+                                    if (root.TryGetProperty("TotalEarnings", out var te) && te.ValueKind == JsonValueKind.Number && te.TryGetInt64(out long teCr) && teCr > 0)
                                         local.Earnings += teCr;
                                     break;
 
@@ -205,16 +210,18 @@ public static class ExpeditionAnalyticsService
                                     {
                                         foreach (var entry in bioData.EnumerateArray())
                                         {
-                                            if (entry.TryGetProperty("Value", out var val) && val.TryGetInt64(out long vCr))
+                                            if (entry.ValueKind != JsonValueKind.Object)
+                                                continue;
+                                            if (entry.TryGetProperty("Value", out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long vCr) && vCr > 0)
                                                 local.Earnings += vCr;
-                                            if (entry.TryGetProperty("Bonus", out var bon) && bon.TryGetInt64(out long bCr))
+                                            if (entry.TryGetProperty("Bonus", out var bon) && bon.ValueKind == JsonValueKind.Number && bon.TryGetInt64(out long bCr) && bCr > 0)
                                                 local.Earnings += bCr;
                                         }
                                     }
                                     break;
 
                                 case "RedeemVoucher":
-                                    if (root.TryGetProperty("Amount", out var amt) && amt.TryGetInt64(out long amtCr))
+                                    if (root.TryGetProperty("Amount", out var amt) && amt.ValueKind == JsonValueKind.Number && amt.TryGetInt64(out long amtCr) && amtCr > 0)
                                         local.Earnings += amtCr;
                                     break;
                             }
@@ -293,10 +300,16 @@ public static class ExpeditionAnalyticsService
 
     private sealed class LogbookMatchStats
     {
+        public readonly Dictionary<string, SystemLogbookBucket> BySystem = new(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> UnassignedElwBodies = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private sealed class SystemLogbookBucket
+    {
+        public string SystemName = "";
         public int VisitCount;
         public DateTimeOffset? FirstVisit;
         public DateTimeOffset? LastVisit;
-        public string? MatchedSystemName;
         public readonly HashSet<string> ElwBodies = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -385,17 +398,19 @@ public static class ExpeditionAnalyticsService
                                     (string.Equals(sys, systemFilter, StringComparison.OrdinalIgnoreCase) ||
                                      (systemFilter.Length >= 4 && sys.Contains(systemFilter, StringComparison.OrdinalIgnoreCase))))
                                 {
-                                    if (string.IsNullOrWhiteSpace(local.MatchedSystemName) ||
-                                        string.Equals(sys, systemFilter, StringComparison.OrdinalIgnoreCase))
-                                        local.MatchedSystemName = sys;
-                                    local.VisitCount++;
+                                    if (!local.BySystem.TryGetValue(sys, out var bucket))
+                                    {
+                                        bucket = new SystemLogbookBucket { SystemName = sys };
+                                        local.BySystem[sys] = bucket;
+                                    }
+                                    bucket.VisitCount++;
                                     if (root.TryGetProperty("timestamp", out var tsProp) &&
                                         tsProp.ValueKind == JsonValueKind.String &&
                                         DateTimeOffset.TryParse(tsProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var ts))
                                     {
                                         var utc = ts.ToUniversalTime();
-                                        if (!local.FirstVisit.HasValue || utc < local.FirstVisit.Value) local.FirstVisit = utc;
-                                        if (!local.LastVisit.HasValue || utc > local.LastVisit.Value) local.LastVisit = utc;
+                                        if (!bucket.FirstVisit.HasValue || utc < bucket.FirstVisit.Value) bucket.FirstVisit = utc;
+                                        if (!bucket.LastVisit.HasValue || utc > bucket.LastVisit.Value) bucket.LastVisit = utc;
                                     }
                                 }
                             }
@@ -410,13 +425,26 @@ public static class ExpeditionAnalyticsService
                                 string scanSys = root.TryGetProperty("StarSystem", out var sSys) && sSys.ValueKind == JsonValueKind.String
                                     ? sSys.GetString() ?? ""
                                     : "";
-                                bool matchesSys = !string.IsNullOrWhiteSpace(scanSys)
-                                    ? (string.Equals(scanSys, systemFilter, StringComparison.OrdinalIgnoreCase) ||
-                                       (systemFilter.Length >= 4 && scanSys.Contains(systemFilter, StringComparison.OrdinalIgnoreCase)))
-                                    : (body.StartsWith(systemFilter + " ", StringComparison.OrdinalIgnoreCase) ||
-                                       (systemFilter.Length >= 4 && body.Contains(systemFilter, StringComparison.OrdinalIgnoreCase)));
-                                if (matchesSys && !string.IsNullOrWhiteSpace(body))
-                                    local.ElwBodies.Add(body);
+                                if (!string.IsNullOrWhiteSpace(scanSys))
+                                {
+                                    if ((string.Equals(scanSys, systemFilter, StringComparison.OrdinalIgnoreCase) ||
+                                         (systemFilter.Length >= 4 && scanSys.Contains(systemFilter, StringComparison.OrdinalIgnoreCase))) &&
+                                        !string.IsNullOrWhiteSpace(body))
+                                    {
+                                        if (!local.BySystem.TryGetValue(scanSys, out var bucket))
+                                        {
+                                            bucket = new SystemLogbookBucket { SystemName = scanSys };
+                                            local.BySystem[scanSys] = bucket;
+                                        }
+                                        bucket.ElwBodies.Add(body);
+                                    }
+                                }
+                                else if (!string.IsNullOrWhiteSpace(body) &&
+                                         (body.StartsWith(systemFilter + " ", StringComparison.OrdinalIgnoreCase) ||
+                                          string.Equals(body, systemFilter, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    local.UnassignedElwBodies.Add(body);
+                                }
                             }
                         }
                         catch
@@ -430,32 +458,61 @@ public static class ExpeditionAnalyticsService
                     // Skip unreadable files.
                 }
 
-                if (local.VisitCount > 0 || local.ElwBodies.Count > 0)
+                if (local.BySystem.Count > 0 || local.UnassignedElwBodies.Count > 0)
                     matchPartials.Add(local);
             });
 
-            int visitCount = 0;
-            DateTimeOffset? firstVisit = null;
-            DateTimeOffset? lastVisit = null;
-            string matchedSystemName = systemFilter;
-            var elwBodies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
+            var merged = new Dictionary<string, SystemLogbookBucket>(StringComparer.OrdinalIgnoreCase);
+            var unassignedElws = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var m in matchPartials)
             {
-                visitCount += m.VisitCount;
-                elwBodies.UnionWith(m.ElwBodies);
-                if (!string.IsNullOrWhiteSpace(m.MatchedSystemName) &&
-                    (string.Equals(m.MatchedSystemName, systemFilter, StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(matchedSystemName, systemFilter, StringComparison.OrdinalIgnoreCase)))
-                    matchedSystemName = m.MatchedSystemName;
-                if (m.FirstVisit.HasValue && (!firstVisit.HasValue || m.FirstVisit.Value < firstVisit.Value)) firstVisit = m.FirstVisit;
-                if (m.LastVisit.HasValue && (!lastVisit.HasValue || m.LastVisit.Value > lastVisit.Value)) lastVisit = m.LastVisit;
+                unassignedElws.UnionWith(m.UnassignedElwBodies);
+                foreach (var kv in m.BySystem)
+                {
+                    if (!merged.TryGetValue(kv.Key, out var agg))
+                    {
+                        agg = new SystemLogbookBucket { SystemName = kv.Value.SystemName };
+                        merged[kv.Key] = agg;
+                    }
+                    agg.VisitCount += kv.Value.VisitCount;
+                    agg.ElwBodies.UnionWith(kv.Value.ElwBodies);
+                    if (kv.Value.FirstVisit.HasValue && (!agg.FirstVisit.HasValue || kv.Value.FirstVisit.Value < agg.FirstVisit.Value))
+                        agg.FirstVisit = kv.Value.FirstVisit;
+                    if (kv.Value.LastVisit.HasValue && (!agg.LastVisit.HasValue || kv.Value.LastVisit.Value > agg.LastVisit.Value))
+                        agg.LastVisit = kv.Value.LastVisit;
+                }
             }
 
-            if (visitCount == 0)
+            if (merged.TryGetValue(systemFilter, out var exactBucket) && exactBucket.VisitCount > 0)
+            {
+                var exactElws = new HashSet<string>(exactBucket.ElwBodies, StringComparer.OrdinalIgnoreCase);
+                foreach (string b in unassignedElws)
+                {
+                    if (b.StartsWith(exactBucket.SystemName + " ", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(b, exactBucket.SystemName, StringComparison.OrdinalIgnoreCase))
+                        exactElws.Add(b);
+                }
+                return $"Sistema '{exactBucket.SystemName}': {exactBucket.VisitCount} visita(s) registrada(s) en los últimos {files.Count} diarios. Última visita: {exactBucket.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}, primera en este rango: {exactBucket.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}{(exactElws.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {exactElws.Count}" : "")}.";
+            }
+
+            var orderedMatches = merged.Values
+                .Where(static b => b.VisitCount > 0)
+                .OrderByDescending(static b => b.VisitCount)
+                .ThenBy(static b => b.SystemName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (orderedMatches.Count == 0)
                 return $"No se encontraron visitas a '{systemFilter}' en los últimos {files.Count} diarios.";
 
-            return $"Sistema '{matchedSystemName}': {visitCount} visita(s) registrada(s) en los últimos {files.Count} diarios. Última visita: {lastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}, primera en este rango: {firstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}{(elwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {elwBodies.Count}" : "")}.";
+            if (orderedMatches.Count == 1)
+            {
+                var single = orderedMatches[0];
+                return $"Sistema '{single.SystemName}': {single.VisitCount} visita(s) registrada(s) en los últimos {files.Count} diarios. Última visita: {single.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}, primera en este rango: {single.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}{(single.ElwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {single.ElwBodies.Count}" : "")}.";
+            }
+
+            string summaryList = string.Join(" | ", orderedMatches.Take(5).Select(static b =>
+                $"{b.SystemName}: {b.VisitCount} visita(s), última {b.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}{(b.ElwBodies.Count > 0 ? $", {b.ElwBodies.Count} ELW" : "")}"));
+            return $"Coincidencias parciales para '{systemFilter}' ({orderedMatches.Count} sistemas en los últimos {files.Count} diarios): {summaryList}.";
         }, ct);
     }
 }

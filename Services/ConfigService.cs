@@ -100,7 +100,7 @@ public class ConfigService
         {
             if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
                 return false;
-            string probe = Path.Combine(directory, $".hudnopy-write-{Environment.ProcessId}.tmp");
+            string probe = Path.Combine(directory, $".hudnopy-write-{Environment.ProcessId}-{Guid.NewGuid():N}.tmp");
             File.WriteAllText(probe, "");
             File.Delete(probe);
             return true;
@@ -134,43 +134,58 @@ public class ConfigService
 
     public AppConfig Load()
     {
-        // Try the main file first, then the automatic backup written by WriteConfig.
-        foreach (string path in new[] { _configPath, _configPath + ".bak" })
+        lock (_writeLock)
         {
-            try
+            // Try the main file first, then the automatic backup written by WriteConfig.
+            foreach (string path in new[] { _configPath, _configPath + ".bak" })
             {
-                if (!File.Exists(path))
-                    continue;
-
-                string json = File.ReadAllText(path);
-                var cfg = JsonSerializer.Deserialize(json, AppConfigJsonContext.Default.AppConfig);
-                if (cfg != null)
+                try
                 {
-                    if (!json.Contains("HasCompletedFirstRunWizard", StringComparison.OrdinalIgnoreCase))
-                        cfg.HasCompletedFirstRunWizard = true;
-                    UnprotectConfigSecrets(cfg);
-                    NormalizeAndValidate(cfg);
-                    if (!string.Equals(path, _configPath, StringComparison.OrdinalIgnoreCase))
-                        AppDiagnosticsLogger.Warn("ConfigService", "config.json was unreadable; settings restored from config.json.bak.");
-                    Current = cfg;
-                    return cfg;
+                    if (!File.Exists(path))
+                        continue;
+
+                    string json = File.ReadAllText(path);
+                    var cfg = JsonSerializer.Deserialize(json, AppConfigJsonContext.Default.AppConfig);
+                    if (cfg != null)
+                    {
+                        if (!json.Contains("HasCompletedFirstRunWizard", StringComparison.OrdinalIgnoreCase))
+                            cfg.HasCompletedFirstRunWizard = true;
+                        UnprotectConfigSecrets(cfg);
+                        NormalizeAndValidate(cfg);
+                        if (!string.Equals(path, _configPath, StringComparison.OrdinalIgnoreCase))
+                            AppDiagnosticsLogger.Warn("ConfigService", "config.json was unreadable; settings restored from config.json.bak.");
+                        Current = cfg;
+                        return cfg;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("ConfigService", $"Failed to load '{Path.GetFileName(path)}': {ex.Message}");
                 }
             }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("ConfigService", $"Failed to load '{Path.GetFileName(path)}': {ex.Message}");
-            }
-        }
 
-        var fresh = new AppConfig();
-        NormalizeAndValidate(fresh);
-        Current = fresh;
-        return Current;
+            var fresh = new AppConfig();
+            NormalizeAndValidate(fresh);
+            Current = fresh;
+            return Current;
+        }
     }
 
     private static void NormalizeAndValidate(AppConfig cfg)
     {
-        cfg.HeaderModules ??= new List<string> { "credits", "fuel", "hullShield", "heat", "location" };
+        if (cfg.HeaderModules is null)
+        {
+            cfg.HeaderModules = new List<string> { "system", "credits" };
+        }
+        else
+        {
+            cfg.HeaderModules = cfg.HeaderModules
+                .Where(static id => !string.IsNullOrWhiteSpace(id))
+                .Select(static id => id is "hull" or "shield" ? "hullShield" : id)
+                .Where(static id => HeaderTelemetry.Ids.Contains(id, StringComparer.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        }
         cfg.AlertSoundDirectories ??= new List<string>();
         cfg.AlertPreferences ??= AlertDefinitions.CreateDefaultPreferences();
         cfg.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
@@ -184,6 +199,10 @@ public class ConfigService
         cfg.AiVoiceMacros ??= VoiceMacroDefinition.CreateDefaults();
         cfg.DeckTabs ??= new List<DeckTabDefinition>();
         cfg.SettingsExpandedPanels ??= new Dictionary<string, string>(StringComparer.Ordinal);
+
+        cfg.AlertPreferences = EnsureOrdinalIgnoreCase(cfg.AlertPreferences);
+        cfg.SystemNotes = EnsureOrdinalIgnoreCase(cfg.SystemNotes);
+        cfg.MaterialWishlist = EnsureOrdinalIgnoreCase(cfg.MaterialWishlist);
 
         cfg.SpeechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
         cfg.OverlayOpacity = double.IsFinite(cfg.OverlayOpacity) ? Math.Clamp(cfg.OverlayOpacity, 0.2, 1.0) : 0.84;
@@ -203,6 +222,16 @@ public class ConfigService
             cfg.ThemeAccentHex = "#FF7100";
         if (!IsValidHexColor(cfg.ThemeSecondaryHex))
             cfg.ThemeSecondaryHex = "#FFB300";
+    }
+
+    private static Dictionary<string, TValue> EnsureOrdinalIgnoreCase<TValue>(Dictionary<string, TValue> source)
+    {
+        if (ReferenceEquals(source.Comparer, StringComparer.OrdinalIgnoreCase))
+            return source;
+        var normalized = new Dictionary<string, TValue>(source.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in source)
+            normalized[kv.Key] = kv.Value;
+        return normalized;
     }
 
     private static string ProtectSecret(string? value)
@@ -225,7 +254,7 @@ public class ConfigService
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("ConfigService", $"DPAPI protection failed for config secret: {ex.Message}");
-            return value;
+            throw new CryptographicException("DPAPI protection failed for config secret.", ex);
         }
     }
 
@@ -309,7 +338,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 Current.InterfaceLanguage = previous;
                 throw;
@@ -336,7 +365,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 Current.HeaderModules = previous;
                 throw;
@@ -358,7 +387,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 Current.SpeechRate = previous;
                 throw;
@@ -379,7 +408,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile) = previous;
                 throw;
@@ -390,7 +419,7 @@ public class ConfigService
 
     public void SetWebSettings(int port, string mode, string vpnInterfaceId)
     {
-        if (port is < 1025 or > 65534)
+        if (port is < 1024 or > 65535)
             throw new ArgumentOutOfRangeException(nameof(port));
         if (mode is not ("local" or "open" or "code" or "vpn"))
             throw new ArgumentException("Invalid web access mode.", nameof(mode));
@@ -407,7 +436,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId) = previous;
                 throw;
@@ -426,7 +455,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 Current.AutoStartWebServer = previous;
                 throw;
@@ -446,7 +475,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 Current.AlertSoundDirectories = previous;
                 throw;
@@ -497,7 +526,7 @@ public class ConfigService
         try
         {
             if (JsonNode.Parse(rawJson) is not JsonObject obj)
-                return rawJson;
+                throw new CryptographicException("Serialized config root is not a JSON object.");
 
             bool modified = false;
             foreach (string prop in SecretJsonProperties)
@@ -514,10 +543,14 @@ public class ConfigService
                 ? obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true })
                 : rawJson;
         }
+        catch (CryptographicException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("ConfigService", $"Failed to post-process secrets before disk write: {ex.Message}");
-            return rawJson;
+            throw new CryptographicException("Failed to protect config secrets before disk write.", ex);
         }
     }
 
@@ -552,7 +585,8 @@ public class ConfigService
                 var borderColor = System.Windows.Media.Color.FromArgb(140, accentColor.R, accentColor.G, accentColor.B);
                 var glowColor = System.Windows.Media.Color.FromArgb(90, accentColor.R, accentColor.G, accentColor.B);
 
-                var res = System.Windows.Application.Current.Resources;
+                if (System.Windows.Application.Current is not { Resources: { } res })
+                    return;
                 res["HudAccentColor"] = accentColor;
                 res["HudAccentBrush"] = CreateFrozenBrush(accentColor);
                 res["HudSecondaryBrush"] = CreateFrozenBrush(secondaryColor);
@@ -598,7 +632,7 @@ public class ConfigService
             {
                 WriteConfig();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
                 lock (StateSyncRoot)
                 {

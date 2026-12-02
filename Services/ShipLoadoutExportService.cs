@@ -52,9 +52,9 @@ public static class ShipLoadoutExportService
 
         try
         {
-            // Validate and minify the JSON payload to keep the resulting URL compact.
+            // Validate, strip cosmetic/livery slots, and minify the JSON payload to keep the resulting URL compact.
             using var doc = JsonDocument.Parse(loadoutJson);
-            byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(doc.RootElement);
+            byte[] utf8 = SerializeCompactLoadout(doc.RootElement);
 
             using var output = new MemoryStream();
             using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
@@ -69,5 +69,62 @@ public static class ShipLoadoutExportService
         {
             return null;
         }
+    }
+
+    private static byte[] SerializeCompactLoadout(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+            return JsonSerializer.SerializeToUtf8Bytes(root);
+
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms))
+        {
+            writer.WriteStartObject();
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, "Modules", StringComparison.Ordinal) &&
+                    prop.Value.ValueKind == JsonValueKind.Array)
+                {
+                    writer.WritePropertyName(prop.Name);
+                    writer.WriteStartArray();
+                    foreach (var mod in prop.Value.EnumerateArray())
+                    {
+                        if (mod.ValueKind == JsonValueKind.Object &&
+                            mod.TryGetProperty("Slot", out var slotProp) &&
+                            slotProp.ValueKind == JsonValueKind.String &&
+                            IsCosmeticSlot(slotProp.GetString()))
+                        {
+                            continue;
+                        }
+                        mod.WriteTo(writer);
+                    }
+                    writer.WriteEndArray();
+                }
+                else
+                {
+                    prop.WriteTo(writer);
+                }
+            }
+            writer.WriteEndObject();
+        }
+        return ms.ToArray();
+    }
+
+    private static bool IsCosmeticSlot(string? slot)
+    {
+        if (string.IsNullOrWhiteSpace(slot))
+            return false;
+
+        return slot.Equals("PaintJob", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("Decal", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("ShipKit", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("Bobble", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("ShipNameplate", StringComparison.OrdinalIgnoreCase) ||
+               slot.Equals("WeaponColour", StringComparison.OrdinalIgnoreCase) ||
+               slot.Equals("EngineColour", StringComparison.OrdinalIgnoreCase) ||
+               slot.Equals("Voicepack", StringComparison.OrdinalIgnoreCase) ||
+               slot.Equals("VesselVoice", StringComparison.OrdinalIgnoreCase) ||
+               slot.Equals("StringLights", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("Cockpit", StringComparison.OrdinalIgnoreCase);
     }
 }

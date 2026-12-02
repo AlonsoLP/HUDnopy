@@ -652,7 +652,7 @@ public partial class MainWindow
         {
             _configService.SaveChecked();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
         {
             preference.SoundProfile = previous;
             bool prevSuppress = _suppressEvents;
@@ -714,7 +714,7 @@ public partial class MainWindow
             _configService.SetAlertSoundDirectories(directories);
             ReloadSoundDirectories();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException or ArgumentException or NotSupportedException)
         {
             AppDiagnosticsLogger.Warn("AlertSound", $"Failed to save alert sound directories: {ex.Message}");
             string err = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["soundDirError"], ex.Message);
@@ -742,7 +742,7 @@ public partial class MainWindow
 
     private void ApplySpeechVoiceOptions(string selectedVoice)
     {
-        var installedVoices = _installedVoiceNames ?? throw new InvalidOperationException("Voces no inicializadas.");
+        var installedVoices = _installedVoiceNames ?? throw new InvalidOperationException("Speech voices not initialized.");
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         bool wasSuppressed = _suppressEvents;
         _suppressEvents = true;
@@ -1048,7 +1048,7 @@ public partial class MainWindow
         {
             _configService.SetSpeechRate(rate);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
         {
             bool prevSuppress = _suppressEvents;
             _suppressEvents = true;
@@ -1548,7 +1548,7 @@ public partial class MainWindow
         {
             _configService.SetHeaderModules(selectedIds);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
         {
             RefreshHeaderOptions();
             AppDiagnosticsLogger.Warn("HeaderModules", $"Failed to save header module preferences: {ex.Message}");
@@ -1612,8 +1612,13 @@ public partial class MainWindow
         _configService.Save();
     }
 
-    private async void AlertThreshold_TextChanged(object sender, TextChangedEventArgs e) =>
-        await RunUiAsync("Alert Threshold Save", async () =>
+    private System.Windows.Threading.DispatcherTimer? _alertThresholdSaveTimer;
+    private int _pendingLowThreshold, _pendingCriticalThreshold, _pendingHullCriticalThreshold;
+    private int _pendingMissionWarningHours, _pendingMissionCriticalHours;
+    private int _pendingCargoFullThreshold, _pendingFsdHealthThreshold;
+
+    private void AlertThreshold_TextChanged(object sender, TextChangedEventArgs e) =>
+        RunUi("Alert Threshold Save", () =>
         {
             if (_suppressEvents || _configService is null ||
                 TxtFuelLowThreshold is null || TxtFuelCriticalThreshold is null ||
@@ -1661,12 +1666,39 @@ public partial class MainWindow
             cfg.MissionExpiryCriticalHours = missionCriticalHours;
             cfg.CargoFullThresholdPercent = cargoFullThreshold;
             cfg.FsdHealthThresholdPercent = fsdHealthThreshold;
-            _configService.Save();
-            SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["thresholdSaved"],
-                lowThreshold, criticalThreshold, hullCriticalThreshold, missionWarningHours, missionCriticalHours)}");
-            _fileWatcher.RefreshState();
-            await _webServer.BroadcastStateAsync();
+
+            _pendingLowThreshold = lowThreshold;
+            _pendingCriticalThreshold = criticalThreshold;
+            _pendingHullCriticalThreshold = hullCriticalThreshold;
+            _pendingMissionWarningHours = missionWarningHours;
+            _pendingMissionCriticalHours = missionCriticalHours;
+            _pendingCargoFullThreshold = cargoFullThreshold;
+            _pendingFsdHealthThreshold = fsdHealthThreshold;
+
+            if (_alertThresholdSaveTimer is null)
+            {
+                _alertThresholdSaveTimer = new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(400)
+                };
+                _alertThresholdSaveTimer.Tick += (_, _) =>
+                {
+                    _alertThresholdSaveTimer.Stop();
+                    if (_isExplicitExit)
+                        return;
+                    _configService.Save();
+                    SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["thresholdSaved"],
+                        _pendingLowThreshold, _pendingCriticalThreshold, _pendingHullCriticalThreshold,
+                        _pendingMissionWarningHours, _pendingMissionCriticalHours)}");
+                    _fileWatcher.RefreshState();
+                    _ = _webServer.BroadcastStateAsync();
+                };
+            }
+            _alertThresholdSaveTimer.Stop();
+            _alertThresholdSaveTimer.Start();
         });
+
+    private bool _isPiperBusy;
 
     private void MaterialFilter_Changed(object sender, EventArgs e)
     {
@@ -1693,6 +1725,8 @@ public partial class MainWindow
 
                 if (string.Equals(engine, "piper", StringComparison.OrdinalIgnoreCase) && !_piperTts.IsEngineInstalled())
                 {
+                    if (_isPiperBusy) return;
+                    _isPiperBusy = true;
                     SetPiperButtonsEnabled(false);
                     try
                     {
@@ -1703,6 +1737,7 @@ public partial class MainWindow
                     }
                     finally
                     {
+                        _isPiperBusy = false;
                         SetPiperButtonsEnabled(true);
                     }
                 }
@@ -1763,6 +1798,8 @@ public partial class MainWindow
     private async void BtnDownloadPiperVoice_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Download Piper Voice", async () =>
         {
+            if (_isPiperBusy) return;
+            _isPiperBusy = true;
             SetPiperButtonsEnabled(false);
             try
             {
@@ -1774,6 +1811,7 @@ public partial class MainWindow
             }
             finally
             {
+                _isPiperBusy = false;
                 SetPiperButtonsEnabled(true);
             }
         });
@@ -1781,6 +1819,8 @@ public partial class MainWindow
     private async void BtnDownloadPiperPack_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Download Piper Voice Pack", async () =>
         {
+            if (_isPiperBusy) return;
+            _isPiperBusy = true;
             SetPiperButtonsEnabled(false);
             try
             {
@@ -1791,6 +1831,7 @@ public partial class MainWindow
             }
             finally
             {
+                _isPiperBusy = false;
                 SetPiperButtonsEnabled(true);
             }
         });
@@ -1798,22 +1839,23 @@ public partial class MainWindow
     private async void BtnTestPiperVoice_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Test Piper Voice", async () =>
         {
+            if (_isPiperBusy) return;
             string voiceId = CmbPiperVoice.SelectedValue as string ?? _configService.Current.PiperVoiceId;
             var resolved = _piperTts.ResolveVoice(voiceId, _uiLanguage);
             if (!_piperTts.IsEngineInstalled())
             {
-                SetStatusBarMessage("⚠ Motor Piper no instalado. Pulsa «Descargar voz» o «Pack 6 idiomas».");
+                SetStatusBarMessage("⚠ Piper engine is not installed. Click Download Voice or 6-Language Pack.");
                 return;
             }
             if (resolved is null || !_piperTts.IsVoiceInstalled(resolved.Id))
             {
-                SetStatusBarMessage($"⚠ La voz seleccionada ({resolved?.DisplayName ?? voiceId}) no está descargada. Pulsa «Descargar voz».");
+                SetStatusBarMessage($"⚠ Selected Piper voice ({resolved?.DisplayName ?? voiceId}) is not downloaded yet.");
                 return;
             }
 
+            _isPiperBusy = true;
             SetPiperButtonsEnabled(false);
-            BtnTestPiperVoice.IsEnabled = false;
-            SetStatusBarMessage($"Probando voz Piper ({resolved.DisplayName})...");
+            SetStatusBarMessage($"Testing Piper voice ({resolved.DisplayName})...");
 
             try
             {
@@ -1831,19 +1873,33 @@ public partial class MainWindow
                 if (wav is not { Length: > 44 })
                 {
                     string err = string.IsNullOrWhiteSpace(_piperTts.LastError)
-                        ? "Piper no generó audio."
+                        ? "Piper produced no audio."
                         : _piperTts.LastError;
                     SetStatusBarMessage($"⚠ {err}");
                     return;
                 }
 
-                SetStatusBarMessage($"▶ Reproduciendo Piper ({resolved.DisplayName})...");
+                float voiceGain = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
+                if (voiceGain <= 0.001f)
+                {
+                    SetStatusBarMessage("🔇 " + SettingsTranslations.ForLanguage(_uiLanguage)["muted"]);
+                    return;
+                }
+
+                string voiceDspMode = _configService.Current.AudioVoiceDspMode;
+                string voiceDeviceId = _configService.Current.AudioVoiceOutputDeviceId;
+                SetStatusBarMessage($"▶ Playing Piper ({resolved.DisplayName})...");
                 await Task.Run(() =>
                 {
                     using var ms = new MemoryStream(wav);
                     using var reader = new NAudio.Wave.WaveFileReader(ms);
+                    var voiceDsp = new AudioPlaybackHelper.VoiceDspSampleProvider(
+                        NAudio.Wave.WaveExtensionMethods.ToSampleProvider(reader),
+                        voiceDspMode,
+                        voiceGain,
+                        rogerBeep: false);
                     using var done = new System.Threading.ManualResetEventSlim(false);
-                    using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80);
+                    using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80, deviceId: voiceDeviceId);
                     EventHandler<NAudio.Wave.StoppedEventArgs> onStopped = (_, _) =>
                     {
                         try { done.Set(); } catch (ObjectDisposedException) { }
@@ -1851,13 +1907,14 @@ public partial class MainWindow
                     output.PlaybackStopped += onStopped;
                     try
                     {
-                        output.Init(reader);
+                        NAudio.Wave.WaveExtensionMethods.Init(output, voiceDsp);
                         output.Play();
                         done.Wait(TimeSpan.FromSeconds(15));
                     }
                     finally
                     {
                         output.PlaybackStopped -= onStopped;
+                        try { output.Stop(); } catch { }
                     }
                 });
                 SetStatusBarMessage($"✓ Piper ({resolved.DisplayName})");
@@ -1865,11 +1922,11 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("PiperTts", $"Failed to play Piper voice sample: {ex.Message}");
-                SetStatusBarMessage($"⚠ Error al reproducir Piper: {ex.Message}");
+                SetStatusBarMessage($"⚠ Piper playback error: {ex.Message}");
             }
             finally
             {
-                BtnTestPiperVoice.IsEnabled = true;
+                _isPiperBusy = false;
                 SetPiperButtonsEnabled(true);
             }
         });
@@ -1878,5 +1935,8 @@ public partial class MainWindow
     {
         BtnDownloadPiperVoice.IsEnabled = enabled;
         BtnDownloadPiperPack.IsEnabled = enabled;
+        BtnTestPiperVoice.IsEnabled = enabled;
+        CmbSpeechEngine.IsEnabled = enabled;
+        CmbPiperVoice.IsEnabled = enabled;
     }
 }

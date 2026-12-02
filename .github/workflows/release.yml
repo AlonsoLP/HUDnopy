@@ -17,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.5.0)'
+        description: 'Release tag (e.g. v0.6.0)'
         required: true
-        default: 'v0.5.0'
+        default: 'v0.6.0'
 
 permissions:
   contents: write
@@ -66,6 +66,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node --check Web/app.js
+          node --check Web/sw.js
           node --check docs/i18n.js
           node --check docs/app.js
 
@@ -144,32 +145,29 @@ jobs:
           }
 
           $notes = @'
-          ## HUDnopy __TAG__ — 2D System Map, Subspace Audio, 69 Alerts & Touch-First Immersion
+          ## HUDnopy __TAG__ — Touch-First Cockpit UX, COVAS Level 3 Proposals, Unified Settings & Deep Security Hardening
 
           __BANNER__### Highlights
-          - **Interactive 2D Orbital System Map & 2D Exobiology Radar (Desktop + Web Parity):**
-            - True orbital tree layout (`Parents`, binary brackets, moons, L-shaped sub-moons), realistic Elite Dangerous planet/star palettes, atmosphere halos, tilted planetary rings, and unified Journal + Spansh + EDSM bodies without duplicates.
-            - Heading-up **2D Exobiology Sample Radar** displaying collected sample points and red/green genetic diversity radius circles.
-            - Integrated frameless **Row Detail HUD Popup** with previous/next row navigation (`◀`/`▶` + arrow keys) and 1-tap copy across Desktop and Web tables.
-          - **69 Native Alerts in 7 Collapsible Role-Based Groups (`Settings → Alerts`):**
-            - Reorganized into 7 collapsible groups (*Survival & ship*, *Combat & threats*, *Flight & navigation*, *Exploration & Odyssey*, *Mining, cargo & materials*, *Docking & carrier*, *Missions & operations*) with active/total counters, per-category master toggles, compact single-row Preset & Group dropdown toolbar, visual banner preview (`👁`), disabled sound-row dimming, combat info-alert suppression, configurable toast duration (`3–15 s`), and configurable Cargo %, FSD Wear %, and High-G thresholds.
-            - Added 51 newly exposed and native alerts including Odyssey on-foot vitals/temp/combat, Thargoid contact, high-value bodies, first discovery, landing pad guidance, Fleet Carrier jump countdowns, automatic ship/module transfer arrival timers, mining hotspots, and external service errors.
-          - **Subspace Cockpit Radio & Unified NAudio 3.3 WASAPI Audio System:**
-            - 21 curated space/ambient/synthwave/community stations in **Activity → Cockpit Radio** with real pre-fader 24-band FFT spectrum equalizer synced live over WebSocket to Web HUD, live ICY `NowPlaying` metadata, 3 BiQuadFilter DSP modes, synthesized squelch & Witchspace static, 6 quick presets, sleep timer, and automatic COVAS/combat ducking.
-            - **4-Channel Master Audio Mixer** (*Master*, *Radio*, *COVAS Voice*, *Alerts / SFX*) with per-channel WASAPI output device routing, touch-friendly `−`/`+` sliders, mute-lock at `0%` with visual dimming, COVAS Voice DSP (`Natural`, `Ship COVAS`, `EVA Helmet`), Roger Beep, and tactile Control Deck click SFX.
-          - **Touch-First Control Deck Editor, Galpedia, Click-Through Overlay & PWA:**
-            - Dedicated **Settings → Deck** editor with custom tabs, automatic `★ Favorites`, multi-step macros (`DELAY:<ms>`), touch size stepper (`0.5×`–`4.0×`), color swatches, double-tap confirmation, auto-context tabs, and JSON Export/Import synced to Desktop and Web.
-            - **Galpedia** opt-in station history & Elite Dangerous lore panel (Desktop + Web + COVAS AI).
-            - **Click-Through Tactical Overlay** (`Ctrl+Alt+O`), **Installable PWA** with 1-click local HTTPS certificate trust, **Game HUD / EDHM Theme Importer**, **First-Run Wizard**, **Resident Offline Whisper STT** (`whisper-server.exe` ~120–250 ms), and **External Services LED Health Monitor**.
-          - **Performance, Diagnostics & 38 Automated CI Test Suites:**
-            - Global WPF DataGrid virtualization, fluid 60 FPS font zoom, debounced search filters, and hot-path telemetry caching.
-            - Unified themed crash/exception dialog with automatic path/secret redaction, Support ZIP with `crash-report.txt`, and live session issues table in **Settings → Diagnostics**.
-            - 100% 6-language parity (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`), verified by **38 automated CI test suites** (including WPF STA layout smoke-test).
-
-          ### Bug Fixes & Hardening
-          - **External Data Reconciliation & Toggle-Off Hygiene:** Unified Spansh/EDSM/Local bodies, cAPI/Inara Community Goal precedence, Fleet Carrier startup history restoration from recent Journals, immediate startup sync for all enabled integrations, and automatic external data purge on toggle-off.
-          - **Exception Handling Hardening:** Protected all `async void` UI handlers, `PeriodicTimer` loops, background `Task.Run` tasks, and `AlertService` callbacks with unified `AppDiagnosticsLogger` issue logging.
-          - **COVAS AI Copilot Turn-1 Accuracy:** Expanded Turn-1 pre-injection analytics across 880+ audited queries, added 7 instant 0 ms queries, radio actions, and fixed numeric formatting strings.
+          - **Universal Touch Detail Inspector & Tappable Cockpit (Desktop + Web Parity):**
+            - Every major telemetry element is now 1-tap inspectable across Desktop WPF and the Web HUD: all **7 Dashboard KPI cards**, all **14 global Header Telemetry Modules**, all **DataGrid/table rows**, the **bottom status bar**, and **External Services Health** cards.
+            - Frameless `RowDetailOverlay` with horizontal touch-swipe / `◀` / `▶` navigation, rich model enrichers (bodies, bio/exobiology payouts, ship modules, materials/wishlist, cargo/Ardent lookup, missions, engineers, stored ships/modules, community goals, Spansh stations, GalNet, and diagnostic issues), contextual 1-tap actions (Copy, Ardent lookup, Read Aloud TTS, Inara, Report Issue), inline hybrid **`🤖 Ask COVAS`** box, and 100% **6-language** localization.
+          - **14 Compact Header Telemetry Modules & Upgraded Circular Vitals (Desktop + Web):**
+            - Unified compact `44×44` circular header gauges (`hullShield`, `fuel`, `cargo`), 3-column vertical `SYS | ENG | WEP` power distributor micro-widget, plus `system`, `location`, `route`, `jumps`, `target`, `missions`, `unsold`, `utcClock`, and `radio` — configured via a collapsible `Essential / All / None` touch chip selector.
+            - Upgraded Dashboard/Flight circular vitals with high-contrast centered percentages and subtle vector backdrop icons.
+          - **COVAS AI Copilot Level 3, WhatsApp-Style Chat & Voice Ergonomics:**
+            - Secret-free on-demand `QueryAppConfigAudit()` and strictly whitelisted **Level 3 Config Proposals** (`[[PROPOSE_CONFIG|...]]`) presented in a global floating top-center popup (`1/N` FIFO queue, 120s TTL, one-tap `✓✓ Apply All`, and **zero-LLM 6-language Hands-Free voice confirm/dismiss**).
+            - Compact **WhatsApp-style left/right chat bubbles** with text selection, double-tap copy, and a pinned **live 18-band Goertzel microphone spectrum equalizer**.
+            - **Hot-Plug Microphone Auto-Disable** (`MMDeviceEnumerator` + Web `devicechange`), **Global Hotkey parsing** (`Ctrl+Alt+O`, `Ctrl+Alt+V`, `F1–F24`), opt-in **Wake-Word Follow-Up Window** (5–60 s), **PTT Auto-Stop on Silence**, phonetic/Levenshtein fuzzy wake-word matching (`COVAS`/`cobas`/`kovas`), barge-in pre-buffer grace window, and 6-language analytical trigger parity.
+          - **Unified Settings Redesign, Connected Devices & PWA Tablet Polish:**
+            - Holographic **`Settings → About`** with 24 FPS low-CPU orbital animations and persisted `EnableUiVisualEffects` toggle; uniform 1-column touch typography (`12 / 12.5 / 14 pt`, `MinHeight="38"`+) and exclusive persisted accordions across every Settings tab.
+            - Reorganized **Settings → Alerts** (69 alerts in 7 groups with per-alert exclusive **Popup** vs **Top Banner** visual style, inline `▶` preview, and dismissible `×` top alert banner on Desktop and Web), **Control Deck Editor** (search, `Duplicate`, `Move to tab`, conditional macro field), and **Diagnostics** (3 accordions, copyable issues, sanitized environment summary).
+            - Redesigned **Settings → Web Server** with access-mode-aware layout, **Connected Devices** list (OS/browser detection, forced disconnect with `1008` policy close, session token revocation), and live session **IP Blocklist** (`Unblock` / `Unblock all`).
+            - Tablet/mobile **PWA** polish: header **Fullscreen (`⛶`)**, smart **Screen Wake Lock (`☀`)**, differentiated haptic vibration feedback (`tap`/`confirm`/`warn`), `viewport-fit=cover` safe-area insets, and hardened `hudnopy-shell-v0.6.0` Service Worker.
+          - **EDCD BGS Tick, Modular Architecture & Deep Security Hardening (46 Automated CI Suites):**
+            - Official **EDCD BGS Tick Detector (`tick.edcd.io`)** primary source (with `elitebgs.app` fallback) and COVAS UTC countdown.
+            - Modularized `Services/AiCopilot/*` and `Services/WebServer/*` partial architectures.
+            - **Windows DPAPI encryption at rest** for third-party API keys and Discord webhooks, Gemini `x-goog-api-key` header migration, per-IP Web lockout, strict `Referrer-Policy: no-referrer` / `X-Frame-Options: DENY` / `Sec-Fetch-Site` / exact `Origin` / CSP `media-src`, CSV formula-injection neutralization (CWE-1236), recursive dangerous hands-free macro/sequence guards, multi-preset Odyssey `.binds` scope isolation, telemetry multi-part rollover & exploration/antimeridian fixes, instant safe shutdown, and unified transient `ExternalFailure` diagnostics.
+            - 100% **6-language** parity (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`), verified by **46 automated CI test suites** (including nested JSON parity checks, WPF STA layout smoke-test, loopback HTTPS/WebSocket stress, and DPAPI/security regressions).
 
           ### Downloads
           - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required) with Start Menu and optional Desktop shortcuts.

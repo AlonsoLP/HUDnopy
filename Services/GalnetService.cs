@@ -10,9 +10,9 @@
 using System;
 using System.Collections.Generic;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace HUDnopy.Services;
@@ -26,7 +26,10 @@ public sealed partial class GalnetService : IDisposable
 {
     private readonly HttpClient _httpClient;
     private readonly Lock _lock = new();
+    private readonly CancellationTokenSource _disposeCts = new();
     private List<GalnetArticle> _articles = new();
+    private long _refreshSeq;
+    private int _disposed;
 
     public IReadOnlyList<GalnetArticle> Articles
     {
@@ -44,8 +47,12 @@ public sealed partial class GalnetService : IDisposable
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15));
     }
 
-    public async Task<(bool Success, string Message)> RefreshAsync(string interfaceLanguage)
+    public async Task<(bool Success, string Message)> RefreshAsync(string interfaceLanguage, CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed");
+
+        long seq = Interlocked.Increment(ref _refreshSeq);
         string cmsLang = interfaceLanguage switch
         {
             "es-ES" => "es-ES",
@@ -55,33 +62,53 @@ public sealed partial class GalnetService : IDisposable
             _ => "en-GB"
         };
 
-        var result = await FetchFeedAsync(cmsLang);
-        if (!result.Success && cmsLang != "en-GB")
-            result = await FetchFeedAsync("en-GB");
-
-        if (result.Success)
+        (bool Success, List<GalnetArticle> Articles, string Error) result;
+        try
         {
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            result = await FetchFeedAsync(cmsLang, effectiveCt);
+            if ((!result.Success || result.Articles.Count == 0) && cmsLang != "en-GB")
+                result = await FetchFeedAsync("en-GB", effectiveCt);
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "GalNet: servicio cerrado");
+        }
+
+        if (result.Success &&
+            Volatile.Read(ref _disposed) == 0 &&
+            seq == Interlocked.Read(ref _refreshSeq))
+        {
+            bool shouldUpdate;
             lock (_lock)
-                _articles = result.Articles;
-            ArticlesUpdated?.Invoke();
+            {
+                shouldUpdate = result.Articles.Count > 0 || _articles.Count == 0;
+                if (shouldUpdate)
+                    _articles = result.Articles;
+            }
+            if (shouldUpdate && Volatile.Read(ref _disposed) == 0)
+                ArticlesUpdated?.Invoke();
             return (true, $"GalNet: {result.Articles.Count}");
         }
 
         return (false, result.Error);
     }
 
-    private async Task<(bool Success, List<GalnetArticle> Articles, string Error)> FetchFeedAsync(string cmsLang)
+    private async Task<(bool Success, List<GalnetArticle> Articles, string Error)> FetchFeedAsync(string cmsLang, CancellationToken ct)
     {
         string url = $"https://cms.zaonce.net/{cmsLang}/jsonapi/node/galnet_article?sort=-published_at&page[limit]=15";
         try
         {
-            using var resp = await _httpClient.GetAsync(url);
+            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode)
                 return (false, new List<GalnetArticle>(), $"GalNet HTTP {(int)resp.StatusCode}");
 
-            string json = await resp.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("data", out var dataArr) || dataArr.ValueKind != JsonValueKind.Array)
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, ct);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("data", out var dataArr) ||
+                dataArr.ValueKind != JsonValueKind.Array)
                 return (false, new List<GalnetArticle>(), "GalNet: formato inesperado");
 
             var list = new List<GalnetArticle>();
@@ -93,8 +120,8 @@ public sealed partial class GalnetService : IDisposable
                 if (!node.TryGetProperty("attributes", out var attr) || attr.ValueKind != JsonValueKind.Object)
                     continue;
 
-                string title = attr.TryGetProperty("title", out var tP) && tP.ValueKind == JsonValueKind.String ? (tP.GetString() ?? "").Trim() : "";
-                string date = attr.TryGetProperty("field_galnet_date", out var dP) && dP.ValueKind == JsonValueKind.String ? (dP.GetString() ?? "").Trim() : "";
+                string rawTitle = attr.TryGetProperty("title", out var tP) && tP.ValueKind == JsonValueKind.String ? (tP.GetString() ?? "") : "";
+                string rawDate = attr.TryGetProperty("field_galnet_date", out var dP) && dP.ValueKind == JsonValueKind.String ? (dP.GetString() ?? "") : "";
                 string bodyRaw = "";
                 if (attr.TryGetProperty("body", out var bObj) && bObj.ValueKind == JsonValueKind.Object &&
                     bObj.TryGetProperty("value", out var bVal) && bVal.ValueKind == JsonValueKind.String)
@@ -102,6 +129,8 @@ public sealed partial class GalnetService : IDisposable
                     bodyRaw = bVal.GetString() ?? "";
                 }
 
+                string title = CleanPlainText(rawTitle);
+                string date = CleanPlainText(rawDate);
                 if (string.IsNullOrWhiteSpace(title))
                     continue;
 
@@ -111,12 +140,19 @@ public sealed partial class GalnetService : IDisposable
 
             return (true, list, "");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return (false, new List<GalnetArticle>(), "GalNet: cancelado");
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("GalNet", "Feed fetch failed", ex);
             return (false, new List<GalnetArticle>(), $"GalNet: {ex.Message}");
         }
     }
+
+    [GeneratedRegex(@"<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlNoiseBlockRegex();
 
     [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase)]
     private static partial Regex HtmlBrRegex();
@@ -130,16 +166,37 @@ public sealed partial class GalnetService : IDisposable
     [GeneratedRegex(@"\n{3,}")]
     private static partial Regex ExcessNewlinesRegex();
 
-    private static string CleanHtml(string raw)
+    internal static string CleanPlainText(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return "";
-        string text = HtmlBrRegex().Replace(raw, "\n");
+        string text = HtmlNoiseBlockRegex().Replace(raw, "");
+        text = HtmlTagRegex().Replace(text, "");
+        return System.Net.WebUtility.HtmlDecode(text).Replace('\u00A0', ' ').Trim();
+    }
+
+    internal static string CleanHtml(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+        string text = raw.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        text = HtmlNoiseBlockRegex().Replace(text, "");
+        text = HtmlBrRegex().Replace(text, "\n");
         text = HtmlParagraphEndRegex().Replace(text, "\n\n");
         text = HtmlTagRegex().Replace(text, "");
-        text = System.Net.WebUtility.HtmlDecode(text);
+        text = System.Net.WebUtility.HtmlDecode(text)
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Replace('\u00A0', ' ');
         return ExcessNewlinesRegex().Replace(text, "\n\n").Trim();
     }
 
-    public void Dispose() => _httpClient.Dispose();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+        try { _disposeCts.Dispose(); } catch { }
+        _httpClient.Dispose();
+    }
 }

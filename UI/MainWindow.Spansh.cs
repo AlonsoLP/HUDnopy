@@ -37,12 +37,20 @@ namespace HUDnopy;
 /// </summary>
 public partial class MainWindow
 {
+    private long _spanshServicesSeq;
+    private long _spanshRouteSeq;
+    private long _spanshTradeSeq;
+    private long _miningRingsSeq;
+    private long _colonisationSeq;
+    private long _galnetRefreshSeq;
+
     private async void BtnSearchSpanshService_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Services", async () =>
         {
             if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string serviceKey)
                 return;
 
+            long seq = Interlocked.Increment(ref _spanshServicesSeq);
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
             TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
             var state = _fileWatcher.State;
@@ -50,6 +58,8 @@ public partial class MainWindow
                 serviceKey,
                 state.CurrentSystem,
                 state.StarPos);
+            if (seq != Volatile.Read(ref _spanshServicesSeq))
+                return;
 
             if (success && results.Count > 0)
             {
@@ -75,10 +85,15 @@ public partial class MainWindow
     private async void BtnRefreshGalnet_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("GalNet Refresh", async () =>
         {
+            long seq = Interlocked.Increment(ref _galnetRefreshSeq);
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             TxtGalnetStatus.Text = ops["galnetLoading"];
             var (success, msg) = await _galnetService.RefreshAsync(_uiLanguage);
-            if (!success)
+            if (seq != Volatile.Read(ref _galnetRefreshSeq))
+                return;
+            if (success)
+                RefreshGalnetUi();
+            else if (!string.IsNullOrWhiteSpace(msg))
                 TxtGalnetStatus.Text = msg;
         });
 
@@ -121,6 +136,7 @@ public partial class MainWindow
             if (string.IsNullOrWhiteSpace(query))
                 return;
 
+            long seq = Interlocked.Increment(ref _spanshServicesSeq);
             bool isShip = (CmbSpanshItemType.SelectedItem as ComboBoxItem)?.Tag as string == "ship";
             bool lyr = ChkSpanshLyrDiscount.IsChecked == true;
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
@@ -129,6 +145,8 @@ public partial class MainWindow
             var state = _fileWatcher.State;
             var (success, results, message) = await _spanshSystemDataService.SearchShipOrModuleAsync(
                 query, isShip, lyr, state.CurrentSystem, state.StarPos);
+            if (seq != Volatile.Read(ref _spanshServicesSeq))
+                return;
 
             if (success && results.Count > 0)
             {
@@ -147,6 +165,7 @@ public partial class MainWindow
     private async void BtnPlotSpanshRoute_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Route", async () =>
         {
+            long seq = Interlocked.Increment(ref _spanshRouteSeq);
             string mode = (CmbSpanshRouteMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "neutron";
             string dest = TxtSpanshRouteDest.Text.Trim();
             double range = double.TryParse(
@@ -158,13 +177,15 @@ public partial class MainWindow
             var state = _fileWatcher.State;
             long carrierUsed = state.Carrier?.Capacity is long cap && state.Carrier?.FreeSpace is long free
                 ? Math.Max(0, cap - free)
-                : (state.Carrier?.Cargo ?? 0);
+                : Math.Max(0, state.Carrier?.Cargo ?? 0);
 
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
             TxtSpanshRouteStatus.Text = flight["spanshRouteCalculating"];
 
             var (success, waypoints, message) = await _spanshSystemDataService.PlotSpanshRouteAsync(
                 mode, state.CurrentSystem, dest, range, carrierUsed);
+            if (seq != Volatile.Read(ref _spanshRouteSeq))
+                return;
 
             if (success && waypoints.Count > 0)
                 ApplySpanshRouteWaypoints(waypoints);
@@ -183,6 +204,7 @@ public partial class MainWindow
             if (dialog.ShowDialog() != true)
                 return;
 
+            Interlocked.Increment(ref _spanshRouteSeq);
             var waypoints = SpanshSystemDataService.ParseSpanshCsvRoute(dialog.FileName);
             if (waypoints.Count > 0)
                 ApplySpanshRouteWaypoints(waypoints);
@@ -198,6 +220,7 @@ public partial class MainWindow
 
     private void ApplySpanshRouteWaypoints(List<SpanshRouteWaypoint> waypoints)
     {
+        Interlocked.Increment(ref _spanshRouteSeq);
         _spanshRouteWaypoints = waypoints;
         _lastSpanshRouteAutoCopied = "";
         GridSpanshRoute.ItemsSource = _spanshRouteWaypoints;
@@ -257,7 +280,7 @@ public partial class MainWindow
             }
             catch
             {
-                // Ignorar error de portapapeles
+                // Ignore clipboard lock errors
             }
         }
     }
@@ -272,6 +295,7 @@ public partial class MainWindow
     private async void BtnPlotSpanshTrade_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Trade", async () =>
         {
+            long seq = Interlocked.Increment(ref _spanshTradeSeq);
             var state = _fileWatcher.State;
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             TxtSpanshTradeStatus.Text = ops["spanshTradeSearching"];
@@ -283,6 +307,8 @@ public partial class MainWindow
                 state.Credits,
                 30,
                 requireLargePad: state.CargoCapacity >= 200);
+            if (seq != Volatile.Read(ref _spanshTradeSeq))
+                return;
 
             if (success && hops.Count > 0)
             {
@@ -308,6 +334,7 @@ public partial class MainWindow
     private async void BtnSearchMiningRings_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Mining", async () =>
         {
+            long seq = Interlocked.Increment(ref _miningRingsSeq);
             string mineral = (CmbSpanshMiningMineral.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Platinum";
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             TxtSpanshMiningStatus.Text = ops["spanshMiningSearching"];
@@ -315,6 +342,8 @@ public partial class MainWindow
             var state = _fileWatcher.State;
             var (success, results, message) = await _spanshSystemDataService.SearchMiningRingsAsync(
                 mineral, state.CurrentSystem, state.StarPos);
+            if (seq != Volatile.Read(ref _miningRingsSeq))
+                return;
 
             if (success && results.Count > 0)
             {
@@ -340,6 +369,7 @@ public partial class MainWindow
     private async void BtnFindColonisationSupplier_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Colonisation Supplier", async () =>
         {
+            long seq = Interlocked.Increment(ref _colonisationSeq);
             var state = _fileWatcher.State;
             var selected = GridColonisationResources.SelectedItem as ColonisationResourceItem
                 ?? state.Colonisation.Resources.FirstOrDefault(static r => r.RequiredAmount > r.ProvidedAmount);
@@ -362,6 +392,8 @@ public partial class MainWindow
                 requireLargePad: true,
                 state.CurrentSystem,
                 state.StarPos);
+            if (seq != Volatile.Read(ref _colonisationSeq))
+                return;
 
             if (success && results.Count > 0)
             {

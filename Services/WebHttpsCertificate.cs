@@ -23,6 +23,41 @@ internal static class WebHttpsCertificate
     private sealed record StoredCertificate(string Pfx, string[] Addresses);
     private static readonly object CertCacheLock = new();
     private static (X509Certificate2 Cert, string[] Addresses)? _inMemoryCachedCert;
+    private static readonly List<X509Certificate2> RetiredCerts = new();
+
+    private static void CacheCertificateLocked(X509Certificate2 cert, string[] addresses)
+    {
+        if (_inMemoryCachedCert is { } prev && !ReferenceEquals(prev.Cert, cert))
+            RetiredCerts.Add(prev.Cert);
+        _inMemoryCachedCert = (cert, addresses);
+    }
+
+    internal static void DisposeCachedCertificate()
+    {
+        lock (CertCacheLock)
+        {
+            if (_inMemoryCachedCert is { } cached)
+            {
+                try { cached.Cert.Dispose(); } catch { }
+                _inMemoryCachedCert = null;
+            }
+            foreach (var retired in RetiredCerts)
+            {
+                try { retired.Dispose(); } catch { }
+            }
+            RetiredCerts.Clear();
+        }
+    }
+
+    private static void DisposeCertificates(X509Certificate2Collection? collection)
+    {
+        if (collection is null)
+            return;
+        foreach (var cert in collection)
+        {
+            try { cert.Dispose(); } catch { }
+        }
+    }
 
     private static string ResolveCertificatePath()
     {
@@ -75,7 +110,7 @@ internal static class WebHttpsCertificate
                             if (certificate.HasPrivateKey && certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7) &&
                                 required.All(address => stored.Addresses.Contains(address, StringComparer.Ordinal)))
                             {
-                                _inMemoryCachedCert = (certificate, stored.Addresses);
+                                CacheCertificateLocked(certificate, stored.Addresses);
                                 return certificate;
                             }
                             certificate.Dispose();
@@ -127,7 +162,7 @@ internal static class WebHttpsCertificate
                     CryptographicOperations.ZeroMemory(serialized);
                 }
                 var loadedCert = X509CertificateLoader.LoadPkcs12(exported, null, X509KeyStorageFlags.UserKeySet);
-                _inMemoryCachedCert = (loadedCert, required);
+                CacheCertificateLocked(loadedCert, required);
                 return loadedCert;
             }
             finally
@@ -145,9 +180,17 @@ internal static class WebHttpsCertificate
         {
             using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
             store.Open(OpenFlags.ReadOnly);
-            return store.Certificates
-                .Find(X509FindType.FindByThumbprint, certificate.Thumbprint, validOnly: false)
-                .Count > 0;
+            var all = store.Certificates;
+            var matches = all.Find(X509FindType.FindByThumbprint, certificate.Thumbprint, validOnly: false);
+            try
+            {
+                return matches.Count > 0;
+            }
+            finally
+            {
+                DisposeCertificates(matches);
+                DisposeCertificates(all);
+            }
         }
         catch
         {
@@ -164,8 +207,18 @@ internal static class WebHttpsCertificate
             using var publicCert = X509CertificateLoader.LoadCertificate(publicBytes);
             using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
             store.Open(OpenFlags.ReadWrite);
-            if (store.Certificates.Find(X509FindType.FindByThumbprint, publicCert.Thumbprint, validOnly: false).Count == 0)
-                store.Add(publicCert);
+            var all = store.Certificates;
+            var matches = all.Find(X509FindType.FindByThumbprint, publicCert.Thumbprint, validOnly: false);
+            try
+            {
+                if (matches.Count == 0)
+                    store.Add(publicCert);
+            }
+            finally
+            {
+                DisposeCertificates(matches);
+                DisposeCertificates(all);
+            }
             message = "HTTPS certificate trusted in Windows (restart browser/PWA once to clear cached warning).";
             return true;
         }
@@ -188,9 +241,23 @@ internal static class WebHttpsCertificate
         {
             using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
             store.Open(OpenFlags.ReadWrite);
-            var matches = store.Certificates.Find(X509FindType.FindByThumbprint, certificate.Thumbprint, validOnly: false);
-            foreach (var match in matches)
-                store.Remove(match);
+            var all = store.Certificates;
+            try
+            {
+                foreach (var match in all)
+                {
+                    bool thumbMatch = string.Equals(match.Thumbprint, certificate.Thumbprint, StringComparison.OrdinalIgnoreCase);
+                    bool legacyHudnopyLeaf = string.Equals(match.Subject, "CN=HUDnopy", StringComparison.OrdinalIgnoreCase) &&
+                                             string.Equals(match.Issuer, "CN=HUDnopy", StringComparison.OrdinalIgnoreCase) &&
+                                             match.Extensions.OfType<X509BasicConstraintsExtension>().Any(static bc => !bc.CertificateAuthority);
+                    if (thumbMatch || legacyHudnopyLeaf)
+                        store.Remove(match);
+                }
+            }
+            finally
+            {
+                DisposeCertificates(all);
+            }
             message = "HTTPS certificate removed from Windows CurrentUser Root store.";
             return true;
         }

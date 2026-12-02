@@ -28,29 +28,46 @@ namespace HUDnopy.Services;
 
 public sealed partial class AiCopilotService
 {
-    [GeneratedRegex(@"\[{1,2}\s*QUERY\s*[:|][^\]]*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*QUERY\s*[:|][^\]]*\]\]|(?<!\[)\[\s*QUERY\s*[:|][^\]]*\](?!\]))", RegexOptions.IgnoreCase)]
     private static partial Regex QueryTagRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*ACTION\s*[:|][^\]]*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*ACTION\s*[:|][^\]]*\]\]|(?<!\[)\[\s*ACTION\s*[:|][^\]]*\](?!\]))", RegexOptions.IgnoreCase)]
     private static partial Regex ActionTagRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*PROPOSE_CONFIG\s*[:|][^\]]*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*PROPOSE_CONFIG\s*[:|][^\]]*\]\]|(?<!\[)\[\s*PROPOSE_CONFIG\s*[:|][^\]]*\](?!\]))", RegexOptions.IgnoreCase)]
     private static partial Regex ProposeConfigTagRegex();
 
     [GeneratedRegex(@"\[{1,2}\s*PROPOSE_CONFIG\s*[:|]\s*([^|:\]]+)\s*\|\s*([^|\]]*)\s*\|\s*([^\]]+)\s*\]{1,2}", RegexOptions.IgnoreCase)]
     private static partial Regex ProposeConfigCaptureRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*ACTION\s*[:|]\s*([A-Z_]+)\s*[:|]\s*[""']?([^\]""']+)[""']?\s*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\[{1,2}\s*ACTION\s*[:|]\s*([A-Z_]+)\s*[:|]\s*([^\]]+?)\s*\]{1,2}", RegexOptions.IgnoreCase)]
     private static partial Regex ActionCaptureRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*QUERY\s*[:|]\s*([A-Z_]+)(?:\s*[:|]\s*[""']?([^\]""']*)[""']?)?\s*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\[{1,2}\s*QUERY\s*[:|]\s*([A-Z_]+)(?:\s*[:|]\s*([^\]]*?))?\s*\]{1,2}", RegexOptions.IgnoreCase)]
     private static partial Regex QueryCaptureRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*PROPOSAL_(?:CONFIRM|CONFIRM_ALL|DISMISS|DISMISS_ALL)\s*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*(PROPOSAL_(?:CONFIRM_ALL|CONFIRM|DISMISS_ALL|DISMISS))\s*\]\]|(?<!\[)\[\s*(PROPOSAL_(?:CONFIRM_ALL|CONFIRM|DISMISS_ALL|DISMISS))\s*\](?!\]))", RegexOptions.IgnoreCase)]
     private static partial Regex ProposalActionTagRegex();
+
+    [GeneratedRegex(@"(?:\[\[\s*WAKE\s*\]\]|(?<!\[)\[\s*WAKE\s*\](?!\]))", RegexOptions.IgnoreCase)]
+    private static partial Regex WakeTagRegex();
 
     [GeneratedRegex(@"\s{2,}")]
     private static partial Regex MultiWhitespaceRegex();
+
+    internal static string TrimOuterQuotes(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+        string s = raw.Trim();
+        if (s.Length >= 2 &&
+            ((s[0] == '"' && s[^1] == '"') ||
+             (s[0] == '\'' && s[^1] == '\'')))
+        {
+            return s[1..^1].Trim();
+        }
+        return s;
+    }
 
     internal static string StripInternalTags(string rawReply)
     {
@@ -59,7 +76,8 @@ public sealed partial class AiCopilotService
         string noQuery = QueryTagRegex().Replace(rawReply, "");
         string noAction = ActionTagRegex().Replace(noQuery, "");
         string noProposal = ProposeConfigTagRegex().Replace(noAction, "");
-        return ProposalActionTagRegex().Replace(noProposal, "").Trim();
+        string noProposalAction = ProposalActionTagRegex().Replace(noProposal, "");
+        return WakeTagRegex().Replace(noProposalAction, "").Trim();
     }
 
 
@@ -85,7 +103,8 @@ public sealed partial class AiCopilotService
 
         var tasks = matches.Select(m => ExecuteQueryAsync(
             m.Groups[1].Value.Trim().ToUpperInvariant(),
-            m.Groups[2].Success ? m.Groups[2].Value.Trim() : "")).ToArray();
+            m.Groups[2].Success ? TrimOuterQuotes(m.Groups[2].Value) : "",
+            ct)).ToArray();
 
         string[] results = await Task.WhenAll(tasks);
         ct.ThrowIfCancellationRequested();
@@ -93,7 +112,7 @@ public sealed partial class AiCopilotService
         var sb = new StringBuilder();
         sb.AppendLine("[RESULTADOS DE CONSULTA EN VIVO]");
         for (int i = 0; i < matches.Count; i++)
-            sb.AppendLine($"- {matches[i].Groups[1].Value.ToUpperInvariant()}({(matches[i].Groups[2].Success ? matches[i].Groups[2].Value.Trim() : "")}): {results[i]}");
+            sb.AppendLine($"- {matches[i].Groups[1].Value.ToUpperInvariant()}({(matches[i].Groups[2].Success ? TrimOuterQuotes(matches[i].Groups[2].Value) : "")}): {results[i]}");
         sb.AppendLine("Responde ahora directamente al comandante usando estos datos exactos, sin emitir nuevas etiquetas [[QUERY:...]].");
 
         var followUpMessages = new List<(string Role, string Content)>(baseMessages)
@@ -116,7 +135,7 @@ public sealed partial class AiCopilotService
         "ARDENT", "CARGO_BEST_SELL", "DSSA", "BGS", "INARA", "COMMUNITY_GOALS"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private async Task<string> ExecuteQueryAsync(string kind, string param)
+    private async Task<string> ExecuteQueryAsync(string kind, string param, CancellationToken ct = default)
     {
         bool isRemote = CacheableRemoteQueries.Contains(kind);
         string cacheKey = $"{kind}|{param.Trim()}|{_fileWatcher.State.CurrentSystem}";
@@ -131,6 +150,7 @@ public sealed partial class AiCopilotService
 
         try
         {
+            ct.ThrowIfCancellationRequested();
             string result = kind switch
             {
                 "MATERIAL" => QueryMaterialInventory(param),
@@ -151,12 +171,12 @@ public sealed partial class AiCopilotService
                 "WEB_HUD" => QueryWebHudStatus(),
                 "COMMUNITY_GOALS" => await QueryCommunityGoalsAsync(),
                 "SPANSH_SYSTEM" => QuerySpanshSystemDump(),
-                "SYSTEM" => await QueryEdsmSystemAsync(param),
+                "SYSTEM" => await QueryEdsmSystemAsync(param, ct),
                 "EDSM_TRAFFIC" => await QueryEdsmTrafficAsync(param),
-                "EDSM_DISTANCE" => await QueryEdsmDistanceAsync(param),
+                "EDSM_DISTANCE" => await QueryEdsmDistanceAsync(param, ct),
                 "EDSM_DISCOVERY" => await QueryEdsmDiscoveryAsync(param),
-                "EDSM_STATIONS" => await QueryEdsmStationsAsync(param),
-                "EDSM_NEARBY" => await QueryEdsmNearbySystemsAsync(param),
+                "EDSM_STATIONS" => await QueryEdsmStationsAsync(param, ct),
+                "EDSM_NEARBY" => await QueryEdsmNearbySystemsAsync(param, ct),
                 "SPANSH" => await QuerySpanshNearestAsync(param),
                 "SPANSH_BODIES" => await QuerySpanshBodiesAsync(param),
                 "SPANSH_CARRIERS" => await QuerySpanshCarriersAsync(param),
@@ -191,11 +211,18 @@ public sealed partial class AiCopilotService
                         _queryCache.Clear();
                     _queryCache[cacheKey] = (DateTimeOffset.UtcNow.AddSeconds(60), result);
                 }
-                _lastExternalQuerySummary = $"{kind}({param}): {Truncate(result, 420)}";
-                _lastExternalQueryUtc = DateTimeOffset.UtcNow;
+                lock (_externalQueryLock)
+                {
+                    _lastExternalQuerySummary = $"{kind}({param}): {Truncate(result, 420)}";
+                    _lastExternalQueryUtc = DateTimeOffset.UtcNow;
+                }
             }
 
             return result;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -433,15 +460,18 @@ public sealed partial class AiCopilotService
     internal string QueryWishlistReport()
     {
         var cfg = _configService.Current;
-        if (cfg.EngineeringWishlistBlueprints is not { Count: > 0 })
+        List<string>? wishlistSnapshot;
+        lock (ConfigService.StateSyncRoot)
+            wishlistSnapshot = cfg.EngineeringWishlistBlueprints is { Count: > 0 } ? cfg.EngineeringWishlistBlueprints.ToList() : null;
+        if (wishlistSnapshot is not { Count: > 0 })
             return "No tienes planos añadidos a tu lista de deseos (Engineering Wishlist).";
 
-        var rows = EngineeringWishlistService.Evaluate(cfg.EngineeringWishlistBlueprints, _fileWatcher.State);
+        var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, _fileWatcher.State);
         var missing = rows.Where(static r => r.Missing > 0).OrderByDescending(static r => r.Missing).Take(10)
             .Select(static r => $"{r.MaterialName} ({r.Category}): faltan {r.Missing} (tienes {r.Owned}/{r.Required})").ToList();
         return missing.Count == 0
-            ? $"Wishlist ({cfg.EngineeringWishlistBlueprints.Count} planos): ¡Tienes todos los materiales necesarios!"
-            : $"Wishlist ({cfg.EngineeringWishlistBlueprints.Count} planos) — Materiales faltantes: {string.Join(" | ", missing)}";
+            ? $"Wishlist ({wishlistSnapshot.Count} planos): ¡Tienes todos los materiales necesarios!"
+            : $"Wishlist ({wishlistSnapshot.Count} planos) — Materiales faltantes: {string.Join(" | ", missing)}";
     }
 
     internal string QuerySurfaceReport()
@@ -456,7 +486,9 @@ public sealed partial class AiCopilotService
         if (s.ExobiologyTracker is { } exo)
             parts.Add($"Exobiología activa: {exo.Species} ({exo.SamplesCollected}/3 muestras, distancia {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters} m)");
 
-        var bms = _configService.Current.SurfaceBookmarks ?? new List<SurfaceBookmarkItem>();
+        List<SurfaceBookmarkItem> bms;
+        lock (ConfigService.StateSyncRoot)
+            bms = _configService.Current.SurfaceBookmarks?.ToList() ?? new List<SurfaceBookmarkItem>();
         if (bms.Count > 0)
             parts.Add($"Marcadores ({bms.Count}): {string.Join(", ", bms.Take(5).Select(static b => $"{b.Label}@{b.BodyName}"))}");
 
@@ -558,23 +590,27 @@ public sealed partial class AiCopilotService
         return $"EDSM {intel.SystemName}: Traffic {intel.TrafficDay}/day ({intel.TrafficWeek}/week), Destructions {intel.DeathsDay}/day ({intel.DeathsWeek}/week){noteStr}.";
     }
 
-    private async Task<string> QueryEdsmStationsAsync(string systemName)
+    private async Task<string> QueryEdsmStationsAsync(string systemName, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableEdsmSync)
             return "EDSM integration is disabled in Settings -> Integrations.";
         string sys = string.IsNullOrWhiteSpace(systemName) ? _fileWatcher.State.CurrentSystem : systemName.Trim();
         string url = $"https://www.edsm.net/api-system-v1/stations?systemName={Uri.EscapeDataString(sys)}";
-        using var resp = await _httpClient.GetAsync(url);
+        using var resp = await _httpClient.GetAsync(url, ct);
         if (!resp.IsSuccessStatusCode)
             return $"EDSM stations HTTP {(int)resp.StatusCode} for {sys}.";
 
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-        if (!doc.RootElement.TryGetProperty("stations", out var arr) || arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0)
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+        if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+            !doc.RootElement.TryGetProperty("stations", out var arr) ||
+            arr.ValueKind != JsonValueKind.Array ||
+            arr.GetArrayLength() == 0)
             return $"No stations recorded in EDSM for {sys}.";
 
         var list = new List<string>();
         foreach (var st in arr.EnumerateArray().Take(12))
         {
+            if (st.ValueKind != JsonValueKind.Object) continue;
             string name = GetStr(st, "name") ?? "";
             if (string.IsNullOrWhiteSpace(name)) continue;
             string type = GetStr(st, "type") ?? "";
@@ -591,29 +627,32 @@ public sealed partial class AiCopilotService
         return $"EDSM stations in {sys} ({arr.GetArrayLength()} total): {string.Join(" | ", list)}";
     }
 
-    private async Task<string> QueryEdsmNearbySystemsAsync(string param)
+    private async Task<string> QueryEdsmNearbySystemsAsync(string param, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableEdsmSync)
             return "EDSM integration is disabled in Settings -> Integrations.";
 
         string[] parts = (param ?? "").Split(new[] { '|', ':' }, 2, StringSplitOptions.TrimEntries);
         string sys = parts.Length >= 1 && !string.IsNullOrWhiteSpace(parts[0]) ? parts[0] : _fileWatcher.State.CurrentSystem;
-        double radius = parts.Length == 2 && double.TryParse(parts[1].Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double r)
+        double radius = parts.Length == 2 &&
+                        double.TryParse(parts[1].Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double r) &&
+                        double.IsFinite(r)
             ? Math.Clamp(r, 5, 100)
             : 20;
 
         string url = $"https://www.edsm.net/api-v1/sphere-systems?systemName={Uri.EscapeDataString(sys)}&radius={radius.ToString("0", CultureInfo.InvariantCulture)}&showInformation=1";
-        using var resp = await _httpClient.GetAsync(url);
+        using var resp = await _httpClient.GetAsync(url, ct);
         if (!resp.IsSuccessStatusCode)
             return $"EDSM sphere-systems HTTP {(int)resp.StatusCode} for {sys}.";
 
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
             return $"No nearby systems found in EDSM within {radius:0} LY of {sys}.";
 
         var nearby = new List<(string Name, double Dist, string Eco)>();
         foreach (var item in doc.RootElement.EnumerateArray())
         {
+            if (item.ValueKind != JsonValueKind.Object) continue;
             string name = GetStr(item, "name") ?? "";
             double dist = JsonElementExtensions.GetDouble(item, "distance") ?? 0;
             if (string.IsNullOrWhiteSpace(name) || string.Equals(name, sys, StringComparison.OrdinalIgnoreCase))
@@ -629,7 +668,7 @@ public sealed partial class AiCopilotService
         return $"EDSM systems within {radius:0} LY of {sys} ({nearby.Count} found): {string.Join(" | ", top)}";
     }
 
-    private async Task<string> QueryEdsmDistanceAsync(string param)
+    private async Task<string> QueryEdsmDistanceAsync(string param, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableEdsmSync)
             return "EDSM integration is disabled in Settings -> Integrations.";
@@ -639,8 +678,8 @@ public sealed partial class AiCopilotService
         if (string.IsNullOrWhiteSpace(fromSys) || string.IsNullOrWhiteSpace(toSys))
             return "Provide origin and destination systems.";
 
-        var c1 = await FetchEdsmCoordsAsync(fromSys);
-        var c2 = await FetchEdsmCoordsAsync(toSys);
+        var c1 = await FetchEdsmCoordsAsync(fromSys, ct);
+        var c2 = await FetchEdsmCoordsAsync(toSys, ct);
         if (c1 is null || c2 is null)
             return $"Could not resolve EDSM 3D coordinates for '{fromSys}' or '{toSys}'.";
 
@@ -651,7 +690,7 @@ public sealed partial class AiCopilotService
         return $"3D distance from {fromSys} to {toSys}: {dist:0.00} LY.";
     }
 
-    private async Task<(double X, double Y, double Z)?> FetchEdsmCoordsAsync(string systemName)
+    private async Task<(double X, double Y, double Z)?> FetchEdsmCoordsAsync(string systemName, CancellationToken ct = default)
     {
         if (string.Equals(systemName, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
             _fileWatcher.State.StarPos is { Length: 3 } sp)
@@ -662,14 +701,22 @@ public sealed partial class AiCopilotService
         try
         {
             string url = $"https://www.edsm.net/api-v1/system?systemName={Uri.EscapeDataString(systemName)}&showCoordinates=1";
-            using var resp = await _httpClient.GetAsync(url);
+            using var resp = await _httpClient.GetAsync(url, ct);
             if (!resp.IsSuccessStatusCode) return null;
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("coords", out var c) && c.ValueKind == JsonValueKind.Object)
+                doc.RootElement.TryGetProperty("coords", out var c) &&
+                c.ValueKind == JsonValueKind.Object &&
+                c.TryGetProperty("x", out var xp) && xp.ValueKind == JsonValueKind.Number && xp.TryGetDouble(out double x) && double.IsFinite(x) &&
+                c.TryGetProperty("y", out var yp) && yp.ValueKind == JsonValueKind.Number && yp.TryGetDouble(out double y) && double.IsFinite(y) &&
+                c.TryGetProperty("z", out var zp) && zp.ValueKind == JsonValueKind.Number && zp.TryGetDouble(out double z) && double.IsFinite(z))
             {
-                return (c.GetProperty("x").GetDouble(), c.GetProperty("y").GetDouble(), c.GetProperty("z").GetDouble());
+                return (x, y, z);
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -1141,7 +1188,7 @@ public sealed partial class AiCopilotService
     private string QueryProfileReport(string param)
     {
         var s = _fileWatcher.State;
-        string lower = (param ?? "all").Trim().ToLowerInvariant();
+        string lower = string.IsNullOrWhiteSpace(param) ? "all" : param.Trim().ToLowerInvariant();
         var sections = new List<string>();
 
         if (lower is "ranks" or "all")
@@ -1161,6 +1208,7 @@ public sealed partial class AiCopilotService
         {
             if (s.Engineers.Count > 0)
             {
+                int totalG5 = s.Engineers.Count(static e => e.Rank >= 5);
                 var g5List = s.Engineers
                     .Where(static e => e.Rank >= 5)
                     .Take(15)
@@ -1171,7 +1219,7 @@ public sealed partial class AiCopilotService
                     .Take(12)
                     .Select(static e => $"{e.Name} ({e.Progress}, G{e.Rank?.ToString() ?? "0"})")
                     .ToList();
-                sections.Add($"Ingenieros: {s.Engineers.Count} registrados ({g5List.Count} en Grado 5: {(g5List.Count > 0 ? string.Join(", ", g5List) : "ninguno")}). Pendientes de G5: {(pending.Count > 0 ? string.Join(" | ", pending) : "ninguno")}");
+                sections.Add($"Ingenieros: {s.Engineers.Count} registrados ({totalG5} en Grado 5: {(g5List.Count > 0 ? string.Join(", ", g5List) : "ninguno")}). Pendientes de G5: {(pending.Count > 0 ? string.Join(" | ", pending) : "ninguno")}");
             }
             else
             {
@@ -1308,13 +1356,19 @@ public sealed partial class AiCopilotService
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(s.CurrentSystemNote))
             parts.Add($"Nota de {s.CurrentSystem}: {s.CurrentSystemNote}");
-        if (cfg.SystemNotes is { Count: > 0 })
-            parts.Add($"Total de notas de sistema guardadas: {cfg.SystemNotes.Count}");
-        var bodyMarks = cfg.SurfaceBookmarks?
-            .Where(b => string.IsNullOrWhiteSpace(s.BodyName) || b.BodyName.Equals(s.BodyName, StringComparison.OrdinalIgnoreCase))
-            .Take(8)
-            .Select(static b => $"{b.Label} ({b.BodyName}: {b.Latitude:0.000}, {b.Longitude:0.000})")
-            .ToList() ?? new List<string>();
+        int notesCount;
+        List<string> bodyMarks;
+        lock (ConfigService.StateSyncRoot)
+        {
+            notesCount = cfg.SystemNotes?.Count ?? 0;
+            bodyMarks = cfg.SurfaceBookmarks?
+                .Where(b => string.IsNullOrWhiteSpace(s.BodyName) || b.BodyName.Equals(s.BodyName, StringComparison.OrdinalIgnoreCase))
+                .Take(8)
+                .Select(static b => $"{b.Label} ({b.BodyName}: {b.Latitude:0.000}, {b.Longitude:0.000})")
+                .ToList() ?? new List<string>();
+        }
+        if (notesCount > 0)
+            parts.Add($"Total de notas de sistema guardadas: {notesCount}");
         if (bodyMarks.Count > 0)
             parts.Add($"Marcadores de superficie: {string.Join(" | ", bodyMarks)}");
         return parts.Count > 0 ? string.Join("\n", parts) : "No hay notas de sistema ni marcadores de superficie guardados.";
@@ -1423,7 +1477,7 @@ public sealed partial class AiCopilotService
         return $"Portanaves {fc.Name} [{fc.Callsign}] en {fc.System}: Tritio {fc.Fuel?.ToString() ?? "?"} t (salto máx. {fc.JumpRange?.ToString("0") ?? "500"} AL), espacio libre {fc.FreeSpace?.ToString("N0") ?? "?"}/{fc.Capacity?.ToString("N0") ?? "?"} t, saldo {balance:N0} CR (disponible {fc.Available?.ToString("N0") ?? "?"} CR, reserva {fc.Reserve?.ToString("N0") ?? "?"} CR, autonomía ~{estWeeks:0} semanas a {upkeepLabel}).";
     }
 
-    private async Task<string> QueryEdsmSystemAsync(string systemName)
+    private async Task<string> QueryEdsmSystemAsync(string systemName, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableEdsmSync)
             return "EDSM integration is disabled in Settings -> Integrations.";
@@ -1432,26 +1486,32 @@ public sealed partial class AiCopilotService
 
         string encoded = Uri.EscapeDataString(systemName.Trim());
         string sysUrl = $"https://www.edsm.net/api-v1/system?systemName={encoded}&showInformation=1&showCoordinates=1&showPrimaryStar=1";
-        using var resp = await _httpClient.GetAsync(sysUrl);
+        using var resp = await _httpClient.GetAsync(sysUrl, ct);
         if (!resp.IsSuccessStatusCode)
             return $"EDSM devolvió HTTP {(int)resp.StatusCode} para {systemName}.";
 
-        string body = await resp.Content.ReadAsStringAsync();
+        string body = await resp.Content.ReadAsStringAsync(ct);
         if (string.IsNullOrWhiteSpace(body) || body.Trim() is "{}" or "[]")
             return $"Sistema '{systemName}' no encontrado en EDSM.";
 
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
-        string name = root.TryGetProperty("name", out var np) ? np.GetString() ?? systemName : systemName;
+        if (root.ValueKind != JsonValueKind.Object)
+            return $"Sistema '{systemName}' no encontrado en EDSM.";
+        string name = root.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String
+            ? np.GetString() ?? systemName
+            : systemName;
 
         string distText = "";
         if (root.TryGetProperty("coords", out var c) && c.ValueKind == JsonValueKind.Object &&
             _fileWatcher.State.StarPos is { Length: 3 } curPos &&
-            c.TryGetProperty("x", out var xp) && c.TryGetProperty("y", out var yp) && c.TryGetProperty("z", out var zp))
+            c.TryGetProperty("x", out var xp) && xp.ValueKind == JsonValueKind.Number && xp.TryGetDouble(out double cx) && double.IsFinite(cx) &&
+            c.TryGetProperty("y", out var yp) && yp.ValueKind == JsonValueKind.Number && yp.TryGetDouble(out double cy) && double.IsFinite(cy) &&
+            c.TryGetProperty("z", out var zp) && zp.ValueKind == JsonValueKind.Number && zp.TryGetDouble(out double cz) && double.IsFinite(cz))
         {
-            double dx = xp.GetDouble() - curPos[0];
-            double dy = yp.GetDouble() - curPos[1];
-            double dz = zp.GetDouble() - curPos[2];
+            double dx = cx - curPos[0];
+            double dy = cy - curPos[1];
+            double dz = cz - curPos[2];
             double ly = Math.Sqrt(dx * dx + dy * dy + dz * dz);
             distText = $"Distancia desde {_fileWatcher.State.CurrentSystem}: {ly:0.0} AL";
         }
@@ -1461,7 +1521,9 @@ public sealed partial class AiCopilotService
 
         if (root.TryGetProperty("primaryStar", out var star) && star.ValueKind == JsonValueKind.Object)
         {
-            string sType = star.TryGetProperty("type", out var st) ? st.GetString() ?? "" : "";
+            string sType = star.TryGetProperty("type", out var st) && st.ValueKind == JsonValueKind.String
+                ? st.GetString() ?? ""
+                : "";
             bool scoop = star.TryGetProperty("isScoopable", out var sc) && sc.ValueKind == JsonValueKind.True;
             if (!string.IsNullOrWhiteSpace(sType))
                 parts.Add($"Estrella: {sType} ({(scoop ? "repostable" : "no repostable")})");

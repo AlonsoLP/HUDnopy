@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -45,28 +46,27 @@ public static class UpdateCheckService
         string current = HttpClientHeaderDefaults.ProductVersion;
         try
         {
-            using var resp = await SharedHttp.GetAsync(LatestReleaseApiUrl, ct);
+            using var resp = await SharedHttp.GetAsync(LatestReleaseApiUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode)
                 return new(false, false, current, current, ReleasesPageUrl, $"GitHub HTTP {(int)resp.StatusCode}");
 
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return new(false, false, current, current, ReleasesPageUrl, "Unexpected GitHub release payload.");
+
             string tag = doc.RootElement.TryGetProperty("tag_name", out var tp) && tp.ValueKind == JsonValueKind.String
                 ? (tp.GetString() ?? "").Trim()
                 : "";
             string rawHtmlUrl = doc.RootElement.TryGetProperty("html_url", out var up) && up.ValueKind == JsonValueKind.String
                 ? (up.GetString() ?? ReleasesPageUrl)
                 : ReleasesPageUrl;
-            string htmlUrl = Uri.TryCreate(rawHtmlUrl, UriKind.Absolute, out var parsedUrl) &&
-                             parsedUrl.Scheme == Uri.UriSchemeHttps &&
-                             string.Equals(parsedUrl.Host, "github.com", StringComparison.OrdinalIgnoreCase)
-                ? parsedUrl.AbsoluteUri
-                : ReleasesPageUrl;
+            string htmlUrl = SanitizeReleaseUrl(rawHtmlUrl);
 
             if (string.IsNullOrWhiteSpace(tag))
                 return new(false, false, current, current, ReleasesPageUrl, "No release tag found.");
 
             bool newer = IsNewerVersion(current, tag);
-            string cleanLatest = tag.TrimStart('v', 'V');
+            string cleanLatest = StripSingleVPrefix(tag);
             string msg = newer
                 ? $"v{cleanLatest} available (current v{current})"
                 : $"Up to date (v{current})";
@@ -83,32 +83,87 @@ public static class UpdateCheckService
         }
     }
 
+    internal static string SanitizeReleaseUrl(string? rawUrl)
+    {
+        string clean = (rawUrl ?? "").Trim();
+        if (Uri.TryCreate(clean, UriKind.Absolute, out var parsedUrl) &&
+            parsedUrl.Scheme == Uri.UriSchemeHttps &&
+            parsedUrl.IsDefaultPort &&
+            string.IsNullOrEmpty(parsedUrl.UserInfo) &&
+            string.IsNullOrEmpty(parsedUrl.Query) &&
+            string.Equals(parsedUrl.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
+            parsedUrl.AbsolutePath.StartsWith("/AlonsoLP/HUDnopy/releases/", StringComparison.OrdinalIgnoreCase))
+        {
+            return parsedUrl.AbsoluteUri;
+        }
+        return ReleasesPageUrl;
+    }
+
     /// <summary>
-    /// Compares two semantic version strings (handling leading 'v', 2/3/4 segments, and pre-release vs stable).
+    /// Compares two semantic version strings (handling a single leading 'v', 2/3/4 segments, and SemVer 2.0.0 pre-releases).
     /// </summary>
     public static bool IsNewerVersion(string currentVersion, string latestTag)
     {
-        if (!TryParseCoreVersion(currentVersion, out var cur, out bool curPre) ||
-            !TryParseCoreVersion(latestTag, out var lat, out bool latPre))
+        if (!TryParseSemVer(currentVersion, out var cur, out var curPre) ||
+            !TryParseSemVer(latestTag, out var lat, out var latPre))
             return false;
         if (lat != cur)
             return lat > cur;
-        return curPre && !latPre;
+
+        if (latPre.Length == 0 && curPre.Length == 0)
+            return false;
+        if (curPre.Length > 0 && latPre.Length == 0)
+            return true;
+        if (curPre.Length == 0 && latPre.Length > 0)
+            return false;
+
+        int minLen = Math.Min(curPre.Length, latPre.Length);
+        for (int i = 0; i < minLen; i++)
+        {
+            string segCur = curPre[i];
+            string segLat = latPre[i];
+            if (segCur == segLat)
+                continue;
+
+            bool curIsNum = int.TryParse(segCur, NumberStyles.None, CultureInfo.InvariantCulture, out int numCur);
+            bool latIsNum = int.TryParse(segLat, NumberStyles.None, CultureInfo.InvariantCulture, out int numLat);
+            if (curIsNum && latIsNum)
+                return numLat > numCur;
+            if (curIsNum != latIsNum)
+                return curIsNum;
+            return string.CompareOrdinal(segCur, segLat) < 0;
+        }
+
+        return latPre.Length > curPre.Length;
     }
 
-    private static bool TryParseCoreVersion(string raw, out Version version, out bool isPreRelease)
+    private static string StripSingleVPrefix(string? raw)
+    {
+        string trimmed = (raw ?? "").Trim();
+        return trimmed.Length > 0 && (trimmed[0] == 'v' || trimmed[0] == 'V')
+            ? trimmed[1..]
+            : trimmed;
+    }
+
+    private static bool TryParseSemVer(string raw, out Version version, out string[] preRelease)
     {
         version = new Version(0, 0, 0, 0);
-        isPreRelease = false;
+        preRelease = Array.Empty<string>();
         if (string.IsNullOrWhiteSpace(raw))
             return false;
-        string clean = raw.Trim().TrimStart('v', 'V');
+        string clean = StripSingleVPrefix(raw);
         int plus = clean.IndexOf('+');
         if (plus >= 0) clean = clean[..plus];
         int dash = clean.IndexOf('-');
         if (dash >= 0)
         {
-            isPreRelease = true;
+            string suffix = clean[(dash + 1)..];
+            if (string.IsNullOrEmpty(suffix))
+                return false;
+            string[] parts = suffix.Split('.');
+            if (Array.Exists(parts, string.IsNullOrEmpty))
+                return false;
+            preRelease = parts;
             clean = clean[..dash];
         }
         if (!Version.TryParse(clean, out var parsed) || parsed is null)

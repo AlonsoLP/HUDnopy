@@ -312,7 +312,9 @@ public partial class MainWindow
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
         if (!double.TryParse(TxtTargetLat.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double targetLat) ||
-            !double.TryParse(TxtTargetLon.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double targetLon))
+            !double.TryParse(TxtTargetLon.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double targetLon) ||
+            !double.IsFinite(targetLat) || targetLat < -90.0 || targetLat > 90.0 ||
+            !double.IsFinite(targetLon) || targetLon < -180.0 || targetLon > 180.0)
         {
             if (TxtSurfaceCompassTape is not null)
                 TxtSurfaceCompassTape.Visibility = Visibility.Collapsed;
@@ -564,7 +566,11 @@ public partial class MainWindow
         _lastWishlistLockerSource = s.ShipLockerInventory;
         _lastWishlistLang = _uiLanguage;
 
-        var selected = _configService.Current.EngineeringWishlistBlueprints ?? new List<string>();
+        List<string> selected;
+        lock (ConfigService.StateSyncRoot)
+        {
+            selected = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? new List<string>();
+        }
         var rows = EngineeringWishlistService.Evaluate(selected, s);
         string signature = $"{_uiLanguage}|{string.Join(",", selected)}|{string.Join(";", rows.Select(static r => $"{r.MaterialName}:{r.Owned}/{r.Required}"))}";
         if (string.Equals(_lastWishlistSignature, signature, StringComparison.Ordinal))
@@ -589,10 +595,18 @@ public partial class MainWindow
     {
         if (CmbEngineeringBlueprint?.SelectedValue is not string bpId || string.IsNullOrWhiteSpace(bpId))
             return;
-        _configService.Current.EngineeringWishlistBlueprints ??= new List<string>();
-        if (!_configService.Current.EngineeringWishlistBlueprints.Contains(bpId, StringComparer.OrdinalIgnoreCase))
-            _configService.Current.EngineeringWishlistBlueprints.Add(bpId);
-        _configService.Save();
+        bool added = false;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.EngineeringWishlistBlueprints ??= new List<string>();
+            if (!_configService.Current.EngineeringWishlistBlueprints.Contains(bpId, StringComparer.OrdinalIgnoreCase))
+            {
+                _configService.Current.EngineeringWishlistBlueprints.Add(bpId);
+                added = true;
+            }
+        }
+        if (added)
+            _configService.Save();
         _lastWishlistSignature = null;
         UpdateEngineeringWishlistUi(_fileWatcher.State);
         ObserveBackgroundTask("Wishlist Broadcast", _webServer.BroadcastStateAsync());
@@ -600,8 +614,14 @@ public partial class MainWindow
 
     private void BtnClearWishlist_Click(object sender, RoutedEventArgs e)
     {
-        _configService.Current.EngineeringWishlistBlueprints?.Clear();
-        _configService.Save();
+        bool cleared;
+        lock (ConfigService.StateSyncRoot)
+        {
+            cleared = (_configService.Current.EngineeringWishlistBlueprints?.Count ?? 0) > 0;
+            _configService.Current.EngineeringWishlistBlueprints?.Clear();
+        }
+        if (cleared)
+            _configService.Save();
         _lastWishlistSignature = null;
         UpdateEngineeringWishlistUi(_fileWatcher.State);
         ObserveBackgroundTask("Wishlist Clear Broadcast", _webServer.BroadcastStateAsync());
@@ -645,8 +665,13 @@ public partial class MainWindow
     {
         if (GridSurfaceBookmarks is null)
             return;
+        List<SurfaceBookmarkItem>? snapshot;
+        lock (ConfigService.StateSyncRoot)
+        {
+            snapshot = _configService.Current.SurfaceBookmarks?.ToList();
+        }
         GridSurfaceBookmarks.ItemsSource = null;
-        GridSurfaceBookmarks.ItemsSource = _configService.Current.SurfaceBookmarks;
+        GridSurfaceBookmarks.ItemsSource = snapshot;
     }
 
     private void BtnSaveSurfaceBookmark_Click(object sender, RoutedEventArgs e)
@@ -659,16 +684,19 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(label))
             label = string.IsNullOrWhiteSpace(s.BodyName) ? s.CurrentSystem : s.BodyName;
 
-        _configService.Current.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
-        _configService.Current.SurfaceBookmarks.Insert(0, new SurfaceBookmarkItem
+        lock (ConfigService.StateSyncRoot)
         {
-            SystemName = s.CurrentSystem,
-            BodyName = s.BodyName,
-            Label = label,
-            Latitude = s.Latitude,
-            Longitude = s.Longitude,
-            CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
-        });
+            _configService.Current.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
+            _configService.Current.SurfaceBookmarks.Insert(0, new SurfaceBookmarkItem
+            {
+                SystemName = s.CurrentSystem,
+                BodyName = s.BodyName,
+                Label = label,
+                Latitude = s.Latitude,
+                Longitude = s.Longitude,
+                CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+            });
+        }
         _configService.Save();
         TxtBookmarkLabel.Text = "";
         RefreshSurfaceBookmarksUi();
@@ -689,8 +717,13 @@ public partial class MainWindow
         if (GridSurfaceBookmarks.SelectedItem is not SurfaceBookmarkItem bookmark)
             return;
 
-        _configService.Current.SurfaceBookmarks?.Remove(bookmark);
-        _configService.Save();
+        bool removed;
+        lock (ConfigService.StateSyncRoot)
+        {
+            removed = _configService.Current.SurfaceBookmarks?.Remove(bookmark) ?? false;
+        }
+        if (removed)
+            _configService.Save();
         RefreshSurfaceBookmarksUi();
     }
 
@@ -1245,7 +1278,7 @@ public partial class MainWindow
         {
             _configService.SetGamePaths(journalFolder, bindingsFolder, profile);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
         {
             AppDiagnosticsLogger.Warn("Paths", $"Failed to save game paths: {ex.Message}");
             SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["pathsSaveError"], ex.Message)}");
@@ -1437,7 +1470,7 @@ public partial class MainWindow
             {
                 _configService.SetWebSettings(port, mode, vpnInterfaceId);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
             {
                 _suppressEvents = true;
                 try { CmbWebAccessMode.SelectedValue = _configService.Current.WebAccessMode; }
@@ -1727,8 +1760,16 @@ public partial class MainWindow
         }
         catch
         {
-            var fallbackMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(_configService.Current.ThemeAccentHex);
-            dialog.Color = System.Drawing.Color.FromArgb(fallbackMediaColor.R, fallbackMediaColor.G, fallbackMediaColor.B);
+            string fallbackHex = ConfigService.NormalizeHex6(_configService.Current.ThemeAccentHex) ?? "#FF7100";
+            try
+            {
+                var fallbackMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(fallbackHex);
+                dialog.Color = System.Drawing.Color.FromArgb(fallbackMediaColor.R, fallbackMediaColor.G, fallbackMediaColor.B);
+            }
+            catch
+            {
+                dialog.Color = System.Drawing.Color.FromArgb(255, 113, 0);
+            }
         }
 
         if (dialog.ShowDialog() != Forms.DialogResult.OK)
@@ -2217,9 +2258,8 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            var text = SettingsTranslations.ForLanguage(_uiLanguage);
             AppDiagnosticsLogger.Warn("UnhandledEvents", $"Failed to open unhandled events file: {ex.Message}");
-            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
         }
     }
 

@@ -42,6 +42,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node --check Web/app.js
+          node --check Web/sw.js
           node --check docs/i18n.js
           node --check docs/app.js
 

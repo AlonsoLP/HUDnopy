@@ -646,9 +646,9 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
             <input id="webShipLockerSearch" type="search" data-operations-placeholder="shipLockerSearchPlaceholder" placeholder="Buscar en mochila / taquilla..." style="min-width:min(100%, 210px);" oninput="renderWebShipLockerFilter()" />
             <select id="webOnFootLocationFilter" onchange="renderWebShipLockerFilter()">
-              <option value="all">Todos</option>
-              <option value="backpack">Mochila</option>
-              <option value="locker">Taquilla</option>
+              <option value="all" data-operations-key="onFootFilterAll">Todos</option>
+              <option value="backpack" data-operations-key="onFootFilterBackpack">Mochila</option>
+              <option value="locker" data-operations-key="onFootFilterLocker">Taquilla</option>
             </select>
           </div>
           <div class="table-scroll"><table class="hud-table">

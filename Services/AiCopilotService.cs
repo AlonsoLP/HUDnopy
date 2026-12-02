@@ -68,6 +68,7 @@ public sealed partial class AiCopilotService : IDisposable
     private string _lastSpokenReply = "";
     private DateTimeOffset _wakeWordFollowUpUntilUtc = DateTimeOffset.MinValue;
     private readonly Dictionary<string, (DateTimeOffset ExpiresUtc, string Result)> _queryCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _externalQueryLock = new();
     private string _lastExternalQuerySummary = "";
     private DateTimeOffset _lastExternalQueryUtc = DateTimeOffset.MinValue;
     private string _announcedExoDistanceKey = "";
@@ -236,7 +237,10 @@ public sealed partial class AiCopilotService : IDisposable
             {
                 var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
                 var notes = new List<string>();
-                if (cfg.SystemNotes.TryGetValue(sys, out string? sysNote) && !string.IsNullOrWhiteSpace(sysNote))
+                string? sysNote;
+                lock (ConfigService.StateSyncRoot)
+                    cfg.SystemNotes.TryGetValue(sys, out sysNote);
+                if (!string.IsNullOrWhiteSpace(sysNote))
                     notes.Add(string.Format(ops["covasArrivalNote"], sysNote));
                 if (_fileWatcher.State.Carrier is { } fc && string.Equals(fc.System, sys, StringComparison.OrdinalIgnoreCase))
                     notes.Add(string.Format(ops["covasArrivalCarrier"], fc.Name));
@@ -456,7 +460,8 @@ public sealed partial class AiCopilotService : IDisposable
                     }
                     gravityG ??= _fileWatcher.State.ApproachBodyGravityG ?? _fileWatcher.State.Gravity;
 
-                    if (gravityG is >= 1.5)
+                    double highGThreshold = Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0);
+                    if (gravityG >= highGThreshold)
                         announcement = string.Format(ops["covasHighGravity"], bodyName, gravityG.Value.ToString("0.00", CultureInfo.GetCultureInfo(cfg.InterfaceLanguage)));
                     break;
                 }
@@ -520,9 +525,15 @@ public sealed partial class AiCopilotService : IDisposable
                         var hits = new List<string>();
                         foreach (var mat in mats.EnumerateArray())
                         {
+                            if (mat.ValueKind != JsonValueKind.Object) continue;
                             string rawName = GetStr(mat, "Name") ?? "";
                             string locName = GetStr(mat, "Name_Localised") ?? rawName;
-                            double prop = mat.TryGetProperty("Proportion", out var pp) && pp.TryGetDouble(out double d) ? d : 0;
+                            double prop = mat.TryGetProperty("Proportion", out var pp) &&
+                                          pp.ValueKind == JsonValueKind.Number &&
+                                          pp.TryGetDouble(out double d) &&
+                                          double.IsFinite(d)
+                                ? d
+                                : 0;
                             if (prop < minPct) continue;
                             bool isTarget = targets.Length == 0 || targets.Any(t =>
                                 rawName.Contains(t, StringComparison.OrdinalIgnoreCase) ||
@@ -654,6 +665,51 @@ public sealed partial class AiCopilotService : IDisposable
         return await SendProviderRequestAsync(cfg, systemPrompt, new List<(string, string)> { ("user", "Test de conexión.") });
     }
 
+    internal static bool TryBuildAiEndpointUri(
+        string? baseUrl,
+        string relativeSegment,
+        string? apiKey,
+        out Uri? uri,
+        out string error)
+    {
+        uri = null;
+        error = "";
+        string trimmed = (baseUrl ?? "").Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? baseUri) ||
+            (!string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+        {
+            error = "URL de endpoint inválida (usa http:// o https://).";
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(apiKey) &&
+            string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !IsLoopbackHost(baseUri))
+        {
+            error = "Por seguridad, no se permite enviar una API Key por HTTP sin cifrar a hosts remotos (usa HTTPS).";
+            return false;
+        }
+
+        var builder = new UriBuilder(baseUri);
+        string cleanPath = (builder.Path ?? "").TrimEnd('/');
+        string cleanSeg = relativeSegment.StartsWith('/') ? relativeSegment : "/" + relativeSegment;
+        builder.Path = cleanPath + cleanSeg;
+        uri = builder.Uri;
+        return true;
+    }
+
+    private static bool IsLoopbackHost(Uri uri)
+    {
+        if (uri.IsLoopback)
+            return true;
+        string host = uri.Host;
+        return string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(host, "127.0.0.1", StringComparison.Ordinal) ||
+               string.Equals(host, "::1", StringComparison.Ordinal) ||
+               string.Equals(host, "[::1]", StringComparison.Ordinal);
+    }
+
     public async Task<(bool Success, List<string> Models, string Message)> FetchAvailableModelsAsync(
         string provider,
         string endpoint,
@@ -666,24 +722,31 @@ public sealed partial class AiCopilotService : IDisposable
                 if (string.IsNullOrWhiteSpace(apiKey))
                     return (false, new List<string>(), "Introduce primero tu Gemini API Key.");
 
-                string url = $"https://generativelanguage.googleapis.com/v1beta/models?key={Uri.EscapeDataString(apiKey.Trim())}";
-                using var resp = await _httpClient.GetAsync(url);
+                const string url = "https://generativelanguage.googleapis.com/v1beta/models";
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
+                using var resp = await _httpClient.SendAsync(req);
                 string body = await resp.Content.ReadAsStringAsync();
                 if (!resp.IsSuccessStatusCode)
                     return (false, new List<string>(), $"Gemini HTTP {(int)resp.StatusCode}: {Truncate(body, 140)}");
 
                 using var doc = JsonDocument.Parse(body);
                 var models = new List<string>();
-                if (doc.RootElement.TryGetProperty("models", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("models", out var arr) &&
+                    arr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var m in arr.EnumerateArray())
                     {
+                        if (m.ValueKind != JsonValueKind.Object)
+                            continue;
                         bool supportsGenerate = false;
                         if (m.TryGetProperty("supportedGenerationMethods", out var methods) && methods.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var method in methods.EnumerateArray())
                             {
-                                if (string.Equals(method.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
+                                if (method.ValueKind == JsonValueKind.String &&
+                                    string.Equals(method.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
                                 {
                                     supportsGenerate = true;
                                     break;
@@ -693,7 +756,9 @@ public sealed partial class AiCopilotService : IDisposable
                         if (!supportsGenerate)
                             continue;
 
-                        string rawName = m.TryGetProperty("name", out var np) ? (np.GetString() ?? "") : "";
+                        string rawName = m.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String
+                            ? (np.GetString() ?? "")
+                            : "";
                         if (rawName.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
                             rawName = rawName["models/".Length..];
                         if (!string.IsNullOrWhiteSpace(rawName) &&
@@ -725,8 +790,10 @@ public sealed partial class AiCopilotService : IDisposable
                 if (string.IsNullOrWhiteSpace(endpoint))
                     return (false, new List<string>(), "Introduce la URL del endpoint.");
 
-                string url = endpoint.TrimEnd('/') + "/models";
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                if (!TryBuildAiEndpointUri(endpoint, "/models", apiKey, out Uri? modelsUri, out string uriErr) || modelsUri is null)
+                    return (false, new List<string>(), uriErr);
+
+                using var req = new HttpRequestMessage(HttpMethod.Get, modelsUri);
                 if (!string.IsNullOrWhiteSpace(apiKey))
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
 
@@ -737,20 +804,32 @@ public sealed partial class AiCopilotService : IDisposable
 
                 using var doc = JsonDocument.Parse(body);
                 var models = new List<string>();
-                if (doc.RootElement.TryGetProperty("data", out var dataArr) && dataArr.ValueKind == JsonValueKind.Array)
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("data", out var dataArr) &&
+                    dataArr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var item in dataArr.EnumerateArray())
                     {
-                        string id = item.TryGetProperty("id", out var idP) ? (idP.GetString() ?? "") : "";
+                        if (item.ValueKind != JsonValueKind.Object)
+                            continue;
+                        string id = item.TryGetProperty("id", out var idP) && idP.ValueKind == JsonValueKind.String
+                            ? (idP.GetString() ?? "")
+                            : "";
                         if (!string.IsNullOrWhiteSpace(id))
                             models.Add(id);
                     }
                 }
-                else if (doc.RootElement.TryGetProperty("models", out var mArr) && mArr.ValueKind == JsonValueKind.Array)
+                else if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                         doc.RootElement.TryGetProperty("models", out var mArr) &&
+                         mArr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var item in mArr.EnumerateArray())
                     {
-                        string id = item.TryGetProperty("name", out var nP) ? (nP.GetString() ?? "") : "";
+                        if (item.ValueKind != JsonValueKind.Object)
+                            continue;
+                        string id = item.TryGetProperty("name", out var nP) && nP.ValueKind == JsonValueKind.String
+                            ? (nP.GetString() ?? "")
+                            : "";
                         if (!string.IsNullOrWhiteSpace(id))
                             models.Add(id);
                     }
@@ -767,14 +846,41 @@ public sealed partial class AiCopilotService : IDisposable
         }
     }
 
+    private readonly struct RequestScope : IDisposable
+    {
+        private readonly AiCopilotService _owner;
+        private readonly CancellationTokenSource _cts;
+
+        public RequestScope(AiCopilotService owner, CancellationTokenSource cts)
+        {
+            _owner = owner;
+            _cts = cts;
+        }
+
+        public CancellationToken Token => _cts.Token;
+
+        public void Dispose()
+        {
+            lock (_owner._activeRequestCtsLock)
+            {
+                if (ReferenceEquals(_owner._activeRequestCts, _cts))
+                    _owner._activeRequestCts = null;
+            }
+            _cts.Dispose();
+        }
+    }
+
     /// <summary>
-    /// Creates a CancellationTokenSource for a new request and optionally cancels any previous
+    /// Creates a scoped CancellationTokenSource for a new request and optionally cancels any previous
     /// in-flight request so user queries never pile up and chain stale answers together.
     /// </summary>
-    private CancellationTokenSource CreateRequestScope(bool cancelPrevious)
+    private RequestScope CreateRequestScope(bool cancelPrevious)
     {
         lock (_activeRequestCtsLock)
         {
+            if (_disposed)
+                throw new OperationCanceledException();
+
             if (cancelPrevious)
             {
                 try { _activeRequestCts?.Cancel(); } catch { }
@@ -782,7 +888,7 @@ public sealed partial class AiCopilotService : IDisposable
             var cts = CancellationTokenSource.CreateLinkedTokenSource(_timerCts.Token);
             if (cancelPrevious || _activeRequestCts is null)
                 _activeRequestCts = cts;
-            return cts;
+            return new RequestScope(this, cts);
         }
     }
 
@@ -790,7 +896,8 @@ public sealed partial class AiCopilotService : IDisposable
         string userPrompt,
         bool speakOverride = true,
         bool streamToUi = true,
-        bool cancelPrevious = true)
+        bool cancelPrevious = true,
+        bool isHandsFree = false)
     {
         var cfg = _configService.Current;
         if (!cfg.EnableAiCopilot)
@@ -806,7 +913,7 @@ public sealed partial class AiCopilotService : IDisposable
         // 0. Instant zero-LLM voice macro check (0 ms latency, 0 API tokens)
         if (cfg.AiVoiceMacrosEnabled && cfg.AiAllowActions)
         {
-            var (matched, macroReply) = await TryExecuteVoiceMacroAsync(cfg, userPrompt);
+            var (matched, macroReply) = await TryExecuteVoiceMacroAsync(cfg, userPrompt, isHandsFree);
             if (matched)
                 return (true, macroReply);
         }
@@ -832,7 +939,7 @@ public sealed partial class AiCopilotService : IDisposable
 
         // 0c. Voice/text screen vision trigger ("mira mi pantalla" / "look at my screen")
         if (IsScreenVisionPrompt(userPrompt, cfg.AiWakeWord))
-            return await AskWithScreenVisionAsync(userPrompt, speakOverride, streamToUi);
+            return await AskWithScreenVisionAsync(userPrompt, speakOverride, streamToUi, cancelPrevious, isHandsFree);
 
         // If the user asks about GalNet and articles have not been fetched yet, load them on the fly
         if (_galnetService.Articles.Count == 0 &&
@@ -858,8 +965,18 @@ public sealed partial class AiCopilotService : IDisposable
                 userPrompt = $"{userPrompt}\n\n[GALPEDIA ({gEntry.Source}) — {gEntry.Title} ({gEntry.Subtitle}): {gEntry.Summary}]";
         }
 
-        using var reqCts = CreateRequestScope(cancelPrevious);
-        var ct = reqCts.Token;
+        RequestScope reqScope;
+        try
+        {
+            reqScope = CreateRequestScope(cancelPrevious);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "");
+        }
+
+        using var scopeGuard = reqScope;
+        var ct = reqScope.Token;
         try
         {
             await _askLock.WaitAsync(ct);
@@ -919,7 +1036,7 @@ public sealed partial class AiCopilotService : IDisposable
             streamSpeaker.FlushRemaining();
             LastResponseLatencyMs = sw.ElapsedMilliseconds;
 
-            string finalReply = await ProcessEmbeddedActionsAsync(cfg, rawReply, isHandsFree: false);
+            string finalReply = await ProcessEmbeddedActionsAsync(cfg, rawReply, isHandsFree: isHandsFree, ct: ct);
             if (!string.IsNullOrWhiteSpace(finalReply))
                 _lastSpokenReply = finalReply;
             lock (_historyLock)
@@ -949,7 +1066,7 @@ public sealed partial class AiCopilotService : IDisposable
     /// Runs a tactical pre-flight check inspecting fuel, limpets, FSD health, missing mission cargo,
     /// hull/shields, and route fuel stars, then asks COVAS for a concise spoken briefing.
     /// </summary>
-    public async Task<(bool Success, string Reply)> RunPreFlightCheckAsync()
+    public async Task<(bool Success, string Reply)> RunPreFlightCheckAsync(bool streamToUi = true)
     {
         var s = _fileWatcher.State;
         var issues = new List<string>();
@@ -983,10 +1100,10 @@ public sealed partial class AiCopilotService : IDisposable
             ? $"Realiza un chequeo pre-vuelo en 2 frases: todos los sistemas nominales ({string.Join(", ", okNotes)}). Da autorización de despegue."
             : $"Realiza un chequeo pre-vuelo en 2 frases alertando de estos avisos antes de despegar: {string.Join("; ", issues)}.";
 
-        return await AskAsync(prompt);
+        return await AskAsync(prompt, streamToUi: streamToUi);
     }
 
-    public async Task<(bool Success, string Reply)> SummarizeGalnetAsync()
+    public async Task<(bool Success, string Reply)> SummarizeGalnetAsync(bool streamToUi = true)
     {
         var cfg = _configService.Current;
         if (!cfg.EnableAiCopilot)
@@ -1009,16 +1126,18 @@ public sealed partial class AiCopilotService : IDisposable
             sb.AppendLine($"- [{a.DateDisplay}] {a.Title}: {excerpt}");
         }
 
-        return await AskAsync(sb.ToString());
+        return await AskAsync(sb.ToString(), streamToUi: streamToUi);
     }
 
-    public async Task<(bool Success, string Reply)> SummarizeSessionAsync()
+    public async Task<(bool Success, string Reply)> SummarizeSessionAsync(bool streamToUi = true)
     {
         var cfg = _configService.Current;
         if (!cfg.EnableAiCopilot)
             return (false, "Activa el Copiloto IA en AJUSTES.");
 
-        return await AskAsync("Redacta una entrada breve de Cuaderno de Bitácora (máximo 1 párrafo, estilo diario de comandante) resumiendo mi sesión actual con los datos de telemetría disponibles.");
+        return await AskAsync(
+            "Redacta una entrada breve de Cuaderno de Bitácora (máximo 1 párrafo, estilo diario de comandante) resumiendo mi sesión actual con los datos de telemetría disponibles.",
+            streamToUi: streamToUi);
     }
 
     /// <summary>
@@ -1043,7 +1162,20 @@ public sealed partial class AiCopilotService : IDisposable
         if (string.Equals(cfg.AiSttEngine, "whisper_local", StringComparison.OrdinalIgnoreCase) &&
             OfflineWhisperStt is not null)
         {
-            var (wOk, wTranscript) = await OfflineWhisperStt.TranscribeWavAsync(wavBytes, cfg.InterfaceLanguage, cfg.WhisperModelId, wakeWord);
+            bool wOk;
+            string wTranscript;
+            try
+            {
+                using (var sttScope = CreateRequestScope(cancelPrevious: !isHandsFree))
+                {
+                    (wOk, wTranscript) = await OfflineWhisperStt.TranscribeWavAsync(
+                        wavBytes, cfg.InterfaceLanguage, cfg.WhisperModelId, wakeWord, sttScope.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return (false, "", "");
+            }
             if (!wOk)
                 return (false, "", string.IsNullOrWhiteSpace(wTranscript) ? "No se pudo transcribir el audio con Whisper." : wTranscript);
             if (string.IsNullOrWhiteSpace(wTranscript))
@@ -1062,7 +1194,12 @@ public sealed partial class AiCopilotService : IDisposable
                     return (true, "", "");
             }
             VoiceTranscriptReady?.Invoke(wTranscript);
-            var (wChatOk, wChatReply) = await AskAsync(wTranscript);
+            var (wChatOk, wChatReply) = await AskAsync(
+                wTranscript,
+                speakOverride: true,
+                streamToUi: true,
+                cancelPrevious: !isHandsFree,
+                isHandsFree: isHandsFree);
             if (wChatOk && isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
                 _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(followUpSeconds);
             return (wChatOk, wTranscript, wChatReply);
@@ -1071,8 +1208,18 @@ public sealed partial class AiCopilotService : IDisposable
         // 1. Gemini: direct multimodal WAV audio with SSE sentence-by-sentence TTS streaming + multi-turn history
         if (cfg.AiActiveProvider == "gemini")
         {
-            using var reqCts = CreateRequestScope(cancelPrevious: !isHandsFree);
-            var ct = reqCts.Token;
+            RequestScope reqScope;
+            try
+            {
+                reqScope = CreateRequestScope(cancelPrevious: !isHandsFree);
+            }
+            catch (OperationCanceledException)
+            {
+                return (false, "", "");
+            }
+
+            using var scopeGuard = reqScope;
+            var ct = reqScope.Token;
             try
             {
                 await _askLock.WaitAsync(ct);
@@ -1130,12 +1277,16 @@ public sealed partial class AiCopilotService : IDisposable
                         LastResponseLatencyMs = 0;
                         return (true, "", "");
                     }
-                    reply = reply.Replace("[[WAKE]]", "", StringComparison.OrdinalIgnoreCase).Trim();
+                    reply = WakeTagRegex().Replace(reply, "").Trim();
                     if (string.IsNullOrWhiteSpace(reply))
                     {
                         LastResponseLatencyMs = 0;
                         return (true, "", "");
                     }
+                }
+                else
+                {
+                    reply = WakeTagRegex().Replace(reply, "").Trim();
                 }
 
                 if (reply.Contains("[[QUERY", StringComparison.OrdinalIgnoreCase))
@@ -1162,7 +1313,7 @@ public sealed partial class AiCopilotService : IDisposable
                 LastResponseLatencyMs = sw.ElapsedMilliseconds;
 
                 ProcessGeminiProposalActionTags(ref reply);
-                string finalReply = await ProcessEmbeddedActionsAsync(cfg, reply, isHandsFree: isHandsFree);
+                string finalReply = await ProcessEmbeddedActionsAsync(cfg, reply, isHandsFree: isHandsFree, ct: ct);
                 if (!string.IsNullOrWhiteSpace(finalReply))
                     _lastSpokenReply = finalReply;
                 lock (_historyLock)
@@ -1190,9 +1341,20 @@ public sealed partial class AiCopilotService : IDisposable
         }
 
         // 2. OpenAI / Groq (Whisper) or Local Ollama (Windows Speech)
-        var (tOk, transcript) = cfg.AiActiveProvider == "openai"
-            ? await TranscribeWithWhisperAsync(cfg, wavBytes)
-            : TranscribeWithWindowsSpeech(wavBytes, cfg.InterfaceLanguage, cfg);
+        bool tOk;
+        string transcript;
+        try
+        {
+            using var sttScope = CreateRequestScope(cancelPrevious: !isHandsFree);
+            var sttCt = sttScope.Token;
+            (tOk, transcript) = cfg.AiActiveProvider == "openai"
+                ? await TranscribeWithWhisperAsync(cfg, wavBytes, sttCt)
+                : await Task.Run(() => TranscribeWithWindowsSpeech(wavBytes, cfg.InterfaceLanguage, cfg), sttCt);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "", "");
+        }
 
         if (!tOk || string.IsNullOrWhiteSpace(transcript))
             return (false, "", string.IsNullOrWhiteSpace(transcript) ? "No se pudo transcribir el audio." : transcript);
@@ -1213,7 +1375,12 @@ public sealed partial class AiCopilotService : IDisposable
         }
 
         VoiceTranscriptReady?.Invoke(transcript);
-        var (chatOk, chatReply) = await AskAsync(transcript);
+        var (chatOk, chatReply) = await AskAsync(
+            transcript,
+            speakOverride: true,
+            streamToUi: true,
+            cancelPrevious: !isHandsFree,
+            isHandsFree: isHandsFree);
         if (chatOk && isHandsFree && cfg.AiRequireWakeWord && cfg.AiWakeWordFollowUpEnabled)
             _wakeWordFollowUpUntilUtc = DateTimeOffset.UtcNow.AddSeconds(followUpSeconds);
         return (chatOk, transcript, chatReply);
@@ -1321,6 +1488,7 @@ public sealed partial class AiCopilotService : IDisposable
             || lower.Contains("look at my screen", StringComparison.Ordinal)
             || lower.Contains("analyze my screen", StringComparison.Ordinal)
             || lower.Contains("whats on my screen", StringComparison.Ordinal)
+            || lower.Contains("what s on my screen", StringComparison.Ordinal)
             || lower.Contains("what is on my screen", StringComparison.Ordinal);
     }
 
@@ -1330,7 +1498,10 @@ public sealed partial class AiCopilotService : IDisposable
     public async Task<(bool Success, string Reply)> AskWithScreenVisionAsync(
         string? userPrompt = null,
         bool speakOverride = true,
-        bool streamToUi = true)
+        bool streamToUi = true,
+        bool cancelPrevious = true,
+        bool isHandsFree = false,
+        CancellationToken externalCt = default)
     {
         var cfg = _configService.Current;
         if (!cfg.EnableAiCopilot)
@@ -1346,9 +1517,34 @@ public sealed partial class AiCopilotService : IDisposable
                 : "Briefly analyze this Elite Dangerous cockpit screenshot and report the most relevant or actionable details.")
             : userPrompt.Trim();
 
-        await _askLock.WaitAsync();
+        RequestScope reqScope;
         try
         {
+            reqScope = CreateRequestScope(cancelPrevious);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "");
+        }
+
+        using var scopeGuard = reqScope;
+        using var linkedCts = externalCt.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(reqScope.Token, externalCt)
+            : null;
+        var ct = linkedCts?.Token ?? reqScope.Token;
+
+        try
+        {
+            await _askLock.WaitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "");
+        }
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             LastFirstTokenLatencyMs = 0;
             string systemPrompt = BuildSystemPrompt(cfg, _fileWatcher.State, prompt);
@@ -1359,13 +1555,15 @@ public sealed partial class AiCopilotService : IDisposable
                 onTextChunk: streamToUi ? chunk => CopilotStreamChunk?.Invoke(chunk) : null,
                 onFirstToken: () => { if (LastFirstTokenLatencyMs == 0) LastFirstTokenLatencyMs = sw.ElapsedMilliseconds; });
 
-            var (ok, rawReply) = await SendVisionProviderRequestAsync(cfg, systemPrompt, prompt, jpeg, streamSpeaker);
+            var (ok, rawReply) = await SendVisionProviderRequestAsync(cfg, systemPrompt, prompt, jpeg, streamSpeaker, ct);
+            if (ct.IsCancellationRequested)
+                return (false, "");
             streamSpeaker.FlushRemaining();
             LastResponseLatencyMs = sw.ElapsedMilliseconds;
             if (!ok)
                 return (false, rawReply);
 
-            string finalReply = await ProcessEmbeddedActionsAsync(cfg, rawReply, isHandsFree: false);
+            string finalReply = await ProcessEmbeddedActionsAsync(cfg, rawReply, isHandsFree: isHandsFree, ct: ct);
             if (!string.IsNullOrWhiteSpace(finalReply))
                 _lastSpokenReply = finalReply;
 
@@ -1382,6 +1580,10 @@ public sealed partial class AiCopilotService : IDisposable
 
             return (true, finalReply);
         }
+        catch (OperationCanceledException)
+        {
+            return (false, "");
+        }
         finally
         {
             _askLock.Release();
@@ -1392,23 +1594,19 @@ public sealed partial class AiCopilotService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-        _disposed = true;
+        lock (_activeRequestCtsLock)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            try { _activeRequestCts?.Cancel(); } catch { }
+            try { _timerCts.Cancel(); } catch { }
+        }
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         if (_eliteBgsWatchlist is not null)
             _eliteBgsWatchlist.ConflictDetected -= OnEliteBgsConflictDetected;
         _communitySync.EdsmSystemIntelUpdated -= OnEdsmSystemIntelUpdated;
-        lock (_activeRequestCtsLock)
-        {
-            try { _activeRequestCts?.Cancel(); } catch { }
-            _activeRequestCts?.Dispose();
-            _activeRequestCts = null;
-        }
-        try { _timerCts.Cancel(); } catch { }
-        _timerCts.Dispose();
-        _askLock.Dispose();
         _httpClient.Dispose();
     }
 }

@@ -8,16 +8,17 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Timers;
 using HUDnopy.Models;
 using static HUDnopy.Services.JsonElementExtensions;
 
@@ -29,6 +30,7 @@ namespace HUDnopy.Services;
 public sealed class CommunitySyncService : IDisposable
 {
     private const string EddnEndpoint = "https://eddn.edcd.io:4430/upload/";
+    private const string EddnCodexSchema = "https://eddn.edcd.io/schemas/codexentry/1";
     private const string EdsmJournalEndpoint = "https://www.edsm.net/api-journal-v1";
     private const string EdsmDiscardEndpoint = "https://www.edsm.net/api-journal-v1/discard";
     private const string EdsmSetCommentEndpoint = "https://www.edsm.net/api-logs-v1/set-comment";
@@ -51,7 +53,7 @@ public sealed class CommunitySyncService : IDisposable
         ["FSSAllBodiesFound"] = "https://eddn.edcd.io/schemas/fssallbodiesfound/1",
         ["FSSBodySignals"] = "https://eddn.edcd.io/schemas/fssbodysignals/1",
         ["ApproachSettlement"] = "https://eddn.edcd.io/schemas/approachsettlement/1",
-        ["CodexEntry"] = "https://eddn.edcd.io/schemas/codexentry/1",
+        ["CodexEntry"] = EddnCodexSchema,
         ["ScanBaryCentre"] = "https://eddn.edcd.io/schemas/scanbarycentre/1",
         ["NavBeaconScan"] = "https://eddn.edcd.io/schemas/navbeaconscan/1",
         ["DockingGranted"] = "https://eddn.edcd.io/schemas/dockinggranted/1"
@@ -69,8 +71,8 @@ public sealed class CommunitySyncService : IDisposable
     {
         "https://eddn.edcd.io/schemas/journal/1",
         "https://eddn.edcd.io/schemas/approachsettlement/1",
-        "https://eddn.edcd.io/schemas/codexentry/1",
-        "https://eddn.edcd.io/schemas/scanbarycentre/1"
+        "https://eddn.edcd.io/schemas/scanbarycentre/1",
+        "https://eddn.edcd.io/schemas/fssdiscoveryscan/1"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenSet<string> DefaultEdsmDiscardEvents = new[]
@@ -92,21 +94,31 @@ public sealed class CommunitySyncService : IDisposable
     private readonly PeriodicTimer _flushTimer;
     private readonly CancellationTokenSource _flushLoopCts = new();
     private readonly SemaphoreSlim _flushGate = new(1, 1);
+    private readonly Task _flushLoopTask;
 
-    private HashSet<string> _edsmDiscardEvents = new(DefaultEdsmDiscardEvents, StringComparer.OrdinalIgnoreCase);
-    private bool _edsmDiscardLoaded;
-    private DateTimeOffset _lastInaraFlushUtc = DateTimeOffset.MinValue;
+    private volatile FrozenSet<string> _edsmDiscardEvents = DefaultEdsmDiscardEvents;
+    private int _edsmDiscardLoaded;
+    private long _lastInaraFlushTicks;
+    private long _eddnCooldownUntilTicks;
+    private long _edsmCooldownUntilTicks;
+    private long _inaraCooldownUntilTicks;
     private string _lastInaraMaterialsFingerprint = "";
     private string _lastInaraLoadoutFingerprint = "";
     private string _lastAutoEdsmSystem = "";
-    private bool _inaraStartupLoaded;
+    private int _inaraStartupLoaded;
+    private int _syncedEventsCount;
+    private int _eddnUploadedCount;
+    private int _inaraUploadedCount;
+    private int _disposed;
+    private string _lastSyncStatus = "";
+    private string _lastEddnStatus = "";
     private readonly Dictionary<string, string> _lastEddnSnapshotFingerprints = new(StringComparer.OrdinalIgnoreCase);
 
-    public int SyncedEventsCount { get; private set; }
-    public int EddnUploadedCount { get; private set; }
-    public int InaraUploadedCount { get; private set; }
-    public string LastSyncStatus { get; private set; } = "";
-    public string LastEddnStatus { get; private set; } = "";
+    public int SyncedEventsCount { get { lock (_statusLock) return _syncedEventsCount; } }
+    public int EddnUploadedCount { get { lock (_statusLock) return _eddnUploadedCount; } }
+    public int InaraUploadedCount { get { lock (_statusLock) return _inaraUploadedCount; } }
+    public string LastSyncStatus { get { lock (_statusLock) return _lastSyncStatus; } }
+    public string LastEddnStatus { get { lock (_statusLock) return _lastEddnStatus; } }
     public event Action? SyncStatusChanged;
     public event Action<EdsmSystemIntel>? EdsmSystemIntelUpdated;
 
@@ -123,7 +135,7 @@ public sealed class CommunitySyncService : IDisposable
 
         // Batched queue every 35 s using PeriodicTimer (non-overlapping ticks, complies with Inara rate limit)
         _flushTimer = new PeriodicTimer(TimeSpan.FromSeconds(35));
-        _ = RunFlushLoopAsync();
+        _flushLoopTask = RunFlushLoopAsync();
     }
 
     private async Task RunFlushLoopAsync()
@@ -134,7 +146,7 @@ public sealed class CommunitySyncService : IDisposable
             {
                 try
                 {
-                    await FlushQueuesAsync(forceInara: false);
+                    await FlushQueuesAsync(forceInara: false, _flushLoopCts.Token);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -150,6 +162,9 @@ public sealed class CommunitySyncService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         var cfg = _configService.Current;
         var state = _fileWatcher.State;
 
@@ -160,20 +175,39 @@ public sealed class CommunitySyncService : IDisposable
             if (cfg.EnableEdsmSync && gameEvent.EventType is "FSDJump" or "Location")
             {
                 string arrivedSys = GetString(gameEvent.Data, "StarSystem") ?? state.CurrentSystem;
-                if (!string.IsNullOrWhiteSpace(arrivedSys) && arrivedSys != "---" &&
-                    !string.Equals(_lastAutoEdsmSystem, arrivedSys, StringComparison.OrdinalIgnoreCase))
+                bool shouldFetch = false;
+                if (HttpClientHeaderDefaults.IsValidSystemName(arrivedSys))
                 {
-                    _lastAutoEdsmSystem = arrivedSys;
+                    lock (_statusLock)
+                    {
+                        if (!string.Equals(_lastAutoEdsmSystem, arrivedSys, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _lastAutoEdsmSystem = arrivedSys;
+                            shouldFetch = true;
+                        }
+                    }
+                }
+                if (shouldFetch)
+                {
                     _ = Task.Run(async () =>
                     {
                         try
                         {
-                            var disc = await FetchEdsmDiscoveryAndFactionsAsync(arrivedSys).ConfigureAwait(false);
-                            await FetchEdsmSystemIntelAsync(arrivedSys).ConfigureAwait(false);
-                            if (disc is null && string.Equals(_lastAutoEdsmSystem, arrivedSys, StringComparison.OrdinalIgnoreCase))
-                                _lastAutoEdsmSystem = "";
+                            if (Volatile.Read(ref _disposed) != 0)
+                                return;
+
+                            var disc = await FetchEdsmDiscoveryAndFactionsAsync(arrivedSys, _flushLoopCts.Token).ConfigureAwait(false);
+                            await FetchEdsmSystemIntelAsync(arrivedSys, _flushLoopCts.Token).ConfigureAwait(false);
+                            if (disc is null)
+                            {
+                                lock (_statusLock)
+                                {
+                                    if (string.Equals(_lastAutoEdsmSystem, arrivedSys, StringComparison.OrdinalIgnoreCase))
+                                        _lastAutoEdsmSystem = "";
+                                }
+                            }
                         }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        catch (Exception ex) when (ex is not OperationCanceledException && ex is not ObjectDisposedException)
                         {
                             AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"Background EDSM auto-fetch failed for '{arrivedSys}'", ex);
                         }
@@ -181,23 +215,27 @@ public sealed class CommunitySyncService : IDisposable
                 }
             }
 
-            if (cfg.EnableInaraSync && !_inaraStartupLoaded && gameEvent.EventType is "LoadGame" or "Location")
+            if (cfg.EnableInaraSync &&
+                gameEvent.EventType is "LoadGame" or "Location" &&
+                Interlocked.CompareExchange(ref _inaraStartupLoaded, 1, 0) == 0)
             {
-                _inaraStartupLoaded = true;
                 _ = Task.Run(async () =>
                 {
                     try
                     {
-                        var (profOk, _, _) = await FetchInaraCommanderProfileAsync().ConfigureAwait(false);
+                        if (Volatile.Read(ref _disposed) != 0)
+                            return;
+
+                        var (profOk, _, _) = await FetchInaraCommanderProfileAsync(ct: _flushLoopCts.Token).ConfigureAwait(false);
                         bool cgOk = true;
                         if (state.CommunityGoals.Count == 0)
-                            (cgOk, _, _) = await FetchInaraCommunityGoalsAsync().ConfigureAwait(false);
+                            (cgOk, _, _) = await FetchInaraCommunityGoalsAsync(_flushLoopCts.Token).ConfigureAwait(false);
                         if (!profOk && !cgOk)
-                            _inaraStartupLoaded = false;
+                            Interlocked.Exchange(ref _inaraStartupLoaded, 0);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (ex is not OperationCanceledException && ex is not ObjectDisposedException)
                     {
-                        _inaraStartupLoaded = false;
+                        Interlocked.Exchange(ref _inaraStartupLoaded, 0);
                         AppDiagnosticsLogger.ExternalFailure("CommunitySync.Inara", "Background Inara startup fetch failed", ex);
                     }
                 });
@@ -213,7 +251,7 @@ public sealed class CommunitySyncService : IDisposable
             if (state.IsLegacyGalaxy)
                 UpdateStatus("EDDN omitido (galaxia Legacy)", increment: false);
             else
-                _ = SendEddnJournalEventAsync(gameEvent, schemaRef, state);
+                _ = SendEddnJournalEventAsync(gameEvent, schemaRef, state, _flushLoopCts.Token);
         }
 
         bool isBeta = !string.IsNullOrWhiteSpace(state.GameVersion) &&
@@ -238,12 +276,15 @@ public sealed class CommunitySyncService : IDisposable
 
     private void OnSnapshotFileUpdated(string snapshotName, JsonElement root)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         var cfg = _configService.Current;
         var state = _fileWatcher.State;
         if (!cfg.EnableEddnUpload || state.IsLegacyGalaxy)
             return;
 
-        _ = SendEddnSnapshotAsync(snapshotName, root, state);
+        _ = SendEddnSnapshotAsync(snapshotName, root, state, _flushLoopCts.Token);
     }
 
     // =========================================================================
@@ -274,37 +315,59 @@ public sealed class CommunitySyncService : IDisposable
         return header;
     }
 
-    private async Task SendEddnJournalEventAsync(GameJournalEvent gameEvent, string schemaRef, ShipState state)
+    internal static void AugmentEddnJournalMessage(
+        Dictionary<string, object?> message,
+        string schemaRef,
+        ShipState state)
+    {
+        message["horizons"] = state.IsHorizons;
+        message["odyssey"] = state.IsOdyssey;
+
+        bool hasValidSystem = HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem);
+        bool hasValidPos = state.StarPos is { Length: 3 } sp && sp.All(double.IsFinite);
+
+        if (string.Equals(schemaRef, EddnCodexSchema, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!message.ContainsKey("System") && hasValidSystem)
+                message["System"] = state.CurrentSystem;
+            if (!message.ContainsKey("StarPos") && hasValidPos)
+                message["StarPos"] = state.StarPos;
+        }
+        else if (EddnSchemasAllowingStarPos.Contains(schemaRef))
+        {
+            if (!message.ContainsKey("StarSystem") && hasValidSystem)
+                message["StarSystem"] = state.CurrentSystem;
+            if (!message.ContainsKey("StarPos") && hasValidPos)
+                message["StarPos"] = state.StarPos;
+        }
+
+        if (!message.ContainsKey("SystemAddress") && long.TryParse(state.SystemAddress, out long sysAddr))
+            message["SystemAddress"] = sysAddr;
+    }
+
+    private async Task SendEddnJournalEventAsync(GameJournalEvent gameEvent, string schemaRef, ShipState state, CancellationToken ct)
     {
         try
         {
             bool preserveLatLon = string.Equals(gameEvent.EventType, "ApproachSettlement", StringComparison.OrdinalIgnoreCase);
             var message = SanitizeElementToDictionary(gameEvent.Data, preserveLatLon);
-            message["horizons"] = state.IsHorizons;
-            message["odyssey"] = state.IsOdyssey;
+            AugmentEddnJournalMessage(message, schemaRef, state);
 
-            bool allowsSystemAndPos = EddnSchemasAllowingStarPos.Contains(schemaRef);
-            if (allowsSystemAndPos)
-            {
-                if (!message.ContainsKey("StarSystem") && !string.IsNullOrWhiteSpace(state.CurrentSystem))
-                    message["StarSystem"] = state.CurrentSystem;
-                if (!message.ContainsKey("StarPos") && state.StarPos is { Length: 3 })
-                    message["StarPos"] = state.StarPos;
-            }
-            if (!message.ContainsKey("SystemAddress") && long.TryParse(state.SystemAddress, out long sysAddr))
-                message["SystemAddress"] = sysAddr;
-
-            await PostEddnAsync(schemaRef, BuildEddnHeader(state), message, gameEvent.EventType);
+            await PostEddnAsync(schemaRef, BuildEddnHeader(state), message, gameEvent.EventType, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
-            LastEddnStatus = $"Error: {ex.Message}";
+            lock (_statusLock)
+                _lastEddnStatus = $"Error: {ex.Message}";
             AppDiagnosticsLogger.ExternalFailure("EDDN", $"Upload failed for '{gameEvent.EventType}'", ex);
             UpdateStatus($"EDDN: {ex.Message}", increment: false);
         }
     }
 
-    private async Task SendEddnSnapshotAsync(string snapshotName, JsonElement root, ShipState state)
+    private async Task SendEddnSnapshotAsync(string snapshotName, JsonElement root, ShipState state, CancellationToken ct)
     {
         try
         {
@@ -332,6 +395,11 @@ public sealed class CommunitySyncService : IDisposable
                     message["odyssey"] = state.IsOdyssey;
                     break;
                 case "NavRoute":
+                    if (root.ValueKind != JsonValueKind.Object ||
+                        !root.TryGetProperty("Route", out var routeProp) ||
+                        routeProp.ValueKind != JsonValueKind.Array ||
+                        routeProp.GetArrayLength() == 0)
+                        return;
                     schemaRef = "https://eddn.edcd.io/schemas/navroute/1";
                     message = SanitizeElementToDictionary(root);
                     message["horizons"] = state.IsHorizons;
@@ -341,17 +409,24 @@ public sealed class CommunitySyncService : IDisposable
 
             if (schemaRef is not null && message is not null)
             {
-                // Deduplicate identical snapshots so repeated file-watcher reads never spam EDDN
+                // Deduplicate identical snapshots, committing fingerprint only after confirmed 2xx POST
                 string payloadJson = JsonSerializer.Serialize(message);
                 string fp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson)));
                 lock (_queueLock)
                 {
                     if (_lastEddnSnapshotFingerprints.TryGetValue(snapshotName, out string? prev) && prev == fp)
                         return;
-                    _lastEddnSnapshotFingerprints[snapshotName] = fp;
                 }
-                await PostEddnAsync(schemaRef, BuildEddnHeader(state), message, snapshotName);
+                bool uploaded = await PostEddnAsync(schemaRef, BuildEddnHeader(state), message, snapshotName, ct);
+                if (uploaded)
+                {
+                    lock (_queueLock)
+                        _lastEddnSnapshotFingerprints[snapshotName] = fp;
+                }
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
@@ -362,18 +437,22 @@ public sealed class CommunitySyncService : IDisposable
 
     private static Dictionary<string, object?>? BuildEddnCommodityMessage(JsonElement root, ShipState state)
     {
-        if (!root.TryGetProperty("Items", out var itemsProp) || itemsProp.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("Items", out var itemsProp) ||
+            itemsProp.ValueKind != JsonValueKind.Array)
             return null;
 
         string systemName = GetString(root, "StarSystem") ?? state.CurrentSystem;
         string stationName = GetString(root, "StationName") ?? state.StationName;
         long? marketId = GetLong(root, "MarketID");
-        if (string.IsNullOrWhiteSpace(systemName) || string.IsNullOrWhiteSpace(stationName) || !marketId.HasValue)
+        if (!HttpClientHeaderDefaults.IsValidSystemName(systemName) || string.IsNullOrWhiteSpace(stationName) || !marketId.HasValue)
             return null;
 
         var commodities = new List<Dictionary<string, object>>();
         foreach (var item in itemsProp.EnumerateArray())
         {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
             string? rawName = GetString(item, "Name");
             if (string.IsNullOrWhiteSpace(rawName))
                 continue;
@@ -412,13 +491,15 @@ public sealed class CommunitySyncService : IDisposable
 
     private static Dictionary<string, object?>? BuildEddnOutfittingMessage(JsonElement root, ShipState state)
     {
-        if (!root.TryGetProperty("Items", out var itemsProp) || itemsProp.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("Items", out var itemsProp) ||
+            itemsProp.ValueKind != JsonValueKind.Array)
             return null;
 
         string systemName = GetString(root, "StarSystem") ?? state.CurrentSystem;
         string stationName = GetString(root, "StationName") ?? state.StationName;
         long? marketId = GetLong(root, "MarketID");
-        if (string.IsNullOrWhiteSpace(systemName) || string.IsNullOrWhiteSpace(stationName) || !marketId.HasValue)
+        if (!HttpClientHeaderDefaults.IsValidSystemName(systemName) || string.IsNullOrWhiteSpace(stationName) || !marketId.HasValue)
             return null;
 
         var modules = itemsProp.EnumerateArray()
@@ -448,13 +529,15 @@ public sealed class CommunitySyncService : IDisposable
 
     private static Dictionary<string, object?>? BuildEddnShipyardMessage(JsonElement root, ShipState state)
     {
-        if (!root.TryGetProperty("PriceList", out var listProp) || listProp.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("PriceList", out var listProp) ||
+            listProp.ValueKind != JsonValueKind.Array)
             return null;
 
         string systemName = GetString(root, "StarSystem") ?? state.CurrentSystem;
         string stationName = GetString(root, "StationName") ?? state.StationName;
         long? marketId = GetLong(root, "MarketID");
-        if (string.IsNullOrWhiteSpace(systemName) || string.IsNullOrWhiteSpace(stationName) || !marketId.HasValue)
+        if (!HttpClientHeaderDefaults.IsValidSystemName(systemName) || string.IsNullOrWhiteSpace(stationName) || !marketId.HasValue)
             return null;
 
         var ships = listProp.EnumerateArray()
@@ -479,8 +562,14 @@ public sealed class CommunitySyncService : IDisposable
         };
     }
 
-    private async Task PostEddnAsync(string schemaRef, Dictionary<string, object> header, Dictionary<string, object?> message, string label)
+    private async Task<bool> PostEddnAsync(string schemaRef, Dictionary<string, object> header, Dictionary<string, object?> message, string label, CancellationToken ct)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return false;
+
+        if (Interlocked.Read(ref _eddnCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return false;
+
         bool isBeta = _fileWatcher.State.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
         string targetSchema = isBeta && !schemaRef.EndsWith("/test", StringComparison.OrdinalIgnoreCase)
             ? schemaRef + "/test"
@@ -495,27 +584,36 @@ public sealed class CommunitySyncService : IDisposable
 
         string json = JsonSerializer.Serialize(envelope);
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync(EddnEndpoint, content);
+        using var response = await _httpClient.PostAsync(EddnEndpoint, content, ct);
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(response, TimeSpan.FromMinutes(2))
+                ?? TimeSpan.FromSeconds(30);
+            Interlocked.Exchange(ref _eddnCooldownUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
+        }
+
         if (response.IsSuccessStatusCode)
         {
             string status;
             lock (_statusLock)
             {
-                EddnUploadedCount++;
-                LastEddnStatus = $"OK ({label} · {DateTime.Now:HH:mm:ss})";
-                status = LastEddnStatus;
+                _eddnUploadedCount++;
+                _lastEddnStatus = $"OK ({label} · {DateTime.Now:HH:mm:ss})";
+                status = _lastEddnStatus;
             }
             UpdateStatus($"EDDN {status}", increment: true);
+            return true;
         }
         else
         {
             string status;
             lock (_statusLock)
             {
-                LastEddnStatus = $"HTTP {(int)response.StatusCode} ({label})";
-                status = LastEddnStatus;
+                _lastEddnStatus = $"HTTP {(int)response.StatusCode} ({label})";
+                status = _lastEddnStatus;
             }
             UpdateStatus($"EDDN {status}", increment: false);
+            return false;
         }
     }
 
@@ -523,22 +621,27 @@ public sealed class CommunitySyncService : IDisposable
     // EDSM Journal API v1 (Prioridad 2)
     // =========================================================================
 
-    private async Task EnsureEdsmDiscardListLoadedAsync()
+    private async Task EnsureEdsmDiscardListLoadedAsync(CancellationToken ct)
     {
-        if (_edsmDiscardLoaded)
+        if (Volatile.Read(ref _edsmDiscardLoaded) != 0)
             return;
         try
         {
-            using var resp = await _httpClient.GetAsync(EdsmDiscardEndpoint);
+            using var resp = await _httpClient.GetAsync(EdsmDiscardEndpoint, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode)
                 return;
-            string body = await resp.Content.ReadAsStringAsync();
+            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 1024 * 1024, ct);
             var list = JsonSerializer.Deserialize<List<string>>(body);
             if (list is { Count: > 0 })
             {
-                _edsmDiscardEvents = new HashSet<string>(list, StringComparer.OrdinalIgnoreCase);
-                _edsmDiscardLoaded = true;
+                _edsmDiscardEvents = list.Where(static s => !string.IsNullOrWhiteSpace(s))
+                    .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+                Volatile.Write(ref _edsmDiscardLoaded, 1);
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -552,10 +655,10 @@ public sealed class CommunitySyncService : IDisposable
             return;
 
         var payload = SanitizeElementToDictionary(gameEvent.Data, stripEddnForbidden: false);
-        if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
+        if (HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
             payload["_systemName"] = state.CurrentSystem;
-        if (state.StarPos is { Length: 3 })
-            payload["_systemCoordinates"] = state.StarPos;
+        if (state.StarPos is { Length: 3 } sp && sp.All(double.IsFinite))
+            payload["_systemCoordinates"] = sp;
         if (!string.IsNullOrWhiteSpace(state.StationName))
             payload["_stationName"] = state.StationName;
         if (state.ShipId.HasValue)
@@ -569,11 +672,14 @@ public sealed class CommunitySyncService : IDisposable
         }
     }
 
-    private async Task<string?> FlushEdsmQueueAsync(AppConfig cfg, ShipState state)
+    private async Task<string?> FlushEdsmQueueAsync(AppConfig cfg, ShipState state, CancellationToken ct)
     {
         bool isBeta = !string.IsNullOrWhiteSpace(state.GameVersion) &&
             state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
         if (!cfg.EnableEdsmSync || string.IsNullOrWhiteSpace(cfg.EdsmApiKey) || state.IsLegacyGalaxy || isBeta)
+            return null;
+
+        if (Interlocked.Read(ref _edsmCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return null;
 
         string cmdr = CleanCommanderName(cfg.EdsmCommanderName, state.CommanderName);
@@ -589,7 +695,12 @@ public sealed class CommunitySyncService : IDisposable
             _edsmQueue.Clear();
         }
 
-        await EnsureEdsmDiscardListLoadedAsync();
+        await EnsureEdsmDiscardListLoadedAsync(ct);
+
+        var discardSet = _edsmDiscardEvents;
+        batch.RemoveAll(ev => ev.TryGetValue("event", out object? evObj) && evObj is string evName && discardSet.Contains(evName));
+        if (batch.Count == 0)
+            return null;
 
         try
         {
@@ -603,24 +714,35 @@ public sealed class CommunitySyncService : IDisposable
                 new KeyValuePair<string, string>("message", messageJson)
             });
 
-            using var resp = await _httpClient.PostAsync(EdsmJournalEndpoint, form);
+            using var resp = await _httpClient.PostAsync(EdsmJournalEndpoint, form, ct);
             if (!resp.IsSuccessStatusCode)
             {
                 int code = (int)resp.StatusCode;
+                if (code == 429)
+                {
+                    TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
+                        ?? TimeSpan.FromSeconds(30);
+                    Interlocked.Exchange(ref _edsmCooldownUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
+                }
                 if (code >= 500 || code == 429)
                     RequeueEdsmBatch(batch);
                 return $"EDSM HTTP {code}";
             }
 
-            string responseBody = await resp.Content.ReadAsStringAsync();
+            string responseBody = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 4 * 1024 * 1024, ct);
             using var doc = JsonDocument.Parse(responseBody);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return "EDSM: respuesta inválida";
+
             int msgNum = GetInt(doc.RootElement, "msgnum") ?? 0;
             bool systemCreated = false;
             if (doc.RootElement.TryGetProperty("events", out var evArr) && evArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var ev in evArr.EnumerateArray())
                 {
-                    if (ev.TryGetProperty("systemCreated", out var sc) && sc.ValueKind == JsonValueKind.True)
+                    if (ev.ValueKind == JsonValueKind.Object &&
+                        ev.TryGetProperty("systemCreated", out var sc) &&
+                        sc.ValueKind == JsonValueKind.True)
                         systemCreated = true;
                 }
             }
@@ -638,9 +760,20 @@ public sealed class CommunitySyncService : IDisposable
             string msg = GetString(doc.RootElement, "msg") ?? $"msgnum {msgNum}";
             return $"EDSM: {msg}";
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             RequeueEdsmBatch(batch);
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            RequeueEdsmBatch(batch);
+            return $"EDSM: {ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            // Never requeue poison batches that failed serialization or response JSON parsing
+            AppDiagnosticsLogger.Warn("CommunitySync.EDSM", $"Dropped unprocessable EDSM batch ({batch.Count}): {ex.Message}");
             return $"EDSM: {ex.Message}";
         }
     }
@@ -688,9 +821,11 @@ public sealed class CommunitySyncService : IDisposable
         return false;
     }
 
-    public async Task<EdsmSystemIntel?> FetchEdsmSystemIntelAsync(string systemName)
+    public async Task<EdsmSystemIntel?> FetchEdsmSystemIntelAsync(string systemName, CancellationToken ct = default)
     {
-        if (!_configService.Current.EnableEdsmSync || string.IsNullOrWhiteSpace(systemName))
+        if (Volatile.Read(ref _disposed) != 0 ||
+            !_configService.Current.EnableEdsmSync ||
+            !HttpClientHeaderDefaults.IsValidSystemName(systemName))
             return null;
 
         int trafficDay = 0, trafficWeek = 0, deathsDay = 0, deathsWeek = 0;
@@ -698,9 +833,12 @@ public sealed class CommunitySyncService : IDisposable
 
         try
         {
-            string encSys = Uri.EscapeDataString(systemName);
-            var trafficTask = _httpClient.GetAsync($"{EdsmTrafficEndpoint}?systemName={encSys}");
-            var deathsTask = _httpClient.GetAsync($"{EdsmDeathsEndpoint}?systemName={encSys}");
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _flushLoopCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            string encSys = Uri.EscapeDataString(systemName.Trim());
+            var trafficTask = _httpClient.GetAsync($"{EdsmTrafficEndpoint}?systemName={encSys}", HttpCompletionOption.ResponseHeadersRead, effectiveCt);
+            var deathsTask = _httpClient.GetAsync($"{EdsmDeathsEndpoint}?systemName={encSys}", HttpCompletionOption.ResponseHeadersRead, effectiveCt);
 
             Task<HttpResponseMessage>? commentTask = null;
             var cfg = _configService.Current;
@@ -708,7 +846,15 @@ public sealed class CommunitySyncService : IDisposable
             {
                 string cmdr = CleanCommanderName(cfg.EdsmCommanderName, _fileWatcher.State.CommanderName);
                 if (!string.IsNullOrWhiteSpace(cmdr))
-                    commentTask = _httpClient.GetAsync($"{EdsmGetCommentEndpoint}?commanderName={Uri.EscapeDataString(cmdr)}&apiKey={Uri.EscapeDataString(cfg.EdsmApiKey)}&systemName={encSys}");
+                {
+                    var form = new FormUrlEncodedContent(new[]
+                    {
+                        new KeyValuePair<string, string>("commanderName", cmdr),
+                        new KeyValuePair<string, string>("apiKey", cfg.EdsmApiKey),
+                        new KeyValuePair<string, string>("systemName", systemName.Trim())
+                    });
+                    commentTask = PostAndDisposeFormAsync(EdsmGetCommentEndpoint, form, effectiveCt);
+                }
             }
 
             Task<HttpResponseMessage>[] pending = commentTask is not null
@@ -730,46 +876,67 @@ public sealed class CommunitySyncService : IDisposable
             }
 
             using var tResp = await trafficTask;
+            using var dResp = await deathsTask;
+            using var cResp = commentTask is not null ? await commentTask : null;
+
             if (tResp.IsSuccessStatusCode)
             {
-                using var doc = JsonDocument.Parse(await tResp.Content.ReadAsStringAsync().ConfigureAwait(false));
-                if (doc.RootElement.TryGetProperty("traffic", out var tr) && tr.ValueKind == JsonValueKind.Object)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(tResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("traffic", out var tr) &&
+                    tr.ValueKind == JsonValueKind.Object)
                 {
                     trafficDay = GetInt(tr, "day") ?? 0;
                     trafficWeek = GetInt(tr, "week") ?? 0;
                 }
             }
 
-            using var dResp = await deathsTask;
             if (dResp.IsSuccessStatusCode)
             {
-                using var doc = JsonDocument.Parse(await dResp.Content.ReadAsStringAsync().ConfigureAwait(false));
-                if (doc.RootElement.TryGetProperty("deaths", out var dt) && dt.ValueKind == JsonValueKind.Object)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(dResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("deaths", out var dt) &&
+                    dt.ValueKind == JsonValueKind.Object)
                 {
                     deathsDay = GetInt(dt, "day") ?? 0;
                     deathsWeek = GetInt(dt, "week") ?? 0;
                 }
             }
 
-            if (commentTask is not null)
+            if (cResp is { IsSuccessStatusCode: true })
             {
-                using var cResp = await commentTask;
-                if (cResp.IsSuccessStatusCode)
-                {
-                    using var doc = JsonDocument.Parse(await cResp.Content.ReadAsStringAsync().ConfigureAwait(false));
-                    remoteComment = GetString(doc.RootElement, "comment") ?? "";
-                }
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(cResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
+                remoteComment = GetString(doc.RootElement, "comment") ?? "";
             }
 
             var intel = new EdsmSystemIntel(systemName, trafficDay, trafficWeek, deathsDay, deathsWeek, remoteComment);
-            EdsmSystemIntelUpdated?.Invoke(intel);
+            if (Volatile.Read(ref _disposed) == 0)
+                EdsmSystemIntelUpdated?.Invoke(intel);
             return intel;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"EDSM system intel query failed for '{systemName}'", ex);
             return null;
         }
+    }
+
+    private async Task<HttpResponseMessage> PostAndDisposeFormAsync(string url, FormUrlEncodedContent form, CancellationToken ct)
+    {
+        using (form)
+            return await _httpClient.PostAsync(url, form, ct).ConfigureAwait(false);
     }
 
     public event Action<EdsmSystemDiscoveryIntel>? EdsmDiscoveryUpdated;
@@ -780,15 +947,20 @@ public sealed class CommunitySyncService : IDisposable
     /// </summary>
     public async Task<EdsmSystemDiscoveryIntel?> FetchEdsmDiscoveryAndFactionsAsync(string systemName, CancellationToken ct = default)
     {
-        if (!_configService.Current.EnableEdsmSync || string.IsNullOrWhiteSpace(systemName) || systemName == "---")
+        if (Volatile.Read(ref _disposed) != 0 ||
+            !_configService.Current.EnableEdsmSync ||
+            !HttpClientHeaderDefaults.IsValidSystemName(systemName))
             return null;
 
         try
         {
-            string encSys = Uri.EscapeDataString(systemName);
-            var sysTask = _httpClient.GetAsync($"https://www.edsm.net/api-v1/system?systemName={encSys}&showInformation=1", ct);
-            var bodiesTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/bodies?systemName={encSys}", ct);
-            var factionsTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/factions?systemName={encSys}", ct);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _flushLoopCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            string encSys = Uri.EscapeDataString(systemName.Trim());
+            var sysTask = _httpClient.GetAsync($"https://www.edsm.net/api-v1/system?systemName={encSys}&showInformation=1", HttpCompletionOption.ResponseHeadersRead, effectiveCt);
+            var bodiesTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/bodies?systemName={encSys}", HttpCompletionOption.ResponseHeadersRead, effectiveCt);
+            var factionsTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/factions?systemName={encSys}", HttpCompletionOption.ResponseHeadersRead, effectiveCt);
 
             Task<HttpResponseMessage>[] pending = [sysTask, bodiesTask, factionsTask];
             try
@@ -805,103 +977,99 @@ public sealed class CommunitySyncService : IDisposable
                 throw;
             }
 
+            using var sResp = await sysTask;
+            using var bResp = await bodiesTask;
+            using var fResp = await factionsTask;
+
             bool isKnown = false;
             string controllingFaction = "";
-            using (var sResp = await sysTask)
+            if (sResp.IsSuccessStatusCode)
             {
-                if (sResp.IsSuccessStatusCode)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(sResp.Content, 2 * 1024 * 1024, effectiveCt);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("name", out var np) &&
+                    np.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(np.GetString()))
                 {
-                    string body = await sResp.Content.ReadAsStringAsync(ct);
-                    using var doc = JsonDocument.Parse(body);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                        doc.RootElement.TryGetProperty("name", out var np) &&
-                        np.ValueKind == JsonValueKind.String &&
-                        !string.IsNullOrWhiteSpace(np.GetString()))
-                    {
-                        isKnown = true;
-                        if (doc.RootElement.TryGetProperty("information", out var info) && info.ValueKind == JsonValueKind.Object)
-                            controllingFaction = GetString(info, "faction") ?? "";
-                    }
+                    isKnown = true;
+                    if (doc.RootElement.TryGetProperty("information", out var info) && info.ValueKind == JsonValueKind.Object)
+                        controllingFaction = GetString(info, "faction") ?? "";
                 }
             }
 
             int knownBodies = 0;
             long estValue = 0;
             var edsmBodies = new List<SpanshBodySummary>();
-            using (var bResp = await bodiesTask)
+            if (bResp.IsSuccessStatusCode)
             {
-                if (bResp.IsSuccessStatusCode)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(bResp.Content, 4 * 1024 * 1024, effectiveCt);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("bodies", out var bArr) &&
+                    bArr.ValueKind == JsonValueKind.Array)
                 {
-                    string body = await bResp.Content.ReadAsStringAsync(ct);
-                    using var doc = JsonDocument.Parse(body);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                        doc.RootElement.TryGetProperty("bodies", out var bArr) &&
-                        bArr.ValueKind == JsonValueKind.Array)
+                    knownBodies = bArr.GetArrayLength();
+                    foreach (var b in bArr.EnumerateArray())
                     {
-                        knownBodies = bArr.GetArrayLength();
-                        foreach (var b in bArr.EnumerateArray())
+                        if (b.ValueKind != JsonValueKind.Object)
+                            continue;
+                        string bName = GetString(b, "name") ?? "";
+                        string subType = GetString(b, "subType") ?? GetString(b, "type") ?? "";
+                        string terra = GetString(b, "terraformingState") ?? "";
+                        bool isTerraformable = terra.Contains("Terraformable", StringComparison.OrdinalIgnoreCase);
+                        estValue += EstimateEdsmBodyValue(subType, isTerraformable);
+                        if (!string.IsNullOrWhiteSpace(bName))
                         {
-                            string bName = GetString(b, "name") ?? "";
-                            string subType = GetString(b, "subType") ?? GetString(b, "type") ?? "";
-                            string terra = GetString(b, "terraformingState") ?? "";
-                            bool isTerraformable = terra.Contains("Terraformable", StringComparison.OrdinalIgnoreCase);
-                            estValue += EstimateEdsmBodyValue(subType, isTerraformable);
-                            if (!string.IsNullOrWhiteSpace(bName))
-                            {
-                                double? gravG = GetDouble(b, "gravity");
-                                bool? landable = b.TryGetProperty("isLandable", out var lp) && lp.ValueKind is JsonValueKind.True or JsonValueKind.False
-                                    ? lp.GetBoolean()
-                                    : null;
-                                bool hasRings = b.TryGetProperty("rings", out var rp) && rp.ValueKind == JsonValueKind.Array && rp.GetArrayLength() > 0;
-                                edsmBodies.Add(new SpanshBodySummary(
-                                    bName,
-                                    subType,
-                                    GetDouble(b, "distanceToArrival"),
-                                    landable,
-                                    GetInt(b, "bodyId"),
-                                    gravG.HasValue ? gravG.Value * 9.80665 : null,
-                                    GetDouble(b, "surfaceTemperature"),
-                                    GetString(b, "atmosphereType"),
-                                    HasRings: hasRings));
-                            }
+                            double? gravG = GetDouble(b, "gravity");
+                            bool? landable = b.TryGetProperty("isLandable", out var lp) && lp.ValueKind is JsonValueKind.True or JsonValueKind.False
+                                ? lp.GetBoolean()
+                                : null;
+                            bool hasRings = b.TryGetProperty("rings", out var rp) && rp.ValueKind == JsonValueKind.Array && rp.GetArrayLength() > 0;
+                            edsmBodies.Add(new SpanshBodySummary(
+                                bName,
+                                subType,
+                                GetDouble(b, "distanceToArrival"),
+                                landable,
+                                GetInt(b, "bodyId"),
+                                gravG.HasValue ? gravG.Value * 9.80665 : null,
+                                GetDouble(b, "surfaceTemperature"),
+                                GetString(b, "atmosphereType"),
+                                HasRings: hasRings));
                         }
                     }
                 }
             }
 
             var factions = new List<SystemFactionItem>();
-            using (var fResp = await factionsTask)
+            if (fResp.IsSuccessStatusCode)
             {
-                if (fResp.IsSuccessStatusCode)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(fResp.Content, 2 * 1024 * 1024, effectiveCt);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    string body = await fResp.Content.ReadAsStringAsync(ct);
-                    using var doc = JsonDocument.Parse(body);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    if (string.IsNullOrWhiteSpace(controllingFaction) &&
+                        doc.RootElement.TryGetProperty("controllingFaction", out var cf) &&
+                        cf.ValueKind == JsonValueKind.Object)
                     {
-                        if (string.IsNullOrWhiteSpace(controllingFaction) &&
-                            doc.RootElement.TryGetProperty("controllingFaction", out var cf) &&
-                            cf.ValueKind == JsonValueKind.Object)
-                        {
-                            controllingFaction = GetString(cf, "name") ?? "";
-                        }
+                        controllingFaction = GetString(cf, "name") ?? "";
+                    }
 
-                        if (doc.RootElement.TryGetProperty("factions", out var fArr) && fArr.ValueKind == JsonValueKind.Array)
+                    if (doc.RootElement.TryGetProperty("factions", out var fArr) && fArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var f in fArr.EnumerateArray())
                         {
-                            foreach (var f in fArr.EnumerateArray())
+                            if (f.ValueKind != JsonValueKind.Object)
+                                continue;
+                            string fName = GetString(f, "name") ?? "";
+                            if (string.IsNullOrWhiteSpace(fName)) continue;
+                            double inf = Math.Round(Math.Clamp((GetDouble(f, "influence") ?? 0) * 100.0, 0.0, 100.0), 1);
+                            factions.Add(new SystemFactionItem
                             {
-                                string fName = GetString(f, "name") ?? "";
-                                if (string.IsNullOrWhiteSpace(fName)) continue;
-                                double inf = Math.Round((GetDouble(f, "influence") ?? 0) * 100.0, 1);
-                                factions.Add(new SystemFactionItem
-                                {
-                                    Name = fName,
-                                    InfluencePercent = inf,
-                                    FactionState = GetString(f, "state") ?? "None",
-                                    Government = GetString(f, "government") ?? "",
-                                    Allegiance = GetString(f, "allegiance") ?? "",
-                                    DataSource = "EDSM"
-                                });
-                            }
+                                Name = fName,
+                                InfluencePercent = inf,
+                                FactionState = GetString(f, "state") ?? "None",
+                                Government = GetString(f, "government") ?? "",
+                                Allegiance = GetString(f, "allegiance") ?? "",
+                                DataSource = "EDSM"
+                            });
                         }
                     }
                 }
@@ -930,8 +1098,13 @@ public sealed class CommunitySyncService : IDisposable
             if (edsmBodies.Count > 0)
                 _fileWatcher.SyncEdsmSystemBodies(systemName, _fileWatcher.State.SystemAddress, edsmBodies);
 
-            EdsmDiscoveryUpdated?.Invoke(intel);
+            if (Volatile.Read(ref _disposed) == 0)
+                EdsmDiscoveryUpdated?.Invoke(intel);
             return intel;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -970,10 +1143,28 @@ public sealed class CommunitySyncService : IDisposable
     /// Queries Inara Read API (getCommanderProfile) for the active or specified commander.
     /// Gated by AppConfig.EnableInaraSync.
     /// </summary>
+    internal static string SanitizeInaraProfileUrl(string? rawUrl, string targetCmdr)
+    {
+        string clean = (rawUrl ?? "").Trim();
+        if (Uri.TryCreate(clean, UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps &&
+            uri.IsDefaultPort &&
+            string.IsNullOrEmpty(uri.UserInfo) &&
+            (uri.Host.Equals("inara.cz", StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.Equals("www.inara.cz", StringComparison.OrdinalIgnoreCase)))
+        {
+            return uri.AbsoluteUri;
+        }
+        return BuildInaraDeepLink("commander", targetCmdr);
+    }
+
     public async Task<(bool Success, InaraCommanderProfile? Profile, string Message)> FetchInaraCommanderProfileAsync(
         string? commanderName = null,
         CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, null, "CommunitySync disposed.");
+
         var cfg = _configService.Current;
         if (!cfg.EnableInaraSync)
             return (false, null, "Inara integration is disabled.");
@@ -1006,17 +1197,25 @@ public sealed class CommunitySyncService : IDisposable
 
         try
         {
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _flushLoopCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync(InaraEndpoint, content, ct);
+            using var resp = await _httpClient.PostAsync(InaraEndpoint, content, effectiveCt);
             if (!resp.IsSuccessStatusCode)
                 return (false, null, $"Inara HTTP {(int)resp.StatusCode}");
 
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-            if (!doc.RootElement.TryGetProperty("events", out var evArr) || evArr.ValueKind != JsonValueKind.Array || evArr.GetArrayLength() == 0)
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 1024 * 1024, effectiveCt);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("events", out var evArr) ||
+                evArr.ValueKind != JsonValueKind.Array ||
+                evArr.GetArrayLength() == 0)
                 return (false, null, "Inara returned no profile data.");
 
             var ev0 = evArr[0];
-            if (!ev0.TryGetProperty("eventData", out var ed) || ed.ValueKind != JsonValueKind.Object)
+            if (ev0.ValueKind != JsonValueKind.Object ||
+                !ev0.TryGetProperty("eventData", out var ed) ||
+                ed.ValueKind != JsonValueKind.Object)
                 return (false, null, "Commander not found on Inara.");
 
             string sqName = "";
@@ -1033,12 +1232,24 @@ public sealed class CommunitySyncService : IDisposable
                 SquadronName = sqName,
                 SquadronRank = sqRank,
                 PreferredAllegiance = GetString(ed, "preferredAllegianceName") ?? "",
-                InaraUrl = GetString(ed, "inaraURL") ?? BuildInaraDeepLink("commander", targetCmdr),
+                InaraUrl = SanitizeInaraProfileUrl(GetString(ed, "inaraURL"), targetCmdr),
                 FetchedAtUtc = DateTimeOffset.UtcNow
             };
 
             _fileWatcher.ApplyCapiEnrichment(state => state.InaraProfile = profile);
             return (true, profile, $"Inara profile loaded: {profile.CommanderName}");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, null, "CommunitySync cancelled.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, null, "CommunitySync disposed.");
         }
         catch (Exception ex)
         {
@@ -1052,6 +1263,9 @@ public sealed class CommunitySyncService : IDisposable
     /// </summary>
     public async Task<(bool Success, List<CommunityGoalItem> Goals, string Message)> FetchInaraCommunityGoalsAsync(CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, new List<CommunityGoalItem>(), "CommunitySync disposed.");
+
         var cfg = _configService.Current;
         if (!cfg.EnableInaraSync)
             return (false, new List<CommunityGoalItem>(), "Inara integration is disabled.");
@@ -1082,15 +1296,23 @@ public sealed class CommunitySyncService : IDisposable
 
         try
         {
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _flushLoopCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync(InaraEndpoint, content, ct);
+            using var resp = await _httpClient.PostAsync(InaraEndpoint, content, effectiveCt);
             if (!resp.IsSuccessStatusCode)
                 return (false, new List<CommunityGoalItem>(), $"Inara CG HTTP {(int)resp.StatusCode}");
 
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, effectiveCt);
             var goals = new List<CommunityGoalItem>();
-            if (doc.RootElement.TryGetProperty("events", out var evArr) && evArr.ValueKind == JsonValueKind.Array && evArr.GetArrayLength() > 0 &&
-                evArr[0].TryGetProperty("eventData", out var cgArr) && cgArr.ValueKind == JsonValueKind.Array)
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("events", out var evArr) &&
+                evArr.ValueKind == JsonValueKind.Array &&
+                evArr.GetArrayLength() > 0 &&
+                evArr[0].ValueKind == JsonValueKind.Object &&
+                evArr[0].TryGetProperty("eventData", out var cgArr) &&
+                cgArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var g in cgArr.EnumerateArray())
                 {
@@ -1124,6 +1346,18 @@ public sealed class CommunitySyncService : IDisposable
 
             return (true, goals, $"Inara CGs: {goals.Count}");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, new List<CommunityGoalItem>(), "CommunitySync cancelled.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, new List<CommunityGoalItem>(), "CommunitySync disposed.");
+        }
         catch (Exception ex)
         {
             return (false, new List<CommunityGoalItem>(), $"Inara CG error: {ex.Message}");
@@ -1140,31 +1374,32 @@ public sealed class CommunitySyncService : IDisposable
         if (mapped.Count == 0)
             return;
 
-        // EDDI-style dirty tracking: avoid re-sending identical Materials/Loadout payloads
-        mapped = mapped.Where(ev =>
-        {
-            string name = ev["eventName"] as string ?? "";
-            if (name == "setCommanderInventoryMaterials")
-            {
-                string fp = JsonSerializer.Serialize(ev["eventData"]);
-                if (fp == _lastInaraMaterialsFingerprint) return false;
-                _lastInaraMaterialsFingerprint = fp;
-            }
-            else if (name == "setCommanderShipLoadout")
-            {
-                string fp = JsonSerializer.Serialize(ev["eventData"]);
-                if (fp == _lastInaraLoadoutFingerprint) return false;
-                _lastInaraLoadoutFingerprint = fp;
-            }
-            return true;
-        }).ToList();
-
-        if (mapped.Count == 0)
-            return;
-
         lock (_queueLock)
         {
-            _inaraQueue.AddRange(mapped);
+            // EDDI-style dirty tracking synchronized under _queueLock
+            var filtered = new List<Dictionary<string, object>>(mapped.Count);
+            foreach (var ev in mapped)
+            {
+                string name = ev["eventName"] as string ?? "";
+                if (name == "setCommanderInventoryMaterials")
+                {
+                    string fp = JsonSerializer.Serialize(ev["eventData"]);
+                    if (fp == _lastInaraMaterialsFingerprint) continue;
+                    _lastInaraMaterialsFingerprint = fp;
+                }
+                else if (name == "setCommanderShipLoadout")
+                {
+                    string fp = JsonSerializer.Serialize(ev["eventData"]);
+                    if (fp == _lastInaraLoadoutFingerprint) continue;
+                    _lastInaraLoadoutFingerprint = fp;
+                }
+                filtered.Add(ev);
+            }
+
+            if (filtered.Count == 0)
+                return;
+
+            _inaraQueue.AddRange(filtered);
             if (_inaraQueue.Count > 250)
                 _inaraQueue.RemoveRange(0, _inaraQueue.Count - 250);
         }
@@ -1193,10 +1428,10 @@ public sealed class CommunitySyncService : IDisposable
             case "Location":
                 {
                     string sys = GetString(data, "StarSystem") ?? state.CurrentSystem;
-                    if (!string.IsNullOrWhiteSpace(sys))
+                    if (HttpClientHeaderDefaults.IsValidSystemName(sys))
                     {
                         var ev = new Dictionary<string, object> { ["starsystemName"] = sys };
-                        if (state.StarPos is { Length: 3 }) ev["starsystemCoords"] = state.StarPos;
+                        if (state.StarPos is { Length: 3 } sp && sp.All(double.IsFinite)) ev["starsystemCoords"] = sp;
                         if (GetString(data, "StationName") is string st && !string.IsNullOrWhiteSpace(st))
                             ev["stationName"] = st;
                         if (GetLong(data, "MarketID") is long mid) ev["marketID"] = mid;
@@ -1208,10 +1443,10 @@ public sealed class CommunitySyncService : IDisposable
             case "FSDJump":
                 {
                     string sys = GetString(data, "StarSystem") ?? state.CurrentSystem;
-                    if (!string.IsNullOrWhiteSpace(sys))
+                    if (HttpClientHeaderDefaults.IsValidSystemName(sys))
                     {
                         var ev = new Dictionary<string, object> { ["starsystemName"] = sys };
-                        if (state.StarPos is { Length: 3 }) ev["starsystemCoords"] = state.StarPos;
+                        if (state.StarPos is { Length: 3 } sp && sp.All(double.IsFinite)) ev["starsystemCoords"] = sp;
                         if (GetDouble(data, "JumpDist") is double dist) ev["jumpDistance"] = dist;
                         if (state.ShipTypeInternal.Length > 0) ev["shipType"] = state.ShipTypeInternal;
                         if (state.ShipId.HasValue) ev["shipGameID"] = state.ShipId.Value;
@@ -1224,7 +1459,7 @@ public sealed class CommunitySyncService : IDisposable
                 {
                     string sys = GetString(data, "StarSystem") ?? state.CurrentSystem;
                     string st = GetString(data, "StationName") ?? state.StationName;
-                    if (!string.IsNullOrWhiteSpace(sys) && !string.IsNullOrWhiteSpace(st))
+                    if (HttpClientHeaderDefaults.IsValidSystemName(sys) && !string.IsNullOrWhiteSpace(st))
                     {
                         var ev = new Dictionary<string, object>
                         {
@@ -1242,7 +1477,7 @@ public sealed class CommunitySyncService : IDisposable
             case "CarrierJump":
                 {
                     string sys = GetString(data, "StarSystem") ?? state.CurrentSystem;
-                    if (!string.IsNullOrWhiteSpace(sys))
+                    if (HttpClientHeaderDefaults.IsValidSystemName(sys))
                     {
                         var ev = new Dictionary<string, object> { ["starsystemName"] = sys };
                         if (GetString(data, "StationName") is string st) ev["stationName"] = st;
@@ -1382,10 +1617,12 @@ public sealed class CommunitySyncService : IDisposable
                     var m = new Dictionary<string, object>
                     {
                         ["missionName"] = accName,
-                        ["missionGameID"] = accId,
-                        ["starsystemNameOrigin"] = state.CurrentSystem
+                        ["missionGameID"] = accId
                     };
-                    if (GetString(data, "DestinationSystem") is string dst) m["starsystemNameTarget"] = dst;
+                    if (HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
+                        m["starsystemNameOrigin"] = state.CurrentSystem;
+                    if (GetString(data, "DestinationSystem") is string dst && HttpClientHeaderDefaults.IsValidSystemName(dst))
+                        m["starsystemNameTarget"] = dst;
                     if (GetString(data, "Faction") is string fac) m["minorfactionNameOrigin"] = fac;
                     Add("addCommanderMission", m);
                 }
@@ -1412,25 +1649,35 @@ public sealed class CommunitySyncService : IDisposable
 
             case "PVPKill":
                 if (GetString(data, "Victim") is string victim)
-                    Add("addCommanderCombatKill", new { starsystemName = state.CurrentSystem, opponentName = victim });
+                {
+                    var k = new Dictionary<string, object> { ["opponentName"] = victim };
+                    if (HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
+                        k["starsystemName"] = state.CurrentSystem;
+                    Add("addCommanderCombatKill", k);
+                }
                 break;
 
             case "Died":
-                Add("addCommanderCombatDeath", new { starsystemName = state.CurrentSystem });
+                if (HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
+                    Add("addCommanderCombatDeath", new { starsystemName = state.CurrentSystem });
                 break;
         }
 
         return list;
     }
 
-    private async Task<string?> FlushInaraQueueAsync(AppConfig cfg, ShipState state, bool force)
+    private async Task<string?> FlushInaraQueueAsync(AppConfig cfg, ShipState state, bool force, CancellationToken ct)
     {
         bool isBeta = !string.IsNullOrWhiteSpace(state.GameVersion) &&
             state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
         if (!cfg.EnableInaraSync || string.IsNullOrWhiteSpace(cfg.InaraApiKey) || state.IsLegacyGalaxy || isBeta)
             return null;
 
-        if (!force && (DateTimeOffset.UtcNow - _lastInaraFlushUtc).TotalSeconds < 32)
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        if (Interlocked.Read(ref _inaraCooldownUntilTicks) > nowTicks)
+            return null;
+
+        if (!force && nowTicks - Interlocked.Read(ref _lastInaraFlushTicks) < TimeSpan.FromSeconds(32).Ticks)
             return null;
 
         string cmdr = CleanCommanderName(cfg.InaraCommanderName, state.CommanderName);
@@ -1446,7 +1693,7 @@ public sealed class CommunitySyncService : IDisposable
             _inaraQueue.Clear();
         }
 
-        _lastInaraFlushUtc = DateTimeOffset.UtcNow;
+        Interlocked.Exchange(ref _lastInaraFlushTicks, nowTicks);
 
         try
         {
@@ -1465,39 +1712,62 @@ public sealed class CommunitySyncService : IDisposable
 
             string json = JsonSerializer.Serialize(payload);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync(InaraEndpoint, content);
+            using var resp = await _httpClient.PostAsync(InaraEndpoint, content, ct);
             if (!resp.IsSuccessStatusCode)
             {
                 int code = (int)resp.StatusCode;
+                if (code == 429)
+                {
+                    TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
+                        ?? TimeSpan.FromSeconds(40);
+                    Interlocked.Exchange(ref _inaraCooldownUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
+                }
                 if (code >= 500 || code == 429)
                     RequeueInaraBatch(batch);
                 return $"Inara HTTP {code}";
             }
 
-            string respBody = await resp.Content.ReadAsStringAsync();
+            string respBody = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 4 * 1024 * 1024, ct);
             using var doc = JsonDocument.Parse(respBody);
-            int headerStatus = doc.RootElement.TryGetProperty("header", out var hdr)
-                ? (GetInt(hdr, "eventStatus") ?? 200)
-                : 200;
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return "Inara: respuesta inválida";
+
+            JsonElement hdr = default;
+            bool hasHdrObj = doc.RootElement.TryGetProperty("header", out hdr) && hdr.ValueKind == JsonValueKind.Object;
+            int headerStatus = hasHdrObj ? (GetInt(hdr, "eventStatus") ?? 200) : 200;
 
             if (headerStatus is 200 or 202 or 204)
             {
-                InaraUploadedCount += batch.Count;
+                lock (_statusLock)
+                    _inaraUploadedCount += batch.Count;
                 UpdateStatus($"Inara OK ({batch.Count} ev · {DateTime.Now:HH:mm:ss})", increment: true);
                 return $"Inara OK ({batch.Count} ev)";
             }
 
+            if (headerStatus == 429)
+                Interlocked.Exchange(ref _inaraCooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
             if (headerStatus == 429 || headerStatus >= 500)
                 RequeueInaraBatch(batch);
 
-            string statusText = hdr.ValueKind == JsonValueKind.Object
+            string statusText = hasHdrObj
                 ? (GetString(hdr, "eventStatusText") ?? $"status {headerStatus}")
                 : $"status {headerStatus}";
             return $"Inara: {statusText}";
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             RequeueInaraBatch(batch);
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            RequeueInaraBatch(batch);
+            return $"Inara: {ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            // Never requeue poison batches that failed serialization or response JSON parsing
+            AppDiagnosticsLogger.Warn("CommunitySync.Inara", $"Dropped unprocessable Inara batch ({batch.Count}): {ex.Message}");
             return $"Inara: {ex.Message}";
         }
     }
@@ -1512,13 +1782,18 @@ public sealed class CommunitySyncService : IDisposable
         }
     }
 
-    public async Task<(bool Success, string Summary)> SyncCommanderAsync()
+    public async Task<(bool Success, string Summary)> SyncCommanderAsync(CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "CommunitySync disposed.");
+
         var cfg = _configService.Current;
         var state = _fileWatcher.State;
+        bool isBeta = !string.IsNullOrWhiteSpace(state.GameVersion) &&
+            state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
 
         // If the user clicks "Sync Now" and the Inara queue is empty, enqueue current location/credits
-        if (cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(cfg.InaraApiKey) && !state.IsLegacyGalaxy)
+        if (cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(cfg.InaraApiKey) && !state.IsLegacyGalaxy && !isBeta)
         {
             lock (_queueLock)
             {
@@ -1531,10 +1806,11 @@ public sealed class CommunitySyncService : IDisposable
                         ["eventTimestamp"] = ts,
                         ["eventData"] = new { commanderCredits = state.Credits }
                     });
-                    if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
+                    if (HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
                     {
                         var loc = new Dictionary<string, object> { ["starsystemName"] = state.CurrentSystem };
-                        if (state.StarPos is { Length: 3 }) loc["starsystemCoords"] = state.StarPos;
+                        if (state.StarPos is { Length: 3 } sp && sp.All(double.IsFinite))
+                            loc["starsystemCoords"] = sp;
                         _inaraQueue.Add(new Dictionary<string, object>
                         {
                             ["eventName"] = "addCommanderTravelLocation",
@@ -1546,23 +1822,44 @@ public sealed class CommunitySyncService : IDisposable
             }
         }
 
-        return await FlushQueuesAsync(forceInara: true);
-    }
-
-    private async Task<(bool Success, string Summary)> FlushQueuesAsync(bool forceInara)
-    {
-        if (!await _flushGate.WaitAsync(0))
-            return (true, LastSyncStatus);
-
         try
         {
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _flushLoopCts.Token);
+            return await FlushQueuesAsync(forceInara: true, linkedCts.Token);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "CommunitySync cancelled.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "CommunitySync disposed.");
+        }
+    }
+
+    private async Task<(bool Success, string Summary)> FlushQueuesAsync(bool forceInara, CancellationToken ct, bool allowDuringDispose = false)
+    {
+        if (!allowDuringDispose && Volatile.Read(ref _disposed) != 0)
+            return (false, LastSyncStatus);
+
+        bool gateAcquired = false;
+        try
+        {
+            gateAcquired = await _flushGate.WaitAsync(0, ct);
+            if (!gateAcquired)
+                return (true, LastSyncStatus);
+
             var cfg = _configService.Current;
             var state = _fileWatcher.State;
             var results = new List<string>();
 
-            if (await FlushEdsmQueueAsync(cfg, state) is string edsmRes)
+            if (await FlushEdsmQueueAsync(cfg, state, ct) is string edsmRes)
                 results.Add(edsmRes);
-            if (await FlushInaraQueueAsync(cfg, state, forceInara) is string inaraRes)
+            if (await FlushInaraQueueAsync(cfg, state, forceInara, ct) is string inaraRes)
                 results.Add(inaraRes);
 
             if (results.Count == 0)
@@ -1576,9 +1873,20 @@ public sealed class CommunitySyncService : IDisposable
             UpdateStatus(joined, increment: false);
             return (ok, joined);
         }
+        catch (OperationCanceledException)
+        {
+            return (false, LastSyncStatus);
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, LastSyncStatus);
+        }
         finally
         {
-            _flushGate.Release();
+            if (gateAcquired)
+            {
+                try { _flushGate.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -1586,8 +1894,14 @@ public sealed class CommunitySyncService : IDisposable
     // Utilidades JSON
     // =========================================================================
 
-    private static string CleanCommanderName(string configured, string fallback) =>
-        HttpClientHeaderDefaults.CleanCommanderName(!string.IsNullOrWhiteSpace(configured) ? configured : fallback);
+    private static string CleanCommanderName(string configured, string fallback)
+    {
+        string primary = HttpClientHeaderDefaults.CleanCommanderName(configured);
+        if (HttpClientHeaderDefaults.IsValidCommanderName(primary))
+            return primary;
+        string secondary = HttpClientHeaderDefaults.CleanCommanderName(fallback);
+        return HttpClientHeaderDefaults.IsValidCommanderName(secondary) ? secondary : "";
+    }
 
     internal static Dictionary<string, object?> SanitizeElementToDictionary(
         JsonElement obj,
@@ -1618,7 +1932,7 @@ public sealed class CommunitySyncService : IDisposable
         JsonValueKind.Object => SanitizeElementToDictionary(el, preserveLatLon, stripEddnForbidden),
         JsonValueKind.Array => el.EnumerateArray().Select(item => SanitizeJsonValue(item, preserveLatLon, stripEddnForbidden)).ToList(),
         JsonValueKind.String => el.GetString(),
-        JsonValueKind.Number => el.TryGetInt64(out long l) ? l : el.GetDouble(),
+        JsonValueKind.Number => el.TryGetInt64(out long l) ? l : (el.TryGetDouble(out double d) && double.IsFinite(d) ? d : 0.0),
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         _ => null
@@ -1631,35 +1945,39 @@ public sealed class CommunitySyncService : IDisposable
         lock (_statusLock)
         {
             if (increment)
-                SyncedEventsCount++;
-            LastSyncStatus = status;
+                _syncedEventsCount++;
+            _lastSyncStatus = status;
         }
-        SyncStatusChanged?.Invoke();
+        if (Volatile.Read(ref _disposed) == 0)
+            SyncStatusChanged?.Invoke();
     }
-
-    private volatile bool _disposed;
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         _fileWatcher.SnapshotFileUpdated -= OnSnapshotFileUpdated;
         try { _flushLoopCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _flushTimer.Dispose(); } catch { }
+        try { _flushLoopTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
         try
         {
-            Task.Run(() => FlushQueuesAsync(forceInara: true)).Wait(TimeSpan.FromSeconds(2));
+            using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            Task.Run(() => FlushQueuesAsync(forceInara: true, shutdownCts.Token, allowDuringDispose: true)).Wait(TimeSpan.FromSeconds(2));
         }
         catch
         {
             // Ignore timeout on shutdown
         }
         _httpClient.Dispose();
+        try { _flushGate.Dispose(); } catch { }
+        try { _flushLoopCts.Dispose(); } catch { }
     }
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RouteSystemEdsmSummary> _routeEdsmCache =
+    private sealed record CachedRouteEdsm(RouteSystemEdsmSummary Summary, DateTimeOffset CachedAtUtc);
+    private static readonly TimeSpan RouteEdsmCacheTtl = TimeSpan.FromMinutes(30);
+    private readonly ConcurrentDictionary<string, CachedRouteEdsm> _routeEdsmCache =
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -1668,25 +1986,33 @@ public sealed class CommunitySyncService : IDisposable
     /// </summary>
     public async Task<RouteSystemEdsmSummary?> LookupRouteSystemEdsmAsync(string systemName, CancellationToken ct = default)
     {
-        if (!_configService.Current.EnableEdsmSync || string.IsNullOrWhiteSpace(systemName) || systemName == "---")
+        if (Volatile.Read(ref _disposed) != 0 ||
+            !_configService.Current.EnableEdsmSync ||
+            !HttpClientHeaderDefaults.IsValidSystemName(systemName))
             return null;
 
         string key = systemName.Trim();
-        if (_routeEdsmCache.TryGetValue(key, out var cached))
-            return cached;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (_routeEdsmCache.TryGetValue(key, out var cached) && now - cached.CachedAtUtc < RouteEdsmCacheTtl)
+            return cached.Summary;
         if (_routeEdsmCache.Count >= 250)
-            _routeEdsmCache.Clear();
+        {
+            foreach (string k in _routeEdsmCache.Where(kv => now - kv.Value.CachedAtUtc >= RouteEdsmCacheTtl).Select(static kv => kv.Key).ToList())
+                _routeEdsmCache.TryRemove(k, out _);
+            if (_routeEdsmCache.Count >= 250)
+                _routeEdsmCache.Clear();
+        }
 
         try
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _flushLoopCts.Token);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
             var token = timeoutCts.Token;
 
             string encSys = Uri.EscapeDataString(key);
-            var sysTask = _httpClient.GetAsync($"https://www.edsm.net/api-v1/system?systemName={encSys}&showInformation=1", token);
-            var bodiesTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/bodies?systemName={encSys}", token);
-            var stationsTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/stations?systemName={encSys}", token);
+            var sysTask = _httpClient.GetAsync($"https://www.edsm.net/api-v1/system?systemName={encSys}&showInformation=1", HttpCompletionOption.ResponseHeadersRead, token);
+            var bodiesTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/bodies?systemName={encSys}", HttpCompletionOption.ResponseHeadersRead, token);
+            var stationsTask = _httpClient.GetAsync($"https://www.edsm.net/api-system-v1/stations?systemName={encSys}", HttpCompletionOption.ResponseHeadersRead, token);
             Task<HttpResponseMessage>[] pending = [sysTask, bodiesTask, stationsTask];
             try
             {
@@ -1702,58 +2028,57 @@ public sealed class CommunitySyncService : IDisposable
                 throw;
             }
 
+            using var sResp = await sysTask;
+            using var bResp = await bodiesTask;
+            using var stResp = await stationsTask;
+
             bool isKnown = false;
             string allegiance = "", government = "", economy = "", security = "", faction = "";
             long population = 0;
 
-            using (var sResp = await sysTask)
+            if (sResp.IsSuccessStatusCode)
             {
-                if (sResp.IsSuccessStatusCode)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(sResp.Content, 2 * 1024 * 1024, token).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("name", out var np) &&
+                    np.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(np.GetString()))
                 {
-                    using var doc = JsonDocument.Parse(await sResp.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                        doc.RootElement.TryGetProperty("name", out var np) &&
-                        np.ValueKind == JsonValueKind.String &&
-                        !string.IsNullOrWhiteSpace(np.GetString()))
+                    isKnown = true;
+                    if (doc.RootElement.TryGetProperty("information", out var info) && info.ValueKind == JsonValueKind.Object)
                     {
-                        isKnown = true;
-                        if (doc.RootElement.TryGetProperty("information", out var info) && info.ValueKind == JsonValueKind.Object)
-                        {
-                            allegiance = GetString(info, "allegiance") ?? "";
-                            government = GetString(info, "government") ?? "";
-                            economy = GetString(info, "economy") ?? "";
-                            security = GetString(info, "security") ?? "";
-                            faction = GetString(info, "faction") ?? "";
-                            if (info.TryGetProperty("population", out var popEl) && popEl.ValueKind == JsonValueKind.Number)
-                                popEl.TryGetInt64(out population);
-                        }
+                        allegiance = GetString(info, "allegiance") ?? "";
+                        government = GetString(info, "government") ?? "";
+                        economy = GetString(info, "economy") ?? "";
+                        security = GetString(info, "security") ?? "";
+                        faction = GetString(info, "faction") ?? "";
+                        population = GetLong(info, "population") ?? 0;
                     }
                 }
             }
 
             int bodyCount = 0;
             var notables = new List<string>();
-            using (var bResp = await bodiesTask)
+            if (bResp.IsSuccessStatusCode)
             {
-                if (bResp.IsSuccessStatusCode)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(bResp.Content, 4 * 1024 * 1024, token).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("bodies", out var bArr) &&
+                    bArr.ValueKind == JsonValueKind.Array)
                 {
-                    using var doc = JsonDocument.Parse(await bResp.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                        doc.RootElement.TryGetProperty("bodies", out var bArr) &&
-                        bArr.ValueKind == JsonValueKind.Array)
+                    bodyCount = bArr.GetArrayLength();
+                    foreach (var b in bArr.EnumerateArray())
                     {
-                        bodyCount = bArr.GetArrayLength();
-                        foreach (var b in bArr.EnumerateArray())
+                        if (b.ValueKind != JsonValueKind.Object)
+                            continue;
+                        string sub = GetString(b, "subType") ?? "";
+                        if (sub.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
+                            sub.Contains("Water world", StringComparison.OrdinalIgnoreCase) ||
+                            sub.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase))
                         {
-                            string sub = GetString(b, "subType") ?? "";
-                            if (sub.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
-                                sub.Contains("Water world", StringComparison.OrdinalIgnoreCase) ||
-                                sub.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase))
-                            {
-                                string bn = GetString(b, "name") ?? "";
-                                if (!string.IsNullOrWhiteSpace(bn))
-                                    notables.Add($"{bn} ({sub})");
-                            }
+                            string bn = GetString(b, "name") ?? "";
+                            if (!string.IsNullOrWhiteSpace(bn))
+                                notables.Add($"{bn} ({sub})");
                         }
                     }
                 }
@@ -1761,27 +2086,26 @@ public sealed class CommunitySyncService : IDisposable
 
             int stationCount = 0;
             var topStations = new List<string>();
-            using (var stResp = await stationsTask)
+            if (stResp.IsSuccessStatusCode)
             {
-                if (stResp.IsSuccessStatusCode)
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(stResp.Content, 2 * 1024 * 1024, token).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("stations", out var stArr) &&
+                    stArr.ValueKind == JsonValueKind.Array)
                 {
-                    using var doc = JsonDocument.Parse(await stResp.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                        doc.RootElement.TryGetProperty("stations", out var stArr) &&
-                        stArr.ValueKind == JsonValueKind.Array)
+                    foreach (var st in stArr.EnumerateArray())
                     {
-                        foreach (var st in stArr.EnumerateArray())
+                        if (st.ValueKind != JsonValueKind.Object)
+                            continue;
+                        string stType = GetString(st, "type") ?? "";
+                        if (stType.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        stationCount++;
+                        if (topStations.Count < 4)
                         {
-                            string stType = GetString(st, "type") ?? "";
-                            if (stType.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase))
-                                continue;
-                            stationCount++;
-                            if (topStations.Count < 4)
-                            {
-                                string sn = GetString(st, "name") ?? "";
-                                if (!string.IsNullOrWhiteSpace(sn))
-                                    topStations.Add(sn);
-                            }
+                            string sn = GetString(st, "name") ?? "";
+                            if (!string.IsNullOrWhiteSpace(sn))
+                                topStations.Add(sn);
                         }
                     }
                 }
@@ -1800,8 +2124,12 @@ public sealed class CommunitySyncService : IDisposable
                 stationCount,
                 string.Join(", ", topStations),
                 string.Join(", ", notables.Take(4)));
-            _routeEdsmCache[key] = summary;
+            _routeEdsmCache[key] = new CachedRouteEdsm(summary, now);
             return summary;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {

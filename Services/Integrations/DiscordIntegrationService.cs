@@ -10,12 +10,15 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
@@ -25,11 +28,33 @@ namespace HUDnopy.Services.Integrations;
 /// <summary>
 /// Manages local Discord Rich Presence via Named Pipe IPC and async Discord Webhook embeds.
 /// </summary>
-public sealed class DiscordIntegrationService : IDisposable
+public sealed partial class DiscordIntegrationService : IDisposable
 {
     // Standard Discord Rich Presence client ID for HUDnopy (user's local Discord client)
     private const string DefaultDiscordAppId = "1217492502131998750";
+    private const int IpcOpHandshake = 0;
+    private const int IpcOpFrame = 1;
+    private const int IpcOpClose = 2;
     private static readonly TimeSpan PresenceUpdateInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan IpcWriteTimeout = TimeSpan.FromSeconds(1);
+
+    private static readonly FrozenSet<string> AllowedDiscordHosts = FrozenSet.ToFrozenSet(
+        new[]
+        {
+            "discord.com",
+            "ptb.discord.com",
+            "canary.discord.com",
+            "discordapp.com",
+            "ptb.discordapp.com",
+            "canary.discordapp.com"
+        },
+        StringComparer.OrdinalIgnoreCase);
+
+    [GeneratedRegex(@"^/api(?:/v\d+)?/webhooks/\d{15,22}/[A-Za-z0-9._-]{20,}/?$", RegexOptions.CultureInvariant)]
+    private static partial Regex WebhookPathRegex();
+
+    [GeneratedRegex(@"[^A-Za-z0-9._-]+", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeFileNameRegex();
 
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
@@ -39,12 +64,15 @@ public sealed class DiscordIntegrationService : IDisposable
     private readonly PeriodicTimer _presenceTimer;
     private readonly CancellationTokenSource _presenceLoopCts = new();
     private readonly SemaphoreSlim _ipcLock = new(1, 1);
+    private readonly SemaphoreSlim _webhookGate = new(1, 1);
+    private readonly Task _presenceLoopTask;
 
     private NamedPipeClientStream? _ipcPipe;
-    private bool _ipcHandshaked;
+    private volatile bool _ipcHandshaked;
     private string _lastPresenceFingerprint = "";
     private readonly long _sessionStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    private bool _disposed;
+    private long _webhookCooldownUntilTicks;
+    private int _disposed;
 
     public string LastStatus { get; private set; } = "";
     public bool IsIpcConnected => _ipcHandshaked && _ipcPipe is { IsConnected: true };
@@ -61,13 +89,13 @@ public sealed class DiscordIntegrationService : IDisposable
         _gameEvents = gameEvents;
         _bgsWatchlist = bgsWatchlist;
 
-        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(12));
+        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
         _bgsWatchlist.ConflictDetected += OnBgsConflictDetected;
 
         _presenceTimer = new PeriodicTimer(PresenceUpdateInterval);
-        _ = RunPresenceLoopAsync();
+        _presenceLoopTask = RunPresenceLoopAsync();
     }
 
     private async Task RunPresenceLoopAsync()
@@ -75,7 +103,7 @@ public sealed class DiscordIntegrationService : IDisposable
         try
         {
             await Task.Delay(2000, _presenceLoopCts.Token);
-            if (!_disposed && _configService.Current.EnableDiscord)
+            if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableDiscord)
             {
                 try
                 {
@@ -107,7 +135,7 @@ public sealed class DiscordIntegrationService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (gameEvent.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical)
             return;
 
         var cfg = _configService.Current;
@@ -189,6 +217,9 @@ public sealed class DiscordIntegrationService : IDisposable
 
     private void OnBgsConflictDetected(EliteBgsFactionWatchItem item)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         var cfg = _configService.Current;
         if (!cfg.EnableDiscord || !cfg.DiscordWebhookOnBgsAlert || string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl))
             return;
@@ -202,82 +233,78 @@ public sealed class DiscordIntegrationService : IDisposable
     }
 
     /// <summary>
-    /// Returns true only for the exact Discord domains (or their subdomains), rejecting look-alikes such as discord.com.example.net.
+    /// Returns true only for the official Discord webhook hostnames.
     /// </summary>
     internal static bool IsDiscordHost(string host) =>
-        host.Equals("discord.com", StringComparison.OrdinalIgnoreCase) ||
-        host.EndsWith(".discord.com", StringComparison.OrdinalIgnoreCase) ||
-        host.Equals("discordapp.com", StringComparison.OrdinalIgnoreCase) ||
-        host.EndsWith(".discordapp.com", StringComparison.OrdinalIgnoreCase);
+        AllowedDiscordHosts.Contains(host);
+
+    internal static string ClampText(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+            return "";
+        return value.Length <= maxLength ? value : value[..maxLength];
+    }
+
+    internal static string ClampPresenceField(string? value, int maxLength = 128)
+    {
+        string trimmed = (value ?? "").Trim();
+        if (trimmed.Length == 0)
+            return "--";
+        if (trimmed.Length == 1)
+            return trimmed + " ";
+        if (trimmed.Length <= maxLength)
+            return trimmed;
+        return trimmed[..(maxLength - 1)] + "…";
+    }
+
+    internal static string SanitizeAttachmentFileName(string? fileName)
+    {
+        string name = Path.GetFileName((fileName ?? "").Trim());
+        string cleaned = SafeFileNameRegex().Replace(name, "_").Trim('.', '_');
+        if (string.IsNullOrWhiteSpace(cleaned))
+            return "hudnopy_cockpit.jpg";
+        return ClampText(cleaned, 64);
+    }
 
     /// <summary>
     /// Sends a formatted Discord embed to the configured webhook URL.
     /// </summary>
-    public async Task<(bool Success, string Message)> SendWebhookAsync(
+    public Task<(bool Success, string Message)> SendWebhookAsync(
         string title,
         string description,
         int colorHex = 0xFF7100,
         CancellationToken ct = default)
     {
-        var cfg = _configService.Current;
-        if (!cfg.EnableDiscord)
-            return (false, "Discord integration is disabled.");
+        string safeTitle = ClampText(title, 256);
+        string safeDesc = ClampText(description, 4096);
+        int safeColor = colorHex & 0xFFFFFF;
 
-        string url = (cfg.DiscordWebhookUrl ?? "").Trim();
-        if (!IsValidDiscordWebhookUrl(url, out var uri))
-        {
-            return (false, "Invalid Discord Webhook URL (requires https://discord.com/api/webhooks/...).");
-        }
-
-        try
+        return PostWebhookCoreAsync(() =>
         {
             var payload = new
             {
                 username = "HUDnopy Telemetry",
+                allowed_mentions = new { parse = Array.Empty<string>() },
                 embeds = new[]
                 {
                     new
                     {
-                        title,
-                        description,
-                        color = colorHex,
+                        title = safeTitle,
+                        description = safeDesc,
+                        color = safeColor,
                         timestamp = DateTimeOffset.UtcNow.ToString("O"),
                         footer = new { text = $"{HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} · Elite Dangerous" }
                     }
                 }
             };
-
-            string json = JsonSerializer.Serialize(payload);
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync(uri, content, ct);
-            if (!resp.IsSuccessStatusCode)
-            {
-                LastStatus = $"Discord Webhook HTTP {(int)resp.StatusCode}";
-                StatusChanged?.Invoke();
-                return (false, LastStatus);
-            }
-
-            LastStatus = $"Discord Webhook sent ({DateTime.Now:HH:mm:ss})";
-            StatusChanged?.Invoke();
-            return (true, LastStatus);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            LastStatus = $"Discord Webhook error: {ex.Message}";
-            AppDiagnosticsLogger.Warn("Discord", LastStatus);
-            StatusChanged?.Invoke();
-            return (false, LastStatus);
-        }
+            return new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        }, "Discord Webhook", ct);
     }
 
     /// <summary>
     /// Sends a formatted Discord embed with an attached JPEG screenshot via multipart/form-data.
     /// </summary>
-    public async Task<(bool Success, string Message)> SendWebhookWithImageAsync(
+    public Task<(bool Success, string Message)> SendWebhookWithImageAsync(
         string title,
         string description,
         byte[] jpegBytes,
@@ -285,66 +312,134 @@ public sealed class DiscordIntegrationService : IDisposable
         int colorHex = 0xFF7100,
         CancellationToken ct = default)
     {
-        var cfg = _configService.Current;
-        if (!cfg.EnableDiscord)
-            return (false, "Discord integration is disabled.");
         if (jpegBytes is null || jpegBytes.Length == 0)
-            return (false, "Empty screenshot buffer.");
+            return Task.FromResult((false, "Empty screenshot buffer."));
 
-        string url = (cfg.DiscordWebhookUrl ?? "").Trim();
-        if (!IsValidDiscordWebhookUrl(url, out var uri))
-        {
-            return (false, "Invalid Discord Webhook URL (requires https://discord.com/api/webhooks/...).");
-        }
+        string safeTitle = ClampText(title, 256);
+        string safeDesc = ClampText(description, 4096);
+        string safeFile = SanitizeAttachmentFileName(fileName);
+        int safeColor = colorHex & 0xFFFFFF;
 
-        try
+        return PostWebhookCoreAsync(() =>
         {
             var payload = new
             {
                 username = "HUDnopy Telemetry",
+                allowed_mentions = new { parse = Array.Empty<string>() },
                 embeds = new[]
                 {
                     new
                     {
-                        title,
-                        description,
-                        color = colorHex,
-                        image = new { url = $"attachment://{fileName}" },
+                        title = safeTitle,
+                        description = safeDesc,
+                        color = safeColor,
+                        image = new { url = $"attachment://{safeFile}" },
                         timestamp = DateTimeOffset.UtcNow.ToString("O"),
                         footer = new { text = $"{HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} · Elite Dangerous" }
                     }
                 }
             };
 
-            using var form = new MultipartFormDataContent();
+            var form = new MultipartFormDataContent();
             form.Add(new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), "payload_json");
             var imgContent = new ByteArrayContent(jpegBytes);
             imgContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
-            form.Add(imgContent, "files[0]", fileName);
+            form.Add(imgContent, "files[0]", safeFile);
+            return form;
+        }, "Discord screenshot", ct);
+    }
 
-            using var resp = await _httpClient.PostAsync(uri, form, ct);
+    private async Task<(bool Success, string Message)> PostWebhookCoreAsync(
+        Func<HttpContent> buildContent,
+        string label,
+        CancellationToken ct)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Discord service disposed.");
+
+        var cfg = _configService.Current;
+        if (!cfg.EnableDiscord)
+            return (false, "Discord integration is disabled.");
+
+        string url = (cfg.DiscordWebhookUrl ?? "").Trim();
+        if (!IsValidDiscordWebhookUrl(url, out var uri))
+            return (false, "Invalid Discord Webhook URL (requires https://discord.com/api/webhooks/...).");
+
+        CancellationTokenSource? linkedCts = null;
+        bool gateAcquired = false;
+        try
+        {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _presenceLoopCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            await _webhookGate.WaitAsync(effectiveCt);
+            gateAcquired = true;
+
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Discord service disposed.");
+
+            long cooldownTicks = Interlocked.Read(ref _webhookCooldownUntilTicks);
+            long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+            if (cooldownTicks > nowTicks)
+            {
+                TimeSpan wait = TimeSpan.FromTicks(cooldownTicks - nowTicks);
+                if (wait > TimeSpan.Zero && wait <= TimeSpan.FromSeconds(15))
+                    await Task.Delay(wait, effectiveCt);
+            }
+
+            using HttpContent content = buildContent();
+            using var resp = await _httpClient.PostAsync(uri, content, effectiveCt);
+            if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(15))
+                    ?? TimeSpan.FromSeconds(5);
+                Interlocked.Exchange(ref _webhookCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+            }
+
             if (!resp.IsSuccessStatusCode)
             {
-                LastStatus = $"Discord Screenshot HTTP {(int)resp.StatusCode}";
-                StatusChanged?.Invoke();
+                LastStatus = $"{label} HTTP {(int)resp.StatusCode}";
+                RaiseStatusChanged();
                 return (false, LastStatus);
             }
 
-            LastStatus = $"Discord screenshot sent ({DateTime.Now:HH:mm:ss})";
-            StatusChanged?.Invoke();
+            LastStatus = $"{label} sent ({DateTime.Now:HH:mm:ss})";
+            RaiseStatusChanged();
             return (true, LastStatus);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            return (false, "Discord webhook cancelled.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Discord service disposed.");
+        }
         catch (Exception ex)
         {
-            LastStatus = $"Discord screenshot error: {ex.Message}";
+            LastStatus = $"{label} error: {ex.Message}";
             AppDiagnosticsLogger.Warn("Discord", LastStatus);
-            StatusChanged?.Invoke();
+            RaiseStatusChanged();
             return (false, LastStatus);
         }
+        finally
+        {
+            if (gateAcquired)
+            {
+                try { _webhookGate.Release(); } catch (ObjectDisposedException) { }
+            }
+            linkedCts?.Dispose();
+        }
+    }
+
+    private void RaiseStatusChanged()
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+            StatusChanged?.Invoke();
     }
 
     /// <summary>
@@ -352,7 +447,7 @@ public sealed class DiscordIntegrationService : IDisposable
     /// </summary>
     public async Task RefreshPresenceAsync(CancellationToken ct = default)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
 
         if (!_configService.Current.EnableDiscord)
@@ -364,15 +459,24 @@ public sealed class DiscordIntegrationService : IDisposable
         var state = _fileWatcher.State;
         var (details, statusLine) = BuildPresenceText(state);
         string fingerprint = $"{details}|{statusLine}";
-        if (fingerprint == _lastPresenceFingerprint && _ipcPipe is { IsConnected: true })
+        if (fingerprint == _lastPresenceFingerprint && _ipcHandshaked && _ipcPipe is { IsConnected: true })
             return;
 
-        if (!await _ipcLock.WaitAsync(0, ct))
+        bool acquired = false;
+        try
+        {
+            acquired = await _ipcLock.WaitAsync(0, ct);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        if (!acquired)
             return;
 
         try
         {
-            if (!await EnsureIpcConnectedAsync(ct))
+            if (Volatile.Read(ref _disposed) != 0 || !await EnsureIpcConnectedAsync(ct))
                 return;
 
             var cmd = new
@@ -391,14 +495,25 @@ public sealed class DiscordIntegrationService : IDisposable
                 nonce = Guid.NewGuid().ToString("N")
             };
 
-            byte[] frame = BuildIpcFrame(1, JsonSerializer.Serialize(cmd));
-            await _ipcPipe!.WriteAsync(frame, ct);
-            await _ipcPipe.FlushAsync(ct);
-            await DrainIpcResponseAsync(_ipcPipe, ct);
+            byte[] frame = BuildIpcFrame(IpcOpFrame, JsonSerializer.Serialize(cmd));
+            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            writeCts.CancelAfter(IpcWriteTimeout);
+            await _ipcPipe!.WriteAsync(frame, writeCts.Token);
+            await _ipcPipe.FlushAsync(writeCts.Token);
+            if (!await DrainIpcResponseAsync(_ipcPipe, ct))
+            {
+                DisconnectIpcLocked();
+                return;
+            }
 
             _lastPresenceFingerprint = fingerprint;
             LastStatus = $"Discord RPC: {details}";
-            StatusChanged?.Invoke();
+            RaiseStatusChanged();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            DisconnectIpcLocked();
+            throw;
         }
         catch
         {
@@ -406,15 +521,15 @@ public sealed class DiscordIntegrationService : IDisposable
         }
         finally
         {
-            _ipcLock.Release();
+            try { _ipcLock.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
     internal static (string Details, string State) BuildPresenceText(ShipState state)
     {
-        string sys = string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---"
-            ? "Deep Space"
-            : state.CurrentSystem;
+        string sys = HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem)
+            ? state.CurrentSystem
+            : "Deep Space";
         string ship = string.IsNullOrWhiteSpace(state.ShipType) || state.ShipType == "---"
             ? "HUDnopy"
             : state.ShipType;
@@ -461,7 +576,7 @@ public sealed class DiscordIntegrationService : IDisposable
             activity = $"Flying in {sys}";
         }
 
-        return (activity, shipLine);
+        return (ClampPresenceField(activity), ClampPresenceField(shipLine));
     }
 
     /// <summary>
@@ -477,16 +592,16 @@ public sealed class DiscordIntegrationService : IDisposable
         return frame;
     }
 
-    private static bool IsValidDiscordWebhookUrl(string url, out Uri uri)
+    internal static bool IsValidDiscordWebhookUrl(string url, out Uri uri)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out uri!) ||
             uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
             !IsDiscordHost(uri.Host))
             return false;
 
-        string path = uri.AbsolutePath;
-        return path.StartsWith("/api/webhooks/", StringComparison.OrdinalIgnoreCase) ||
-               path.StartsWith("/api/v", StringComparison.OrdinalIgnoreCase) && path.Contains("/webhooks/", StringComparison.OrdinalIgnoreCase);
+        return WebhookPathRegex().IsMatch(uri.AbsolutePath);
     }
 
     private async Task<bool> EnsureIpcConnectedAsync(CancellationToken ct)
@@ -498,7 +613,7 @@ public sealed class DiscordIntegrationService : IDisposable
 
         for (int i = 0; i < 10; i++)
         {
-            if (ct.IsCancellationRequested || _disposed)
+            if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
                 return false;
 
             NamedPipeClientStream? pipe = null;
@@ -508,10 +623,22 @@ public sealed class DiscordIntegrationService : IDisposable
                 await pipe.ConnectAsync(150, ct);
 
                 string handshakeJson = JsonSerializer.Serialize(new { v = 1, client_id = DefaultDiscordAppId });
-                byte[] frame = BuildIpcFrame(0, handshakeJson);
-                await pipe.WriteAsync(frame, ct);
-                await pipe.FlushAsync(ct);
-                await DrainIpcResponseAsync(pipe, ct);
+                byte[] frame = BuildIpcFrame(IpcOpHandshake, handshakeJson);
+                using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                writeCts.CancelAfter(IpcWriteTimeout);
+                await pipe.WriteAsync(frame, writeCts.Token);
+                await pipe.FlushAsync(writeCts.Token);
+                if (!await DrainIpcResponseAsync(pipe, ct))
+                {
+                    try { pipe.Dispose(); } catch { }
+                    continue;
+                }
+
+                if (Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested)
+                {
+                    try { pipe.Dispose(); } catch { }
+                    return false;
+                }
 
                 _ipcPipe = pipe;
                 _ipcHandshaked = true;
@@ -532,7 +659,7 @@ public sealed class DiscordIntegrationService : IDisposable
         return false;
     }
 
-    private static async Task DrainIpcResponseAsync(NamedPipeClientStream pipe, CancellationToken ct)
+    internal static async Task<bool> DrainIpcResponseAsync(Stream pipe, CancellationToken ct)
     {
         try
         {
@@ -540,16 +667,21 @@ public sealed class DiscordIntegrationService : IDisposable
             readCts.CancelAfter(250);
             byte[] header = new byte[8];
             await pipe.ReadExactlyAsync(header.AsMemory(0, 8), readCts.Token);
+            int opCode = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0, 4));
             int len = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4));
-            if (len > 0 && len <= 65536)
+            if (opCode == IpcOpClose || len < 0 || len > 65536)
+                return false;
+
+            if (len > 0)
             {
                 byte[] payload = new byte[len];
                 await pipe.ReadExactlyAsync(payload.AsMemory(0, len), readCts.Token);
             }
+            return true;
         }
         catch
         {
-            // Non-fatal: timeout or closed pipe while draining ACK frame.
+            return false;
         }
     }
 
@@ -567,11 +699,11 @@ public sealed class DiscordIntegrationService : IDisposable
         try
         {
             acquired = _ipcLock.Wait(TimeSpan.FromMilliseconds(500));
-            DisconnectIpcLocked();
+            if (acquired)
+                DisconnectIpcLocked();
         }
         catch (ObjectDisposedException)
         {
-            DisconnectIpcLocked();
         }
         finally
         {
@@ -584,14 +716,18 @@ public sealed class DiscordIntegrationService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
+
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         _bgsWatchlist.ConflictDetected -= OnBgsConflictDetected;
         try { _presenceLoopCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _presenceTimer.Dispose(); } catch { }
+        try { _presenceLoopTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
         DisconnectIpc();
         _httpClient.Dispose();
+        try { _ipcLock.Dispose(); } catch { }
+        try { _webhookGate.Dispose(); } catch { }
+        try { _presenceLoopCts.Dispose(); } catch { }
     }
 }

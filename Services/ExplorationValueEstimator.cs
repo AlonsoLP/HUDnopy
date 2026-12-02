@@ -28,30 +28,30 @@ internal static class ExplorationValueEstimator
         if (!TryGetBaseValue(body, out double baseValue))
             return;
 
+        bool isPlanet = !string.IsNullOrWhiteSpace(body.PlanetClass);
+        bool isFirstDiscovery = body.WasDiscovered == false;
         double estimate = baseValue;
         string basis = "Valor base estimado";
-        if (body.WasDiscovered == false)
-        {
-            estimate *= 2.6;
-            basis = "Primer descubrimiento (x2,6)";
-        }
 
-        if (body.HasCompletedMapping && body.PlanetClass.Length > 0)
+        if (body.HasCompletedMapping && isPlanet)
         {
             if (body.WasMapped == false)
             {
-                estimate = body.WasDiscovered == false
-                    ? baseValue * 3.699622554 * 2.6
+                // Keep 2.6x FD separate so the 500 CR floor is applied strictly before FD multiplier
+                estimate = isFirstDiscovery
+                    ? baseValue * 3.699622554
                     : baseValue * 8.0956;
 
-                basis = body.WasDiscovered == false
+                basis = isFirstDiscovery
                     ? "Primer descubrimiento + primer mapeo"
                     : "Primer mapeo";
             }
             else if (body.WasMapped == true)
             {
                 estimate = baseValue * 3.3333333333;
-                basis = "Mapeo DSS (ya mapeado)";
+                basis = isFirstDiscovery
+                    ? "Primer descubrimiento + mapeo DSS (ya mapeado)"
+                    : "Mapeo DSS (ya mapeado)";
             }
 
             if (body.WasMapped.HasValue && body.MappingWasEfficient == true)
@@ -64,10 +64,20 @@ internal static class ExplorationValueEstimator
                 basis += "; mapeo sin clasificar";
             }
         }
+        else if (isFirstDiscovery)
+        {
+            basis = "Primer descubrimiento (x2,6)";
+        }
         else if (body.WasDiscovered == null)
         {
             basis = "Base estimada; descubrimiento previo desconocido";
         }
+
+        if (isPlanet)
+            estimate = Math.Max(500.0, estimate);
+
+        if (isFirstDiscovery)
+            estimate *= 2.6;
 
         if (!double.IsFinite(estimate) || estimate <= 0 || estimate > long.MaxValue)
             return;
@@ -121,7 +131,7 @@ internal static class ExplorationValueEstimator
         if (kPlanet == 0)
             return false;
 
-        value = Math.Max(kPlanet + (kPlanet * Math.Pow(body.MassEarth.Value, 0.2) * PlanetMassFactor), 500);
+        value = kPlanet + (kPlanet * Math.Pow(body.MassEarth.Value, 0.2) * PlanetMassFactor);
         return double.IsFinite(value);
     }
 }

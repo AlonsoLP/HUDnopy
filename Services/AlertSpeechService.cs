@@ -18,7 +18,7 @@ namespace HUDnopy.Services;
 /// <summary>
 /// Local speech queue coordinating Piper neural TTS and Windows SAPI synthesis.
 /// </summary>
-public sealed class AlertSpeechService
+public sealed class AlertSpeechService : IDisposable
 {
     private const int MaxTacticalPendingRequests = 2;
     private const int MaxSequentialPendingRequests = 20;
@@ -27,9 +27,12 @@ public sealed class AlertSpeechService
     private readonly ConfigService _configService;
     private readonly PiperTtsService _piperTts;
     private readonly Lock _queueLock = new();
+    private readonly Lock _speakingNotifyLock = new();
     private readonly List<SpeechRequest> _pendingRequests = new();
     private SpeechRequest? _currentRequest;
     private bool _workerRunning;
+    private bool _lastNotifiedSpeaking;
+    private volatile bool _disposed;
     private HashSet<string>? _installedVoicesCache;
 
     private sealed class SpeechRequest(
@@ -50,9 +53,11 @@ public sealed class AlertSpeechService
         public DateTimeOffset EnqueuedAtUtc { get; } = EnqueuedAtUtc;
         public bool IsManualPreview { get; } = IsManualPreview;
         public bool AppendSequential { get; } = AppendSequential;
+        public bool PreSynthesizing { get; set; }
         public Task<byte[]?>? PreSynthesizedWavTask { get; set; }
         public CancellationToken CancellationToken => _cts.Token;
         public bool IsCancellationRequested => _cts.IsCancellationRequested;
+        private int _ctsDisposed;
 
         public void Cancel()
         {
@@ -65,7 +70,11 @@ public sealed class AlertSpeechService
             }
         }
 
-        public void Dispose() => _cts.Dispose();
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _ctsDisposed, 1) == 0)
+                _cts.Dispose();
+        }
     }
 
     public event Action<string>? SpeechFailed;
@@ -262,6 +271,8 @@ public sealed class AlertSpeechService
     private static void CancelAndDisposeRequest(SpeechRequest req)
     {
         req.Cancel();
+        if (req.PreSynthesizing)
+            return;
         var preTask = req.PreSynthesizedWavTask;
         if (preTask is not null && !preTask.IsCompleted)
         {
@@ -349,8 +360,45 @@ public sealed class AlertSpeechService
         }
     }
 
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _alertService.AlertTriggered -= OnAlertTriggered;
+        _alertService.AlertsChanged -= OnAlertsChanged;
+        StopSpeaking();
+    }
+
+    private void NotifySpeakingState()
+    {
+        lock (_speakingNotifyLock)
+        {
+            bool active;
+            lock (_queueLock)
+                active = _workerRunning;
+            if (active == _lastNotifiedSpeaking)
+                return;
+            _lastNotifiedSpeaking = active;
+            try
+            {
+                SpeakingStateChanged?.Invoke(active);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("AlertSpeech", $"SpeakingStateChanged listener error: {ex.Message}");
+            }
+        }
+    }
+
     private void EnqueueSpeech(SpeechRequest request)
     {
+        if (_disposed || AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice") <= 0.001f)
+        {
+            request.Dispose();
+            return;
+        }
+
         bool startWorker = false;
         SpeechRequest? requestToCancel = null;
         string mode = GetQueueMode();
@@ -436,10 +484,10 @@ public sealed class AlertSpeechService
 
     private async Task ProcessQueueAsync()
     {
-        SpeakingStateChanged?.Invoke(true);
         try
         {
-            while (true)
+            NotifySpeakingState();
+            while (!_disposed)
             {
                 SpeechRequest? next = null;
                 lock (_queueLock)
@@ -461,21 +509,6 @@ public sealed class AlertSpeechService
                     {
                         _currentRequest = null;
                         break;
-                    }
-
-                    // Pre-synthesize the next queued sentence in parallel while the current sentence plays (Piper TTS)
-                    if (_pendingRequests.Count > 0 &&
-                        string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var upcoming = _pendingRequests[0];
-                        if (upcoming.PreSynthesizedWavTask is null && !upcoming.IsCancellationRequested)
-                        {
-                            string voiceId = _configService.Current.PiperVoiceId;
-                            string lang = _configService.Current.InterfaceLanguage;
-                            int rate = Math.Clamp(_configService.Current.SpeechRate, -5, 5);
-                            upcoming.PreSynthesizedWavTask = _piperTts.TrySynthesizeWavAsync(
-                                upcoming.Text, voiceId, lang, rate, upcoming.CancellationToken);
-                        }
                     }
                 }
 
@@ -499,7 +532,7 @@ public sealed class AlertSpeechService
             lock (_queueLock)
             {
                 _currentRequest = null;
-                if (_pendingRequests.Count > 0)
+                if (!_disposed && _pendingRequests.Count > 0)
                     restart = true;
                 else
                     _workerRunning = false;
@@ -508,7 +541,63 @@ public sealed class AlertSpeechService
             if (restart)
                 _ = Task.Run(ProcessQueueAsync);
             else
-                SpeakingStateChanged?.Invoke(false);
+                NotifySpeakingState();
+        }
+    }
+
+    private void TryPreSynthesizeNextQueued()
+    {
+        if (_disposed || !string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        SpeechRequest? upcoming = null;
+        CancellationToken upcomingToken = CancellationToken.None;
+        lock (_queueLock)
+        {
+            if (_pendingRequests.Count > 0)
+            {
+                var candidate = _pendingRequests[0];
+                if (candidate.PreSynthesizedWavTask is null && !candidate.PreSynthesizing && !candidate.IsCancellationRequested)
+                {
+                    candidate.PreSynthesizing = true;
+                    upcoming = candidate;
+                    upcomingToken = candidate.CancellationToken;
+                }
+            }
+        }
+
+        if (upcoming is null)
+            return;
+
+        Task<byte[]?> synthTask;
+        try
+        {
+            string voiceId = _configService.Current.PiperVoiceId;
+            string lang = _configService.Current.InterfaceLanguage;
+            int rate = Math.Clamp(_configService.Current.SpeechRate, -5, 5);
+            synthTask = _piperTts.TrySynthesizeWavAsync(upcoming.Text, voiceId, lang, rate, upcomingToken);
+        }
+        catch
+        {
+            synthTask = Task.FromResult<byte[]?>(null);
+        }
+
+        bool shouldDisposeOnComplete = false;
+        lock (_queueLock)
+        {
+            upcoming.PreSynthesizing = false;
+            upcoming.PreSynthesizedWavTask ??= synthTask;
+            if (upcoming.IsCancellationRequested && !_pendingRequests.Contains(upcoming))
+                shouldDisposeOnComplete = true;
+        }
+
+        if (shouldDisposeOnComplete)
+        {
+            _ = synthTask.ContinueWith(static (t, state) =>
+            {
+                _ = t.Exception;
+                ((SpeechRequest)state!).Dispose();
+            }, upcoming, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }
 
@@ -527,7 +616,11 @@ public sealed class AlertSpeechService
 
     private async Task SpeakSingleAsync(SpeechRequest request)
     {
-        if (request.IsCancellationRequested)
+        if (_disposed || request.IsCancellationRequested)
+            return;
+
+        float initialGain = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
+        if (initialGain <= 0.001f)
             return;
 
         string selectedVoice = _configService.Current.SpeechVoiceName;
@@ -594,13 +687,16 @@ public sealed class AlertSpeechService
                 }
             }
 
-            if (request.IsCancellationRequested || audioStream.Length <= 44)
+            if (request.IsCancellationRequested || _disposed || audioStream.Length <= 44)
                 return;
 
             audioStream.Position = 0;
             float voiceGain = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice");
             if (voiceGain <= 0.001f)
                 return;
+
+            // Now that the current sentence has finished synthesizing, pre-synthesize the next queued sentence outside _queueLock
+            TryPreSynthesizeNextQueued();
 
             using var reader = new WaveFileReader(audioStream);
             var voiceDsp = new AudioPlaybackHelper.VoiceDspSampleProvider(
@@ -614,27 +710,34 @@ public sealed class AlertSpeechService
             var tcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             output.PlaybackStopped += (_, e) => tcs.TrySetResult(e.Exception);
 
+            object playGate = new();
+            bool playCancelled = false;
+            bool playInitialized = false;
             using var registration = request.CancellationToken.Register(() =>
             {
-                try
+                lock (playGate)
                 {
-                    output.Stop();
-                }
-                catch
-                {
+                    playCancelled = true;
+                    if (playInitialized)
+                    {
+                        try { output.Stop(); } catch { }
+                    }
                 }
                 tcs.TrySetResult(null);
             });
-
-            if (request.IsCancellationRequested)
-                return;
 
             lock (_voiceVizLock)
                 _activeVoiceProvider = voiceDsp;
             try
             {
-                output.Init(voiceDsp);
-                output.Play();
+                lock (playGate)
+                {
+                    if (playCancelled || request.IsCancellationRequested || _disposed)
+                        return;
+                    output.Init(voiceDsp);
+                    playInitialized = true;
+                    output.Play();
+                }
 
                 Exception? playError = await tcs.Task.ConfigureAwait(false);
                 if (playError != null && !request.IsCancellationRequested)

@@ -195,8 +195,13 @@ internal static class CarrierJournal
 
         if (type is "CarrierBuy" or "CarrierLocation" or "CarrierJump")
         {
+            string prevSystem = carrier.System;
             carrier.System = Text(data, "StarSystem") ?? Text(data, "Location") ?? carrier.System;
-            carrier.Body = Text(data, "Body") ?? "";
+            string? body = Text(data, "Body");
+            if (!string.IsNullOrWhiteSpace(body))
+                carrier.Body = body;
+            else if (!string.Equals(carrier.System, prevSystem, StringComparison.OrdinalIgnoreCase))
+                carrier.Body = "";
             if (!string.IsNullOrWhiteSpace(carrier.Destination) &&
                 string.Equals(carrier.System, carrier.Destination, StringComparison.OrdinalIgnoreCase))
             {

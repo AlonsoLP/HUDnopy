@@ -206,7 +206,7 @@ public sealed partial class CockpitRadioService : IDisposable
         }
     };
 
-    [GeneratedRegex(@"StreamTitle='([^']*)'", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"StreamTitle='(.*?)'(?:;|$)", RegexOptions.IgnoreCase)]
     private static partial Regex IcyTitleRegex();
     private static readonly HttpClient IcyHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
 
@@ -462,7 +462,7 @@ public sealed partial class CockpitRadioService : IDisposable
         var station = stations.FirstOrDefault(s => string.Equals(s.Id, targetId, StringComparison.OrdinalIgnoreCase))
                       ?? stations[0];
 
-        StopInternal(notify: false, preserveSleepTimer: isReconnect);
+        StopInternal(notify: false, preserveSleepTimer: true);
 
         CancellationTokenSource cts;
         CancellationToken connectToken;
@@ -516,31 +516,41 @@ public sealed partial class CockpitRadioService : IDisposable
             }, connectToken);
 
             CancellationToken icyToken;
+            bool aborted = false;
             lock (_sync)
             {
                 if (_disposed || connectToken.IsCancellationRequested || !ReferenceEquals(_connectCts, cts))
                 {
-                    output.Dispose();
-                    reader.Dispose();
-                    return (false, "Cancelled.");
+                    aborted = true;
+                    icyToken = CancellationToken.None;
                 }
-                _reader = reader;
-                _dspProvider = dsp;
-                _output = output;
-                _isPlaying = true;
-                _reconnectAttempts = 0;
-                _signalState = "locked";
-                _statusMessage = string.IsNullOrWhiteSpace(station.Genre)
-                    ? $"♪ {station.Name}"
-                    : $"♪ {station.Name} — {station.Genre}";
-                ApplyEffectiveVolumeLocked();
-                output.PlaybackStopped += (_, args) => OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
-                _output.Play();
+                else
+                {
+                    _reader = reader;
+                    _dspProvider = dsp;
+                    _output = output;
+                    _isPlaying = true;
+                    _reconnectAttempts = 0;
+                    _signalState = "locked";
+                    _statusMessage = string.IsNullOrWhiteSpace(station.Genre)
+                        ? $"♪ {station.Name}"
+                        : $"♪ {station.Name} — {station.Genre}";
+                    ApplyEffectiveVolumeLocked();
+                    output.PlaybackStopped += (_, args) => OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
+                    _output.Play();
 
-                try { _icyCts?.Cancel(); } catch { }
-                _icyCts?.Dispose();
-                _icyCts = new CancellationTokenSource();
-                icyToken = _icyCts.Token;
+                    try { _icyCts?.Cancel(); } catch { }
+                    _icyCts?.Dispose();
+                    _icyCts = new CancellationTokenSource();
+                    icyToken = _icyCts.Token;
+                }
+            }
+
+            if (aborted)
+            {
+                try { output.Dispose(); } catch { }
+                try { reader.Dispose(); } catch { }
+                return (false, "Cancelled.");
             }
 
             StartIcyMetadataLoop(station.Id, station.StreamUrl, icyToken);
@@ -554,16 +564,33 @@ public sealed partial class CockpitRadioService : IDisposable
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("CockpitRadioService", $"Stream error ({station.Name}): {ex.Message}");
+            bool scheduleNextReconnect = false;
+            int nextAttempt = 0;
+            long reconnectGen = 0;
             lock (_sync)
             {
                 if (ReferenceEquals(_connectCts, cts))
                 {
                     _isPlaying = false;
-                    _signalState = "error";
-                    _statusMessage = $"Signal lost: {station.Name}";
+                    if (isReconnect && !_disposed && _reconnectAttempts < 3)
+                    {
+                        _reconnectAttempts++;
+                        nextAttempt = _reconnectAttempts;
+                        reconnectGen = Volatile.Read(ref _sessionGeneration);
+                        scheduleNextReconnect = true;
+                        _signalState = "reconnecting";
+                        _statusMessage = $"Signal lost ({station.Name}) · Reconnecting {nextAttempt}/3...";
+                    }
+                    else
+                    {
+                        _signalState = "error";
+                        _statusMessage = $"Signal lost: {station.Name}";
+                    }
                 }
             }
             NotifyStatus();
+            if (scheduleNextReconnect)
+                ScheduleReconnectAttempt(station.Id, station.Name, nextAttempt, reconnectGen);
             return (false, $"Could not connect to {station.Name}: {ex.Message}");
         }
     }
@@ -594,12 +621,11 @@ public sealed partial class CockpitRadioService : IDisposable
     /// </summary>
     public void SetDucked(bool ducked)
     {
-        bool eff = _configService.Current.RadioAutoDuckEnabled && ducked;
         bool changed;
         lock (_sync)
         {
             bool prev = IsEffectivelyDuckedLocked();
-            _speechDucked = eff;
+            _speechDucked = ducked;
             bool next = IsEffectivelyDuckedLocked();
             changed = prev != next;
             if (changed)
@@ -614,12 +640,11 @@ public sealed partial class CockpitRadioService : IDisposable
     /// </summary>
     public void SetCombatDucked(bool combatDucked)
     {
-        bool eff = _configService.Current.RadioCombatDuckEnabled && combatDucked;
         bool changed;
         lock (_sync)
         {
             bool prev = IsEffectivelyDuckedLocked();
-            _combatDucked = eff;
+            _combatDucked = combatDucked;
             bool next = IsEffectivelyDuckedLocked();
             changed = prev != next;
             if (changed)
@@ -706,7 +731,14 @@ public sealed partial class CockpitRadioService : IDisposable
         NotifyStatus();
     }
 
-    private bool IsEffectivelyDuckedLocked() => _speechDucked || _combatDucked;
+    /// <summary>
+    /// Recomputes ducking gain immediately when Auto-Duck or Combat-Duck settings change.
+    /// </summary>
+    public void RefreshDuckingState() => RefreshMixerGain();
+
+    private bool IsEffectivelyDuckedLocked() =>
+        (_speechDucked && _configService.Current.RadioAutoDuckEnabled) ||
+        (_combatDucked && _configService.Current.RadioCombatDuckEnabled);
 
     private bool IsEffectivelyDuckedSnapshot()
     {
@@ -744,13 +776,13 @@ public sealed partial class CockpitRadioService : IDisposable
                             NotifyStatus();
                     }
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     return;
                 }
                 catch
                 {
-                    // Non-fatal: some streams do not expose ICY metadata
+                    // Non-fatal: some streams do not expose ICY metadata or experience transient HTTP timeouts
                 }
 
                 try { await Task.Delay(TimeSpan.FromSeconds(22), ct).ConfigureAwait(false); }
@@ -927,21 +959,24 @@ public sealed partial class CockpitRadioService : IDisposable
         NotifyStatus();
 
         if (shouldReconnect)
+            ScheduleReconnectAttempt(stationId, stationName, attempt, reconnectGen);
+    }
+
+    private void ScheduleReconnectAttempt(string stationId, string stationName, int attempt, long reconnectGen)
+    {
+        _ = Task.Run(async () =>
         {
-            _ = Task.Run(async () =>
+            try
             {
-                try
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(2 * attempt)).ConfigureAwait(false);
-                    if (!_disposed && Volatile.Read(ref _sessionGeneration) == reconnectGen)
-                        await PlayCoreAsync(stationId, isReconnect: true).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    AppDiagnosticsLogger.Warn("CockpitRadioService", $"Stream reconnect attempt {attempt} failed ({stationName}): {ex.Message}");
-                }
-            });
-        }
+                await Task.Delay(TimeSpan.FromSeconds(2 * attempt)).ConfigureAwait(false);
+                if (!_disposed && Volatile.Read(ref _sessionGeneration) == reconnectGen)
+                    await PlayCoreAsync(stationId, isReconnect: true).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppDiagnosticsLogger.Warn("CockpitRadioService", $"Stream reconnect attempt {attempt} failed ({stationName}): {ex.Message}");
+            }
+        });
     }
 
     private void NotifyStatus() => StatusChanged?.Invoke(GetStatus());
@@ -961,7 +996,7 @@ public sealed partial class CockpitRadioService : IDisposable
     /// smooth volume/ducking ramping, synthesized squelch/Witchspace static bursts,
     /// and real-time 24-band FFT spectrum analysis.
     /// </summary>
-    private sealed class RadioDspSampleProvider : ISampleProvider
+    internal sealed class RadioDspSampleProvider : ISampleProvider
     {
         private const int FftSize = 512;
         private const int FftM = 9; // 2^9 = 512
@@ -1068,6 +1103,8 @@ public sealed partial class CockpitRadioService : IDisposable
                 {
                     int ch = i % _channels;
                     float sample = span[i];
+                    if (!float.IsFinite(sample))
+                        sample = 0f;
 
                     // 1. Apply cabin/comms BiQuadFilter DSP
                     if (_dspMode != "hifi" && ch < _hpFilters.Length)
@@ -1075,6 +1112,8 @@ public sealed partial class CockpitRadioService : IDisposable
                         sample = _hpFilters[ch].Transform(sample);
                         sample = _lpFilters[ch].Transform(sample);
                         sample = _shelfFilters[ch].Transform(sample);
+                        if (!float.IsFinite(sample))
+                            sample = 0f;
                         if (_dspMode == "comms")
                             sample = MathF.Tanh(sample * 1.35f) * 0.85f;
                     }
@@ -1089,6 +1128,9 @@ public sealed partial class CockpitRadioService : IDisposable
                         sample = sample * (1f - env * 0.75f) + (noise + carrier) * env;
                         _staticSamplesRemaining--;
                     }
+
+                    if (!float.IsFinite(sample))
+                        sample = 0f;
 
                     // 3. Capture pre-fader sample for FFT so visualizer stays lively at any volume
                     float fftSample = sample;
@@ -1148,7 +1190,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 double adjustedDb = db + trebleTiltDb;
 
                 // Map [-54 dB .. -12 dB] -> [0.0 .. 1.0]
-                float norm = (float)Math.Clamp((adjustedDb + 54.0) / 42.0, 0.0, 1.0);
+                float norm = double.IsFinite(adjustedDb) ? (float)Math.Clamp((adjustedDb + 54.0) / 42.0, 0.0, 1.0) : 0f;
                 // Snappy attack, smooth gravity decay
                 _bands[b] = norm > _bands[b]
                     ? _bands[b] * 0.30f + norm * 0.70f

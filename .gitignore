@@ -1,10 +1,11 @@
-# Build outputs
+# Build and release outputs
 bin/
 obj/
 publish/
 dist/
 TestResults/
 test-results.xml
+release-notes.md
 installer/Output/
 .vs/
 *.user
@@ -13,15 +14,24 @@ installer/Output/
 *.tmp
 *.part
 
-# Local runtime configuration, secrets, and user certificates
+# Local runtime configuration, secrets, caches, and user certificates
 config.json
 config.json.bak
 web-certificate.dat
 frontier_capi.dat
+*.cer
+unhandled_events.jsonl
+galpedia_cache.json
+Spansh/
 logs/
 HUDnopy-Support-*.zip
+Piper/
 piper/
 whisper/
+
+# OS metadata
+Thumbs.db
+.DS_Store
 
 # Local development notes
 copilot.txt

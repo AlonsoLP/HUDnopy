@@ -51,10 +51,13 @@ internal static class AlertTranslations
             StringComparer.OrdinalIgnoreCase);
     private sealed record AlertText(string Name, string Description);
 
-    public static string GetName(string alertId, string language) =>
-        NameByIdCatalog.TryGetValue(language, out var names) && names.TryGetValue(alertId, out string? name)
-            ? name
-            : ForLanguage(language).First(definition => definition.Id == alertId).Name;
+    public static string GetName(string alertId, string language)
+    {
+        string resolved = LanguageCatalog.ResolveOrDefault(language);
+        if (NameByIdCatalog.TryGetValue(resolved, out var names) && names.TryGetValue(alertId, out string? name))
+            return name;
+        return ForLanguage(resolved).FirstOrDefault(definition => definition.Id == alertId)?.Name ?? alertId;
+    }
 
     public static IReadOnlyList<AlertDefinition> ForLanguage(string language)
     {

@@ -18,15 +18,18 @@ namespace HUDnopy.Services;
 /// <summary>
 /// Real-time alert evaluation engine for ship telemetry, missions, and Journal milestones.
 /// </summary>
-public sealed class AlertService
+public sealed class AlertService : IDisposable
 {
     private const int MaximumHistory = 20;
     private readonly ConfigService _configService;
+    private readonly GameEventHub _gameEvents;
+    private readonly Action<AppConfig> _onConfigChanged;
+    private int _disposed;
     private readonly Lock _alertsLock = new();
     private readonly List<AlertNotification> _alerts = new();
     private readonly Dictionary<string, AlertNotification> _activeAlerts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _dismissedConditions = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _missionAlertConditions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly DateTimeOffset _startedAt = DateTimeOffset.Now;
     private StateSnapshot? _previousState;
     private bool _initializedMissionConditions;
     private bool _wasExoCanSampleNext;
@@ -35,13 +38,17 @@ public sealed class AlertService
     private bool _wasRouteFuelWarningActive;
     private bool _wasScoWarningActive;
     private bool _wasFsdWearActive;
-    private bool _wasOdysseyVitalsActive;
+    private bool _wasOdysseyO2Danger;
+    private bool _wasOdysseyHpDanger;
+    private bool _wasOdysseyTempDanger;
     private bool _wasOdysseyTempWarnActive;
     private bool _wasCombatGearActive;
     private bool _wasSupercruiseAssistActive;
     private bool _wasOdysseySuitShieldsUp;
     private DateTimeOffset _lastThargoidAlertUtc = DateTimeOffset.MinValue;
     private readonly HashSet<string> _reportedServiceErrors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _seenGalnetArticleIds = new(StringComparer.OrdinalIgnoreCase);
+    private bool _galnetSeeded;
     private bool _wasCargoFullActive;
     private bool _wasFuelScoopFullActive;
     private bool _wasSilentRunningActive;
@@ -49,18 +56,20 @@ public sealed class AlertService
     private bool _wasCarrierTritiumLowActive;
     private bool _wasShieldsDownInMainShip;
     private bool _lastTargetHadShields;
-    private string _lastTargetShipName = "";
+    private string _lastTargetKey = "";
+    private string _lastWantedTargetKey = "";
     private string _lastRouteFinalSystem = "";
     private bool _hadActiveRoute;
     private bool _inCombatNow;
     private bool _hasIllicitCargoOrPassengers;
+    private DateTimeOffset _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastEmergencyDropAlertUtc = DateTimeOffset.MinValue;
     private string _lastFirstDiscoverySystem = "";
     private DateTimeOffset? _lastCarrierDepartureNotified5m;
     private DateTimeOffset? _lastCarrierDepartureNotified1m;
     private readonly List<(string ItemName, string StationName, DateTimeOffset ArrivalUtc)> _pendingTransfers = new();
-    private readonly HashSet<string> _warnedDamagedModules = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _warnedDamagedModuleLevel = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _warnedFullMaterials = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, string> _lastCgState = new();
     private readonly EliteFileWatcherService _fileWatcher;
@@ -69,9 +78,9 @@ public sealed class AlertService
     {
         get
         {
+            string language = _configService.Current.InterfaceLanguage;
             lock (_alertsLock)
             {
-                string language = _configService.Current.InterfaceLanguage;
                 return _alerts.Select(alert => CoreAlertTranslations.Translate(alert, language)).ToArray();
             }
         }
@@ -81,11 +90,12 @@ public sealed class AlertService
     {
         get
         {
+            string language = _configService.Current.InterfaceLanguage;
+            var bannerIds = SnapshotBannerAlertIds();
             lock (_alertsLock)
             {
-                string language = _configService.Current.InterfaceLanguage;
                 return _activeAlerts.Values
-                    .Where(alert => IsBannerVisualEnabled(alert.AlertId))
+                    .Where(alert => bannerIds.Contains(alert.AlertId))
                     .OrderByDescending(alert => alert.Severity)
                     .ThenByDescending(alert => alert.Timestamp)
                     .Select(alert => CoreAlertTranslations.Translate(alert, language))
@@ -102,15 +112,28 @@ public sealed class AlertService
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
+        _gameEvents = gameEvents;
         NormalizePreferences();
         _previousState = Capture(fileWatcher.State);
-        fileWatcher.StateUpdated += OnStateUpdated;
-        gameEvents.JournalEventReceived += OnJournalEvent;
-        _configService.ConfigChanged += _ =>
+        _onConfigChanged = _ =>
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
             NormalizePreferences();
             AlertsChanged?.Invoke();
         };
+        fileWatcher.StateUpdated += OnStateUpdated;
+        gameEvents.JournalEventReceived += OnJournalEvent;
+        _configService.ConfigChanged += _onConfigChanged;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        _fileWatcher.StateUpdated -= OnStateUpdated;
+        _gameEvents.JournalEventReceived -= OnJournalEvent;
+        _configService.ConfigChanged -= _onConfigChanged;
     }
 
     private void NormalizePreferences()
@@ -133,33 +156,54 @@ public sealed class AlertService
             Math.Clamp(_configService.Current.HighGravityThresholdG, 0.5, 5.0);
         _configService.Current.AlertToastDurationSeconds =
             Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15);
-        var configured = _configService.Current.AlertPreferences;
-        if (configured == null)
-            _configService.Current.AlertPreferences = configured = AlertDefinitions.CreateDefaultPreferences();
-        configured.Remove("material-low");
-
-        var defaults = AlertDefinitions.CreateDefaultPreferences();
-        foreach (var definition in AlertDefinitions.All)
+        lock (ConfigService.StateSyncRoot)
         {
-            if (!configured.TryGetValue(definition.Id, out var pref) || pref is null)
+            var configured = _configService.Current.AlertPreferences;
+            if (configured == null)
+                _configService.Current.AlertPreferences = configured = AlertDefinitions.CreateDefaultPreferences();
+            configured.Remove("material-low");
+
+            var defaults = AlertDefinitions.CreateDefaultPreferences();
+            foreach (var definition in AlertDefinitions.All)
             {
-                configured[definition.Id] = defaults[definition.Id];
-            }
-            else
-            {
-                pref.VisualStyle = AlertChannelPreferences.NormalizeVisualStyle(pref.VisualStyle);
+                if (!configured.TryGetValue(definition.Id, out var pref) || pref is null)
+                {
+                    configured[definition.Id] = defaults[definition.Id];
+                }
+                else
+                {
+                    pref.VisualStyle = AlertChannelPreferences.NormalizeVisualStyle(pref.VisualStyle);
+                }
             }
         }
     }
 
-    private bool IsBannerVisualEnabled(string alertId) =>
-        _configService.Current.AlertPreferences.TryGetValue(alertId, out var preference) &&
-        preference?.VisualEnabled == true &&
-        string.Equals(AlertChannelPreferences.NormalizeVisualStyle(preference.VisualStyle), "banner", StringComparison.Ordinal);
+    private HashSet<string> SnapshotBannerAlertIds()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            var prefs = _configService.Current.AlertPreferences;
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (prefs is null)
+                return ids;
+            foreach (var kv in prefs)
+            {
+                if (kv.Value is not null &&
+                    kv.Value.VisualEnabled &&
+                    string.Equals(AlertChannelPreferences.NormalizeVisualStyle(kv.Value.VisualStyle), "banner", StringComparison.Ordinal))
+                {
+                    ids.Add(kv.Key);
+                }
+            }
+            return ids;
+        }
+    }
 
     public static bool IsConditionAlert(string? alertId) =>
         alertId is "fuel-low" or "fuel-critical" or "overheating" or "hull-critical" or
-            "shields-down" or "interdiction" or "danger" or "cockpit-breach" or "mission-expiry";
+            "shields-down" or "interdiction" or "danger" or "cockpit-breach" or "mission-expiry" or
+            "high-gravity" or "silent-running" or "carrier-tritium-low" or "carrier-jump-countdown" or
+            "heat-damage" or "under-attack";
 
     public bool IsAlertStillRelevant(string? alertId, string? notificationId)
     {
@@ -189,7 +233,11 @@ public sealed class AlertService
                 .FirstOrDefault(kvp => string.Equals(kvp.Value.Id, notificationId, StringComparison.Ordinal))
                 .Key;
             if (keyToRemove is not null)
+            {
                 removed = _activeAlerts.Remove(keyToRemove);
+                if (removed)
+                    _dismissedConditions.Add(keyToRemove);
+            }
         }
 
         if (removed)
@@ -198,20 +246,111 @@ public sealed class AlertService
     }
 
     /// <summary>
-    /// Dismisses all currently active condition alerts (e.g. via COVAS voice command).
+    /// Dismisses all currently active visible banner alerts (e.g. via COVAS voice command).
     /// </summary>
     public int DismissAllActiveAlerts()
     {
-        int count;
+        var bannerIds = SnapshotBannerAlertIds();
+        int count = 0;
         lock (_alertsLock)
         {
-            count = _activeAlerts.Count;
+            var keysToRemove = _activeAlerts
+                .Where(kvp => bannerIds.Contains(kvp.Value.AlertId))
+                .Select(kvp => kvp.Key)
+                .ToList();
+            count = keysToRemove.Count;
             if (count == 0)
                 return 0;
-            _activeAlerts.Clear();
+            foreach (string key in keysToRemove)
+            {
+                _activeAlerts.Remove(key);
+                _dismissedConditions.Add(key);
+            }
         }
         AlertsChanged?.Invoke();
         return count;
+    }
+
+    /// <summary>
+    /// Tracks new GalNet feed articles and raises a galnet-news notification when fresh articles arrive.
+    /// </summary>
+    public void NotifyGalnetArticles(IReadOnlyList<GalnetArticle> articles)
+    {
+        if (articles is null || articles.Count == 0)
+            return;
+
+        GalnetArticle? newestUnseen = null;
+        lock (_alertsLock)
+        {
+            if (!_galnetSeeded)
+            {
+                foreach (var a in articles)
+                {
+                    string key = !string.IsNullOrWhiteSpace(a.Id) ? a.Id : a.Title;
+                    if (!string.IsNullOrWhiteSpace(key))
+                        _seenGalnetArticleIds.Add(key);
+                }
+                _galnetSeeded = true;
+                return;
+            }
+
+            foreach (var a in articles)
+            {
+                string key = !string.IsNullOrWhiteSpace(a.Id) ? a.Id : a.Title;
+                if (string.IsNullOrWhiteSpace(key))
+                    continue;
+                if (_seenGalnetArticleIds.Add(key))
+                    newestUnseen ??= a;
+            }
+        }
+
+        if (newestUnseen is not null)
+        {
+            Notify(new AlertNotification(
+                Guid.NewGuid().ToString("N"),
+                "galnet-news",
+                "Nueva noticia GalNet",
+                $"GalNet: {newestUnseen.Title}",
+                AlertSeverity.Information,
+                DateTimeOffset.Now)
+            {
+                Localization = new ActivityAlertLocalization("galnetNewsTitle", Array.Empty<object>(), "galnetNews", newestUnseen.Title)
+            });
+        }
+    }
+
+    private void ResetSessionTrackingState()
+    {
+        _inCombatNow = false;
+        _hasIllicitCargoOrPassengers = false;
+        _wasExoCanSampleNext = false;
+        _wasLimpetsReminderActive = false;
+        _wasHighGravityActive = false;
+        _wasRouteFuelWarningActive = false;
+        _wasScoWarningActive = false;
+        _wasFsdWearActive = false;
+        _wasOdysseyO2Danger = false;
+        _wasOdysseyHpDanger = false;
+        _wasOdysseyTempDanger = false;
+        _wasOdysseyTempWarnActive = false;
+        _wasCombatGearActive = false;
+        _wasSupercruiseAssistActive = false;
+        _wasOdysseySuitShieldsUp = false;
+        _wasCargoFullActive = false;
+        _wasFuelScoopFullActive = false;
+        _wasSilentRunningActive = false;
+        _wasFlightAssistOffActive = false;
+        _wasCarrierTritiumLowActive = false;
+        _wasShieldsDownInMainShip = false;
+        _lastTargetHadShields = false;
+        _lastTargetKey = "";
+        _lastWantedTargetKey = "";
+        _lastRouteFinalSystem = "";
+        _hadActiveRoute = false;
+        _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
+        _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
+        _warnedDamagedModuleLevel.Clear();
+        _warnedFullMaterials.Clear();
     }
 
     /// <summary>
@@ -275,6 +414,7 @@ public sealed class AlertService
             ClearAllActiveAlerts();
             _missionAlertConditions.Clear();
             _initializedMissionConditions = false;
+            ResetSessionTrackingState();
             return;
         }
 
@@ -296,7 +436,7 @@ public sealed class AlertService
         int lowThreshold = Math.Clamp(config.FuelLowThresholdPercent, 2, 100);
         int criticalThreshold = Math.Clamp(config.FuelCriticalThresholdPercent, 1, lowThreshold - 1);
 
-        if (state.HasFuelTelemetry && current.HasFuelCapacity && current.FuelMax > 0)
+        if (current.InMainShip && state.HasFuelTelemetry && current.HasFuelCapacity && current.FuelMax > 0)
         {
             double fuelPercent = GetFuelPercent(current);
             bool critical = fuelPercent <= criticalThreshold;
@@ -316,7 +456,7 @@ public sealed class AlertService
                 AlertSeverity.Critical,
                 new AlertLocalization("fuelCritical", current.FuelMain, current.FuelMax, fuelPercent, criticalThreshold));
         }
-        else
+        else if (current.InMainShip || state.InSRV)
         {
             bool nativeLowFuel = current.LowFuel;
             SetCondition(
@@ -326,6 +466,11 @@ public sealed class AlertService
                 "El juego indica combustible bajo; aún no se ha leído la capacidad del depósito para calcular el porcentaje.",
                 AlertSeverity.Warning,
                 new AlertLocalization("fuelUnknown"));
+            SetCondition("fuel-critical", false, "", "", AlertSeverity.Critical);
+        }
+        else
+        {
+            SetCondition("fuel-low", false, "", "", AlertSeverity.Warning);
             SetCondition("fuel-critical", false, "", "", AlertSeverity.Critical);
         }
 
@@ -341,16 +486,29 @@ public sealed class AlertService
         int hullCriticalThreshold = Math.Clamp(config.HullCriticalThresholdPercent, 1, 99);
         SetCondition(
             "hull-critical",
-            current.HasHullTelemetry && current.HullHealth < hullCriticalThreshold,
+            current.InMainShip && current.HasHullTelemetry && current.HullHealth < hullCriticalThreshold,
             "Casco crítico",
             $"Integridad del casco: {current.HullHealth:0.0}% (crítico por debajo del {hullCriticalThreshold}%).",
             AlertSeverity.Critical,
             new AlertLocalization("hullCritical", current.HullHealth, hullCriticalThreshold));
+        bool shieldsDownPrev = previous is not null &&
+            !previous.ShieldsUp &&
+            previous.InMainShip &&
+            !previous.Docked &&
+            !previous.Landed &&
+            !previous.SilentRunning &&
+            (!previous.HasLoadoutTelemetry || previous.HasShieldGenerator);
+        bool shieldsDownNow = !current.ShieldsUp &&
+            current.InMainShip &&
+            !current.Docked &&
+            !current.Landed &&
+            !current.SilentRunning &&
+            (!current.HasLoadoutTelemetry || current.HasShieldGenerator);
         SetTransitionCondition(
             "shields-down",
             hasPreviousGameStatus,
-            previous?.ShieldsUp == true,
-            !current.ShieldsUp,
+            shieldsDownPrev,
+            shieldsDownNow,
             "Escudos caídos",
             "Los escudos de la nave están desactivados.",
             AlertSeverity.Warning,
@@ -413,14 +571,18 @@ public sealed class AlertService
         }
         _wasExoCanSampleNext = exoReady;
 
-        // Odyssey On-Foot Vitals alert (low oxygen, low health, or extreme temperature)
-        bool odysseyDanger = state.OnFoot && (state.LowOxygen || state.LowHealth || state.VeryCold || state.VeryHot);
-        if (odysseyDanger && !_wasOdysseyVitalsActive)
+        // Odyssey On-Foot Vitals alert (low oxygen, low health, or extreme temperature — independent latches)
+        bool o2Danger = state.OnFoot && state.LowOxygen;
+        bool hpDanger = state.OnFoot && state.LowHealth;
+        bool tempDanger = state.OnFoot && (state.VeryCold || state.VeryHot);
+        if ((o2Danger && !_wasOdysseyO2Danger) ||
+            (hpDanger && !_wasOdysseyHpDanger) ||
+            (tempDanger && !_wasOdysseyTempDanger))
         {
             var reasons = new List<string>();
-            if (state.LowOxygen) reasons.Add("O2");
-            if (state.LowHealth) reasons.Add("HP");
-            if (state.VeryCold || state.VeryHot) reasons.Add("TEMP");
+            if (o2Danger) reasons.Add("O2");
+            if (hpDanger) reasons.Add("HP");
+            if (tempDanger) reasons.Add("TEMP");
             string reasonSummary = string.Join(" / ", reasons);
             Notify(new AlertNotification(
                 Guid.NewGuid().ToString("N"),
@@ -433,7 +595,9 @@ public sealed class AlertService
                 Localization = new ActivityAlertLocalization("odysseyVitalsTitle", Array.Empty<object>(), "odysseyVitals", reasonSummary)
             });
         }
-        _wasOdysseyVitalsActive = odysseyDanger;
+        _wasOdysseyO2Danger = o2Danger;
+        _wasOdysseyHpDanger = hpDanger;
+        _wasOdysseyTempDanger = tempDanger;
 
         // Cargo Hold Full / Near-Full alert
         int cargoThreshold = Math.Clamp(_configService.Current.CargoFullThresholdPercent, 50, 100);
@@ -475,7 +639,11 @@ public sealed class AlertService
             }
         }
 
-        bool needsLimpets = state.HasLimpetController && state.LimpetCount == 0 && (state.Docked || state.Landed);
+        bool needsLimpets = state.InMainShip &&
+            !string.Equals(state.CargoVessel, "SRV", StringComparison.OrdinalIgnoreCase) &&
+            state.HasLimpetController &&
+            state.LimpetCount == 0 &&
+            (state.Docked || state.Landed);
         if (needsLimpets && !_wasLimpetsReminderActive)
         {
             Notify(new AlertNotification(
@@ -492,23 +660,28 @@ public sealed class AlertService
         _wasLimpetsReminderActive = needsLimpets;
 
         double highGravLimit = Math.Clamp(_configService.Current.HighGravityThresholdG, 0.5, 5.0);
-        bool highGravity = state.ApproachBodyGravityG is double gVal && gVal >= highGravLimit && (state.GlideMode || !string.IsNullOrWhiteSpace(state.ApproachBodyName));
-        if (highGravity && !_wasHighGravityActive && state.ApproachBodyGravityG is double gravG)
+        bool highGravity = state.InMainShip && !state.Docked && !state.Landed && !state.InSRV && !state.OnFoot &&
+            state.ApproachBodyGravityG is double gVal && gVal >= highGravLimit &&
+            (state.GlideMode || !string.IsNullOrWhiteSpace(state.ApproachBodyName));
+        if (highGravity && state.ApproachBodyGravityG is double gravG)
         {
-            Notify(new AlertNotification(
-                Guid.NewGuid().ToString("N"),
+            SetCondition(
                 "high-gravity",
+                true,
                 "Aproximación de alta gravedad",
                 $"Cuerpo con gravedad elevada ({gravG:0.0} G). Controla la velocidad de descenso.",
                 AlertSeverity.Warning,
-                DateTimeOffset.Now)
-            {
-                Localization = new ActivityAlertLocalization("highGravityTitle", Array.Empty<object>(), "highGravity", Math.Round(gravG, 1))
-            });
+                "high-gravity",
+                !_wasHighGravityActive,
+                new ActivityAlertLocalization("highGravityTitle", Array.Empty<object>(), "highGravity", Math.Round(gravG, 1)));
+        }
+        else
+        {
+            SetCondition("high-gravity", false, "", "", AlertSeverity.Warning);
         }
         _wasHighGravityActive = highGravity;
 
-        bool routeFuelWarning = state.HasFuelCapacity && state.FuelMax > 0 &&
+        bool routeFuelWarning = state.InMainShip && state.HasFuelTelemetry && state.HasFuelCapacity && state.FuelMax > 0 &&
             (state.FuelMain / state.FuelMax) <= 0.35 &&
             (state.RouteHasNoFuelStar || state.JumpsToNextFuelStar > 1);
         if (routeFuelWarning && !_wasRouteFuelWarningActive)
@@ -526,8 +699,8 @@ public sealed class AlertService
         }
         _wasRouteFuelWarningActive = routeFuelWarning;
 
-        bool scoWarning = state.SupercruiseOverdriveActive &&
-            (state.OverHeating || (state.HasFuelCapacity && state.FuelMax > 0 && (state.FuelMain / state.FuelMax) <= 0.25));
+        bool scoWarning = state.InMainShip && state.SupercruiseOverdriveActive &&
+            (state.OverHeating || (state.HasFuelTelemetry && state.HasFuelCapacity && state.FuelMax > 0 && (state.FuelMain / state.FuelMax) <= 0.25));
         if (scoWarning && !_wasScoWarningActive)
         {
             Notify(new AlertNotification(
@@ -564,46 +737,54 @@ public sealed class AlertService
         {
             if (!module.IsVital || module.Slot.Equals("FrameShiftDrive", StringComparison.OrdinalIgnoreCase))
                 continue;
-            bool damaged = module.HealthPercent < 80;
-            if (damaged && _warnedDamagedModules.Add(module.Slot))
+            int level = module.HealthPercent < 50 ? 2 : (module.HealthPercent < 80 ? 1 : 0);
+            if (level > 0)
             {
-                bool critical = module.HealthPercent < 50;
-                Notify(new AlertNotification(
-                    Guid.NewGuid().ToString("N"),
-                    "module-damage",
-                    "Módulo crítico dañado",
-                    $"{module.DisplayName} al {module.HealthPercent:0}%.",
-                    critical ? AlertSeverity.Critical : AlertSeverity.Warning,
-                    DateTimeOffset.Now)
+                _warnedDamagedModuleLevel.TryGetValue(module.Slot, out int prevLevel);
+                if (level > prevLevel)
                 {
-                    Localization = new ActivityAlertLocalization(
-                        "moduleDamageTitle",
-                        Array.Empty<object>(),
-                        "moduleDamage",
-                        module.DisplayName,
-                        Math.Round(module.HealthPercent))
-                });
+                    _warnedDamagedModuleLevel[module.Slot] = level;
+                    bool critical = level >= 2;
+                    Notify(new AlertNotification(
+                        Guid.NewGuid().ToString("N"),
+                        "module-damage",
+                        "Módulo crítico dañado",
+                        $"{module.DisplayName} al {module.HealthPercent:0}%.",
+                        critical ? AlertSeverity.Critical : AlertSeverity.Warning,
+                        DateTimeOffset.Now)
+                    {
+                        Localization = new ActivityAlertLocalization(
+                            "moduleDamageTitle",
+                            Array.Empty<object>(),
+                            "moduleDamage",
+                            module.DisplayName,
+                            Math.Round(module.HealthPercent))
+                    });
+                }
             }
-            else if (!damaged)
+            else
             {
-                _warnedDamagedModules.Remove(module.Slot);
+                _warnedDamagedModuleLevel.Remove(module.Slot);
             }
         }
 
         // Silent Running active warning
         bool silentRunning = state.SilentRunning && state.InMainShip && !state.Docked && !state.Landed;
-        if (silentRunning && !_wasSilentRunningActive)
+        if (silentRunning)
         {
-            Notify(new AlertNotification(
-                Guid.NewGuid().ToString("N"),
+            SetCondition(
                 "silent-running",
+                true,
                 "Navegación silenciosa activa",
                 "Escudos desactivados y acumulación rápida de calor.",
                 AlertSeverity.Warning,
-                DateTimeOffset.Now)
-            {
-                Localization = new ActivityAlertLocalization("silentRunningTitle", Array.Empty<object>(), "silentRunning")
-            });
+                "silent-running",
+                !_wasSilentRunningActive,
+                new ActivityAlertLocalization("silentRunningTitle", Array.Empty<object>(), "silentRunning"));
+        }
+        else
+        {
+            SetCondition("silent-running", false, "", "", AlertSeverity.Warning);
         }
         _wasSilentRunningActive = silentRunning;
 
@@ -649,20 +830,23 @@ public sealed class AlertService
             _wasShieldsDownInMainShip = false;
         }
 
-        // Fleet Carrier low Tritium fuel warning (< 200 t)
-        bool carrierTritiumLow = state.Carrier?.Fuel is long carrierFuel and > 0 and < 200;
-        if (carrierTritiumLow && !_wasCarrierTritiumLowActive && state.Carrier?.Fuel is long tritiumVal)
+        // Fleet Carrier low Tritium fuel warning (< 200 t, including 0 t)
+        bool carrierTritiumLow = state.Carrier?.Fuel is long carrierFuel and >= 0 and < 200;
+        if (carrierTritiumLow && state.Carrier?.Fuel is long tritiumVal)
         {
-            Notify(new AlertNotification(
-                Guid.NewGuid().ToString("N"),
+            SetCondition(
                 "carrier-tritium-low",
+                true,
                 "Tritio bajo en Portanaves",
                 $"Reserva de tritio del portanaves baja ({tritiumVal} t).",
                 AlertSeverity.Warning,
-                DateTimeOffset.Now)
-            {
-                Localization = new ActivityAlertLocalization("carrierTritiumLowTitle", Array.Empty<object>(), "carrierTritiumLow", tritiumVal)
-            });
+                "carrier-tritium-low",
+                !_wasCarrierTritiumLowActive,
+                new ActivityAlertLocalization("carrierTritiumLowTitle", Array.Empty<object>(), "carrierTritiumLow", tritiumVal));
+        }
+        else
+        {
+            SetCondition("carrier-tritium-low", false, "", "", AlertSeverity.Warning);
         }
         _wasCarrierTritiumLowActive = carrierTritiumLow;
 
@@ -758,8 +942,8 @@ public sealed class AlertService
             _wasOdysseySuitShieldsUp = false;
         }
 
-        // Fleet Carrier jump countdown (5 min and 1 min warnings)
-        if (state.Carrier?.DepartureTime is DateTimeOffset depTime)
+        // Fleet Carrier jump countdown (5 min and 1 min warnings) + auto-clear on completion/cancel
+        if (state.Carrier?.DepartureTime is DateTimeOffset depTime && depTime > DateTimeOffset.UtcNow)
         {
             var rem = depTime - DateTimeOffset.UtcNow;
             string dest = string.IsNullOrWhiteSpace(state.Carrier.Destination) ? "Destino" : state.Carrier.Destination;
@@ -793,31 +977,50 @@ public sealed class AlertService
                 });
             }
         }
+        else
+        {
+            SetCondition("carrier-jump-countdown", false, "", "", AlertSeverity.Warning);
+        }
 
-        // Check completed ship/module transfers
+        // Auto-clear transient hazard banners once the hazard condition subsides
+        var utcNow = DateTimeOffset.UtcNow;
+        if (state.Docked || (!state.OverHeating && _lastHeatDamageAlertUtc != DateTimeOffset.MinValue && (utcNow - _lastHeatDamageAlertUtc).TotalSeconds >= 15))
+            SetCondition("heat-damage", false, "", "", AlertSeverity.Critical);
+        if (state.Docked || state.Supercruise || (!state.IsInDanger && !state.BeingInterdicted && _lastUnderAttackAlertUtc != DateTimeOffset.MinValue && (utcNow - _lastUnderAttackAlertUtc).TotalSeconds >= 20))
+            SetCondition("under-attack", false, "", "", AlertSeverity.Warning);
+
+        // Check completed ship/module transfers (snapshot matured items before invoking Notify outside lock)
+        List<(string ItemName, string StationName, DateTimeOffset ArrivalUtc)>? completedTransfers = null;
         lock (_pendingTransfers)
         {
             if (_pendingTransfers.Count > 0)
             {
-                var nowUtc = DateTimeOffset.UtcNow;
                 for (int i = _pendingTransfers.Count - 1; i >= 0; i--)
                 {
                     var tr = _pendingTransfers[i];
-                    if (nowUtc >= tr.ArrivalUtc)
+                    if (utcNow >= tr.ArrivalUtc)
                     {
                         _pendingTransfers.RemoveAt(i);
-                        Notify(new AlertNotification(
-                            Guid.NewGuid().ToString("N"),
-                            "transfer-complete",
-                            "Transferencia completada",
-                            $"{tr.ItemName} ha llegado a {tr.StationName}.",
-                            AlertSeverity.Information,
-                            DateTimeOffset.Now)
-                        {
-                            Localization = new ActivityAlertLocalization("transferCompleteTitle", Array.Empty<object>(), "transferComplete", tr.ItemName, tr.StationName)
-                        });
+                        completedTransfers ??= new List<(string, string, DateTimeOffset)>();
+                        completedTransfers.Add(tr);
                     }
                 }
+            }
+        }
+        if (completedTransfers is not null)
+        {
+            foreach (var tr in completedTransfers)
+            {
+                Notify(new AlertNotification(
+                    Guid.NewGuid().ToString("N"),
+                    "transfer-complete",
+                    "Transferencia completada",
+                    $"{tr.ItemName} ha llegado a {tr.StationName}.",
+                    AlertSeverity.Information,
+                    DateTimeOffset.Now)
+                {
+                    Localization = new ActivityAlertLocalization("transferCompleteTitle", Array.Empty<object>(), "transferComplete", tr.ItemName, tr.StationName)
+                });
             }
         }
     }
@@ -836,8 +1039,14 @@ public sealed class AlertService
 
     private void OnJournalEventCore(GameJournalEvent gameEvent)
     {
-        if (gameEvent.Timestamp < _startedAt)
+        if (gameEvent.IsHistorical)
             return;
+
+        if (gameEvent.EventType == "LoadGame")
+        {
+            ClearAllActiveAlerts();
+            ResetSessionTrackingState();
+        }
 
         if (TryCreateExplorationAlert(gameEvent, out var explorationAlert))
         {
@@ -927,7 +1136,12 @@ public sealed class AlertService
         else if (gameEvent.EventType == "MissionRedirected")
         {
             string dest = GetJournalText(gameEvent.Data, "NewDestinationStation", "NewDestinationSystem") ?? "Estación";
-            bool isPassenger = _fileWatcher.State.PassengerManifest.Count > 0;
+            string? missionId = JsonElementExtensions.GetStr(gameEvent.Data, "MissionID")
+                ?? (TryGetJournalNumber(gameEvent.Data, "MissionID", out double mIdNum)
+                    ? ((long)mIdNum).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : null);
+            bool isPassenger = !string.IsNullOrWhiteSpace(missionId) &&
+                _fileWatcher.State.PassengerManifest.Any(p => string.Equals(p.MissionId, missionId, StringComparison.OrdinalIgnoreCase));
             Notify(new AlertNotification(
                 Guid.NewGuid().ToString("N"),
                 isPassenger ? "passenger-alert" : "mission-redirected",
@@ -1024,6 +1238,7 @@ public sealed class AlertService
         }
         else if (gameEvent.EventType == "HeatDamage")
         {
+            _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
             Notify(new AlertNotification(
                 Guid.NewGuid().ToString("N"),
                 "heat-damage",
@@ -1037,6 +1252,7 @@ public sealed class AlertService
         }
         else if (gameEvent.EventType == "ModuleMalfunction")
         {
+            _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
             string modName = GetJournalText(gameEvent.Data, "Module_Localised", "Module") ?? "Módulo";
             Notify(new AlertNotification(
                 Guid.NewGuid().ToString("N"),
@@ -1147,13 +1363,22 @@ public sealed class AlertService
             shieldsUp.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
         {
             bool isUp = shieldsUp.GetBoolean();
-            SetCondition(
-                "shields-down",
-                !isUp,
-                "Escudos caídos",
-                "Los escudos de la nave están desactivados.",
-                AlertSeverity.Warning,
-                new AlertLocalization("shieldsDown"));
+            var st = _fileWatcher.State;
+            if (isUp)
+            {
+                SetCondition("shields-down", false, "", "", AlertSeverity.Warning);
+            }
+            else if (st.InMainShip && !st.Docked && !st.Landed && !st.SilentRunning &&
+                     (!st.HasLoadoutTelemetry || st.HasShieldGenerator))
+            {
+                SetCondition(
+                    "shields-down",
+                    true,
+                    "Escudos caídos",
+                    "Los escudos de la nave están desactivados.",
+                    AlertSeverity.Warning,
+                    new AlertLocalization("shieldsDown"));
+            }
         }
         else if (gameEvent.EventType == "CockpitBreached")
         {
@@ -1196,15 +1421,22 @@ public sealed class AlertService
         }
         else if (gameEvent.EventType == "MaterialCollected")
         {
-            var wishlist = _configService.Current.MaterialWishlist;
-            if (wishlist is { Count: > 0 })
+            string? rawName = GetJournalRawText(gameEvent.Data, "Name");
+            string? displayName = GetJournalText(gameEvent.Data, "Name_Localised", "Name");
+            string? category = GetJournalRawText(gameEvent.Data, "Category");
+            if (!string.IsNullOrWhiteSpace(rawName))
             {
-                string? rawName = GetJournalText(gameEvent.Data, "Name");
-                string? displayName = GetJournalText(gameEvent.Data, "Name_Localised", "Name");
-                string? category = GetJournalText(gameEvent.Data, "Category");
-                string id = category is not null && rawName is not null ? $"{category.ToLowerInvariant()}:{rawName.ToLowerInvariant()}" : "";
-                if ((rawName is not null && wishlist.ContainsKey(rawName)) ||
-                    (id.Length > 0 && wishlist.ContainsKey(id)))
+                string id = !string.IsNullOrWhiteSpace(category)
+                    ? $"{category.Trim().ToLowerInvariant()}:{rawName.Trim().ToLowerInvariant()}"
+                    : "";
+                bool inWishlist;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var wishlist = _configService.Current.MaterialWishlist;
+                    inWishlist = wishlist is { Count: > 0 } &&
+                        (wishlist.ContainsKey(rawName) || (id.Length > 0 && wishlist.ContainsKey(id)));
+                }
+                if (inWishlist)
                 {
                     Notify(new AlertNotification(
                         Guid.NewGuid().ToString("N"),
@@ -1218,41 +1450,42 @@ public sealed class AlertService
                             "wishlistMaterialTitle",
                             Array.Empty<object>(),
                             "wishlistMaterial",
-                            displayName ?? rawName ?? "")
+                            displayName ?? rawName)
                     });
                 }
-            }
 
-            // Check if collected material reached 100% max capacity
-            string? matRaw = GetJournalText(gameEvent.Data, "Name");
-            string? matDisplay = GetJournalText(gameEvent.Data, "Name_Localised", "Name");
-            if (!string.IsNullOrWhiteSpace(matRaw))
-            {
-                var matItem = _fileWatcher.State.MaterialsInventory.FirstOrDefault(m =>
-                    string.Equals(m.Name, matRaw, StringComparison.OrdinalIgnoreCase));
-                int newCount = TryGetJournalNumber(gameEvent.Data, "Count", out double c) ? (int)c : 0;
+                // Check if collected material reached 100% max capacity (MaterialsInventory is synced prior to event publish)
+                var inv = _fileWatcher.State.MaterialsInventory;
+                var matItem = inv.FirstOrDefault(m => string.Equals(m.Name, rawName, StringComparison.OrdinalIgnoreCase));
+                int deltaCount = TryGetJournalNumber(gameEvent.Data, "Count", out double c) ? (int)c : 0;
                 if (matItem is not null && matItem.MaxCapacity > 0)
                 {
-                    int total = Math.Max(matItem.Count, newCount);
-                    if (total >= matItem.MaxCapacity && _warnedFullMaterials.Add(matRaw))
+                    int total = Math.Max(matItem.Count, deltaCount);
+                    if (total >= matItem.MaxCapacity && _warnedFullMaterials.Add(rawName))
                     {
                         Notify(new AlertNotification(
                             Guid.NewGuid().ToString("N"),
                             "material-full",
                             "Material al máximo",
-                            $"{matDisplay ?? matRaw} ha alcanzado el 100% ({matItem.MaxCapacity}).",
+                            $"{displayName ?? rawName} ha alcanzado el 100% ({matItem.MaxCapacity}).",
                             AlertSeverity.Information,
                             gameEvent.Timestamp)
                         {
-                            Localization = new ActivityAlertLocalization("materialFullTitle", Array.Empty<object>(), "materialFull", matDisplay ?? matRaw, matItem.MaxCapacity)
+                            Localization = new ActivityAlertLocalization("materialFullTitle", Array.Empty<object>(), "materialFull", displayName ?? rawName, matItem.MaxCapacity)
                         });
                     }
                     else if (total < matItem.MaxCapacity)
                     {
-                        _warnedFullMaterials.Remove(matRaw);
+                        _warnedFullMaterials.Remove(rawName);
                     }
                 }
             }
+        }
+        else if (gameEvent.EventType is "MaterialDiscarded" or "MaterialTrade" or "Synthesis" or "EngineerCraft" or "TechnologyBroker")
+        {
+            var inv = _fileWatcher.State.MaterialsInventory;
+            _warnedFullMaterials.RemoveWhere(name =>
+                !inv.Any(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase) && m.MaxCapacity > 0 && m.Count >= m.MaxCapacity));
         }
         else if (gameEvent.EventType is "RepairAll" or "Resurrect" ||
                  gameEvent.EventType == "Repair" && JournalEventHelpers.IsLifeSupportRepair(gameEvent.Data))
@@ -1267,14 +1500,18 @@ public sealed class AlertService
         if (!data.TryGetProperty("TargetLocked", out var locked) || locked.ValueKind != System.Text.Json.JsonValueKind.True)
         {
             _lastTargetHadShields = false;
-            _lastTargetShipName = "";
+            _lastTargetKey = "";
+            _lastWantedTargetKey = "";
             return;
         }
         string ship = GetJournalText(data, "Ship_Localised", "Ship") ?? "Objetivo";
-        if (!string.Equals(ship, _lastTargetShipName, StringComparison.OrdinalIgnoreCase))
+        string pilot = GetJournalText(data, "PilotName_Localised", "PilotName") ?? "";
+        string targetKey = string.IsNullOrWhiteSpace(pilot) ? ship : $"{pilot}|{ship}";
+        if (!string.Equals(targetKey, _lastTargetKey, StringComparison.OrdinalIgnoreCase))
         {
-            _lastTargetShipName = ship;
+            _lastTargetKey = targetKey;
             _lastTargetHadShields = false;
+            _lastWantedTargetKey = "";
         }
         if (TryGetJournalNumber(data, "ShieldHealth", out double shieldPct))
         {
@@ -1300,12 +1537,15 @@ public sealed class AlertService
 
         if (!TryGetJournalNumber(data, "ScanStage", out double stage) || stage < 3)
             return;
-        string? legal = GetJournalText(data, "LegalStatus");
+        string? legal = GetJournalRawText(data, "LegalStatus");
         if (!string.Equals(legal, "Wanted", StringComparison.OrdinalIgnoreCase))
             return;
         if (!TryGetJournalNumber(data, "Bounty", out double bounty) || bounty < 200_000)
             return;
+        if (string.Equals(_lastWantedTargetKey, targetKey, StringComparison.OrdinalIgnoreCase))
+            return;
 
+        _lastWantedTargetKey = targetKey;
         Notify(new AlertNotification(
             Guid.NewGuid().ToString("N"),
             "wanted-target",
@@ -1487,6 +1727,8 @@ public sealed class AlertService
     private void EvaluatePlayerMessageAlert(GameJournalEvent gameEvent)
     {
         string? channel = GetJournalText(gameEvent.Data, "Channel");
+        string? rawSender = GetJournalRawText(gameEvent.Data, "From");
+        string? rawMessage = GetJournalRawText(gameEvent.Data, "Message");
         string sender = GetJournalText(gameEvent.Data, "From_Localised", "From") ?? "CMDR";
         string message = GetJournalText(gameEvent.Data, "Message_Localised", "Message") ?? "";
         if (string.IsNullOrWhiteSpace(message))
@@ -1494,7 +1736,11 @@ public sealed class AlertService
 
         if (channel is not null && channel.Equals("npc", StringComparison.OrdinalIgnoreCase) &&
             _fileWatcher.State.PassengerManifest.Count > 0 &&
-            (sender.Contains("Passenger", StringComparison.OrdinalIgnoreCase) ||
+            ((rawSender?.Contains("Passenger", StringComparison.OrdinalIgnoreCase) == true) ||
+             (rawMessage?.Contains("Passenger", StringComparison.OrdinalIgnoreCase) == true) ||
+             (rawMessage?.Contains("HullDamage", StringComparison.OrdinalIgnoreCase) == true) ||
+             (rawMessage?.Contains("Unhappy", StringComparison.OrdinalIgnoreCase) == true) ||
+             sender.Contains("Passenger", StringComparison.OrdinalIgnoreCase) ||
              message.Contains("passenger", StringComparison.OrdinalIgnoreCase) ||
              message.Contains("unhappy", StringComparison.OrdinalIgnoreCase) ||
              message.Contains("hull", StringComparison.OrdinalIgnoreCase)))
@@ -1538,10 +1784,15 @@ public sealed class AlertService
     {
         var data = gameEvent.Data;
         string sys = GetJournalText(data, "StarSystem") ?? "System";
+        string? rawSec = GetJournalRawText(data, "SystemSecurity");
         string? sec = GetJournalText(data, "SystemSecurity_Localised", "SystemSecurity");
-        bool isAnarchyOrLow = sec is not null && (
-            sec.Contains("Anarchy", StringComparison.OrdinalIgnoreCase) ||
-            sec.Contains("Low", StringComparison.OrdinalIgnoreCase));
+        bool isAnarchyOrLow =
+            (rawSec is not null && (
+                rawSec.Contains("Anarchy", StringComparison.OrdinalIgnoreCase) ||
+                rawSec.Contains("Low", StringComparison.OrdinalIgnoreCase))) ||
+            (sec is not null && (
+                sec.Contains("Anarchy", StringComparison.OrdinalIgnoreCase) ||
+                sec.Contains("Low", StringComparison.OrdinalIgnoreCase)));
         bool isHostilePower = data.TryGetProperty("PowerplayState", out var pp) &&
             pp.ValueKind == System.Text.Json.JsonValueKind.String &&
             (pp.GetString()?.Contains("Hostile", StringComparison.OrdinalIgnoreCase) == true);
@@ -1549,7 +1800,7 @@ public sealed class AlertService
         if (!isAnarchyOrLow && !isHostilePower)
             return;
 
-        string status = isHostilePower ? "Hostile Powerplay" : (sec ?? "Anarchy");
+        string status = isHostilePower ? "Hostile Powerplay" : (sec ?? rawSec ?? "Anarchy");
         Notify(new AlertNotification(
             Guid.NewGuid().ToString("N"),
             "hostile-system",
@@ -1567,11 +1818,12 @@ public sealed class AlertService
         var data = gameEvent.Data;
         if (gameEvent.EventType == "Promotion")
         {
-            foreach (string rankField in new[] { "Combat", "Trade", "Explore", "Exobiologist", "Mercenary", "CQC", "Federation", "Empire" })
+            foreach (string rankField in new[] { "Combat", "Trade", "Explore", "Exobiologist", "Soldier", "Mercenary", "CQC", "Federation", "Empire" })
             {
                 if (TryGetJournalNumber(data, rankField, out double rankVal))
                 {
-                    string label = $"{rankField} ({(int)rankVal})";
+                    string displayRank = rankField == "Soldier" ? "Mercenary" : rankField;
+                    string label = $"{displayRank} ({(int)rankVal})";
                     Notify(new AlertNotification(
                         Guid.NewGuid().ToString("N"),
                         "rank-promotion",
@@ -1751,7 +2003,7 @@ public sealed class AlertService
         }
     }
 
-    private static bool TryCreateExplorationAlert(
+    private bool TryCreateExplorationAlert(
         GameJournalEvent gameEvent,
         out AlertNotification alert)
     {
@@ -1764,7 +2016,7 @@ public sealed class AlertService
         {
             case "FSSDiscoveryScan":
                 title = "Barrido FSS completado";
-                int bodies = TryGetJournalNumber(data, "Bodies", out var bodyCount)
+                int bodies = TryGetJournalNumber(data, new[] { "BodyCount", "Bodies" }, out var bodyCount)
                     ? (int)bodyCount
                     : 0;
                 message = bodies > 0
@@ -1816,8 +2068,8 @@ public sealed class AlertService
                 title = "Exobiología analizada";
                 string? journalSpecies = GetJournalText(data, "Species_Localised", "Species");
                 string species = journalSpecies ?? "Especie orgánica";
-                string genus = GetJournalText(data, "Genus") ?? "";
-                string body = GetJournalText(data, "Body") ?? "";
+                string genus = GetJournalText(data, "Genus_Localised", "Genus") ?? "";
+                string body = ResolveOrganicBodyName(data);
                 message = string.Join(" · ", new[] { species, genus, body }
                     .Where(value => !string.IsNullOrWhiteSpace(value)));
                 var organicParts = new List<object>
@@ -1834,7 +2086,7 @@ public sealed class AlertService
                 string? journalCodexName = GetJournalText(data, "Name_Localised", "Name");
                 string codexName = journalCodexName ?? "Nuevo descubrimiento";
                 string? category = GetJournalText(data, "Category_Localised", "Category");
-                string? region = GetJournalText(data, "Region");
+                string? region = GetJournalText(data, "Region_Localised", "Region");
                 message = string.Join(" · ", new[] { codexName, category, region }
                     .Where(value => !string.IsNullOrWhiteSpace(value)));
                 var codexParts = new List<object>
@@ -2151,6 +2403,35 @@ public sealed class AlertService
         return true;
     }
 
+    private string ResolveOrganicBodyName(System.Text.Json.JsonElement data)
+    {
+        if (GetJournalText(data, "BodyName") is string bn)
+            return bn;
+        if (TryGetJournalNumber(data, "Body", out double bodyIdVal))
+        {
+            int bodyId = (int)bodyIdVal;
+            var matched = _fileWatcher.State.ExplorationBodies.FirstOrDefault(b => b.BodyId == bodyId);
+            if (matched is not null && !string.IsNullOrWhiteSpace(matched.BodyName))
+                return matched.BodyName;
+            if (!string.IsNullOrWhiteSpace(_fileWatcher.State.BodyName))
+                return _fileWatcher.State.BodyName;
+            return $"Body {bodyId}";
+        }
+        return GetJournalText(data, "Body") ?? "";
+    }
+
+    private static string? GetJournalRawText(System.Text.Json.JsonElement data, params string[] propertyNames)
+    {
+        foreach (string propertyName in propertyNames)
+        {
+            string? text = JsonElementExtensions.GetStr(data, propertyName);
+            if (!string.IsNullOrWhiteSpace(text))
+                return text;
+        }
+
+        return null;
+    }
+
     private static string? GetJournalText(System.Text.Json.JsonElement data, params string[] propertyNames)
     {
         foreach (string propertyName in propertyNames)
@@ -2286,6 +2567,11 @@ public sealed class AlertService
             if (!isActive)
             {
                 changed = _activeAlerts.Remove(conditionKey);
+                _dismissedConditions.Remove(conditionKey);
+            }
+            else if (_dismissedConditions.Contains(conditionKey))
+            {
+                return;
             }
             else if (!wasActive || existing!.Severity != severity)
             {
@@ -2319,8 +2605,21 @@ public sealed class AlertService
             alert.Severity == AlertSeverity.Information)
             return;
 
-        _configService.Current.AlertPreferences.TryGetValue(alert.AlertId, out var preference);
-        preference ??= new AlertChannelPreferences();
+        AlertChannelPreferences preference;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.AlertPreferences.TryGetValue(alert.AlertId, out var rawPref);
+            preference = rawPref is null
+                ? new AlertChannelPreferences()
+                : new AlertChannelPreferences
+                {
+                    VisualEnabled = rawPref.VisualEnabled,
+                    VisualStyle = AlertChannelPreferences.NormalizeVisualStyle(rawPref.VisualStyle),
+                    SoundEnabled = rawPref.SoundEnabled,
+                    SoundProfile = rawPref.SoundProfile,
+                    VoiceEnabled = rawPref.VoiceEnabled
+                };
+        }
         var translated = CoreAlertTranslations.Translate(alert, _configService.Current.InterfaceLanguage);
 
         if (preference.VisualEnabled)
@@ -2336,7 +2635,9 @@ public sealed class AlertService
                 if (_alerts.Count > MaximumHistory)
                     _alerts.RemoveRange(MaximumHistory, _alerts.Count - MaximumHistory);
 
-                if (useBanner && !_activeAlerts.Values.Any(a => string.Equals(a.Id, alert.Id, StringComparison.Ordinal)))
+                if (useBanner &&
+                    !_dismissedConditions.Contains(alert.AlertId) &&
+                    !_activeAlerts.Values.Any(a => string.Equals(a.Id, alert.Id, StringComparison.Ordinal)))
                     _activeAlerts[alert.AlertId] = alert;
             }
 
@@ -2357,6 +2658,7 @@ public sealed class AlertService
         {
             changed = _activeAlerts.Count > 0;
             _activeAlerts.Clear();
+            _dismissedConditions.Clear();
         }
 
         if (changed)
@@ -2371,6 +2673,10 @@ public sealed class AlertService
         state.HasStatusTelemetry,
         state.HasLoadoutTelemetry,
         state.HasShieldGenerator,
+        state.InMainShip,
+        state.Docked,
+        state.Landed,
+        state.SilentRunning,
         state.CockpitBreached,
         state.HasFuelCapacity,
         state.HasHullTelemetry,
@@ -2388,6 +2694,10 @@ public sealed class AlertService
         bool HasStatusTelemetry,
         bool HasLoadoutTelemetry,
         bool HasShieldGenerator,
+        bool InMainShip,
+        bool Docked,
+        bool Landed,
+        bool SilentRunning,
         bool CockpitBreached,
         bool HasFuelCapacity,
         bool HasHullTelemetry,

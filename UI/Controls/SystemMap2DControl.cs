@@ -59,6 +59,8 @@ public sealed class SystemMap2DControl : Border
         if (bodies is null || bodies.Count == 0)
         {
             _canvas.Children.Clear();
+            _canvas.Width = double.NaN;
+            _canvas.Height = 150;
             _lastSignature = "";
             return;
         }
@@ -69,10 +71,23 @@ public sealed class SystemMap2DControl : Border
         foreach (var b in bodies)
         {
             sigHash.Add(b.Id);
+            sigHash.Add(b.BodyName, StringComparer.Ordinal);
+            sigHash.Add(b.PlanetClass, StringComparer.Ordinal);
+            sigHash.Add(b.StarType, StringComparer.Ordinal);
             sigHash.Add(b.WasMapped);
+            sigHash.Add(b.HasCompletedMapping);
             sigHash.Add(b.BiologicalSignalCount);
             sigHash.Add(b.DataSource, StringComparer.Ordinal);
+            sigHash.Add(b.Parents.Count);
+            sigHash.Add(b.DirectParentBodyId);
+            sigHash.Add(b.BarycentreId);
+            sigHash.Add(b.AtmosphereType, StringComparer.Ordinal);
+            sigHash.Add(b.SurfaceGravity);
+            sigHash.Add(b.Landable);
+            sigHash.Add(b.TerraformState, StringComparer.Ordinal);
             sigHash.Add(b.Stations.Count);
+            foreach (string st in b.Stations)
+                sigHash.Add(st, StringComparer.Ordinal);
             sigHash.Add(b.Rings.Count);
         }
         string sig = $"{systemName}|{bodies.Count}|{sigHash.ToHashCode()}";

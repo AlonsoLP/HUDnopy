@@ -129,67 +129,71 @@ public partial class WebServerService
 
             app.MapPost("/api/radio", async (HttpContext context) =>
             {
-                if (CockpitRadio is null)
+                string action;
+                string stationId;
+                int? volume;
+                string dspMode;
+                int? sleepMinutes;
+                bool? optAutoDuck, optSquelch, optCombatDuck, optWitchspace;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "stop").Trim().ToLowerInvariant();
+                    stationId = (JsonElementExtensions.GetStr(doc.RootElement, "stationId") ?? "").Trim();
+                    volume = JsonElementExtensions.GetInt(doc.RootElement, "volume");
+                    dspMode = (JsonElementExtensions.GetStr(doc.RootElement, "dspMode") ?? "").Trim();
+                    sleepMinutes = JsonElementExtensions.GetInt(doc.RootElement, "sleepMinutes");
+                    optAutoDuck = GetOptionalBool(doc.RootElement, "autoDuck");
+                    optSquelch = GetOptionalBool(doc.RootElement, "squelch");
+                    optCombatDuck = GetOptionalBool(doc.RootElement, "combatDuck");
+                    optWitchspace = GetOptionalBool(doc.RootElement, "witchspaceStatic");
+                }
+                var radio = CockpitRadio;
+                if (radio is null)
                 {
                     await WriteJsonAsync(context, new { success = false, message = "Cockpit Radio unavailable." });
                     return;
                 }
-                string action = "stop";
-                string stationId = "";
-                int? volume = null;
-                string dspMode = "";
-                int? sleepMinutes = null;
-                bool? optAutoDuck = null, optSquelch = null, optCombatDuck = null, optWitchspace = null;
-                using (var doc = await TryReadJsonBodyAsync(context))
-                {
-                    if (doc is not null)
-                    {
-                        action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "stop").Trim().ToLowerInvariant();
-                        stationId = (JsonElementExtensions.GetStr(doc.RootElement, "stationId") ?? "").Trim();
-                        volume = JsonElementExtensions.GetInt(doc.RootElement, "volume");
-                        dspMode = (JsonElementExtensions.GetStr(doc.RootElement, "dspMode") ?? "").Trim();
-                        sleepMinutes = JsonElementExtensions.GetInt(doc.RootElement, "sleepMinutes");
-                        if (doc.RootElement.TryGetProperty("autoDuck", out var ad) && (ad.ValueKind == JsonValueKind.True || ad.ValueKind == JsonValueKind.False)) optAutoDuck = ad.GetBoolean();
-                        if (doc.RootElement.TryGetProperty("squelch", out var sq) && (sq.ValueKind == JsonValueKind.True || sq.ValueKind == JsonValueKind.False)) optSquelch = sq.GetBoolean();
-                        if (doc.RootElement.TryGetProperty("combatDuck", out var cd) && (cd.ValueKind == JsonValueKind.True || cd.ValueKind == JsonValueKind.False)) optCombatDuck = cd.GetBoolean();
-                        if (doc.RootElement.TryGetProperty("witchspaceStatic", out var ws) && (ws.ValueKind == JsonValueKind.True || ws.ValueKind == JsonValueKind.False)) optWitchspace = ws.GetBoolean();
-                    }
-                }
                 if (action == "play")
                 {
-                    var (ok, msg) = await CockpitRadio.PlayAsync(stationId);
+                    var (ok, msg) = await radio.PlayAsync(stationId);
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = ok, message = msg, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "next")
                 {
-                    var (ok, msg) = await CockpitRadio.PlayNextAsync();
+                    var (ok, msg) = await radio.PlayNextAsync();
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = ok, message = msg, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "prev")
                 {
-                    var (ok, msg) = await CockpitRadio.PlayPreviousAsync();
+                    var (ok, msg) = await radio.PlayPreviousAsync();
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = ok, message = msg, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "favorite")
                 {
-                    bool isFav = CockpitRadio.ToggleFavorite(stationId);
+                    bool isFav = radio.ToggleFavorite(stationId);
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, isFavorite = isFav, status = CockpitRadio.GetStatus(), presets = CockpitRadio.GetPresetStations() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = true, isFavorite = isFav, status = radio.GetStatus(), presets = radio.GetPresetStations() }, camelCase: true);
                 }
                 else if (action == "dsp" && !string.IsNullOrWhiteSpace(dspMode))
                 {
-                    CockpitRadio.SetDspMode(dspMode);
+                    radio.SetDspMode(dspMode);
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "sleep" && sleepMinutes.HasValue)
                 {
-                    CockpitRadio.SetSleepTimerMinutes(sleepMinutes.Value);
+                    radio.SetSleepTimerMinutes(sleepMinutes.Value);
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "options")
                 {
@@ -198,54 +202,57 @@ public partial class WebServerService
                     if (optCombatDuck.HasValue) _configService.Current.RadioCombatDuckEnabled = optCombatDuck.Value;
                     if (optWitchspace.HasValue) _configService.Current.RadioWitchspaceStaticEnabled = optWitchspace.Value;
                     _configService.Save();
+                    radio.RefreshDuckingState();
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "volume" && volume.HasValue)
                 {
-                    CockpitRadio.SetVolumePercent(volume.Value);
+                    radio.SetVolumePercent(volume.Value);
                     _configService.Save();
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else
                 {
-                    CockpitRadio.Stop();
+                    radio.Stop();
                     await BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, status = CockpitRadio.GetStatus() }, camelCase: true);
+                    await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
             });
 
             app.MapPost("/api/audio/mixer", async (HttpContext context) =>
             {
                 using var doc = await TryReadJsonBodyAsync(context);
-                if (doc is not null)
+                if (doc is null)
                 {
-                    var root = doc.RootElement;
-                    var cfg = _configService.Current;
-                    if (JsonElementExtensions.GetInt(root, "masterVolume") is int mv) cfg.AudioMasterVolumePercent = Math.Clamp(mv, 0, 100);
-                    if (JsonElementExtensions.GetInt(root, "voiceVolume") is int vv) cfg.AudioVoiceVolumePercent = Math.Clamp(vv, 0, 100);
-                    if (JsonElementExtensions.GetInt(root, "alertsVolume") is int av) cfg.AlertSoundVolumePercent = Math.Clamp(av, 0, 100);
-                    if (JsonElementExtensions.GetInt(root, "radioVolume") is int rv) cfg.RadioVolumePercent = Math.Clamp(rv, 0, 100);
-                    if (root.TryGetProperty("masterMuted", out var mm) && (mm.ValueKind == JsonValueKind.True || mm.ValueKind == JsonValueKind.False)) cfg.AudioMasterMuted = mm.GetBoolean();
-                    if (root.TryGetProperty("voiceMuted", out var vm) && (vm.ValueKind == JsonValueKind.True || vm.ValueKind == JsonValueKind.False)) cfg.AudioVoiceMuted = vm.GetBoolean();
-                    if (root.TryGetProperty("alertsMuted", out var am) && (am.ValueKind == JsonValueKind.True || am.ValueKind == JsonValueKind.False)) cfg.AudioAlertsMuted = am.GetBoolean();
-                    if (root.TryGetProperty("radioMuted", out var rm) && (rm.ValueKind == JsonValueKind.True || rm.ValueKind == JsonValueKind.False)) cfg.AudioRadioMuted = rm.GetBoolean();
-                    if (JsonElementExtensions.GetStr(root, "voiceDspMode") is string vd && !string.IsNullOrWhiteSpace(vd)) cfg.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(vd);
-                    if (root.TryGetProperty("rogerBeep", out var rb) && (rb.ValueKind == JsonValueKind.True || rb.ValueKind == JsonValueKind.False)) cfg.AudioRogerBeepEnabled = rb.GetBoolean();
-                    if (root.TryGetProperty("deckClick", out var dc) && (dc.ValueKind == JsonValueKind.True || dc.ValueKind == JsonValueKind.False)) cfg.AudioDeckClickEnabled = dc.GetBoolean();
-                    _configService.Save();
-                    CockpitRadio?.RefreshMixerGain();
-                    await BroadcastStateAsync();
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                    return;
                 }
+                var root = doc.RootElement;
+                var cfg = _configService.Current;
+                if (JsonElementExtensions.GetInt(root, "masterVolume") is int mv) cfg.AudioMasterVolumePercent = Math.Clamp(mv, 0, 100);
+                if (JsonElementExtensions.GetInt(root, "voiceVolume") is int vv) cfg.AudioVoiceVolumePercent = Math.Clamp(vv, 0, 100);
+                if (JsonElementExtensions.GetInt(root, "alertsVolume") is int av) cfg.AlertSoundVolumePercent = Math.Clamp(av, 0, 100);
+                if (JsonElementExtensions.GetInt(root, "radioVolume") is int rv) cfg.RadioVolumePercent = Math.Clamp(rv, 0, 100);
+                if (GetOptionalBool(root, "masterMuted") is bool mm) cfg.AudioMasterMuted = mm;
+                if (GetOptionalBool(root, "voiceMuted") is bool vm) cfg.AudioVoiceMuted = vm;
+                if (GetOptionalBool(root, "alertsMuted") is bool am) cfg.AudioAlertsMuted = am;
+                if (GetOptionalBool(root, "radioMuted") is bool rm) cfg.AudioRadioMuted = rm;
+                if (JsonElementExtensions.GetStr(root, "voiceDspMode") is string vd && !string.IsNullOrWhiteSpace(vd)) cfg.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(vd);
+                if (GetOptionalBool(root, "rogerBeep") is bool rb) cfg.AudioRogerBeepEnabled = rb;
+                if (GetOptionalBool(root, "deckClick") is bool dc) cfg.AudioDeckClickEnabled = dc;
+                _configService.Save();
+                CockpitRadio?.RefreshMixerGain();
+                await BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = true }, camelCase: true);
             });
 
             app.MapGet("/api/state", async context =>
             {
-                context.Response.ContentType = "application/json; charset=utf-8";
                 var payload = BuildFullPayload();
-                await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+                await WriteJsonAsync(context, payload);
             });
 
             app.MapPost("/api/command/{actionId}", async (HttpContext context, string actionId) =>
@@ -260,13 +267,12 @@ public partial class WebServerService
                         return;
                     }
                 }
-                var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId);
+                var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId, context.RequestAborted);
                 if (!string.IsNullOrWhiteSpace(message))
                     SetStatusBarMessage(success ? $"✓ {message}" : $"⚠ {message}", notifyDesktop: true);
-                context.Response.ContentType = "application/json; charset=utf-8";
                 var state = _fileWatcher.State;
                 string language = _configService.Current.InterfaceLanguage;
-                await context.Response.WriteAsync(JsonSerializer.Serialize(new
+                await WriteJsonAsync(context, new
                 {
                     success,
                     message,
@@ -275,72 +281,66 @@ public partial class WebServerService
                     onFootStatus = FlightTranslations.OnFootStatus(state, language),
                     operationsView = BuildOperationsView(state, language),
                     carrierView = GetCarrierView(state.Carrier, language)
-                }));
+                });
             });
 
             app.MapGet("/api/spansh/nearest", async (HttpContext context) =>
             {
-                context.Response.ContentType = "application/json; charset=utf-8";
                 string serviceKey = context.Request.Query["service"].ToString();
                 var st = _fileWatcher.State;
-                var (ok, results, msg) = await _spanshSystemDataService.SearchNearestServicesAsync(serviceKey, st.CurrentSystem, st.StarPos);
-                await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = ok, message = msg, results }, CamelCaseJsonOptions));
+                var (ok, results, msg) = await _spanshSystemDataService.SearchNearestServicesAsync(serviceKey, st.CurrentSystem, st.StarPos, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
             });
 
             app.MapGet("/api/spansh/bodies", async (HttpContext context) =>
             {
-                context.Response.ContentType = "application/json; charset=utf-8";
                 string query = context.Request.Query["query"].ToString();
                 var st = _fileWatcher.State;
-                var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos);
-                await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = ok, message = msg, results }, CamelCaseJsonOptions));
+                var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos, ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
             });
 
             app.MapGet("/api/spansh/carriers", async (HttpContext context) =>
             {
-                context.Response.ContentType = "application/json; charset=utf-8";
                 string service = context.Request.Query["service"].ToString();
                 var st = _fileWatcher.State;
-                var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos);
-                await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = ok, message = msg, results }, CamelCaseJsonOptions));
+                var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos, ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
             });
 
             app.MapGet("/api/ardent/market", async (HttpContext context) =>
             {
-                context.Response.ContentType = "application/json; charset=utf-8";
                 if (_ardentMarket is null)
                 {
-                    await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = false, message = "Ardent Market service unavailable.", offers = Array.Empty<object>() }));
+                    await WriteJsonAsync(context, new { success = false, message = "Ardent Market service unavailable.", offers = Array.Empty<object>() });
                     return;
                 }
                 string commodity = context.Request.Query["commodity"].ToString();
                 string mode = context.Request.Query["mode"].ToString();
-                var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, string.IsNullOrWhiteSpace(mode) ? "sell" : mode);
-                await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = ok, message = msg, offers }, CamelCaseJsonOptions));
+                var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, string.IsNullOrWhiteSpace(mode) ? "sell" : mode, ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, offers }, camelCase: true);
             });
 
             app.MapGet("/api/dssa/nearest", async (HttpContext context) =>
             {
-                context.Response.ContentType = "application/json; charset=utf-8";
                 if (_edastroCanonn is null)
                 {
-                    await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = false, message = "EDAstro DSSA service unavailable.", carriers = Array.Empty<object>() }));
+                    await WriteJsonAsync(context, new { success = false, message = "EDAstro DSSA service unavailable.", carriers = Array.Empty<object>() });
                     return;
                 }
-                var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync();
-                await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = ok, message = msg, carriers }, CamelCaseJsonOptions));
+                var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync(ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, carriers }, camelCase: true);
             });
 
             app.MapPost("/api/bgs/refresh", async (HttpContext context) =>
             {
-                context.Response.ContentType = "application/json; charset=utf-8";
                 if (_eliteBgsWatchlist is null)
                 {
-                    await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = false, message = "EliteBGS Watchlist unavailable." }));
+                    await WriteJsonAsync(context, new { success = false, message = "EliteBGS Watchlist unavailable." });
                     return;
                 }
-                var (ok, items, msg) = await _eliteBgsWatchlist.RefreshAsync();
-                await context.Response.WriteAsync(JsonSerializer.Serialize(new { success = ok, message = msg, count = items.Count }));
+                var (ok, items, msg) = await _eliteBgsWatchlist.RefreshAsync(context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, count = items.Count });
             });
 
             app.MapPost("/api/services/refresh", async (HttpContext context) =>
@@ -396,7 +396,7 @@ public partial class WebServerService
                     return;
                 }
                 string sys = _fileWatcher.State.CurrentSystem;
-                var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys);
+                var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = intel is not null, intel }, camelCase: true);
             });
 
@@ -443,11 +443,16 @@ public partial class WebServerService
 
             app.MapPost("/api/system-note", async (HttpContext context) =>
             {
-                string note = "";
+                string note;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null)
-                        note = JsonElementExtensions.GetStr(doc.RootElement, "note") ?? "";
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    note = JsonElementExtensions.GetStr(doc.RootElement, "note") ?? "";
                 }
 
                 string sys = _fileWatcher.State.CurrentSystem;
@@ -456,10 +461,14 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { success = false, message = "No active star system." });
                     return;
                 }
-                if (string.IsNullOrWhiteSpace(note))
-                    _configService.Current.SystemNotes.Remove(sys);
-                else
-                    _configService.Current.SystemNotes[sys] = note.Trim();
+                lock (ConfigService.StateSyncRoot)
+                {
+                    _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    if (string.IsNullOrWhiteSpace(note))
+                        _configService.Current.SystemNotes.Remove(sys);
+                    else
+                        _configService.Current.SystemNotes[sys] = note.Trim();
+                }
                 _configService.Save();
                 _fileWatcher.SyncCurrentSystemNote();
                 if (_communitySync is not null && _configService.Current.EnableEdsmSync)
@@ -474,7 +483,7 @@ public partial class WebServerService
                 double range = double.TryParse(context.Request.Query["range"].ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double r) ? r : 50;
                 var st = _fileWatcher.State;
                 long usedMass = st.Carrier is { Capacity: > 0, FreeSpace: >= 0 } fc ? Math.Max(0, fc.Capacity.Value - fc.FreeSpace.Value) : 0;
-                var (ok, waypoints, msg) = await _spanshSystemDataService.PlotSpanshRouteAsync(string.IsNullOrWhiteSpace(mode) ? "neutron" : mode, st.CurrentSystem, toSys, range, usedMass);
+                var (ok, waypoints, msg) = await _spanshSystemDataService.PlotSpanshRouteAsync(string.IsNullOrWhiteSpace(mode) ? "neutron" : mode, st.CurrentSystem, toSys, range, usedMass, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = ok, message = msg, waypoints }, camelCase: true);
             });
 
@@ -484,14 +493,14 @@ public partial class WebServerService
                 bool isShip = string.Equals(context.Request.Query["isShip"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
                 bool lyr = string.Equals(context.Request.Query["lyr"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
                 var st = _fileWatcher.State;
-                var (ok, results, msg) = await _spanshSystemDataService.SearchShipOrModuleAsync(query, isShip, lyr, st.CurrentSystem, st.StarPos);
+                var (ok, results, msg) = await _spanshSystemDataService.SearchShipOrModuleAsync(query, isShip, lyr, st.CurrentSystem, st.StarPos, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
             });
 
             app.MapGet("/api/spansh/trade", async (HttpContext context) =>
             {
                 var st = _fileWatcher.State;
-                var (ok, hops, msg) = await _spanshSystemDataService.PlotTradeRouteAsync(st.CurrentSystem, st.StationName, st.CargoCapacity, st.Credits, 30, st.CargoCapacity >= 200);
+                var (ok, hops, msg) = await _spanshSystemDataService.PlotTradeRouteAsync(st.CurrentSystem, st.StationName, st.CargoCapacity, st.Credits, 30, st.CargoCapacity >= 200, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = ok, message = msg, hops }, camelCase: true);
             });
 
@@ -499,7 +508,7 @@ public partial class WebServerService
             {
                 string mineral = context.Request.Query["mineral"].ToString();
                 var st = _fileWatcher.State;
-                var (ok, results, msg) = await _spanshSystemDataService.SearchMiningRingsAsync(string.IsNullOrWhiteSpace(mineral) ? "Platinum" : mineral, st.CurrentSystem, st.StarPos);
+                var (ok, results, msg) = await _spanshSystemDataService.SearchMiningRingsAsync(string.IsNullOrWhiteSpace(mineral) ? "Platinum" : mineral, st.CurrentSystem, st.StarPos, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
             });
 
@@ -517,21 +526,24 @@ public partial class WebServerService
                         minSupply = Math.Min(Math.Max(1, nextRes.RequiredAmount - nextRes.ProvidedAmount), 500);
                     }
                 }
-                var (ok, results, msg) = await _spanshSystemDataService.SearchCommoditySupplierAsync(commodity, minSupply, true, st.CurrentSystem, st.StarPos);
+                var (ok, results, msg) = await _spanshSystemDataService.SearchCommoditySupplierAsync(commodity, minSupply, true, st.CurrentSystem, st.StarPos, context.RequestAborted);
                 await WriteJsonAsync(context, new { success = ok, commodity, message = msg, results }, camelCase: true);
             });
 
             app.MapPost("/api/surface/bookmarks", async (HttpContext context) =>
             {
-                string action = "add";
-                string label = "";
+                string action;
+                string label;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null)
+                    if (doc is null)
                     {
-                        action = JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "add";
-                        label = (JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "").Trim();
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
                     }
+                    action = JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "add";
+                    label = (JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "").Trim();
                 }
 
                 if (label.Length > 120)
@@ -580,11 +592,16 @@ public partial class WebServerService
 
             app.MapPost("/api/ai/quick", async (HttpContext context) =>
             {
-                string action = "";
+                string action;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null)
-                        action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "").Trim().ToLowerInvariant();
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, reply = "Invalid JSON object payload." });
+                        return;
+                    }
+                    action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "").Trim().ToLowerInvariant();
                 }
 
                 if (action == "clear")
@@ -596,10 +613,12 @@ public partial class WebServerService
 
                 var (ok, reply) = action switch
                 {
-                    "preflight" => await _aiCopilot.RunPreFlightCheckAsync(),
-                    "galnet" => await _aiCopilot.SummarizeGalnetAsync(),
-                    "session" => await _aiCopilot.SummarizeSessionAsync(),
-                    _ => await _aiCopilot.AskAsync(OperationsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["aiQuickStatusPrompt"])
+                    "preflight" => await _aiCopilot.RunPreFlightCheckAsync(streamToUi: false),
+                    "galnet" => await _aiCopilot.SummarizeGalnetAsync(streamToUi: false),
+                    "session" => await _aiCopilot.SummarizeSessionAsync(streamToUi: false),
+                    _ => await _aiCopilot.AskAsync(
+                        OperationsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["aiQuickStatusPrompt"],
+                        streamToUi: false)
                 };
                 await WriteJsonAsync(context, new { success = ok, reply });
             });
@@ -617,8 +636,7 @@ public partial class WebServerService
                 {
                     if (doc is not null)
                     {
-                        if (doc.RootElement.TryGetProperty("stop", out var sp) && sp.ValueKind == JsonValueKind.True)
-                            stop = true;
+                        stop = GetOptionalBool(doc.RootElement, "stop") == true;
                         index = JsonElementExtensions.GetInt(doc.RootElement, "index") ?? 0;
                     }
                 }
@@ -643,7 +661,7 @@ public partial class WebServerService
 
             app.MapPost("/api/expedition/analyze", async (HttpContext context) =>
             {
-                var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100);
+                var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: context.RequestAborted);
                 await WriteJsonAsync(context, new
                 {
                     success = true,
@@ -754,16 +772,19 @@ public partial class WebServerService
 
             app.MapPost("/api/materials/wishlist/toggle", async (HttpContext context) =>
             {
-                string materialId = "";
+                string materialId;
                 int target = 50;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null)
+                    if (doc is null)
                     {
-                        materialId = (JsonElementExtensions.GetStr(doc.RootElement, "materialId") ?? "").Trim();
-                        if (doc.RootElement.TryGetProperty("target", out var tEl) && tEl.TryGetInt32(out int parsed) && parsed > 0)
-                            target = parsed;
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
                     }
+                    materialId = (JsonElementExtensions.GetStr(doc.RootElement, "materialId") ?? "").Trim();
+                    if (JsonElementExtensions.GetInt(doc.RootElement, "target") is int parsed && parsed > 0)
+                        target = parsed;
                 }
                 if (string.IsNullOrWhiteSpace(materialId) || materialId.Length > 80)
                 {
@@ -797,12 +818,18 @@ public partial class WebServerService
 
             app.MapPost("/api/deck/auto-context", async (HttpContext context) =>
             {
-                bool enabled = false;
+                bool? enabledOpt;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null && doc.RootElement.TryGetProperty("enabled", out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                        enabled = el.GetBoolean();
+                    if (doc is null || GetOptionalBool(doc.RootElement, "enabled") is not bool parsed)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    enabledOpt = parsed;
                 }
+                bool enabled = enabledOpt.Value;
                 _configService.Current.AutoContextDeck = enabled;
                 _configService.Save();
                 await BroadcastStateAsync();
@@ -811,36 +838,47 @@ public partial class WebServerService
 
             app.MapPost("/api/wishlist/update", async (HttpContext context) =>
             {
-                string action = "";
-                string blueprintId = "";
+                string action;
+                string blueprintId;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null)
+                    if (doc is null)
                     {
-                        action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "").Trim().ToLowerInvariant();
-                        blueprintId = (JsonElementExtensions.GetStr(doc.RootElement, "blueprintId") ?? "").Trim();
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
                     }
+                    action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "").Trim().ToLowerInvariant();
+                    blueprintId = (JsonElementExtensions.GetStr(doc.RootElement, "blueprintId") ?? "").Trim();
                 }
 
-                _configService.Current.EngineeringWishlistBlueprints ??= new List<string>();
-                if (action == "clear")
+                bool wishlistChanged = false;
+                List<string> wishlistSnapshot;
+                lock (ConfigService.StateSyncRoot)
                 {
-                    _configService.Current.EngineeringWishlistBlueprints.Clear();
-                    _configService.Save();
-                }
-                else if (action == "add" && !string.IsNullOrWhiteSpace(blueprintId))
-                {
-                    var match = EngineeringWishlistService.Catalog.FirstOrDefault(b =>
-                        string.Equals(b.Id, blueprintId, StringComparison.OrdinalIgnoreCase));
-                    if (match is not null)
+                    _configService.Current.EngineeringWishlistBlueprints ??= new List<string>();
+                    if (action == "clear")
                     {
-                        if (!_configService.Current.EngineeringWishlistBlueprints.Contains(match.Id, StringComparer.OrdinalIgnoreCase))
-                            _configService.Current.EngineeringWishlistBlueprints.Add(match.Id);
-                        _configService.Save();
+                        _configService.Current.EngineeringWishlistBlueprints.Clear();
+                        wishlistChanged = true;
                     }
+                    else if (action == "add" && !string.IsNullOrWhiteSpace(blueprintId))
+                    {
+                        var match = EngineeringWishlistService.Catalog.FirstOrDefault(b =>
+                            string.Equals(b.Id, blueprintId, StringComparison.OrdinalIgnoreCase));
+                        if (match is not null)
+                        {
+                            if (!_configService.Current.EngineeringWishlistBlueprints.Contains(match.Id, StringComparer.OrdinalIgnoreCase))
+                                _configService.Current.EngineeringWishlistBlueprints.Add(match.Id);
+                            wishlistChanged = true;
+                        }
+                    }
+                    wishlistSnapshot = _configService.Current.EngineeringWishlistBlueprints.ToList();
                 }
+                if (wishlistChanged)
+                    _configService.Save();
                 await BroadcastStateAsync();
-                var rows = EngineeringWishlistService.Evaluate(_configService.Current.EngineeringWishlistBlueprints, _fileWatcher.State);
+                var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, _fileWatcher.State);
                 await WriteJsonAsync(context, new { success = true, rows }, camelCase: true);
             });
 
@@ -853,7 +891,10 @@ public partial class WebServerService
                         prompt = JsonElementExtensions.GetStr(doc.RootElement, "prompt") ?? "";
                 }
 
-                var (success, reply) = await _aiCopilot.AskWithScreenVisionAsync(prompt);
+                var (success, reply) = await _aiCopilot.AskWithScreenVisionAsync(
+                    prompt,
+                    streamToUi: false,
+                    externalCt: context.RequestAborted);
                 await WriteJsonAsync(context, new
                 {
                     success,
@@ -864,14 +905,26 @@ public partial class WebServerService
 
             app.MapPost("/api/ai/ask", async (HttpContext context) =>
             {
-                string prompt = "";
+                string prompt;
+                bool isHandsFree;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null)
-                        prompt = JsonElementExtensions.GetStr(doc.RootElement, "prompt") ?? "";
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, reply = "Invalid JSON object payload." });
+                        return;
+                    }
+                    prompt = JsonElementExtensions.GetStr(doc.RootElement, "prompt") ?? "";
+                    isHandsFree = GetOptionalBool(doc.RootElement, "isHandsFree") == true;
                 }
 
-                var (success, reply) = await _aiCopilot.AskAsync(prompt);
+                var (success, reply) = await _aiCopilot.AskAsync(
+                    prompt,
+                    speakOverride: true,
+                    streamToUi: false,
+                    cancelPrevious: !isHandsFree,
+                    isHandsFree: isHandsFree);
                 var proposals = _aiCopilot.GetPendingConfigProposals();
                 if (proposals.Count > 0)
                     await BroadcastStateAsync();
@@ -887,35 +940,58 @@ public partial class WebServerService
             app.MapPost("/api/ai/config-proposal/apply", async (HttpContext context) =>
             {
                 using var doc = await TryReadJsonBodyAsync(context);
-                string id = doc is not null && doc.RootElement.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
-                    ? idEl.GetString() ?? ""
-                    : "";
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                    return;
+                }
+                string id = JsonElementExtensions.GetStr(doc.RootElement, "id") ?? "";
                 var (ok, msg) = _aiCopilot.ApplyConfigProposal(id);
-                if (ok) await BroadcastStateAsync();
-                await WriteJsonAsync(context, new { success = ok, message = msg });
+                await BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = ok,
+                    message = msg,
+                    pendingAiProposals = _aiCopilot.GetPendingConfigProposals()
+                });
             });
 
             app.MapPost("/api/ai/config-proposal/apply-all", async (HttpContext context) =>
             {
                 var (count, msg) = _aiCopilot.ApplyAllConfigProposals();
-                if (count > 0) await BroadcastStateAsync();
-                await WriteJsonAsync(context, new { success = count > 0, count, message = msg });
+                await BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = count > 0,
+                    count,
+                    message = msg,
+                    pendingAiProposals = _aiCopilot.GetPendingConfigProposals()
+                });
             });
 
             app.MapPost("/api/ai/config-proposal/dismiss", async (HttpContext context) =>
             {
                 using var doc = await TryReadJsonBodyAsync(context);
-                string id = doc is not null && doc.RootElement.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
-                    ? idEl.GetString() ?? ""
-                    : "";
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                    return;
+                }
+                string id = JsonElementExtensions.GetStr(doc.RootElement, "id") ?? "";
                 bool ok = _aiCopilot.DismissConfigProposal(id);
-                if (ok) await BroadcastStateAsync();
-                await WriteJsonAsync(context, new { success = ok });
+                await BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = ok,
+                    pendingAiProposals = _aiCopilot.GetPendingConfigProposals()
+                });
             });
 
             app.MapPost("/api/galnet/refresh", async (HttpContext context) =>
             {
-                var (ok, message) = await _galnetService.RefreshAsync(_configService.Current.InterfaceLanguage);
+                var (ok, message) = await _galnetService.RefreshAsync(_configService.Current.InterfaceLanguage, context.RequestAborted);
                 await WriteJsonAsync(context, new { ok, message, count = _galnetService.Articles.Count });
             });
 
@@ -927,12 +1003,10 @@ public partial class WebServerService
                     return;
                 }
                 using var doc = await TryReadJsonBodyAsync(context);
-                string station = "";
-                if (doc is not null && doc.RootElement.TryGetProperty("station", out var stEl))
-                    station = stEl.GetString()?.Trim() ?? "";
+                string station = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "station")?.Trim() ?? "") : "";
                 if (string.IsNullOrWhiteSpace(station))
                     station = _fileWatcher.State.StationName;
-                var entry = await Galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage);
+                var entry = await Galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage, context.RequestAborted);
                 await WriteJsonAsync(context, new { ok = true, entry });
             });
 
@@ -944,7 +1018,7 @@ public partial class WebServerService
                     return;
                 }
                 using var doc = await TryReadJsonBodyAsync(context);
-                bool stop = doc is not null && doc.RootElement.TryGetProperty("stop", out var sEl) && sEl.ValueKind == JsonValueKind.True;
+                bool stop = doc is not null && GetOptionalBool(doc.RootElement, "stop") == true;
                 if (stop)
                 {
                     _alertSpeech.StopSpeaking();
@@ -966,7 +1040,7 @@ public partial class WebServerService
 
             app.MapPost("/api/galaxy-status/refresh", async (HttpContext context) =>
             {
-                var snap = await _galaxyStatus.RefreshAsync();
+                var snap = await _galaxyStatus.RefreshAsync(context.RequestAborted);
                 await WriteJsonAsync(context, new { ok = true, serverMessage = snap.ServerMessage });
             });
 

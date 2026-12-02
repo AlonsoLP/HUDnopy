@@ -94,7 +94,7 @@
           : [navigator.language || navigator.userLanguage || "en"];
         for (var i = 0; i < langs.length; i++) {
           var code = String(langs[i] || "").toLowerCase().split(/[-_]/)[0];
-          if (i18n[code]) return code;
+          if (Object.prototype.hasOwnProperty.call(i18n, code)) return code;
         }
         return "en";
       }
@@ -112,8 +112,11 @@
       var port = 5055;
       var dot = state.indexOf(".");
       if (dot > 0) {
-        var p = parseInt(state.substring(0, dot), 10);
-        if (p >= 1024 && p <= 65535) port = p;
+        var portRaw = state.substring(0, dot);
+        if (/^\d{4,5}$/.test(portRaw)) {
+          var p = Number(portRaw);
+          if (p >= 1024 && p <= 65535) port = p;
+        }
       }
 
       if (!params.get("code") && !params.get("error")) {
@@ -122,7 +125,12 @@
         return;
       }
 
-      var target = "http://127.0.0.1:" + port + "/callback" + window.location.search;
+      var safeParams = new URLSearchParams();
+      ["code", "state", "error", "error_description"].forEach(function (key) {
+        if (params.has(key)) safeParams.set(key, params.get(key));
+      });
+      var qs = safeParams.toString();
+      var target = "http://127.0.0.1:" + port + "/callback" + (qs ? ("?" + qs) : "");
       document.getElementById("fallbackPrefix").textContent = t.fallbackPrefix;
       var link = document.getElementById("link");
       link.textContent = t.fallbackLink;

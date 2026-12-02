@@ -33,9 +33,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Clone GitHub Wiki repository
-        run: |
-          git clone "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git" wiki-repo
+      - name: Checkout GitHub Wiki repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: wiki-repo
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Copy markdown pages and push if changed
         run: |

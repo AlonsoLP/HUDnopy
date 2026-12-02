@@ -67,14 +67,16 @@ public partial class MainWindow : Window
     private List<SpanshRouteWaypoint> _spanshRouteWaypoints = new();
     private string _lastSpanshRouteAutoCopied = "";
     private bool _viewingHistoricalJournal;
+    private readonly Lock _aiVoiceLock = new();
     private NAudio.Wave.WaveIn? _aiVoiceRecorder;
+    private EventHandler<NAudio.Wave.WaveInEventArgs>? _aiVoiceDataHandler;
     private MemoryStream? _aiVoiceStream;
     private NAudio.Wave.WaveFileWriter? _aiVoiceWriter;
     private bool _isRecordingAiVoice;
     private NAudio.Wave.WaveIn? _aiVadRecorder;
     private NAudio.CoreAudioApi.MMDeviceEnumerator? _audioDeviceEnumerator;
     private NAudio.CoreAudioApi.MMDeviceNotificationClient? _audioDeviceNotifications;
-    private bool _aiHandsFreeActive;
+    private volatile bool _aiHandsFreeActive;
     private volatile bool _aiHandsFreeProcessing;
     private readonly Lock _vadLock = new();
     private readonly Queue<byte[]> _vadPreBuffer = new();
@@ -87,6 +89,24 @@ public partial class MainWindow : Window
     private readonly Lock _shipUiUpdateLock = new();
     private ShipState? _pendingShipUiState;
     private bool _shipUiUpdateQueued;
+    private volatile bool _isOverlayOpen;
+    private readonly CancellationTokenSource _windowLifetimeCts = new();
+    private Forms.ContextMenuStrip? _trayMenu;
+    private Icon? _trayIconHandle;
+    private Font? _trayBoldFont;
+    private Action<AppConfig>? _configChangedHandler;
+
+    private void BeginUiDispatch(Action action)
+    {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            action();
+        });
+    }
     private int _fontZoomWheelDelta;
     private System.Windows.Threading.DispatcherTimer? _fontZoomApplyTimer;
     private System.Windows.Threading.DispatcherTimer? _fontZoomSaveTimer;
@@ -191,37 +211,37 @@ public partial class MainWindow : Window
             SystemMapControl.BodySelected += OnSystemMapBodySelected;
         AddHandler(DataGridRow.MouseLeftButtonUpEvent, new System.Windows.Input.MouseButtonEventHandler(OnAnyDataGridRowTapped), handledEventsToo: true);
         InitializeTrayIcon();
-        _alertSpeechService.SpeechFailed += message => Dispatcher.BeginInvoke(() => SetStatusBarMessage($"⚠ {message}"));
-        _alertSpeechService.SpeakingStateChanged += speaking => Dispatcher.BeginInvoke(() => UpdateAiAudioVisualizer(speaking));
-        _communitySync.SyncStatusChanged += () => Dispatcher.BeginInvoke(RefreshCommunitySyncStatus);
-        _communitySync.EdsmSystemIntelUpdated += intel => Dispatcher.BeginInvoke(() => ApplyEdsmSystemIntel(intel));
-        _communitySync.EdsmDiscoveryUpdated += intel => Dispatcher.BeginInvoke(() => ApplyEdsmDiscoveryIntel(intel));
-        _frontierCapi.StatusChanged += () => Dispatcher.BeginInvoke(RefreshFrontierCapiUi);
-        _galaxyStatus.StatusUpdated += snap => Dispatcher.BeginInvoke(() => UpdateGalaxyStatusUi(snap));
-        _galnetService.ArticlesUpdated += () => Dispatcher.BeginInvoke(RefreshGalnetUi);
-        _galpedia.EntryUpdated += () => Dispatcher.BeginInvoke(RefreshGalpediaUi);
-        _eliteBgsWatchlist.WatchlistUpdated += items => Dispatcher.BeginInvoke(() => UpdateEliteBgsWatchlistUi(items));
-        _discord.StatusChanged += () => Dispatcher.BeginInvoke(RefreshV3IntegrationsStatus);
-        _aiCopilot.CopilotMessageAdded += (speaker, msg) => Dispatcher.BeginInvoke(() => AppendAiChatLine(speaker, msg));
-        _aiCopilot.CopilotStreamChunk += chunk => Dispatcher.BeginInvoke(() => AppendAiStreamChunk(chunk));
-        _aiCopilot.VoiceTranscriptReady += transcript => Dispatcher.BeginInvoke(() => HandleAiVoiceTranscriptReady(transcript));
-        _aiCopilot.ConfigProposalSuggested += proposal => Dispatcher.BeginInvoke(() => { ShowCovasProposalPopup(proposal); _ = _webServer.BroadcastStateAsync(); });
-        _aiCopilot.ConfigProposalApplied += () => Dispatcher.BeginInvoke(() => { SyncConfigProposalToUi(); _ = _webServer.BroadcastStateAsync(); });
-        _aiCopilot.SpanshRouteRequested += (mode, dest) => Dispatcher.BeginInvoke(() => ExecuteSpanshRouteFromAi(mode, dest));
-        _aiCopilot.SpanshServiceRequested += svc => Dispatcher.BeginInvoke(() => ExecuteSpanshServiceFromAi(svc));
-        _aiCopilot.CopySystemRequested += sys => Dispatcher.BeginInvoke(() => CopySystemToClipboard(sys));
-        _aiCopilot.SurfaceBookmarkSaveRequested += label => Dispatcher.BeginInvoke(() => HandleAiSurfaceBookmarkSave(label));
-        _aiCopilot.SurfaceNavigateRequested += target => Dispatcher.BeginInvoke(() => HandleAiSurfaceNavigate(target));
-        _aiCopilot.SpanshItemRequested += (query, lyr) => Dispatcher.BeginInvoke(() => HandleAiSpanshItemSearch(query, lyr));
-        _aiCopilot.ExportShipRequested += target => Dispatcher.BeginInvoke(() => HandleAiExportShip(target));
-        _aiCopilot.UiNavigationRequested += target => Dispatcher.BeginInvoke(() => HandleAiUiNavigation(target));
-        _aiCopilot.SpanshTradeRequested += () => Dispatcher.BeginInvoke(() => BtnPlotSpanshTrade_Click(this, new RoutedEventArgs()));
-        _aiCopilot.SpanshMiningRequested += mineral => Dispatcher.BeginInvoke(() => HandleAiSpanshMining(mineral));
-        _aiCopilot.ColonisationSupplierRequested += () => Dispatcher.BeginInvoke(() => BtnFindColonisationSupplier_Click(this, new RoutedEventArgs()));
-        _aiCopilot.WishlistAddRequested += bpId => Dispatcher.BeginInvoke(() => HandleAiWishlistAdd(bpId));
-        _aiCopilot.TritiumCalcRequested += ly => Dispatcher.BeginInvoke(() => HandleAiTritiumCalc(ly));
-        _aiCopilot.MemoryChanged += () => Dispatcher.BeginInvoke(RefreshAiMemoryPreview);
-        _cockpitRadio.StatusChanged += status => Dispatcher.BeginInvoke(() =>
+        _alertSpeechService.SpeechFailed += message => BeginUiDispatch(() => SetStatusBarMessage($"⚠ {message}"));
+        _alertSpeechService.SpeakingStateChanged += speaking => BeginUiDispatch(() => UpdateAiAudioVisualizer(speaking));
+        _communitySync.SyncStatusChanged += () => BeginUiDispatch(RefreshCommunitySyncStatus);
+        _communitySync.EdsmSystemIntelUpdated += intel => BeginUiDispatch(() => ApplyEdsmSystemIntel(intel));
+        _communitySync.EdsmDiscoveryUpdated += intel => BeginUiDispatch(() => ApplyEdsmDiscoveryIntel(intel));
+        _frontierCapi.StatusChanged += () => BeginUiDispatch(RefreshFrontierCapiUi);
+        _galaxyStatus.StatusUpdated += snap => BeginUiDispatch(() => UpdateGalaxyStatusUi(snap));
+        _galnetService.ArticlesUpdated += () => BeginUiDispatch(RefreshGalnetUi);
+        _galpedia.EntryUpdated += () => BeginUiDispatch(RefreshGalpediaUi);
+        _eliteBgsWatchlist.WatchlistUpdated += items => BeginUiDispatch(() => UpdateEliteBgsWatchlistUi(items));
+        _discord.StatusChanged += () => BeginUiDispatch(RefreshV3IntegrationsStatus);
+        _aiCopilot.CopilotMessageAdded += (speaker, msg) => BeginUiDispatch(() => AppendProactiveAiChatLine(speaker, msg));
+        _aiCopilot.CopilotStreamChunk += chunk => BeginUiDispatch(() => AppendAiStreamChunk(chunk));
+        _aiCopilot.VoiceTranscriptReady += transcript => BeginUiDispatch(() => HandleAiVoiceTranscriptReady(transcript));
+        _aiCopilot.ConfigProposalSuggested += proposal => BeginUiDispatch(() => { ShowCovasProposalPopup(proposal); _ = _webServer.BroadcastStateAsync(); });
+        _aiCopilot.ConfigProposalApplied += () => BeginUiDispatch(() => { SyncConfigProposalToUi(); _ = _webServer.BroadcastStateAsync(); });
+        _aiCopilot.SpanshRouteRequested += (mode, dest) => BeginUiDispatch(() => ExecuteSpanshRouteFromAi(mode, dest));
+        _aiCopilot.SpanshServiceRequested += svc => BeginUiDispatch(() => ExecuteSpanshServiceFromAi(svc));
+        _aiCopilot.CopySystemRequested += sys => BeginUiDispatch(() => CopySystemToClipboard(sys));
+        _aiCopilot.SurfaceBookmarkSaveRequested += label => BeginUiDispatch(() => HandleAiSurfaceBookmarkSave(label));
+        _aiCopilot.SurfaceNavigateRequested += target => BeginUiDispatch(() => HandleAiSurfaceNavigate(target));
+        _aiCopilot.SpanshItemRequested += (query, lyr) => BeginUiDispatch(() => HandleAiSpanshItemSearch(query, lyr));
+        _aiCopilot.ExportShipRequested += target => BeginUiDispatch(() => HandleAiExportShip(target));
+        _aiCopilot.UiNavigationRequested += target => BeginUiDispatch(() => HandleAiUiNavigation(target));
+        _aiCopilot.SpanshTradeRequested += () => BeginUiDispatch(() => BtnPlotSpanshTrade_Click(this, new RoutedEventArgs()));
+        _aiCopilot.SpanshMiningRequested += mineral => BeginUiDispatch(() => HandleAiSpanshMining(mineral));
+        _aiCopilot.ColonisationSupplierRequested += () => BeginUiDispatch(() => BtnFindColonisationSupplier_Click(this, new RoutedEventArgs()));
+        _aiCopilot.WishlistAddRequested += bpId => BeginUiDispatch(() => HandleAiWishlistAdd(bpId));
+        _aiCopilot.TritiumCalcRequested += ly => BeginUiDispatch(() => HandleAiTritiumCalc(ly));
+        _aiCopilot.MemoryChanged += () => BeginUiDispatch(RefreshAiMemoryPreview);
+        _cockpitRadio.StatusChanged += status => BeginUiDispatch(() =>
         {
             RefreshCockpitRadioUi(status);
             RefreshHeaderModules(_fileWatcher.State);
@@ -253,31 +273,31 @@ public partial class MainWindow : Window
         ApplyDeckLabels();
 
         _fileWatcher.StateUpdated += OnShipStateUpdated;
-        _fileWatcher.UnhandledMessagesUpdated += () => Dispatcher.BeginInvoke(RefreshUnhandledMessagesUi);
+        _fileWatcher.UnhandledMessagesUpdated += () => BeginUiDispatch(RefreshUnhandledMessagesUi);
         AppDiagnosticsLogger.TechnicalStateSnapshotProvider = () =>
         {
             var st = _fileWatcher.State;
             string mode = st.OnFoot ? "OnFoot" : st.InSRV ? "SRV" : st.InFighter ? "Fighter" : "Ship";
             string flight = st.Docked ? "Docked" : st.Landed ? "Landed" : st.Supercruise ? "Supercruise" : "NormalSpace";
-            return $"Game={st.IsGameDetected}, Mode={mode}, Flight={flight}, WebHUD={_webServer.IsRunning}, Overlay={_overlayWindow?.IsVisible == true}";
+            return $"Game={st.IsGameDetected}, Mode={mode}, Flight={flight}, WebHUD={_webServer.IsRunning}, Overlay={_isOverlayOpen}";
         };
         AppDiagnosticsLogger.RecentIssuesChanged += OnRecentIssuesChanged;
         _spanshSystemDataService.StateChanged += OnSpanshDataChanged;
-        _alertService.AlertsChanged += () => Dispatcher.BeginInvoke(RefreshAlertsUi);
-        _alertService.AlertRaised += alert => Dispatcher.BeginInvoke(() => ShowAlertToast(alert));
-        _alertSoundService.PlaybackFailed += message => Dispatcher.BeginInvoke(() => SetStatusBarMessage($"⚠ {message}"));
-        _bindingsService.BindingsUpdated += _ => Dispatcher.BeginInvoke(RefreshBindingsUi);
-        _webServer.ServerStatusChanged += () => Dispatcher.BeginInvoke(RefreshWebServerUi);
-        _webServer.StatusBarMessageReceived += msg => Dispatcher.BeginInvoke(() => SetStatusBarMessage(msg, mirrorToWeb: false));
+        _alertService.AlertsChanged += () => BeginUiDispatch(RefreshAlertsUi);
+        _alertService.AlertRaised += alert => BeginUiDispatch(() => ShowAlertToast(alert));
+        _alertSoundService.PlaybackFailed += message => BeginUiDispatch(() => SetStatusBarMessage($"⚠ {message}"));
+        _bindingsService.BindingsUpdated += _ => BeginUiDispatch(RefreshBindingsUi);
+        _webServer.ServerStatusChanged += () => BeginUiDispatch(RefreshWebServerUi);
+        _webServer.StatusBarMessageReceived += msg => BeginUiDispatch(() => SetStatusBarMessage(msg, mirrorToWeb: false));
         services.GameEvents.JournalEventReceived += ev =>
         {
             if (!ev.IsHistorical && string.Equals(ev.EventType, "LoadGame", StringComparison.OrdinalIgnoreCase))
             {
-                Dispatcher.BeginInvoke(() =>
+                BeginUiDispatch(() =>
                     ObserveBackgroundTask("LoadGame Integrations Sync", TriggerStartupIntegrationsSyncAsync(forceOverlay: false, allowDelayedRetry: true)));
             }
         };
-        _configService.ConfigChanged += _ => Dispatcher.BeginInvoke(() =>
+        _configChangedHandler = _ => BeginUiDispatch(() =>
         {
             RefreshHeaderOptions();
             RefreshHeaderModules(_fileWatcher.State);
@@ -295,6 +315,7 @@ public partial class MainWindow : Window
             if (_webServer.IsRunning)
                 UpdateWebQrCode(_webServer.GetAccessUrls().ToArray());
         });
+        _configService.ConfigChanged += _configChangedHandler;
 
         RefreshBindingsUi();
         RefreshHeaderOptions();
@@ -340,17 +361,20 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
+        _trayIconHandle = CreateHudTrayIcon();
         _notifyIcon = new Forms.NotifyIcon
         {
-            Icon = CreateHudTrayIcon(),
+            Icon = _trayIconHandle,
             Visible = true,
             Text = "HUDnopy"
         };
 
         var contextMenu = new Forms.ContextMenuStrip();
+        _trayMenu = contextMenu;
 
         var itemOpen = new Forms.ToolStripMenuItem("Abrir Panel Principal");
-        itemOpen.Font = new Font(itemOpen.Font, System.Drawing.FontStyle.Bold);
+        _trayBoldFont = new Font(itemOpen.Font, System.Drawing.FontStyle.Bold);
+        itemOpen.Font = _trayBoldFont;
         itemOpen.Click += (_, _) => Dispatcher.Invoke(RestoreFromTray);
 
         var itemOpenWeb = new Forms.ToolStripMenuItem("Abrir Interfaz Web en Navegador");
@@ -457,50 +481,81 @@ public partial class MainWindow : Window
 
     private System.Windows.Threading.DispatcherTimer? _headerClockTimer;
 
+    internal void CleanupUiResourcesOnShutdown()
+    {
+        _isExplicitExit = true;
+        AppDiagnosticsLogger.TechnicalStateSnapshotProvider = null;
+        AppDiagnosticsLogger.RecentIssuesChanged -= OnRecentIssuesChanged;
+        _fileWatcher.StateUpdated -= OnShipStateUpdated;
+        _spanshSystemDataService.StateChanged -= OnSpanshDataChanged;
+        if (_configChangedHandler is not null)
+        {
+            _configService.ConfigChanged -= _configChangedHandler;
+            _configChangedHandler = null;
+        }
+        try { _windowLifetimeCts.Cancel(); } catch { }
+
+        // Stop UI timers immediately and flush any pending debounced config saves before shutdown
+        _headerClockTimer?.Stop();
+        _searchDebounceTimer?.Stop();
+        _pendingSearchAction = null;
+        _fontZoomApplyTimer?.Stop();
+        bool flushPendingSave = false;
+        if (_fontZoomSaveTimer is { IsEnabled: true })
+        {
+            _fontZoomSaveTimer.Stop();
+            flushPendingSave = true;
+        }
+        if (_radioVolumeSaveTimer is { IsEnabled: true })
+        {
+            _radioVolumeSaveTimer.Stop();
+            flushPendingSave = true;
+        }
+        if (_alertThresholdSaveTimer is { IsEnabled: true })
+        {
+            _alertThresholdSaveTimer.Stop();
+            flushPendingSave = true;
+        }
+        _alertBannerPreviewTimer?.Stop();
+        _alertToastTimer?.Stop();
+        if (flushPendingSave)
+            _configService.Save();
+
+        if (_notifyIcon != null)
+        {
+            _notifyIcon.Visible = false;
+            _notifyIcon.ContextMenuStrip = null;
+            _notifyIcon.Dispose();
+            _notifyIcon = null;
+        }
+        _trayMenu?.Dispose();
+        _trayMenu = null;
+        _trayIconHandle?.Dispose();
+        _trayIconHandle = null;
+        _trayBoldFont?.Dispose();
+        _trayBoldFont = null;
+
+        try { _routeDetailEnrichCts?.Cancel(); } catch { }
+        _routeDetailEnrichCts?.Dispose();
+        _routeDetailEnrichCts = null;
+
+        // UI-thread-bound cleanup first
+        StopAiHandsFree();
+        StopMicrophonePresenceMonitor();
+        CleanupAiVoiceRecorder();
+        UnregisterGlobalPttHotkey();
+        CloseOverlayWindow();
+    }
+
     private async void ExitApplicationDefinitively()
     {
         if (_isExplicitExit)
             return;
         _isExplicitExit = true;
-        AppDiagnosticsLogger.RecentIssuesChanged -= OnRecentIssuesChanged;
         try
         {
-            // Stop UI timers immediately and flush any pending debounced config saves before shutdown
-            _headerClockTimer?.Stop();
-            _searchDebounceTimer?.Stop();
-            _pendingSearchAction = null;
-            _fontZoomApplyTimer?.Stop();
-            bool flushPendingSave = false;
-            if (_fontZoomSaveTimer is { IsEnabled: true })
-            {
-                _fontZoomSaveTimer.Stop();
-                flushPendingSave = true;
-            }
-            if (_radioVolumeSaveTimer is { IsEnabled: true })
-            {
-                _radioVolumeSaveTimer.Stop();
-                flushPendingSave = true;
-            }
-            _alertBannerPreviewTimer?.Stop();
-            _alertToastTimer?.Stop();
-            if (flushPendingSave)
-                _configService.Save();
-
-            // Hide window and tray icon immediately so exit feels instantaneous while cleanup finishes safely
             Hide();
-            if (_notifyIcon != null)
-            {
-                _notifyIcon.Visible = false;
-                _notifyIcon.Dispose();
-                _notifyIcon = null;
-            }
-
-            // UI-thread-bound cleanup first
-            StopAiHandsFree();
-            StopMicrophonePresenceMonitor();
-            CleanupAiVoiceRecorder();
-            UnregisterGlobalPttHotkey();
-            CloseOverlayWindow();
+            CleanupUiResourcesOnShutdown();
 
             // Stop and dispose Kestrel FIRST so in-flight HTTP/WS handlers never hit disposed dependencies
             try { await _webServer.StopAsync(); } catch { }
@@ -520,18 +575,22 @@ public partial class MainWindow : Window
                 SafeDispose(_ardentMarket);
                 SafeDispose(_edastroCanonn);
                 SafeDispose(_discord);
+                // Stop telemetry first so late Journal/Status updates cannot re-trigger audio/speech during teardown
+                SafeDispose(_fileWatcher);
+                SafeDispose(_alertSoundService);
+                SafeDispose(_alertSpeechService);
                 SafeDispose(_cockpitRadio);
                 SafeDispose(_whisperStt);
-                try { _alertSpeechService.StopSpeaking(); } catch { }
                 SafeDispose(_piperTts);
-                SafeDispose(_fileWatcher);
+                SafeDispose(_windowLifetimeCts);
             });
+            System.Windows.Application.Current?.Shutdown();
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Shutdown", $"Error during application exit: {ex.Message}");
+            System.Windows.Application.Current?.Shutdown();
         }
-        System.Windows.Application.Current.Shutdown();
     }
 
     private void Window_Closing(object sender, CancelEventArgs e)
@@ -700,7 +759,7 @@ public partial class MainWindow : Window
             {
                 _configService.SetSpeechRate(speechRate);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
             {
                 cfg.SpeechRate = speechRate;
                 warning += " " + string.Format(text["voiceRateSaveError"], ex.Message);
@@ -1259,7 +1318,7 @@ public partial class MainWindow : Window
             _shipUiUpdateQueued = true;
         }
 
-        Dispatcher.BeginInvoke(() =>
+        BeginUiDispatch(() =>
         {
             ShipState? latest;
             lock (_shipUiUpdateLock)
@@ -1277,6 +1336,8 @@ public partial class MainWindow : Window
 
     private void UpdateShipUi(ShipState s)
     {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
         UpdateDashboardUi(s);
         UpdateFlightUi(s);
 

@@ -38,15 +38,20 @@ public sealed class ExobiologyRadarControl : Border
 
     public ExobiologyRadarControl()
     {
-        Width = 170;
-        Height = 170;
-        CornerRadius = new CornerRadius(85);
+        Width = 173;
+        Height = 173;
+        CornerRadius = new CornerRadius(86.5);
         Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(8, 12, 18));
         BorderThickness = new Thickness(1.5);
         SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         ClipToBounds = true;
 
-        _canvas = new Canvas { Width = 170, Height = 170 };
+        _canvas = new Canvas
+        {
+            Width = 170,
+            Height = 170,
+            Clip = new EllipseGeometry(new System.Windows.Point(85, 85), 85, 85)
+        };
         Child = _canvas;
     }
 

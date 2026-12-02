@@ -65,6 +65,8 @@ public sealed class PiperTtsService : IDisposable
     private readonly HttpClient _httpClient;
     private readonly SemaphoreSlim _downloadLock = new(1, 1);
     private readonly SemaphoreSlim _synthLock = new(1, 1);
+    private readonly Lock _daemonProcLock = new();
+    private readonly CancellationTokenSource _disposeCts = new();
     private Process? _daemonProcess;
     private string _daemonKey = "";
     private string? _cachedExePath;
@@ -416,7 +418,6 @@ public sealed class PiperTtsService : IDisposable
         int speechRate,
         CancellationToken ct)
     {
-        LastError = "";
         if (_disposed || string.IsNullOrWhiteSpace(text))
             return null;
 
@@ -444,14 +445,18 @@ public sealed class PiperTtsService : IDisposable
         string cleanLine = text.Replace("\r", " ").Replace("\n", " ").Trim();
         string tempWav = Path.Combine(Path.GetTempPath(), $"hudnopy_piper_{Guid.NewGuid():N}.wav");
 
-        await _synthLock.WaitAsync(ct);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var synthCt = linkedCts.Token;
+
+        await _synthLock.WaitAsync(synthCt);
         try
         {
+            LastError = "";
             if (_disposed)
                 return null;
 
             // Fast path: persistent warm piper.exe daemon with ONNX model kept in RAM (~100-150 ms per sentence)
-            byte[]? daemonBytes = await TrySynthesizeWithDaemonAsync(exe, exeDir, modelPath, espeakArg, lengthScale, cleanLine, tempWav, ct);
+            byte[]? daemonBytes = await TrySynthesizeWithDaemonAsync(exe, exeDir, modelPath, espeakArg, lengthScale, cleanLine, tempWav, synthCt);
             if (daemonBytes is { Length: > 44 })
                 return daemonBytes;
 
@@ -459,7 +464,7 @@ public sealed class PiperTtsService : IDisposable
                 return null;
 
             // Safe fallback: one-shot piper.exe invocation if daemon failed or exited
-            return await TrySynthesizeOneShotAsync(exe, exeDir, modelPath, espeakArg, lengthScale, cleanLine, tempWav, ct);
+            return await TrySynthesizeOneShotAsync(exe, exeDir, modelPath, espeakArg, lengthScale, cleanLine, tempWav, synthCt);
         }
         finally
         {
@@ -486,20 +491,34 @@ public sealed class PiperTtsService : IDisposable
             if (_disposed)
                 return null;
 
-            if (_daemonProcess is null || _daemonProcess.HasExited || !string.Equals(_daemonKey, desiredKey, StringComparison.OrdinalIgnoreCase))
+            Process? procToUse;
+            bool needStart;
+            lock (_daemonProcLock)
             {
-                StopDaemonLocked();
+                needStart = _daemonProcess is null || _daemonProcess.HasExited || !string.Equals(_daemonKey, desiredKey, StringComparison.OrdinalIgnoreCase);
+                procToUse = needStart ? null : _daemonProcess;
+            }
+
+            if (needStart)
+            {
+                StopDaemonProc();
                 SanitizeVoiceConfigJson(modelPath + ".json");
 
                 var proc = Process.Start(CreatePiperStartInfo(exe, exeDir, modelPath, espeakArg, scaleStr, "--json-input"));
                 if (proc is null)
                     return null;
 
-                if (_disposed)
+                lock (_daemonProcLock)
                 {
-                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-                    try { proc.Dispose(); } catch { }
-                    return null;
+                    if (_disposed)
+                    {
+                        try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                        try { proc.Dispose(); } catch { }
+                        return null;
+                    }
+                    _daemonProcess = proc;
+                    _daemonKey = desiredKey;
+                    procToUse = proc;
                 }
 
                 // Drain stderr asynchronously so the pipe buffer never stalls piper.exe
@@ -515,24 +534,24 @@ public sealed class PiperTtsService : IDisposable
                     }
                     catch { }
                 });
-
-                _daemonProcess = proc;
-                _daemonKey = desiredKey;
             }
 
+            if (procToUse is null)
+                return null;
+
             string jsonLine = JsonSerializer.Serialize(new { text = cleanLine, output_file = tempWav });
-            await _daemonProcess.StandardInput.WriteLineAsync(jsonLine);
-            await _daemonProcess.StandardInput.FlushAsync(ct);
+            await procToUse.StandardInput.WriteLineAsync(jsonLine);
+            await procToUse.StandardInput.FlushAsync(ct);
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
 
             while (true)
             {
-                string? outLine = await _daemonProcess.StandardOutput.ReadLineAsync(timeoutCts.Token);
+                string? outLine = await procToUse.StandardOutput.ReadLineAsync(timeoutCts.Token);
                 if (outLine is null)
                 {
-                    StopDaemonLocked();
+                    StopDaemonProc();
                     return null;
                 }
                 if (outLine.Trim().Equals(tempWav, StringComparison.OrdinalIgnoreCase))
@@ -547,12 +566,12 @@ public sealed class PiperTtsService : IDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            StopDaemonLocked();
+            StopDaemonProc();
             throw;
         }
         catch
         {
-            StopDaemonLocked();
+            StopDaemonProc();
             return null;
         }
     }
@@ -567,18 +586,17 @@ public sealed class PiperTtsService : IDisposable
         string tempWav,
         CancellationToken ct)
     {
-        Process? procRef = null;
+        Process? proc = null;
         try
         {
             SanitizeVoiceConfigJson(modelPath + ".json");
             string scaleStr = lengthScale.ToString("0.00", CultureInfo.InvariantCulture);
-            using var proc = Process.Start(CreatePiperStartInfo(exe, exeDir, modelPath, espeakArg, scaleStr, $"--output_file \"{tempWav}\""));
+            proc = Process.Start(CreatePiperStartInfo(exe, exeDir, modelPath, espeakArg, scaleStr, $"--output_file \"{tempWav}\""));
             if (proc is null)
             {
                 LastError = "No se pudo iniciar piper.exe.";
                 return null;
             }
-            procRef = proc;
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
@@ -620,14 +638,30 @@ public sealed class PiperTtsService : IDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            try { if (procRef is { HasExited: false }) procRef.Kill(entireProcessTree: true); } catch { }
+            try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
             throw;
         }
         catch (Exception ex)
         {
-            try { if (procRef is { HasExited: false }) procRef.Kill(entireProcessTree: true); } catch { }
+            try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
             LastError = $"Piper excepción: {ex.Message}";
             return null;
+        }
+        finally
+        {
+            if (proc is not null)
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        try { proc.Kill(entireProcessTree: true); } catch { }
+                        try { proc.WaitForExit(300); } catch { }
+                    }
+                }
+                catch { }
+                try { proc.Dispose(); } catch { }
+            }
         }
     }
 
@@ -650,23 +684,28 @@ public sealed class PiperTtsService : IDisposable
             CreateNoWindow = true
         };
 
-    private void StopDaemonLocked()
+    private void StopDaemonProc()
     {
-        if (_daemonProcess is null)
+        Process? dead;
+        lock (_daemonProcLock)
+        {
+            dead = _daemonProcess;
+            _daemonProcess = null;
+            _daemonKey = "";
+        }
+        if (dead is null)
             return;
         try
         {
-            if (!_daemonProcess.HasExited)
+            if (!dead.HasExited)
             {
-                try { _daemonProcess.StandardInput.Close(); } catch { }
-                if (!_daemonProcess.WaitForExit(300))
-                    _daemonProcess.Kill(entireProcessTree: true);
+                try { dead.StandardInput.Close(); } catch { }
+                if (!dead.WaitForExit(300))
+                    dead.Kill(entireProcessTree: true);
             }
         }
         catch { }
-        try { _daemonProcess.Dispose(); } catch { }
-        _daemonProcess = null;
-        _daemonKey = "";
+        try { dead.Dispose(); } catch { }
     }
 
     private volatile bool _disposed;
@@ -676,23 +715,8 @@ public sealed class PiperTtsService : IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        bool acquired = false;
-        try
-        {
-            acquired = _synthLock.Wait(TimeSpan.FromMilliseconds(500));
-            StopDaemonLocked();
-        }
-        catch (ObjectDisposedException)
-        {
-            StopDaemonLocked();
-        }
-        finally
-        {
-            if (acquired)
-            {
-                try { _synthLock.Release(); } catch (ObjectDisposedException) { }
-            }
-        }
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+        StopDaemonProc();
         _httpClient.Dispose();
     }
 }

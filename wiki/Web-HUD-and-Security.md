@@ -1,31 +1,45 @@
-# Web HUD and Security
+# Web HUD, PWA & Network Security
 
-HUDnopy embeds an **ASP.NET Core Kestrel** HTTPS and WebSocket server that serves a modular responsive MFD (`Web/index.html`, `Web/styles.css`, `Web/app.js`, `Web/manifest.json`, `Web/sw.js`, `Web/icon.svg`) with **7 synchronized tabs**, **100% Desktop ↔ Web feature parity**, touch-friendly ≥38 px controls, **Interactive 2D System Map (SVG)**, **2D Exobiology Sample Radar (Canvas)**, **Row Detail HUD Popup**, **Live 24-band Radio FFT Spectrum**, **External Services LED Health Strip**, **Galpedia**, and `rem`-based adaptive 2↔1 column layouts for tablets, phones, and secondary monitors.
+HUDnopy embeds a modular **ASP.NET Core Kestrel HTTPS + WebSocket** server (`Services/WebServerService.cs` + `Services/WebServer/*`) delivering a touch-first, installable PWA MFD to tablets, phones, and secondary monitors with **Desktop ↔ Web feature parity**.
 
-## Access Modes
+---
 
-Configure the Web Server under **Settings → Web Server**:
+## Web HUD Parity & Tablet PWA Polish (`Web/`)
 
-| Mode | Behavior | Recommended Use |
-|---|---|---|
-| **This PC only** *(Default)* | Binds strictly to `localhost` / `127.0.0.1`. | Second monitor on the same PC. |
-| **Session Code** | Requires a rotating 8-digit session code displayed in Settings (can be regenerated live without restarting Kestrel; browser sessions expire after 12 hours, with per-client disconnect and session IP blocking). | Tablets or phones on a shared LAN. |
-| **VPN Interface** | Listens only on the selected active VPN network interface plus `localhost`. | Remote access over your own VPN (e.g., WireGuard/Tailscale). |
-| **Unrestricted** | Accepts any client that can reach the configured port. | Trusted private home networks only. |
+Every operational cockpit view (everything outside Desktop-only **Settings**) updates live over WebSocket (`/ws`):
+- **14 Compact Header Modules & Tappable KPI Cards:** Includes `44×44` circular gauges (`hullShield`, `fuel`, `cargo`), vertical 3-column `SYS | ENG | WEP` pips, galactic `utcClock`, all 7 tappable Dashboard KPI cards, 45-pad diagram, Interactive **2D Orbital System Map**, **2D Exobiology Sample Radar**, Spansh plotters (`2 MB / 5,000 rows` CSV import + `#webSpanshAutoCopy`), **Universal Touch Detail Inspector** with horizontal touch swipe & inline `🤖 Ask COVAS`, WhatsApp-style COVAS chat bubbles, floating Level 3 confirmation popup (`#webCovasProposalPopup`), dismissible top alert banner (`#activeAlertBanner`), Cockpit Radio FFT + HTTPS browser mirror, and Control Deck with Auto-Context & double-tap protection.
+- **Tablet & Mobile Ergonomics:**
+  - **Fullscreen (`⛶`) & Smart Screen Wake Lock (`☀`):** Entering fullscreen auto-acquires `navigator.wakeLock` (and cleanly releases it upon exiting fullscreen), while manual Wake Lock (`☀`) stays pinned across transitions and visibility changes.
+  - **Differentiated Haptic Feedback (`navigator.vibrate`):** Configurable persisted Deck switch (`#webHapticsToggle`) producing distinct pulses for `tap`, `confirm`, and `warn`.
+  - **Notch & Touch Safe Geometry:** `viewport-fit=cover` with `env(safe-area-inset-*)` padding and strict `min-height: 38px` across all buttons, dropdowns, inputs, checkboxes, and manual reconnect badges.
+- **Hardened Service Worker (`Web/sw.js` — `hudnopy-shell-v0.6.0`):** Scoped caching strictly to same-origin `GET` shell assets (`/styles.css`, `/manifest.json`, `/icon.svg`), explicitly bypassing `/api/`, `/ws`, `/login`, redirected responses, and `Cache-Control: no-store` responses, and returning a clean `503 Offline` response on network miss.
 
-> HUDnopy never modifies Windows Firewall rules or configures VPN software automatically.
+---
 
-## HTTPS Certificate, Fingerprint Verification & Installable PWA
+## Access Modes & Web Server Management (**Settings → Web Server**)
 
-- On startup, `WebHttpsCertificate` generates a self-signed TLS certificate and stores it DPAPI-encrypted in `web-certificate.dat` next to the executable (or in `%LocalAppData%\HUDnopy\` if the install directory is read-only), automatically regenerating if corrupt.
-- **Optional 1-Click Local HTTPS Trust for PWA:** The certificate is never installed automatically, but you can click **🔒 Trust HTTPS Cert (PWA)** in **Settings → Web Server** (or Step 3 of the First-Run Wizard) to install only the public certificate into your Windows `CurrentUser\Root` store (no admin prompt required). This allows installing HUDnopy as a standalone Chrome/Edge PWA on `https://localhost` without TLS warnings, and can be reversed at any time with one click.
-- On remote devices (tablets/phones), verify the **SHA-256 fingerprint** shown in **Certificate Info** before accepting the self-signed certificate.
-- Access the Web HUD using `localhost` or a direct IP address (custom hostnames are rejected to mitigate DNS rebinding attacks).
+Controlled by a live status badge (`ACTIVE` / `STOPPED` / `ERROR`), quick toolbar (`🌐`, `📋`, `🔄`, `⏏ Disconnect all`), and **4 exclusive persisted accordions**:
 
-## QR Code Pairing, Browser Audio & Transport Optimizations
+| Accordion | Controls & Security Behavior |
+| --- | --- |
+| **1. Connection & QR (`ExpWebConnect`)** | Active URL, theme-matched **ISO/IEC 18004 QR code**, 8-digit CSPRNG PIN, and live **Regenerate PIN** (`RegenerateSessionCodeAsync` invalidates existing tokens). In `local` mode (`127.0.0.1`), QR, `.cer` export, and LAN warnings hide automatically. |
+| **2. Network & Access (`ExpWebNetwork`)** | Access Mode (`local` loopback only, `code` all LAN interfaces + 8-digit PIN, or `vpn` bound to a selected Tailscale/ZeroTier/WireGuard NIC) + Port (`1024–65535`) with explicit **Apply Port**. |
+| **3. HTTPS Certificate & Security (`ExpWebSecurity`)** | Displays SHA-256 fingerprint; 1-click **Trust / Revoke Windows Root Certificate** (`CurrentUser\Root`, purging orphaned leaf certs); **Export Public `.cer`** (`HUDnopy-WebHUD.cer`) for iOS/iPadOS/Android PWA trust. |
+| **4. Connected Devices & IP Blocklist (`ExpWebClients`)** | Live `(N)` connected devices table (IP, OS/browser parsed from `User-Agent`, connection time, per-client **Disconnect** & **Block IP** buttons) + expandable **Blocked IPs** panel with **Unblock** / **Unblock all**. |
 
-- **Theme-Matched ISO-Standard QR Pairing:** When the Web Server is running, HUDnopy renders a native vector QR code (`QrCodeGenerator.cs`, ISO/IEC 18004 4-module quiet zone) styled in the active HUD accent color over a dark cockpit background so you can scan and open the Web HUD on a tablet or phone without typing IP addresses or ports.
-- **Web Audio & Live Spectrum:** Streams real-time 24-band Radio FFT and 18-band COVAS AI FFT frames over WebSocket, plus optional browser-side tactile Deck Click SFX and local radio audio mirror.
-- **Pre-Compressed Brotli / GZip Assets:** `index.html`, `styles.css`, and `app.js` are lazily pre-compressed into in-memory Brotli and GZip buffers (`Content-Encoding: br/gzip`, `Vary: Accept-Encoding`) for fast mobile loading with zero per-request CPU overhead.
-- **Parallel WebSocket Broadcasts & Frame Deduplication:** Broadcasts run in parallel across connected clients with per-socket locks, 5-second per-client send timeouts, zombie-socket abort cleanup, UTF-8 `SequenceEqual` frame deduplication, and RFC 6455 clean close handshakes.
-- **Security Hardening & Client Error Telemetry:** All POST/mutating endpoints and `/ws` enforce exact `Origin` validation, `/api/*` endpoints check `Sec-Fetch-Site`, Kestrel enforces concurrent connection limits (`64` total / `32` WebSockets global, `8` per IP), headers include strict `Content-Security-Policy` / `nosniff` / `no-store`, and failed logins trigger **per-IP** `429 Too Many Requests` lockouts (5 failures → 1-minute lockout per IP, bounded to 256 tracked IPs so one attacker cannot lock out legitimate LAN clients). The live `SessionCode` is also strictly excluded from AI Copilot context prompts so it is never transmitted to cloud LLM providers. Unexpected HTTP 500 errors and browser JavaScript errors (`POST /api/client-error`, with host/LAN IP stripped) are logged cleanly to `%LocalAppData%\HUDnopy\logs\` and surfaced in the bottom status bar Issues popup.
+### Forced Disconnect & Session IP Blocklist
+- **Disconnect (`1008 PolicyViolation`):** Acquires `SendLock`, sends WebSocket close `1008`, revokes that session token in `WebAccessControl`, and switches the client badge to clickable **`DISCONNECTED ↻`** (suppressing automatic reconnect loops).
+- **Block IP (`BlockIpAsync`):** Normalizes IPv4-mapped IPv6 addresses (`::ffff:...`), immediately calls `RevokeTokensForIp` to invalidate every session token belonging to that IP, closes matching WebSockets, and rejects all subsequent HTTP/WS traffic from that IP with **`403 Forbidden`** (`BLOCKED` in Web HUD). Loopback IPs (`127.0.0.1`, `::1`) can never be blocked.
+
+---
+
+## HTTPS Certificates & Defense-in-Depth Transport Hardening
+
+- **Local RSA-2048 TLS (`WebHttpsCertificate`):** Serialized under `CertCacheLock`, persisted atomically (`web-certificate.dat`), scoped to localhost + active LAN/VPN IPs, and disposing `UserKeySet` handles via `DisposeCachedCertificate()`.
+- **Pre-Compressed Static Assets & Compression:** In-memory Brotli + GZip responses matching RFC `Accept-Encoding` `q=0` rejections cleanly.
+- **Connection Caps & WebSocket Safety:** Enforces `64` concurrent HTTP connections, `32` global `/ws` connections, `8` `/ws` connections per IP (atomic `_wsSlotLock`), `KeepAliveInterval` (`30 s`) / `KeepAliveTimeout` (`15 s`), UTF-8 `SequenceEqual` frame deduplication, rejection of unsolicited client WS frames (`1008`), and coalescing `BroadcastStateAsync` updates without lost wakeups.
+- **Auth, CSRF, Headers & Frontend Hygiene:**
+  - Constant-time PIN verification (`CryptographicOperations.FixedTimeEquals`) with **per-IP brute-force lockout** (5 failed attempts → 60 s lockout, bounded 256-IP table failing closed when saturated, never evicting locked-out IPs).
+  - `HttpOnly; Secure; SameSite=Strict` cookies; `413` payload size cap; strict `JsonValueKind.Object` enforcement (`400` on non-object JSON across mutating endpoints).
+  - Emits `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, CSP (`form-action 'self'; object-src 'none'; media-src 'self' https:;`), `Sec-Fetch-Site`, and exact `https://{Host}` `Origin` checks.
+  - Protects clients with XSS escaping (`escapeHtml`), `safeHttpsUrl`, `safeCsvCell` neutralization, `safeStorageGet`/`Set`, WebSocket `wsEpoch` teardown guards, and `WebAccessControl` PIN exclusion from all COVAS prompts.

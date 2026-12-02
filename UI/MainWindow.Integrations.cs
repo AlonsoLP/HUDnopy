@@ -386,33 +386,44 @@ public partial class MainWindow
     private async void ChkEnableWebServer_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Toggle Web HUD Server", async () =>
         {
+            if (ChkEnableWebServer is null || !ChkEnableWebServer.IsEnabled)
+                return;
+            ChkEnableWebServer.IsEnabled = false;
             try
             {
-                _configService.SetWebServerEnabled(ChkEnableWebServer.IsChecked == true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-            {
-                ChkEnableWebServer.IsChecked = _configService.Current.AutoStartWebServer;
-                SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webSaveError"], ex.Message)}");
-                return;
-            }
+                try
+                {
+                    _configService.SetWebServerEnabled(ChkEnableWebServer.IsChecked == true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
+                {
+                    ChkEnableWebServer.IsChecked = _configService.Current.AutoStartWebServer;
+                    SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webSaveError"], ex.Message)}");
+                    return;
+                }
 
-            if (_configService.Current.AutoStartWebServer)
-            {
-                string? mode = CmbWebAccessMode.SelectedValue as string;
-                string vpnId = CmbWebVpnInterface.SelectedValue as string ?? "";
-                if (mode != _configService.Current.WebAccessMode ||
-                    (mode == "vpn" && (vpnId.Length == 0 || vpnId != _configService.Current.WebVpnInterfaceId)))
-                    await ApplyWebSettingsAsync(useEditedPort: false);
+                if (_configService.Current.AutoStartWebServer)
+                {
+                    string? mode = CmbWebAccessMode.SelectedValue as string;
+                    string vpnId = CmbWebVpnInterface.SelectedValue as string ?? "";
+                    if (mode != _configService.Current.WebAccessMode ||
+                        (mode == "vpn" && (vpnId.Length == 0 || vpnId != _configService.Current.WebVpnInterfaceId)))
+                        await ApplyWebSettingsAsync(useEditedPort: false);
+                    else
+                        await _webServer.StartAsync();
+                }
                 else
-                    await _webServer.StartAsync();
-            }
-            else
-            {
-                await _webServer.StopAsync();
-            }
+                {
+                    await _webServer.StopAsync();
+                }
 
-            RefreshWebServerUi();
+                RefreshWebServerUi();
+            }
+            finally
+            {
+                if (ChkEnableWebServer is not null)
+                    ChkEnableWebServer.IsEnabled = true;
+            }
         });
 
 
@@ -480,9 +491,18 @@ public partial class MainWindow
     private async void BtnTestCommunitySync_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Community Sync Test", async () =>
         {
-            BtnSaveCommunitySync_Click(sender, e);
-            var (ok, summary) = await _communitySync.SyncCommanderAsync();
-            SetStatusBarMessage(ok ? $"✓ {summary}" : $"⚠ {summary}");
+            if (BtnTestCommunitySync is { IsEnabled: false }) return;
+            if (BtnTestCommunitySync is not null) BtnTestCommunitySync.IsEnabled = false;
+            try
+            {
+                BtnSaveCommunitySync_Click(sender, e);
+                var (ok, summary) = await _communitySync.SyncCommanderAsync();
+                SetStatusBarMessage(ok ? $"✓ {summary}" : $"⚠ {summary}");
+            }
+            finally
+            {
+                if (BtnTestCommunitySync is not null) BtnTestCommunitySync.IsEnabled = true;
+            }
         });
 
     private void RefreshCommunitySyncStatus()
@@ -805,25 +825,44 @@ public partial class MainWindow
     private async void BtnFetchInaraProfile_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Inara Profile", async () =>
         {
-            var (ok, profile, msg) = await _communitySync.FetchInaraCommanderProfileAsync();
-            string summary = ok && profile is not null
-                ? $"✓ {profile.CommanderName} · {profile.SquadronName} ({profile.PreferredAllegiance})"
-                : msg;
-            SetStatusBarMessage(summary);
+            var btn = sender as System.Windows.Controls.Control;
+            if (btn is { IsEnabled: false }) return;
+            if (btn is not null) btn.IsEnabled = false;
+            try
+            {
+                var (ok, profile, msg) = await _communitySync.FetchInaraCommanderProfileAsync();
+                string summary = ok && profile is not null
+                    ? $"✓ {profile.CommanderName} · {profile.SquadronName} ({profile.PreferredAllegiance})"
+                    : msg;
+                SetStatusBarMessage(summary);
+            }
+            finally
+            {
+                if (btn is not null) btn.IsEnabled = true;
+            }
         });
 
     private async void BtnFetchInaraCgs_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Inara CGs", async () =>
         {
-            var (_, _, msg) = await _communitySync.FetchInaraCommunityGoalsAsync();
-            SetStatusBarMessage(msg);
+            var btn = sender as System.Windows.Controls.Control;
+            if (btn is { IsEnabled: false }) return;
+            if (btn is not null) btn.IsEnabled = false;
+            try
+            {
+                var (_, _, msg) = await _communitySync.FetchInaraCommunityGoalsAsync();
+                SetStatusBarMessage(msg);
+            }
+            finally
+            {
+                if (btn is not null) btn.IsEnabled = true;
+            }
         });
 
     private void BtnOpenInaraCommanderProfile_Click(object sender, RoutedEventArgs e)
     {
-        string url = _fileWatcher.State.InaraProfile?.InaraUrl ?? "";
-        if (string.IsNullOrWhiteSpace(url))
-            url = CommunitySyncService.BuildInaraDeepLink("commander", _fileWatcher.State.CommanderName);
+        string rawUrl = _fileWatcher.State.InaraProfile?.InaraUrl ?? "";
+        string url = CommunitySyncService.SanitizeInaraProfileUrl(rawUrl, _fileWatcher.State.CommanderName);
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
@@ -875,19 +914,38 @@ public partial class MainWindow
     private async void BtnSaveEliteBgs_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EliteBGS Save", async () =>
         {
-            _configService.Current.EliteBgsWatchedFactions = (TxtEliteBgsFactions.Text ?? "").Trim();
-            _configService.Save();
-            var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
-            RefreshV3IntegrationsStatus();
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            var btn = sender as System.Windows.Controls.Control;
+            if (btn is { IsEnabled: false }) return;
+            if (btn is not null) btn.IsEnabled = false;
+            try
+            {
+                _configService.Current.EliteBgsWatchedFactions = (TxtEliteBgsFactions.Text ?? "").Trim();
+                _configService.Save();
+                var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
+                RefreshV3IntegrationsStatus();
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+            finally
+            {
+                if (btn is not null) btn.IsEnabled = true;
+            }
         });
 
     private async void BtnRefreshEliteBgs_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EliteBGS Refresh", async () =>
         {
-            var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
-            RefreshV3IntegrationsStatus();
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            if (BtnRefreshEliteBgs is { IsEnabled: false }) return;
+            if (BtnRefreshEliteBgs is not null) BtnRefreshEliteBgs.IsEnabled = false;
+            try
+            {
+                var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
+                RefreshV3IntegrationsStatus();
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+            finally
+            {
+                if (BtnRefreshEliteBgs is not null) BtnRefreshEliteBgs.IsEnabled = true;
+            }
         });
 
     private void UpdateEliteBgsWatchlistUi(IReadOnlyList<EliteBgsFactionWatchItem> items)
@@ -922,15 +980,21 @@ public partial class MainWindow
         RefreshServiceHealthUi();
     }
 
+    private long _ardentMarketSeq;
+    private long _spanshDeepSearchSeq;
+
     private async void BtnSearchArdentMarket_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Ardent Market", async () =>
         {
+            long seq = Interlocked.Increment(ref _ardentMarketSeq);
             string commodity = (TxtArdentCommodity?.Text ?? "").Trim();
             string mode = (CmbArdentMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "sell";
             if (TxtArdentMarketStatus is not null)
                 TxtArdentMarketStatus.Text = "Ardent Insight...";
 
             var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, mode);
+            if (seq != Volatile.Read(ref _ardentMarketSeq))
+                return;
             if (TxtArdentMarketStatus is not null)
                 TxtArdentMarketStatus.Text = msg;
             if (GridArdentMarket is not null)
@@ -957,11 +1021,14 @@ public partial class MainWindow
     private async void BtnSearchSpanshBodies_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Bodies", async () =>
         {
+            long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
             string query = (TxtSpanshBodyQuery?.Text ?? "").Trim();
             var st = _fileWatcher.State;
             if (TxtSpanshDeepSearchStatus is not null)
                 TxtSpanshDeepSearchStatus.Text = "Spansh Bodies...";
             var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos);
+            if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
+                return;
             if (TxtSpanshDeepSearchStatus is not null)
                 TxtSpanshDeepSearchStatus.Text = msg;
             if (GridSpanshBodiesSearch is not null)
@@ -976,11 +1043,14 @@ public partial class MainWindow
     private async void BtnSearchSpanshCarriers_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Carriers", async () =>
         {
+            long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
             string service = (CmbSpanshCarrierService?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Vista Genomics";
             var st = _fileWatcher.State;
             if (TxtSpanshDeepSearchStatus is not null)
                 TxtSpanshDeepSearchStatus.Text = "Spansh Fleet Carriers...";
             var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos);
+            if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
+                return;
             if (TxtSpanshDeepSearchStatus is not null)
                 TxtSpanshDeepSearchStatus.Text = msg;
             if (GridSupportCarriers is not null)
@@ -996,9 +1066,12 @@ public partial class MainWindow
     private async void BtnFetchNearestDssa_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EDAstro DSSA", async () =>
         {
+            long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
             if (TxtSpanshDeepSearchStatus is not null)
                 TxtSpanshDeepSearchStatus.Text = "EDAstro DSSA...";
             var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync();
+            if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
+                return;
             if (TxtSpanshDeepSearchStatus is not null)
                 TxtSpanshDeepSearchStatus.Text = msg;
             if (GridSupportCarriers is not null)
@@ -1042,12 +1115,22 @@ public partial class MainWindow
     private async void BtnTestDiscordWebhook_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Discord Webhook Test", async () =>
         {
-            BtnSaveDiscordWebhook_Click(sender, e);
-            var (ok, msg) = await _discord.SendWebhookAsync(
-                $"🛰 {HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} Test",
-                $"Connected for **{_fileWatcher.State.CommanderName}** in `{_fileWatcher.State.CurrentSystem}`.");
-            RefreshV3IntegrationsStatus();
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            var btn = sender as System.Windows.Controls.Control;
+            if (btn is { IsEnabled: false }) return;
+            if (btn is not null) btn.IsEnabled = false;
+            try
+            {
+                BtnSaveDiscordWebhook_Click(sender, e);
+                var (ok, msg) = await _discord.SendWebhookAsync(
+                    $"🛰 {HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} Test",
+                    $"Connected for **{_fileWatcher.State.CommanderName}** in `{_fileWatcher.State.CurrentSystem}`.");
+                RefreshV3IntegrationsStatus();
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+            finally
+            {
+                if (btn is not null) btn.IsEnabled = true;
+            }
         });
 
     private void ApplyEdsmDiscoveryIntel(EdsmSystemDiscoveryIntel intel)
@@ -1268,7 +1351,16 @@ public partial class MainWindow
     private async void BtnRefreshServicesHealth_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Services Health Refresh", async () =>
         {
-            await TriggerStartupIntegrationsSyncAsync(forceOverlay: true);
+            if (BtnRefreshServicesHealth is { IsEnabled: false }) return;
+            if (BtnRefreshServicesHealth is not null) BtnRefreshServicesHealth.IsEnabled = false;
+            try
+            {
+                await TriggerStartupIntegrationsSyncAsync(forceOverlay: true);
+            }
+            finally
+            {
+                if (BtnRefreshServicesHealth is not null) BtnRefreshServicesHealth.IsEnabled = true;
+            }
         });
 
     private bool _startupRetryScheduled;
@@ -1283,6 +1375,17 @@ public partial class MainWindow
     {
         if (HttpClientHeaderDefaults.TestHttpHandlerFactory is not null && !forceOverlay)
             return;
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        CancellationToken shutdownToken;
+        try
+        {
+            shutdownToken = _windowLifetimeCts.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
 
         var cfg = _configService.Current;
         var s = _fileWatcher.State;
@@ -1332,6 +1435,9 @@ public partial class MainWindow
             }
         }
 
+        if (shutdownToken.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+
         RefreshServiceHealthUi(forceOverlay: forceOverlay);
 
         // Single automatic delayed retry (15 s) for any enabled service that failed or stayed empty on startup
@@ -1349,7 +1455,9 @@ public partial class MainWindow
                 _startupRetryScheduled = true;
                 ObserveBackgroundTask("Delayed Integrations Retry", Task.Run(async () =>
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(15), shutdownToken).ConfigureAwait(false);
+                    if (shutdownToken.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
                     var retryTasks = new List<Task>();
                     var latest = _fileWatcher.State;
                     if (cfg.EnableFrontierCapi && _frontierCapi.IsConnected && !_frontierCapi.HasSyncedFleetCarrier)
@@ -1369,9 +1477,10 @@ public partial class MainWindow
                     if (retryTasks.Count > 0)
                     {
                         try { await Task.WhenAll(retryTasks).ConfigureAwait(false); } catch { }
-                        await Dispatcher.InvokeAsync(() => RefreshServiceHealthUi(forceOverlay: false));
+                        if (!shutdownToken.IsCancellationRequested && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                            await Dispatcher.InvokeAsync(() => RefreshServiceHealthUi(forceOverlay: false));
                     }
-                }));
+                }, shutdownToken));
             }
         }
     }

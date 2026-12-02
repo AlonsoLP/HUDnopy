@@ -31,10 +31,7 @@ internal static class QrCodeGenerator
         new(5, 37, 108, 26, new[] { 6, 30 })
     };
 
-    public static DrawingImage? CreateQrImage(
-        string text,
-        System.Windows.Media.Brush? foreground = null,
-        System.Windows.Media.Brush? background = null)
+    internal static bool[,]? BuildMatrix(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
@@ -52,8 +49,18 @@ internal static class QrCodeGenerator
         if (chosen is null)
             return null;
 
-        bool[,] matrix = EncodeMatrix(payload, chosen.Value);
-        int size = chosen.Value.Size;
+        return EncodeMatrix(payload, chosen.Value);
+    }
+
+    public static DrawingImage? CreateQrImage(
+        string text,
+        System.Windows.Media.Brush? foreground = null,
+        System.Windows.Media.Brush? background = null)
+    {
+        if (BuildMatrix(text) is not { } matrix)
+            return null;
+
+        int size = matrix.GetLength(0);
         int quiet = 4; // ISO/IEC 18004 standard 4-module quiet zone for reliable scanning on dark HUD themes
         int total = size + quiet * 2;
 
@@ -184,11 +191,11 @@ internal static class QrCodeGenerator
 
         // Format bits for Error Correction Level L (01) and Mask 0 (000) -> 01000 -> 0x77C4
         const int formatBits = 0x77C4;
-        for (int i = 0; i <= 5; i++) modules[8, i] = ((formatBits >> i) & 1) != 0;
-        modules[8, 7] = ((formatBits >> 6) & 1) != 0;
+        for (int i = 0; i <= 5; i++) modules[i, 8] = ((formatBits >> i) & 1) != 0;
+        modules[7, 8] = ((formatBits >> 6) & 1) != 0;
         modules[8, 8] = ((formatBits >> 7) & 1) != 0;
-        modules[7, 8] = ((formatBits >> 8) & 1) != 0;
-        for (int i = 9; i < 15; i++) modules[14 - i, 8] = ((formatBits >> i) & 1) != 0;
+        modules[8, 7] = ((formatBits >> 8) & 1) != 0;
+        for (int i = 9; i < 15; i++) modules[8, 14 - i] = ((formatBits >> i) & 1) != 0;
         for (int i = 0; i < 8; i++) modules[8, n - 1 - i] = ((formatBits >> i) & 1) != 0;
         for (int i = 8; i < 15; i++) modules[n - 15 + i, 8] = ((formatBits >> i) & 1) != 0;
 

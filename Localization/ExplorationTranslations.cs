@@ -31,7 +31,7 @@ internal static class ExplorationTranslations
     public static ExplorationBodyView Present(ExplorationBodyItem body, string language)
     {
         var text = ForLanguage(language);
-        var culture = CultureInfo.GetCultureInfo(language);
+        var culture = CultureInfo.GetCultureInfo(LanguageCatalog.ResolveOrDefault(language));
         string Number(double value, string format) => value.ToString(format, culture);
         string List(IEnumerable<string> values, string empty = "—")
         {
@@ -49,10 +49,16 @@ internal static class ExplorationTranslations
         }
         var reasons = new List<string>();
         if (body.StarType.Equals("N", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["neutron"]);
-        else if (body.StarType.Equals("H", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["blackHole"]);
+        else if (body.StarType.Equals("H", StringComparison.OrdinalIgnoreCase) ||
+                 body.StarType.Equals("SupermassiveBlackHole", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["blackHole"]);
         else if (body.StarType.StartsWith("D", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["whiteDwarf"]);
-        else if (body.StarType.Equals("W", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["wolfRayet"]);
-        if (body.PlanetClass.Contains("Earth-like", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["earthLike"]);
+        else if (body.StarType.Equals("W", StringComparison.OrdinalIgnoreCase) ||
+                 body.StarType.Equals("WN", StringComparison.OrdinalIgnoreCase) ||
+                 body.StarType.Equals("WNC", StringComparison.OrdinalIgnoreCase) ||
+                 body.StarType.Equals("WC", StringComparison.OrdinalIgnoreCase) ||
+                 body.StarType.Equals("WO", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["wolfRayet"]);
+        if (body.PlanetClass.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
+            body.PlanetClass.Contains("Earthlike", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["earthLike"]);
         else if (body.PlanetClass.Contains("Water world", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["waterWorld"]);
         else if (body.PlanetClass.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase)) reasons.Add(text["ammoniaWorld"]);
         if (!string.IsNullOrWhiteSpace(body.TerraformState) && !body.TerraformState.Equals("Not terraformable", StringComparison.OrdinalIgnoreCase))
@@ -77,7 +83,8 @@ internal static class ExplorationTranslations
             {
                 DetailsPart("age", body.AgeMillionsOfYears, " Ma"), DetailsPart("rotation", body.RotationPeriodSeconds, " s"),
                 DetailsPart("orbit", body.OrbitalPeriodSeconds, " s"), DetailsPart("arrivalDistance", body.DistanceFromArrivalLs, " LS"),
-                DetailsPart("semiMajorAxis", body.SemiMajorAxisMeters, " m"), DetailsPart("eccentricity", body.Eccentricity),
+                DetailsPart("semiMajorAxis", body.SemiMajorAxisMeters, " m"),
+                body.Eccentricity.HasValue ? $"{text["eccentricity"]}: {Number(body.Eccentricity.Value, "0.###")}" : "",
                 DetailsPart("inclination", body.OrbitalInclination, "°"), DetailsPart("axialTilt", body.AxialTilt, "°"),
                 DetailsPart("pressure", body.SurfacePressure),
                 !string.IsNullOrWhiteSpace(body.Volcanism) ? $"{text["volcanism"]}: {body.Volcanism}" : "",

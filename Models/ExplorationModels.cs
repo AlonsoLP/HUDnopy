@@ -143,7 +143,7 @@ public class ExplorationBodyItem
         OrbitalPeriodSeconds.HasValue ? $"Órbita: {FormatExplorationNumber(OrbitalPeriodSeconds)} s" : "",
         DistanceFromArrivalLs.HasValue ? $"Distancia de llegada: {FormatExplorationNumber(DistanceFromArrivalLs)} LS" : "",
         SemiMajorAxisMeters.HasValue ? $"Semieje mayor: {FormatExplorationNumber(SemiMajorAxisMeters)} m" : "",
-        Eccentricity.HasValue ? $"Excentricidad: {FormatExplorationNumber(Eccentricity)}" : "",
+        Eccentricity.HasValue ? $"Excentricidad: {Eccentricity.Value.ToString("0.###", ShipState.EsCulture)}" : "",
         OrbitalInclination.HasValue ? $"Inclinación: {FormatExplorationNumber(OrbitalInclination)}°" : "",
         AxialTilt.HasValue ? $"Inclinación axial: {FormatExplorationNumber(AxialTilt)}°" : "",
         SurfacePressure.HasValue ? $"Presión superficial: {FormatExplorationNumber(SurfacePressure)}" : "",
@@ -203,14 +203,20 @@ public class ExplorationBodyItem
     {
         if (StarType.Equals("N", StringComparison.OrdinalIgnoreCase))
             yield return "Estrella de neutrones";
-        else if (StarType.Equals("H", StringComparison.OrdinalIgnoreCase))
+        else if (StarType.Equals("H", StringComparison.OrdinalIgnoreCase) ||
+                 StarType.Equals("SupermassiveBlackHole", StringComparison.OrdinalIgnoreCase))
             yield return "Agujero negro";
         else if (StarType.StartsWith("D", StringComparison.OrdinalIgnoreCase))
             yield return "Enana blanca";
-        else if (StarType.Equals("W", StringComparison.OrdinalIgnoreCase))
+        else if (StarType.Equals("W", StringComparison.OrdinalIgnoreCase) ||
+                 StarType.Equals("WN", StringComparison.OrdinalIgnoreCase) ||
+                 StarType.Equals("WNC", StringComparison.OrdinalIgnoreCase) ||
+                 StarType.Equals("WC", StringComparison.OrdinalIgnoreCase) ||
+                 StarType.Equals("WO", StringComparison.OrdinalIgnoreCase))
             yield return "Estrella Wolf-Rayet";
 
-        if (PlanetClass.Contains("Earth-like", StringComparison.OrdinalIgnoreCase))
+        if (PlanetClass.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
+            PlanetClass.Contains("Earthlike", StringComparison.OrdinalIgnoreCase))
             yield return "Mundo tipo Tierra";
         else if (PlanetClass.Contains("Water world", StringComparison.OrdinalIgnoreCase))
             yield return "Mundo acuático";
@@ -303,27 +309,29 @@ public sealed class ExobiologyTrackerState
         double planetRadiusMeters)
     {
         var result = new List<ExoSamplePoint>(samples.Count);
-        if (samples.Count == 0 || planetRadiusMeters <= 0)
+        if (samples.Count == 0 ||
+            !double.IsFinite(playerLat) ||
+            !double.IsFinite(playerLon) ||
+            !double.IsFinite(headingDeg) ||
+            !double.IsFinite(planetRadiusMeters) ||
+            planetRadiusMeters <= 0)
             return result;
-
-        double latRad = playerLat * Math.PI / 180.0;
-        double headingRad = headingDeg * Math.PI / 180.0;
-        double cosH = Math.Cos(headingRad);
-        double sinH = Math.Sin(headingRad);
-        double cosLat = Math.Cos(latRad);
 
         for (int i = 0; i < samples.Count; i++)
         {
             var (sLat, sLon) = samples[i];
-            double dLatRad = (sLat - playerLat) * Math.PI / 180.0;
-            double dLonRad = (sLon - playerLon) * Math.PI / 180.0;
-            double northM = dLatRad * planetRadiusMeters;
-            double eastM = dLonRad * planetRadiusMeters * cosLat;
+            if (!double.IsFinite(sLat) || !double.IsFinite(sLon))
+                continue;
 
-            // Rotate world (East, North) into player heading-up (Right, Forward)
-            double relX = eastM * cosH - northM * sinH;
-            double relY = eastM * sinH + northM * cosH;
-            double dist = Math.Sqrt(northM * northM + eastM * eastM);
+            // Exact spherical distance and forward azimuth (consistent everywhere including poles and antimeridian)
+            double dist = HUDnopy.Services.SurfaceNavigationService.CalculateDistanceMeters(
+                playerLat, playerLon, sLat, sLon, planetRadiusMeters);
+            double bearingDeg = dist > 0.001
+                ? HUDnopy.Services.SurfaceNavigationService.CalculateBearingDegrees(playerLat, playerLon, sLat, sLon)
+                : 0.0;
+            double relAngleRad = (bearingDeg - headingDeg) * Math.PI / 180.0;
+            double relX = dist * Math.Sin(relAngleRad);
+            double relY = dist * Math.Cos(relAngleRad);
 
             result.Add(new ExoSamplePoint(i + 1, sLat, sLon, Math.Round(relX, 1), Math.Round(relY, 1), Math.Round(dist, 0)));
         }

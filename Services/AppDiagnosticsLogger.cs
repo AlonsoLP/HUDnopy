@@ -71,10 +71,10 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static event Action? RecentIssuesChanged;
 
-    [GeneratedRegex(@"(""(?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""(?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code_verifier)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
     private static partial Regex JsonQuotedSecretRegex();
 
-    [GeneratedRegex(@"((?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret|key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"((?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code_verifier|key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
     private static partial Regex QueryOrKeyValueSecretRegex();
 
     [GeneratedRegex(@"\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gsk_[A-Za-z0-9_-]{20,})\b")]
@@ -83,7 +83,16 @@ public static partial class AppDiagnosticsLogger
     [GeneratedRegex(@"(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)", RegexOptions.IgnoreCase)]
     private static partial Regex BearerTokenRegex();
 
-    [GeneratedRegex(@"(https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/)([^\s""']+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(\bBasic\s+)([A-Za-z0-9+/=]{8,})", RegexOptions.IgnoreCase)]
+    private static partial Regex BasicAuthRegex();
+
+    [GeneratedRegex(@"(https?://)([^/\s:@]+:[^/\s@]+)(@)", RegexOptions.IgnoreCase)]
+    private static partial Regex UrlUserInfoRegex();
+
+    [GeneratedRegex(@"\bdpapi:[A-Za-z0-9+/=]{16,}", RegexOptions.IgnoreCase)]
+    private static partial Regex DpapiBlobRegex();
+
+    [GeneratedRegex(@"(https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/)([^\s""']+)", RegexOptions.IgnoreCase)]
     private static partial Regex DiscordWebhookRegex();
 
     [GeneratedRegex(@"([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s""']+)", RegexOptions.IgnoreCase)]
@@ -137,7 +146,10 @@ public static partial class AppDiagnosticsLogger
         if (string.IsNullOrEmpty(text))
             return "";
         string redacted = DiscordWebhookRegex().Replace(text, "$1[REMOVED]");
+        redacted = UrlUserInfoRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = BearerTokenRegex().Replace(redacted, "$1[REMOVED]");
+        redacted = BasicAuthRegex().Replace(redacted, "$1[REMOVED]");
+        redacted = DpapiBlobRegex().Replace(redacted, "dpapi:[REMOVED]");
         redacted = JsonQuotedSecretRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
         redacted = KnownProviderApiKeyRegex().Replace(redacted, "[REMOVED]");

@@ -26,7 +26,7 @@ internal static class SpanshTranslations
     public static SpanshSystemDisplay Present(SpanshSystemDataState state, string language)
     {
         var text = ForLanguage(language);
-        var culture = CultureInfo.GetCultureInfo(language);
+        var culture = CultureInfo.GetCultureInfo(LanguageCatalog.ResolveOrDefault(language));
         var snapshot = state.Snapshot;
         string title = text["title"];
         string status = state.Status switch

@@ -40,6 +40,7 @@ public partial class EliteFileWatcherService
             if (systemChanged)
             {
                 _explorationBodiesChanged = true;
+                _pendingStationsByBodyKey.Clear();
                 _state.SystemTotalBodies = null;
                 _state.SystemScannedBodies = 0;
                 _state.SystemAllBodiesFound = false;
@@ -401,6 +402,7 @@ public partial class EliteFileWatcherService
     }
 
     private readonly Dictionary<string, List<string>> _pendingStationsByBodyKey = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxPendingStationKeys = 64;
 
     private void TryRecordLocalBodyStationOrSettlement(string eventType, JsonElement data)
     {
@@ -442,6 +444,12 @@ public partial class EliteFileWatcherService
         {
             if (!_pendingStationsByBodyKey.TryGetValue(pKey, out var pList))
             {
+                if (_pendingStationsByBodyKey.Count >= MaxPendingStationKeys)
+                {
+                    string? oldestKey = _pendingStationsByBodyKey.Keys.FirstOrDefault();
+                    if (!string.IsNullOrEmpty(oldestKey))
+                        _pendingStationsByBodyKey.Remove(oldestKey);
+                }
                 pList = new List<string>();
                 _pendingStationsByBodyKey[pKey] = pList;
             }
@@ -804,6 +812,16 @@ public partial class EliteFileWatcherService
         if (!_explorationHistoryResolvedSystems.Add(systemAddress))
             return;
 
+        string excludedJournalFile = _currentJournalFile;
+        _ = System.Threading.Tasks.Task.Run(() =>
+            RestoreExplorationBodyHistoryAsync(folder, systemAddress, excludedJournalFile));
+    }
+
+    private void RestoreExplorationBodyHistoryAsync(string folder, string systemAddress, string excludedJournalFile)
+    {
+        if (_disposed)
+            return;
+
         FileInfo[] journals;
         try
         {
@@ -811,8 +829,9 @@ public partial class EliteFileWatcherService
                 return;
 
             journals = new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
-                .Where(info => !string.Equals(info.FullName, _currentJournalFile, StringComparison.OrdinalIgnoreCase))
+                .Where(info => !string.Equals(info.FullName, excludedJournalFile, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(static info => info.LastWriteTimeUtc)
+                .ThenByDescending(static info => info.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(40)
                 .OrderBy(static info => info.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -823,14 +842,23 @@ public partial class EliteFileWatcherService
             return;
         }
 
+        if (journals.Length == 0)
+            return;
+
+        var restoredEvents = new List<(string EventType, JsonElement Data)>();
         foreach (var journalInfo in journals)
         {
+            if (_disposed)
+                return;
+
             string journalFile = journalInfo.FullName;
             try
             {
                 using var stream = new FileStream(journalFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 foreach (var (line, _) in ReadCompleteJournalLines(stream))
                 {
+                    if (_disposed)
+                        return;
                     if (string.IsNullOrWhiteSpace(line) ||
                         !line.Contains("SystemAddress", StringComparison.Ordinal) ||
                         !line.Contains(systemAddress, StringComparison.Ordinal))
@@ -847,7 +875,9 @@ public partial class EliteFileWatcherService
                         string eventType = eventProperty.GetString() ?? "";
                         if (eventType is "Scan" or "FSSBodySignals" or "SAASignalsFound" or
                             "SAAScanComplete" or "ScanOrganic" or "Location" or "Docked" or "SupercruiseExit")
-                            UpdateExplorationBodyState(eventType, data, isHistoryRestore: true);
+                        {
+                            restoredEvents.Add((eventType, data.Clone()));
+                        }
                     }
                     catch (JsonException)
                     {
@@ -859,6 +889,28 @@ public partial class EliteFileWatcherService
             {
                 AppDiagnosticsLogger.Warn("FileWatcher.Exploration", $"Could not read historical Journal for exploration restore ({Path.GetFileName(journalFile)}): {ex.Message}");
             }
+        }
+
+        if (restoredEvents.Count == 0 || _disposed)
+            return;
+
+        lock (_refreshLock)
+        {
+            if (_disposed)
+                return;
+
+            if (!string.Equals(_currentSystemAddress, systemAddress, StringComparison.Ordinal))
+            {
+                _explorationHistoryResolvedSystems.Remove(systemAddress);
+                return;
+            }
+
+            foreach (var (eventType, data) in restoredEvents)
+                UpdateExplorationBodyState(eventType, data, isHistoryRestore: true);
+
+            RebuildExplorationBodiesSnapshot();
+            _state.LastUpdated = DateTime.UtcNow;
+            PublishState();
         }
     }
 
@@ -893,7 +945,7 @@ public partial class EliteFileWatcherService
 
         return eventType switch
         {
-            "FSSDiscoveryScan" => ReadNumber("Bodies") is long bodies
+            "FSSDiscoveryScan" => ReadNumber("BodyCount", "Bodies") is long bodies
                 ? ("fssCount", new object?[] { bodies }) : ("fssComplete", Array.Empty<object?>()),
             "FSSAllBodiesFound" => ("allBodies", new object?[] { ReadText("SystemName") }),
             "SAAScanComplete" => ReadNumber("ProbesUsed") is long probes
@@ -902,7 +954,7 @@ public partial class EliteFileWatcherService
             "ScanOrganic" => (ReadText("BodyName", "Body") ?? ReadNumber("Body")?.ToString(System.Globalization.CultureInfo.InvariantCulture)) is string body
                 ? ("organicBody", new object?[] { ReadText("Species_Localised", "Species"), body })
                 : ("organic", new object?[] { ReadText("Species_Localised", "Species") }),
-            "CodexEntry" => ReadText("Region") is string region
+            "CodexEntry" => ReadText("Region_Localised", "Region") is string region
                 ? ("codexRegion", new object?[] { ReadText("Name_Localised", "Name"), region })
                 : ("codex", new object?[] { ReadText("Name_Localised", "Name") }),
             "SellExplorationData" or "MultiSellExplorationData" => ReadNumber("TotalEarnings") is long earnings

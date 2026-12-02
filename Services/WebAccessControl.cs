@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -27,10 +28,21 @@ internal sealed class WebAccessControl
     }
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, DateTimeOffset> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (DateTimeOffset Expiry, string IpKey)> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LoginAttemptState> _attemptsByIp = new(StringComparer.OrdinalIgnoreCase);
+    private volatile string _code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
 
-    public string Code { get; private set; } = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+    public string Code => _code;
+
+    internal static string NormalizeIpKey(string? remoteIp)
+    {
+        if (string.IsNullOrWhiteSpace(remoteIp))
+            return "unknown";
+        string trimmed = remoteIp.Trim();
+        if (IPAddress.TryParse(trimmed, out var parsed))
+            return (parsed.IsIPv4MappedToIPv6 ? parsed.MapToIPv4() : parsed).ToString();
+        return trimmed;
+    }
 
     /// <summary>
     /// Generates a new 8-digit session code and invalidates all existing session tokens.
@@ -39,10 +51,11 @@ internal sealed class WebAccessControl
     {
         lock (_gate)
         {
-            Code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+            string next = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+            _code = next;
             _sessions.Clear();
             _attemptsByIp.Clear();
-            return Code;
+            return next;
         }
     }
 
@@ -70,9 +83,27 @@ internal sealed class WebAccessControl
         }
     }
 
+    /// <summary>
+    /// Revokes every active session token associated with the normalized remote IP address.
+    /// </summary>
+    public int RevokeTokensForIp(string? remoteIp)
+    {
+        string ipKey = NormalizeIpKey(remoteIp);
+        lock (_gate)
+        {
+            string[] matching = _sessions
+                .Where(kv => string.Equals(kv.Value.IpKey, ipKey, StringComparison.OrdinalIgnoreCase))
+                .Select(static kv => kv.Key)
+                .ToArray();
+            foreach (string key in matching)
+                _sessions.Remove(key);
+            return matching.Length;
+        }
+    }
+
     public bool TryLogin(string code, string remoteIp, out string? token, out bool blocked)
     {
-        string ipKey = string.IsNullOrWhiteSpace(remoteIp) ? "unknown" : remoteIp.Trim();
+        string ipKey = NormalizeIpKey(remoteIp);
         lock (_gate)
         {
             var now = DateTimeOffset.UtcNow;
@@ -91,8 +122,18 @@ internal sealed class WebAccessControl
                     }
                     if (_attemptsByIp.Count >= MaxTrackedIps)
                     {
-                        string oldest = _attemptsByIp.MinBy(kv => kv.Value.LastSeen).Key;
-                        _attemptsByIp.Remove(oldest);
+                        var oldestUnblocked = _attemptsByIp
+                            .Where(kv => kv.Value.BlockedUntil <= now)
+                            .OrderBy(kv => kv.Value.LastSeen)
+                            .Select(kv => kv.Key)
+                            .FirstOrDefault();
+                        if (oldestUnblocked is null)
+                        {
+                            // Never evict actively locked-out IPs; fail closed while table is saturated.
+                            blocked = true;
+                            return false;
+                        }
+                        _attemptsByIp.Remove(oldestUnblocked);
                     }
                 }
                 state = new LoginAttemptState { LastSeen = now };
@@ -104,8 +145,8 @@ internal sealed class WebAccessControl
             if (blocked)
                 return false;
 
-            byte[] expected = Encoding.UTF8.GetBytes(Code);
-            byte[] supplied = Encoding.UTF8.GetBytes(code);
+            byte[] expected = Encoding.UTF8.GetBytes(_code);
+            byte[] supplied = Encoding.UTF8.GetBytes(code ?? "");
             if (supplied.Length != expected.Length || !CryptographicOperations.FixedTimeEquals(supplied, expected))
             {
                 if (++state.Failures >= 5)
@@ -118,12 +159,12 @@ internal sealed class WebAccessControl
             }
             state.Failures = 0;
             state.BlockedUntil = DateTimeOffset.MinValue;
-            foreach (string expired in _sessions.Where(session => session.Value <= now).Select(session => session.Key).ToArray())
+            foreach (string expired in _sessions.Where(session => session.Value.Expiry <= now).Select(session => session.Key).ToArray())
                 _sessions.Remove(expired);
             if (_sessions.Count >= 64)
-                _sessions.Remove(_sessions.MinBy(session => session.Value).Key);
+                _sessions.Remove(_sessions.MinBy(session => session.Value.Expiry).Key);
             token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            _sessions.Add(token, now.AddHours(12));
+            _sessions.Add(token, (now.AddHours(12), ipKey));
             return true;
         }
     }
@@ -134,14 +175,14 @@ internal sealed class WebAccessControl
             return null;
         lock (_gate)
         {
-            if (!_sessions.TryGetValue(token, out var expiry))
+            if (!_sessions.TryGetValue(token, out var session))
                 return null;
-            if (expiry <= DateTimeOffset.UtcNow)
+            if (session.Expiry <= DateTimeOffset.UtcNow)
             {
                 _sessions.Remove(token);
                 return null;
             }
-            return expiry;
+            return session.Expiry;
         }
     }
 }

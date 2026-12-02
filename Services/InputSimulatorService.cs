@@ -26,12 +26,13 @@ namespace HUDnopy.Services;
 public class InputSimulatorService
 {
     private const int MaxMacroSteps = 32;
+    private const int MaxTotalDelayMs = 15000;
 
     private readonly BindingsService _bindingsService;
     private readonly ConfigService _configService;
     private readonly SemaphoreSlim _executionLock = new(1, 1);
 
-    private readonly record struct KeySpec(ushort Vk, ushort ScanCode, bool Extended);
+    internal readonly record struct KeySpec(ushort Vk, ushort ScanCode, bool Extended);
 
     public Func<bool> IsGameDetected { get; set; } = static () => false;
     public event Action<string, string>? CommandExecuted;
@@ -99,43 +100,32 @@ public class InputSimulatorService
         }
 
         var presentation = DeckTranslations.Present(binding, language);
-        string keyToSend = "";
-        List<string> modifiers = new();
+        KeySpec mainKey = default;
+        List<KeySpec> modKeys = new();
 
-        if (string.Equals(binding.PrimaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrEmpty(binding.PrimaryKey))
+        bool primaryIsKeyboard = string.Equals(binding.PrimaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) &&
+                                 !string.IsNullOrEmpty(binding.PrimaryKey);
+        bool secondaryIsKeyboard = string.Equals(binding.SecondaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) &&
+                                   !string.IsNullOrEmpty(binding.SecondaryKey);
+
+        string? failedToken = null;
+        bool resolved = primaryIsKeyboard && TryResolveKeyboardCombo(
+            binding.PrimaryDevice, binding.PrimaryKey, binding.PrimaryModifiers,
+            out mainKey, out modKeys, out failedToken);
+
+        if (!resolved && secondaryIsKeyboard)
         {
-            keyToSend = binding.PrimaryKey;
-            modifiers = binding.PrimaryModifiers;
-        }
-        else if (string.Equals(binding.SecondaryDevice, "Keyboard", StringComparison.OrdinalIgnoreCase) &&
-                 !string.IsNullOrEmpty(binding.SecondaryKey))
-        {
-            keyToSend = binding.SecondaryKey;
-            modifiers = binding.SecondaryModifiers;
+            resolved = TryResolveKeyboardCombo(
+                binding.SecondaryDevice, binding.SecondaryKey, binding.SecondaryModifiers,
+                out mainKey, out modKeys, out string? secondaryFailed);
+            failedToken ??= secondaryFailed;
         }
 
-        if (string.IsNullOrEmpty(keyToSend))
+        if (!resolved)
         {
+            if (failedToken is not null)
+                return (false, string.Format(text["unknownKey"], failedToken));
             return (false, string.Format(text["noKey"], presentation.DisplayName));
-        }
-
-        if (!TryGetKeySpec(keyToSend, out KeySpec mainKey))
-        {
-            return (false, string.Format(text["unknownKey"], keyToSend));
-        }
-
-        var modKeys = new List<KeySpec>(modifiers.Count);
-        foreach (var mod in modifiers)
-        {
-            if (string.IsNullOrWhiteSpace(mod))
-                continue;
-            if (!TryGetKeySpec(mod, out KeySpec modKey))
-            {
-                // Fail fast instead of silently dropping an unmapped or non-keyboard modifier and sending the bare key.
-                return (false, string.Format(text["unknownKey"], mod));
-            }
-            modKeys.Add(modKey);
         }
 
         if (_configService.Current.FocusGameWindowOnInput)
@@ -231,6 +221,8 @@ public class InputSimulatorService
         if (steps.Length == 0)
             return (false, string.Format(text["actionMissing"], actionId));
 
+        int executedSteps = 0;
+        int totalDelayMs = 0;
         foreach (string step in steps.Take(MaxMacroSteps))
         {
             ct.ThrowIfCancellationRequested();
@@ -238,7 +230,15 @@ public class InputSimulatorService
             if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
             {
                 if (int.TryParse(step[6..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
-                    await Task.Delay(Math.Clamp(ms, 20, 3000), ct);
+                {
+                    int remaining = MaxTotalDelayMs - totalDelayMs;
+                    int delayMs = Math.Min(Math.Clamp(ms, 20, 3000), remaining);
+                    if (delayMs > 0)
+                    {
+                        totalDelayMs += delayMs;
+                        await Task.Delay(delayMs, ct);
+                    }
+                }
                 continue;
             }
 
@@ -250,8 +250,12 @@ public class InputSimulatorService
             var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct);
             if (!ok)
                 return (false, msg);
+            executedSteps++;
             await Task.Delay(90, ct);
         }
+
+        if (executedSteps == 0)
+            return (false, string.Format(text["actionMissing"], actionId));
 
         string label = _bindingsService.Bindings.FirstOrDefault(b =>
             string.Equals(b.ActionId, actionId, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? actionId;
@@ -273,6 +277,8 @@ public class InputSimulatorService
         if (steps.Length == 0)
             return (false, string.Format(text["actionMissing"], sequence));
 
+        int executedSteps = 0;
+        int totalDelayMs = 0;
         foreach (string step in steps.Take(MaxMacroSteps))
         {
             ct.ThrowIfCancellationRequested();
@@ -280,7 +286,15 @@ public class InputSimulatorService
             if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
             {
                 if (int.TryParse(step[6..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
-                    await Task.Delay(Math.Clamp(ms, 20, 3000), ct);
+                {
+                    int remaining = MaxTotalDelayMs - totalDelayMs;
+                    int delayMs = Math.Min(Math.Clamp(ms, 20, 3000), remaining);
+                    if (delayMs > 0)
+                    {
+                        totalDelayMs += delayMs;
+                        await Task.Delay(delayMs, ct);
+                    }
+                }
                 continue;
             }
 
@@ -292,11 +306,56 @@ public class InputSimulatorService
             var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct);
             if (!ok)
                 return (false, msg);
+            executedSteps++;
             await Task.Delay(90, ct);
         }
 
+        if (executedSteps == 0)
+            return (false, string.Format(text["actionMissing"], sequence));
+
         CommandExecuted?.Invoke(sequence, "Custom Macro");
         return (true, string.Format(text["sent"], "Custom Macro", "MACRO"));
+    }
+
+    internal static bool TryResolveKeyboardCombo(
+        string? device,
+        string? key,
+        List<string>? modifiers,
+        out KeySpec mainKey,
+        out List<KeySpec> modKeys,
+        out string? failedToken)
+    {
+        mainKey = default;
+        modKeys = new List<KeySpec>();
+        failedToken = null;
+
+        if (!string.Equals(device, "Keyboard", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrEmpty(key))
+            return false;
+
+        if (!TryGetKeySpec(key, out mainKey))
+        {
+            failedToken = key;
+            return false;
+        }
+
+        if (modifiers is not null)
+        {
+            foreach (string mod in modifiers)
+            {
+                if (string.IsNullOrWhiteSpace(mod))
+                    continue;
+                if (!TryGetKeySpec(mod, out KeySpec modKey))
+                {
+                    modKeys.Clear();
+                    failedToken = mod;
+                    return false;
+                }
+                modKeys.Add(modKey);
+            }
+        }
+
+        return true;
     }
 
     private static async Task<(bool Success, string Message)> FocusEliteDangerousWindowAsync(
@@ -368,7 +427,6 @@ public class InputSimulatorService
         _cachedWindowHandle = IntPtr.Zero;
 
         IntPtr processMatch = IntPtr.Zero;
-        IntPtr titleFallback = IntPtr.Zero;
         foreach (var process in Process.GetProcesses())
         {
             using (process)
@@ -382,19 +440,8 @@ public class InputSimulatorService
                     if (windowHandle == IntPtr.Zero)
                         continue;
 
-                    string processName = process.ProcessName;
-                    if (EliteFileWatcherService.IsEliteProcessName(processName))
-                    {
+                    if (EliteFileWatcherService.IsEliteProcessName(process.ProcessName))
                         processMatch = windowHandle;
-                        continue;
-                    }
-
-                    if (titleFallback == IntPtr.Zero && !IsNonGameProcess(processName))
-                    {
-                        string windowTitle = process.MainWindowTitle;
-                        if (windowTitle.StartsWith("Elite - Dangerous", StringComparison.OrdinalIgnoreCase))
-                            titleFallback = windowHandle;
-                    }
                 }
                 catch (InvalidOperationException)
                 {
@@ -407,21 +454,8 @@ public class InputSimulatorService
             }
         }
 
-        IntPtr found = processMatch != IntPtr.Zero ? processMatch : titleFallback;
-        _cachedWindowHandle = found;
-        return found;
-    }
-
-    private static bool IsNonGameProcess(string processName)
-    {
-        return processName.Equals("EDLaunch", StringComparison.OrdinalIgnoreCase) ||
-               processName.Equals("chrome", StringComparison.OrdinalIgnoreCase) ||
-               processName.Equals("msedge", StringComparison.OrdinalIgnoreCase) ||
-               processName.Equals("firefox", StringComparison.OrdinalIgnoreCase) ||
-               processName.Equals("opera", StringComparison.OrdinalIgnoreCase) ||
-               processName.Equals("brave", StringComparison.OrdinalIgnoreCase) ||
-               processName.Equals("vivaldi", StringComparison.OrdinalIgnoreCase) ||
-               processName.Equals("explorer", StringComparison.OrdinalIgnoreCase);
+        _cachedWindowHandle = processMatch;
+        return processMatch;
     }
 
     private static string ReleaseModifiers(List<KeySpec> pressedModifiers, IReadOnlyDictionary<string, string> text)

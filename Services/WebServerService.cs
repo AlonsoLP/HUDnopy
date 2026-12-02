@@ -53,7 +53,7 @@ public partial class WebServerService : IDisposable
     private readonly SpanshSystemDataService _spanshSystemDataService;
     private readonly AiCopilotService _aiCopilot;
     private readonly GalaxyStatusService _galaxyStatus;
-    private (IReadOnlyList<GalnetArticle>? Source, object[] Views) _cachedGalnetArticles;
+    private GalnetArticlesCache? _cachedGalnetArticles;
     private readonly GalnetService _galnetService;
     private readonly EliteBgsWatchlistService? _eliteBgsWatchlist;
     private readonly ArdentMarketService? _ardentMarket;
@@ -62,7 +62,22 @@ public partial class WebServerService : IDisposable
     private readonly AlertSpeechService? _alertSpeech;
     private readonly FrontierCapiService? _frontierCapi;
     private readonly DiscordIntegrationService? _discord;
-    public CockpitRadioService? CockpitRadio { get; set; }
+    private CockpitRadioService? _cockpitRadio;
+
+    public CockpitRadioService? CockpitRadio
+    {
+        get => _cockpitRadio;
+        set
+        {
+            if (ReferenceEquals(_cockpitRadio, value))
+                return;
+            if (_cockpitRadio is not null && _radioSubscribed)
+                _cockpitRadio.StatusChanged -= OnRadioStatusChanged;
+            _cockpitRadio = value;
+            if (_cockpitRadio is not null && _radioSubscribed && Volatile.Read(ref _disposed) == 0)
+                _cockpitRadio.StatusChanged += OnRadioStatusChanged;
+        }
+    }
 
     /// <summary>
     /// Snapshot of a currently connected Web HUD WebSocket client for management in Settings.
@@ -97,7 +112,9 @@ public partial class WebServerService : IDisposable
     }
 
     public static bool IsLoopbackIp(string? ip) =>
-        !string.IsNullOrWhiteSpace(ip) && IPAddress.TryParse(ip, out var parsed) && IPAddress.IsLoopback(parsed);
+        !string.IsNullOrWhiteSpace(ip) &&
+        IPAddress.TryParse(ip.Trim(), out var parsed) &&
+        IPAddress.IsLoopback(parsed.IsIPv4MappedToIPv6 ? parsed.MapToIPv4() : parsed);
 
     private static string ParseFriendlyDeviceLabel(string? userAgent)
     {
@@ -152,12 +169,12 @@ public partial class WebServerService : IDisposable
             context.Response.ContentType = ContentType;
             context.Response.Headers.Vary = "Accept-Encoding";
             string accept = context.Request.Headers.AcceptEncoding.ToString();
-            if (accept.Contains("br", StringComparison.OrdinalIgnoreCase))
+            if (AcceptsEncoding(accept, "br"))
             {
                 context.Response.Headers.ContentEncoding = "br";
                 return context.Response.Body.WriteAsync(Brotli, context.RequestAborted).AsTask();
             }
-            if (accept.Contains("gzip", StringComparison.OrdinalIgnoreCase))
+            if (AcceptsEncoding(accept, "gzip"))
             {
                 context.Response.Headers.ContentEncoding = "gzip";
                 return context.Response.Body.WriteAsync(Gzip, context.RequestAborted).AsTask();
@@ -166,15 +183,80 @@ public partial class WebServerService : IDisposable
         }
     }
 
-    private static (PrecompressedAsset Html, PrecompressedAsset Css, PrecompressedAsset Js)? _cachedStaticAssets;
+    private static bool AcceptsEncoding(string? acceptHeader, string encoding)
+    {
+        if (string.IsNullOrWhiteSpace(acceptHeader))
+            return false;
+        foreach (string segment in acceptHeader.Split(','))
+        {
+            string trimmed = segment.Trim();
+            if (trimmed.Length == 0)
+                continue;
+            int semi = trimmed.IndexOf(';');
+            string name = (semi >= 0 ? trimmed[..semi] : trimmed).Trim();
+            if (!string.Equals(name, encoding, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (semi < 0)
+                return true;
+            bool rejected = false;
+            foreach (string param in trimmed[(semi + 1)..].Split(';'))
+            {
+                int eq = param.IndexOf('=');
+                if (eq <= 0)
+                    continue;
+                string key = param[..eq].Trim();
+                string val = param[(eq + 1)..].Trim();
+                if (string.Equals(key, "q", StringComparison.OrdinalIgnoreCase) &&
+                    double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double q) &&
+                    q <= 0.0)
+                {
+                    rejected = true;
+                    break;
+                }
+            }
+            if (!rejected)
+                return true;
+        }
+        return false;
+    }
+
+    private sealed record StaticAssetBundle(PrecompressedAsset Html, PrecompressedAsset Css, PrecompressedAsset Js);
+    private sealed record GalnetArticlesCache(IReadOnlyList<GalnetArticle>? Source, object[] Views);
+    private sealed record SpanshViewCache(SpanshSystemDataState? Source, string Language, SpanshSystemDisplay View);
+    private sealed record CarrierViewCache(CarrierState? Source, string Language, CarrierDisplay View);
+    private sealed record MarketFlagsCache(IReadOnlyList<MarketCommodityItem>? Source, string Language, string[] Flags);
+    private sealed record ExplorationBodiesCache(IReadOnlyList<ExplorationBodyItem>? Source, string Language, ExplorationBodyView[] Views);
+    private sealed record ProfileCache(IReadOnlyList<ProfileValueItem>? Source, string Language, ProfileValueView[] Views);
+    private sealed record JournalEventsCache(IReadOnlyList<JournalEntryItem>? Source, string Language, JournalEntryView[] Views);
+    private sealed record SystemMapCache(IReadOnlyList<ExplorationBodyItem>? Source, string System, object? View);
+    private sealed record LoadoutLinksCache(string? LoadoutJson, object? Links);
+    private sealed record WishlistCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string BlueprintsKey, IReadOnlyList<WishlistMaterialRow> Rows);
+    private sealed record CargoStatesCache(IReadOnlyList<CargoItem>? Source, string Language, string[] States);
+    private sealed record MissionsViewCache(IReadOnlyList<MissionItem>? Source, string Language, int Minute, object[] Views);
+    private sealed record PassengersViewCache(IReadOnlyList<PassengerItem>? Source, string Language, string[] Expiries, string[] Types);
+    private sealed record BackpackTypesCache(IReadOnlyList<BackpackItem>? Source, string Language, string[] Types);
+    private sealed record SnapshotStatusesCache(MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, ColonisationSnapshot? Colonisation, string Language, string MarketStatus, string OutfittingStatus, string ShipyardStatus, string ConstructionStatus, string ConstructionProgress);
+
+    private static StaticAssetBundle? _cachedStaticAssets;
     private static string? _cachedManifestTemplate;
 
-    private static (PrecompressedAsset Html, PrecompressedAsset Css, PrecompressedAsset Js) GetOrLoadPrecompressedAssets() =>
-        _cachedStaticAssets ??= (
+    private static StaticAssetBundle GetOrLoadPrecompressedAssets()
+    {
+        if (Volatile.Read(ref _cachedStaticAssets) is { } existing)
+            return existing;
+        var created = new StaticAssetBundle(
             new PrecompressedAsset(WebUiDocument.Load(), "text/html; charset=utf-8"),
             new PrecompressedAsset(WebUiDocument.LoadAsset("styles.css"), "text/css; charset=utf-8"),
             new PrecompressedAsset(WebUiDocument.LoadAsset("app.js"), "application/javascript; charset=utf-8"));
+        Volatile.Write(ref _cachedStaticAssets, created);
+        return created;
+    }
 
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly object _wsSlotLock = new();
+    private readonly Dictionary<string, int> _wsCountByIp = new(StringComparer.OrdinalIgnoreCase);
+    private int _wsActiveCount;
+    private int _disposed;
     private WebApplication? _app;
     private CancellationTokenSource? _cts;
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _sockets = new();
@@ -184,15 +266,15 @@ public partial class WebServerService : IDisposable
     private int _broadcastRunning;
     private long _clientErrorWindowMinute;
     private int _clientErrorWindowCount;
-    private (SpanshSystemDataState? Source, string Language, SpanshSystemDisplay View) _cachedSpanshView;
-    private (CarrierState? Source, string Language, CarrierDisplay View)? _cachedCarrierView;
-    private (IReadOnlyList<MarketCommodityItem>? Source, string Language, string[] Flags) _cachedMarketFlags;
-    private (IReadOnlyList<ExplorationBodyItem>? Source, string Language, ExplorationBodyView[] Views) _cachedExplorationBodies;
-    private (IReadOnlyList<ProfileValueItem>? Source, string Language, ProfileValueView[] Views) _cachedProfile;
-    private (IReadOnlyList<JournalEntryItem>? Source, string Language, JournalEntryView[] Views) _cachedJournalEvents;
-    private (IReadOnlyList<ExplorationBodyItem>? Source, string System, object? View) _cachedSystemMap;
-    private (string? LoadoutJson, object? Links) _cachedLoadoutLinks;
-    private (IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string BlueprintsKey, IReadOnlyList<WishlistMaterialRow> Rows) _cachedWishlist;
+    private SpanshViewCache? _cachedSpanshView;
+    private CarrierViewCache? _cachedCarrierView;
+    private MarketFlagsCache? _cachedMarketFlags;
+    private ExplorationBodiesCache? _cachedExplorationBodies;
+    private ProfileCache? _cachedProfile;
+    private JournalEventsCache? _cachedJournalEvents;
+    private SystemMapCache? _cachedSystemMap;
+    private LoadoutLinksCache? _cachedLoadoutLinks;
+    private WishlistCache? _cachedWishlist;
     private GalpediaService? _galpedia;
 
     /// <summary>
@@ -215,11 +297,11 @@ public partial class WebServerService : IDisposable
     private bool _radioSubscribed;
     private System.Threading.Timer? _radioSpectrumTimer;
     private int _spectrumBroadcastBusy;
-    private (IReadOnlyList<CargoItem>? Source, string Language, string[] States) _cachedCargoStates;
-    private (IReadOnlyList<MissionItem>? Source, string Language, int Minute, object[] Views) _cachedMissionsView;
-    private (IReadOnlyList<PassengerItem>? Source, string Language, string[] Expiries, string[] Types) _cachedPassengersView;
-    private (IReadOnlyList<BackpackItem>? Source, string Language, string[] Types) _cachedBackpackTypes;
-    private (MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, ColonisationSnapshot? Colonisation, string Language, string MarketStatus, string OutfittingStatus, string ShipyardStatus, string ConstructionStatus, string ConstructionProgress) _cachedSnapshotStatuses;
+    private CargoStatesCache? _cachedCargoStates;
+    private MissionsViewCache? _cachedMissionsView;
+    private PassengersViewCache? _cachedPassengersView;
+    private BackpackTypesCache? _cachedBackpackTypes;
+    private SnapshotStatusesCache? _cachedSnapshotStatuses;
     private X509Certificate2? _certificate;
     private WebAccessControl? _accessControl;
     private string[] _activeUrls = [];
@@ -312,7 +394,21 @@ public partial class WebServerService : IDisposable
 
     public async Task StartAsync()
     {
-        if (IsRunning) return;
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StartCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StartCoreAsync()
+    {
+        if (IsRunning || Volatile.Read(ref _disposed) != 0)
+            return;
 
         int port = _configService.Current.WebServerPort;
         CurrentPort = port;
@@ -320,7 +416,10 @@ public partial class WebServerService : IDisposable
 
         try
         {
-            var (webUiHtml, webUiCss, webUiJs) = GetOrLoadPrecompressedAssets();
+            var assets = GetOrLoadPrecompressedAssets();
+            var webUiHtml = assets.Html;
+            var webUiCss = assets.Css;
+            var webUiJs = assets.Js;
             string mode = _configService.Current.WebAccessMode;
             if (mode is not ("local" or "open" or "code" or "vpn"))
                 throw new InvalidOperationException("Modo de acceso web no válido.");
@@ -362,7 +461,11 @@ public partial class WebServerService : IDisposable
 
             var app = builder.Build();
             _app = app;
-            app.UseWebSockets();
+            app.UseWebSockets(new WebSocketOptions
+            {
+                KeepAliveInterval = TimeSpan.FromSeconds(30),
+                KeepAliveTimeout = TimeSpan.FromSeconds(15)
+            });
             ConfigureSecurityMiddleware(app, access);
             MapWebEndpoints(app, access, webUiHtml, webUiCss, webUiJs);
             MapWebSocketEndpoint(app, access);
@@ -375,15 +478,22 @@ public partial class WebServerService : IDisposable
         }
         catch (Exception ex)
         {
+            StopRadioSpectrumTimer();
             if (_app is not null)
             {
-                await _app.DisposeAsync();
+                try
+                {
+                    using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                    await _app.StopAsync(stopCts.Token);
+                }
+                catch { }
+                try { await _app.DisposeAsync(); } catch { }
                 _app = null;
             }
             _certificate = null;
             _accessControl = null;
             _activeUrls = [];
-            _cts?.Dispose();
+            try { _cts?.Dispose(); } catch { }
             _cts = null;
             IsRunning = false;
             StatusMessage = $"Error en puerto {port}: {ex.Message}";
@@ -394,35 +504,53 @@ public partial class WebServerService : IDisposable
 
     public async Task StopAsync()
     {
-        StopRadioSpectrumTimer();
-        if (!IsRunning || _app == null) return;
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            _cts?.Cancel();
-            using var closeTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
-            var closeTasks = _sockets.Values.Select(async client =>
+            await StopCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StopCoreAsync()
+    {
+        StopRadioSpectrumTimer();
+        var appToStop = _app;
+        if (!IsRunning && appToStop is null)
+            return;
+
+        try
+        {
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+            var snapshot = _sockets.ToArray();
+            if (snapshot.Length > 0)
             {
-                try
+                var closeTasks = new List<Task>(snapshot.Length);
+                foreach (var (id, client) in snapshot)
                 {
-                    await client.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Server stopping", closeTimeout.Token);
+                    if (_sockets.TryRemove(id, out var removed))
+                        closeTasks.Add(CloseClientSafelyAsync(removed, WebSocketCloseStatus.NormalClosure, "Server stopping"));
                 }
-                catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException)
-                {
-                    client.Socket.Abort();
-                }
-            });
-            await Task.WhenAll(closeTasks);
-            foreach (var client in _sockets.Values)
-                client.Dispose();
-            _sockets.Clear();
+                try { await Task.WhenAll(closeTasks); } catch { }
+            }
             _lastBroadcastBytes = null;
-            using var stopTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
-            await _app.StopAsync(stopTimeout.Token);
-            await _app.DisposeAsync();
         }
         catch
         {
-            // Ignorar errores al cerrar
+            // Continue into Kestrel teardown even if socket close threw
+        }
+
+        try
+        {
+            if (appToStop is not null)
+            {
+                using var stopTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
+                try { await appToStop.StopAsync(stopTimeout.Token); } catch { }
+                try { await appToStop.DisposeAsync(); } catch { }
+            }
         }
         finally
         {
@@ -430,7 +558,7 @@ public partial class WebServerService : IDisposable
             _certificate = null;
             _accessControl = null;
             _activeUrls = [];
-            _cts?.Dispose();
+            try { _cts?.Dispose(); } catch { }
             _cts = null;
             IsRunning = false;
             StatusMessage = "Detenido";
@@ -440,31 +568,42 @@ public partial class WebServerService : IDisposable
 
     public async Task RestartAsync()
     {
-        await StopAsync();
-        await StartAsync();
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+            await StartCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     private SpanshSystemDisplay GetSpanshView(string language)
     {
         var source = _spanshSystemDataService.State;
-        var cached = _cachedSpanshView;
-        if (ReferenceEquals(cached.Source, source) && string.Equals(cached.Language, language, StringComparison.Ordinal))
+        var cached = Volatile.Read(ref _cachedSpanshView);
+        if (cached is not null &&
+            ReferenceEquals(cached.Source, source) &&
+            string.Equals(cached.Language, language, StringComparison.Ordinal))
             return cached.View;
 
         var view = SpanshTranslations.Present(source, language);
-        _cachedSpanshView = (source, language, view);
+        Volatile.Write(ref _cachedSpanshView, new SpanshViewCache(source, language, view));
         return view;
     }
 
     private CarrierDisplay GetCarrierView(CarrierState? carrier, string language)
     {
-        if (_cachedCarrierView is { } cached &&
+        var cached = Volatile.Read(ref _cachedCarrierView);
+        if (cached is not null &&
             ReferenceEquals(cached.Source, carrier) &&
             string.Equals(cached.Language, language, StringComparison.Ordinal))
             return cached.View;
 
         var view = CarrierTranslations.Present(carrier, language);
-        _cachedCarrierView = (carrier, language, view);
+        Volatile.Write(ref _cachedCarrierView, new CarrierViewCache(carrier, language, view));
         return view;
     }
 
@@ -489,6 +628,9 @@ public partial class WebServerService : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
         StopRadioSpectrumTimer();
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _bindingsService.BindingsUpdated -= OnBindingsUpdated;
@@ -503,17 +645,39 @@ public partial class WebServerService : IDisposable
             _eliteBgsWatchlist.WatchlistUpdated -= OnBgsWatchlistUpdated;
         if (_edastroCanonn is not null)
             _edastroCanonn.StatusChanged -= OnBroadcastRequested;
+        if (_cockpitRadio is not null && _radioSubscribed)
+        {
+            _radioSubscribed = false;
+            _cockpitRadio.StatusChanged -= OnRadioStatusChanged;
+        }
+
+        IsRunning = false;
+        _accessControl = null;
+        _activeUrls = [];
+        _lastBroadcastBytes = null;
+
+        bool locked = false;
         try
         {
-            _cts?.Cancel();
+            locked = _lifecycleLock.Wait(TimeSpan.FromMilliseconds(500));
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+            foreach (var (id, _) in _sockets.ToArray())
+            {
+                if (_sockets.TryRemove(id, out var removed))
+                {
+                    try { removed.Socket.Abort(); } catch { }
+                    removed.Dispose();
+                }
+            }
             if (_app is not null)
             {
                 var appToDispose = _app;
                 _app = null;
                 Task.Run(async () =>
                 {
-                    await appToDispose.StopAsync();
-                    await appToDispose.DisposeAsync();
+                    using var stopTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try { await appToDispose.StopAsync(stopTimeout.Token); } catch { }
+                    try { await appToDispose.DisposeAsync(); } catch { }
                 }).Wait(TimeSpan.FromSeconds(2));
             }
         }
@@ -523,12 +687,13 @@ public partial class WebServerService : IDisposable
         }
         finally
         {
-            foreach (var client in _sockets.Values)
-                client.Dispose();
-            _sockets.Clear();
             _certificate = null;
-            _cts?.Dispose();
+            try { _cts?.Dispose(); } catch { }
             _cts = null;
+            if (locked)
+            {
+                try { _lifecycleLock.Release(); } catch { }
+            }
         }
     }
 

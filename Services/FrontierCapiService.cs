@@ -47,11 +47,15 @@ public sealed class FrontierCapiService : IDisposable
     private readonly string _tokenFilePath;
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private readonly SemaphoreSlim _tokenRefreshLock = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
 
-    private CapiTokenStore? _tokens;
-    private DateTimeOffset _lastAutoSyncUtc = DateTimeOffset.MinValue;
-    private DateTimeOffset _maintenanceUntilUtc = DateTimeOffset.MinValue;
-    private bool _hasSyncedFleetCarrier;
+    private volatile CapiTokenStore? _tokens;
+    private long _lastAutoSyncTicks;
+    private long _maintenanceUntilTicks;
+    private long _authEpoch;
+    private int _authorizing;
+    private int _disposed;
+    private volatile bool _hasSyncedFleetCarrier;
 
     public bool IsConnected => _tokens is { } t && !string.IsNullOrWhiteSpace(t.RefreshToken);
     public bool HasSyncedFleetCarrier => _hasSyncedFleetCarrier;
@@ -82,6 +86,9 @@ public sealed class FrontierCapiService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         var cfg = _configService.Current;
         if (!cfg.EnableFrontierCapi || !IsConnected)
             return;
@@ -91,17 +98,21 @@ public sealed class FrontierCapiService : IDisposable
             return;
 
         bool needsCarrierRetry = !_hasSyncedFleetCarrier;
+        long lastAutoTicks = Interlocked.Read(ref _lastAutoSyncTicks);
         if (gameEvent.EventType is "LoadGame" or "Docked" &&
-            (needsCarrierRetry || DateTimeOffset.UtcNow - _lastAutoSyncUtc >= AutoSyncCooldown))
+            (needsCarrierRetry || DateTimeOffset.UtcNow.UtcTicks - lastAutoTicks >= AutoSyncCooldown.Ticks))
         {
             bool includeDocked = gameEvent.EventType == "Docked";
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await SyncAllAsync(includeDockedEndpoints: includeDocked).ConfigureAwait(false);
+                    if (Volatile.Read(ref _disposed) != 0)
+                        return;
+
+                    await SyncAllAsync(includeDockedEndpoints: includeDocked, ct: _disposeCts.Token).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException && ex is not ObjectDisposedException)
                 {
                     AppDiagnosticsLogger.ExternalFailure("FrontierCapi", "Auto-sync failed", ex);
                 }
@@ -121,192 +132,259 @@ public sealed class FrontierCapiService : IDisposable
 
     public async Task<(bool Success, string Message)> AuthorizeAsync(CancellationToken ct = default)
     {
-        var cfg = _configService.Current;
-        string clientId = GetEffectiveClientId();
-
-        int port = Math.Clamp(cfg.FrontierCapiCallbackPort, 1024, 65535);
-        string redirectUri = PublicRedirectUri;
-        string listenerPrefix = $"http://127.0.0.1:{port}/callback/";
-
-        string codeVerifier = GenerateBase64UrlRandom(64);
-        string codeChallenge = Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)));
-        // The port is prefixed to state so callback.html knows which loopback port to forward to.
-        string stateToken = $"{port}.{GenerateBase64UrlRandom(24)}";
-
-        string authUrl =
-            $"{AuthBaseUrl}/auth?response_type=code" +
-            $"&audience=frontier" +
-            $"&scope=auth%20capi" +
-            $"&client_id={Uri.EscapeDataString(clientId)}" +
-            $"&code_challenge={Uri.EscapeDataString(codeChallenge)}" +
-            $"&code_challenge_method=S256" +
-            $"&state={Uri.EscapeDataString(stateToken)}" +
-            $"&redirect_uri={Uri.EscapeDataString(redirectUri)}";
-
-        using var listener = new HttpListener();
-        try
-        {
-            listener.Prefixes.Add(listenerPrefix);
-            listener.Start();
-        }
-        catch (Exception ex)
-        {
-            return (false, $"No se pudo abrir el puerto loopback {port}: {ex.Message}");
-        }
-
-        UpdateStatus("Esperando inicio de sesión en el navegador (Frontier)...");
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = authUrl, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            return (false, $"No se pudo abrir el navegador: {ex.Message}");
-        }
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromMinutes(3));
-
-        string? receivedCode = null;
-        string? receivedState = null;
-        string? receivedError = null;
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Frontier cAPI service disposed.");
+        if (Interlocked.CompareExchange(ref _authorizing, 1, 0) != 0)
+            return (false, "Autenticación Frontier cAPI ya en curso.");
 
         try
         {
-            var contextTask = listener.GetContextAsync();
-            var completed = await Task.WhenAny(contextTask, Task.Delay(Timeout.Infinite, timeoutCts.Token));
-            if (completed != contextTask)
-            {
-                _ = contextTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                return (false, "Tiempo de espera agotado al autenticar con Frontier.");
-            }
+            long authEpochAtStart = Interlocked.Read(ref _authEpoch);
+            var cfg = _configService.Current;
+            string clientId = GetEffectiveClientId();
 
-            var context = await contextTask;
-            receivedCode = context.Request.QueryString["code"];
-            receivedState = context.Request.QueryString["state"];
-            receivedError = context.Request.QueryString["error"];
+            int port = Math.Clamp(cfg.FrontierCapiCallbackPort, 1024, 65535);
+            string redirectUri = PublicRedirectUri;
+            string listenerPrefix = $"http://127.0.0.1:{port}/callback/";
 
-            string html = string.IsNullOrWhiteSpace(receivedCode)
-                ? "<html><body style='background:#080a0e;color:#ff5555;font-family:sans-serif;padding:32px'><h2>HUDnopy — Autenticación cancelada</h2><p>Ya puedes cerrar esta pestaña.</p></body></html>"
-                : "<html><body style='background:#080a0e;color:#ff7100;font-family:sans-serif;padding:32px'><h2>HUDnopy — Conectado con Frontier</h2><p>Autenticación completada correctamente. Ya puedes cerrar esta pestaña y volver a HUDnopy.</p></body></html>";
-            byte[] buf = Encoding.UTF8.GetBytes(html);
-            context.Response.ContentType = "text/html; charset=utf-8";
-            context.Response.ContentLength64 = buf.Length;
-            await context.Response.OutputStream.WriteAsync(buf, ct);
-            context.Response.Close();
-        }
-        catch (Exception ex)
-        {
-            return (false, $"Error recibiendo respuesta de Frontier: {ex.Message}");
-        }
-        finally
-        {
-            try { listener.Stop(); } catch { }
-        }
+            string codeVerifier = GenerateBase64UrlRandom(64);
+            string codeChallenge = Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)));
+            // The port is prefixed to state so callback.html knows which loopback port to forward to.
+            string stateToken = $"{port}.{GenerateBase64UrlRandom(24)}";
 
-        if (!string.IsNullOrWhiteSpace(receivedError))
-            return (false, $"Frontier devolvió error: {receivedError}");
-        if (string.IsNullOrWhiteSpace(receivedCode) || !string.Equals(receivedState, stateToken, StringComparison.Ordinal))
-            return (false, "Código o estado OAuth inválido.");
+            string authUrl =
+                $"{AuthBaseUrl}/auth?response_type=code" +
+                $"&audience=frontier" +
+                $"&scope=auth%20capi" +
+                $"&client_id={Uri.EscapeDataString(clientId)}" +
+                $"&code_challenge={Uri.EscapeDataString(codeChallenge)}" +
+                $"&code_challenge_method=S256" +
+                $"&state={Uri.EscapeDataString(stateToken)}" +
+                $"&redirect_uri={Uri.EscapeDataString(redirectUri)}";
 
-        // Intercambiar code por access_token + refresh_token
-        try
-        {
-            using var form = new FormUrlEncodedContent(new[]
-            {
-                new KeyValuePair<string, string>("grant_type", "authorization_code"),
-                new KeyValuePair<string, string>("client_id", clientId),
-                new KeyValuePair<string, string>("code", receivedCode),
-                new KeyValuePair<string, string>("code_verifier", codeVerifier),
-                new KeyValuePair<string, string>("redirect_uri", redirectUri)
-            });
-
-            using var resp = await _httpClient.PostAsync($"{AuthBaseUrl}/token", form, ct);
-            string body = await resp.Content.ReadAsStringAsync(ct);
-            if (!resp.IsSuccessStatusCode)
-                return (false, $"Token Frontier HTTP {(int)resp.StatusCode}");
-
-            bool saved;
-            bool persistedToDisk;
-            await _tokenRefreshLock.WaitAsync(ct);
+            using var listener = new HttpListener();
             try
             {
-                saved = ParseAndSaveTokens(body, out persistedToDisk);
+                listener.Prefixes.Add(listenerPrefix);
+                listener.Start();
+            }
+            catch (Exception ex)
+            {
+                return (false, $"No se pudo abrir el puerto loopback {port}: {ex.Message}");
+            }
+
+            UpdateStatus("Esperando inicio de sesión en el navegador (Frontier)...");
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = authUrl, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                return (false, $"No se pudo abrir el navegador: {ex.Message}");
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            timeoutCts.CancelAfter(TimeSpan.FromMinutes(3));
+
+            string? receivedCode = null;
+            string? receivedState = null;
+            string? receivedError = null;
+
+            try
+            {
+                while (true)
+                {
+                    var contextTask = listener.GetContextAsync();
+                    var completed = await Task.WhenAny(contextTask, Task.Delay(Timeout.Infinite, timeoutCts.Token));
+                    if (completed != contextTask)
+                    {
+                        _ = contextTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        return (false, "Tiempo de espera agotado al autenticar con Frontier.");
+                    }
+
+                    var context = await contextTask;
+                    string reqPath = context.Request.Url?.AbsolutePath ?? "";
+                    if (!reqPath.StartsWith("/callback", StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.StatusCode = 404;
+                        context.Response.Close();
+                        continue;
+                    }
+
+                    receivedCode = context.Request.QueryString["code"];
+                    receivedState = context.Request.QueryString["state"];
+                    receivedError = context.Request.QueryString["error"];
+
+                    bool stateMatches = FixedTimeEqualsUtf8(receivedState, stateToken);
+                    bool callbackValid = string.IsNullOrWhiteSpace(receivedError) &&
+                                         !string.IsNullOrWhiteSpace(receivedCode) &&
+                                         stateMatches;
+
+                    string html = callbackValid
+                        ? "<html><body style='background:#080a0e;color:#ff7100;font-family:sans-serif;padding:32px'><h2>HUDnopy — Conectado con Frontier</h2><p>Autenticación completada correctamente. Ya puedes cerrar esta pestaña y volver a HUDnopy.</p></body></html>"
+                        : "<html><body style='background:#080a0e;color:#ff5555;font-family:sans-serif;padding:32px'><h2>HUDnopy — Autenticación cancelada</h2><p>Código o estado OAuth inválido. Ya puedes cerrar esta pestaña.</p></body></html>";
+                    byte[] buf = Encoding.UTF8.GetBytes(html);
+                    context.Response.StatusCode = callbackValid ? 200 : 400;
+                    context.Response.ContentType = "text/html; charset=utf-8";
+                    context.Response.ContentLength64 = buf.Length;
+                    await context.Response.OutputStream.WriteAsync(buf, timeoutCts.Token);
+                    context.Response.Close();
+                    break;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested || _disposeCts.IsCancellationRequested)
+            {
+                return (false, "Autenticación cancelada.");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error recibiendo respuesta de Frontier: {ex.Message}");
             }
             finally
             {
-                _tokenRefreshLock.Release();
+                try { listener.Stop(); } catch { }
             }
-            if (!saved)
-                return (false, "Respuesta de token inválida de Frontier.");
 
-            UpdateStatus(persistedToDisk
-                ? "Conectado con Frontier cAPI (tokens cifrados con DPAPI)."
-                : "Conectado con Frontier cAPI (aviso: no se pudieron guardar los tokens en disco; solo activos en esta sesión).");
-            var (_, syncMsg) = await SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked, ct);
-            return (true, syncMsg);
+            if (!string.IsNullOrWhiteSpace(receivedError))
+                return (false, $"Frontier devolvió error: {receivedError}");
+            if (string.IsNullOrWhiteSpace(receivedCode) || !FixedTimeEqualsUtf8(receivedState, stateToken))
+                return (false, "Código o estado OAuth inválido.");
+
+            // Intercambiar code por access_token + refresh_token
+            try
+            {
+                using var form = new FormUrlEncodedContent(new[]
+                {
+                    new KeyValuePair<string, string>("grant_type", "authorization_code"),
+                    new KeyValuePair<string, string>("client_id", clientId),
+                    new KeyValuePair<string, string>("code", receivedCode),
+                    new KeyValuePair<string, string>("code_verifier", codeVerifier),
+                    new KeyValuePair<string, string>("redirect_uri", redirectUri)
+                });
+
+                using var resp = await _httpClient.PostAsync($"{AuthBaseUrl}/token", form, timeoutCts.Token);
+                string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 1024 * 1024, timeoutCts.Token);
+                if (!resp.IsSuccessStatusCode)
+                    return (false, $"Token Frontier HTTP {(int)resp.StatusCode}");
+
+                bool saved;
+                bool persistedToDisk;
+                await _tokenRefreshLock.WaitAsync(timeoutCts.Token);
+                try
+                {
+                    if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != authEpochAtStart)
+                        return (false, "Sesión desconectada durante la autenticación.");
+                    saved = ParseAndSaveTokens(body, out persistedToDisk);
+                }
+                finally
+                {
+                    try { _tokenRefreshLock.Release(); } catch (ObjectDisposedException) { }
+                }
+                if (!saved)
+                    return (false, "Respuesta de token inválida de Frontier.");
+
+                UpdateStatus(persistedToDisk
+                    ? "Conectado con Frontier cAPI (tokens cifrados con DPAPI)."
+                    : "Conectado con Frontier cAPI (aviso: no se pudieron guardar los tokens en disco; solo activos en esta sesión).");
+                var (_, syncMsg) = await SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked, timeoutCts.Token);
+                return (true, syncMsg);
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error obteniendo token de Frontier: {ex.Message}");
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            return (false, $"Error obteniendo token de Frontier: {ex.Message}");
+            Interlocked.Exchange(ref _authorizing, 0);
         }
+    }
+
+    private static bool FixedTimeEqualsUtf8(string? left, string? right)
+    {
+        if (left is null || right is null)
+            return false;
+        byte[] a = Encoding.UTF8.GetBytes(left);
+        byte[] b = Encoding.UTF8.GetBytes(right);
+        return CryptographicOperations.FixedTimeEquals(a, b);
     }
 
     public void Disconnect()
     {
+        Interlocked.Increment(ref _authEpoch);
         bool acquired = false;
         try
         {
             acquired = _tokenRefreshLock.Wait(TimeSpan.FromMilliseconds(500));
             _tokens = null;
+            _hasSyncedFleetCarrier = false;
             try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
+        }
+        catch (ObjectDisposedException)
+        {
+            _tokens = null;
         }
         finally
         {
             if (acquired)
-                _tokenRefreshLock.Release();
+            {
+                try { _tokenRefreshLock.Release(); } catch (ObjectDisposedException) { }
+            }
         }
         UpdateStatus("Desconectado de Frontier cAPI.");
     }
 
-    private async Task<string?> EnsureValidAccessTokenAsync(CancellationToken ct, bool forceRefresh = false)
+    private async Task<string?> EnsureValidAccessTokenAsync(CancellationToken ct, string? failedAccessToken = null)
     {
+        long epoch = Interlocked.Read(ref _authEpoch);
         var currentTokens = _tokens;
-        if (_disposed || currentTokens is null)
+        if (Volatile.Read(ref _disposed) != 0 || currentTokens is null)
             return null;
 
-        if (!forceRefresh &&
+        if (failedAccessToken is null &&
             !string.IsNullOrWhiteSpace(currentTokens.AccessToken) &&
             DateTimeOffset.UtcNow < currentTokens.ExpiresAtUtc.AddMinutes(-2))
         {
             return currentTokens.AccessToken;
         }
 
-        await _tokenRefreshLock.WaitAsync(ct);
+        bool acquired = false;
         try
         {
-            // Re-check after acquiring lock in case another caller just refreshed the rotating token
-            if (_disposed || _tokens is null)
+            await _tokenRefreshLock.WaitAsync(ct);
+            acquired = true;
+
+            var lockedTokens = _tokens;
+            if (Volatile.Read(ref _disposed) != 0 ||
+                Interlocked.Read(ref _authEpoch) != epoch ||
+                lockedTokens is null)
                 return null;
-            if (!forceRefresh &&
-                !string.IsNullOrWhiteSpace(_tokens.AccessToken) &&
-                DateTimeOffset.UtcNow < _tokens.ExpiresAtUtc.AddMinutes(-2))
+
+            // Skip refresh if another caller already rotated to a fresh token distinct from failedAccessToken
+            if (!string.IsNullOrWhiteSpace(lockedTokens.AccessToken) &&
+                DateTimeOffset.UtcNow < lockedTokens.ExpiresAtUtc.AddMinutes(-2) &&
+                (failedAccessToken is null || !string.Equals(lockedTokens.AccessToken, failedAccessToken, StringComparison.Ordinal)))
             {
-                return _tokens.AccessToken;
+                return lockedTokens.AccessToken;
             }
 
             string clientId = GetEffectiveClientId();
-            if (string.IsNullOrWhiteSpace(_tokens.RefreshToken))
+            string refreshToken = lockedTokens.RefreshToken;
+            if (string.IsNullOrWhiteSpace(refreshToken))
                 return null;
 
             using var form = new FormUrlEncodedContent(new[]
             {
                 new KeyValuePair<string, string>("grant_type", "refresh_token"),
                 new KeyValuePair<string, string>("client_id", clientId),
-                new KeyValuePair<string, string>("refresh_token", _tokens.RefreshToken)
+                new KeyValuePair<string, string>("refresh_token", refreshToken)
             });
             using var resp = await _httpClient.PostAsync($"{AuthBaseUrl}/token", form, ct);
-            string body = await resp.Content.ReadAsStringAsync(ct);
+            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 1024 * 1024, ct);
+
+            if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != epoch)
+                return null;
+
             if (!resp.IsSuccessStatusCode)
             {
                 if (resp.StatusCode == HttpStatusCode.BadRequest &&
@@ -325,6 +403,10 @@ public sealed class FrontierCapiService : IDisposable
         {
             throw;
         }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("FrontierCapi", $"OAuth2 token refresh failed: {ex.Message}");
@@ -332,7 +414,10 @@ public sealed class FrontierCapiService : IDisposable
         }
         finally
         {
-            _tokenRefreshLock.Release();
+            if (acquired)
+            {
+                try { _tokenRefreshLock.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -345,9 +430,19 @@ public sealed class FrontierCapiService : IDisposable
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
-            string access = root.TryGetProperty("access_token", out var ap) ? (ap.GetString() ?? "") : "";
-            string refresh = root.TryGetProperty("refresh_token", out var rp) ? (rp.GetString() ?? "") : (_tokens?.RefreshToken ?? "");
-            int expiresIn = root.TryGetProperty("expires_in", out var ep) && ep.ValueKind == JsonValueKind.Number ? ep.GetInt32() : 3600;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+
+            string access = root.TryGetProperty("access_token", out var ap) && ap.ValueKind == JsonValueKind.String
+                ? (ap.GetString() ?? "")
+                : "";
+            string refresh = root.TryGetProperty("refresh_token", out var rp) && rp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(rp.GetString())
+                ? rp.GetString()!
+                : (_tokens?.RefreshToken ?? "");
+            long expiresRaw = root.TryGetProperty("expires_in", out var ep) && ep.ValueKind == JsonValueKind.Number && ep.TryGetInt64(out long e64)
+                ? e64
+                : 3600L;
+            int expiresIn = (int)Math.Clamp(expiresRaw, 60L, 86400L * 30L);
             if (string.IsNullOrWhiteSpace(access))
                 return false;
 
@@ -355,7 +450,7 @@ public sealed class FrontierCapiService : IDisposable
             {
                 AccessToken = access,
                 RefreshToken = refresh,
-                ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(Math.Max(60, expiresIn))
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(expiresIn)
             };
             persistedToDisk = SaveTokensToDisk();
             return true;
@@ -372,18 +467,26 @@ public sealed class FrontierCapiService : IDisposable
 
     public async Task<(bool Success, string Summary)> SyncAllAsync(bool includeDockedEndpoints = false, CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Frontier cAPI disposed.");
+
         if (!_configService.Current.EnableFrontierCapi || !IsConnected)
             return (false, "Frontier cAPI no conectado.");
 
-        if (DateTimeOffset.UtcNow < _maintenanceUntilUtc)
+        if (DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _maintenanceUntilTicks))
             return (false, "Servidores Frontier cAPI en mantenimiento (pausa automática).");
 
-        if (!await _syncLock.WaitAsync(TimeSpan.FromSeconds(15), ct))
-            return (true, LastStatus);
-
+        bool acquired = false;
         try
         {
-            string? token = await EnsureValidAccessTokenAsync(ct);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            acquired = await _syncLock.WaitAsync(TimeSpan.FromSeconds(15), effectiveCt);
+            if (!acquired)
+                return (true, LastStatus);
+
+            string? token = await EnsureValidAccessTokenAsync(effectiveCt);
             if (string.IsNullOrWhiteSpace(token))
             {
                 UpdateStatus("Token de Frontier caducado. Vuelve a conectar.");
@@ -394,7 +497,7 @@ public sealed class FrontierCapiService : IDisposable
             var syncedParts = new List<string>();
 
             // 1. /profile (comandante + flota almacenada)
-            var (pOk, pDoc, pErr) = await GetCapiJsonAsync("/profile", CurrentToken(), ct);
+            var (pOk, pDoc, pErr) = await GetCapiJsonAsync("/profile", CurrentToken(), effectiveCt);
             if (pOk && pDoc is not null)
             {
                 using (pDoc) ApplyProfileJson(pDoc.RootElement);
@@ -410,12 +513,12 @@ public sealed class FrontierCapiService : IDisposable
             }
 
             // 2. /fleetcarrier (portanaves completo + bodega en remoto — retries once after brief pause if Frontier burst-rejects right after /profile)
-            var (fcOk, fcDoc, fcErr) = await GetCapiJsonAsync("/fleetcarrier", CurrentToken(), ct);
+            var (fcOk, fcDoc, fcErr) = await GetCapiJsonAsync("/fleetcarrier", CurrentToken(), effectiveCt);
             if (!fcOk && fcErr != "MAINTENANCE" && fcErr != "RATELIMIT" && HttpClientHeaderDefaults.TestHttpHandlerFactory is null)
             {
                 AppDiagnosticsLogger.Warn("FrontierCapi", $"/fleetcarrier first attempt failed ({fcErr}); retrying in 1.5s...");
-                await Task.Delay(1500, ct);
-                (fcOk, fcDoc, fcErr) = await GetCapiJsonAsync("/fleetcarrier", CurrentToken(), ct);
+                await Task.Delay(1500, effectiveCt);
+                (fcOk, fcDoc, fcErr) = await GetCapiJsonAsync("/fleetcarrier", CurrentToken(), effectiveCt);
             }
             if (fcOk && fcDoc is not null)
             {
@@ -433,7 +536,7 @@ public sealed class FrontierCapiService : IDisposable
             }
 
             // 3. /communitygoals
-            var (cgOk, cgDoc, cgErr) = await GetCapiJsonAsync("/communitygoals", CurrentToken(), ct);
+            var (cgOk, cgDoc, cgErr) = await GetCapiJsonAsync("/communitygoals", CurrentToken(), effectiveCt);
             if (cgOk && cgDoc is not null)
             {
                 using (cgDoc) ApplyCommunityGoalsJson(cgDoc.RootElement);
@@ -447,7 +550,7 @@ public sealed class FrontierCapiService : IDisposable
             // 4 & 5. /market and /shipyard when the commander is docked
             if (includeDockedEndpoints || _fileWatcher.State.Docked)
             {
-                var (mOk, mDoc, mErr) = await GetCapiJsonAsync("/market", CurrentToken(), ct);
+                var (mOk, mDoc, mErr) = await GetCapiJsonAsync("/market", CurrentToken(), effectiveCt);
                 if (mOk && mDoc is not null)
                 {
                     using (mDoc) ApplyMarketJson(mDoc.RootElement);
@@ -458,7 +561,7 @@ public sealed class FrontierCapiService : IDisposable
                     return (false, LastStatus);
                 }
 
-                var (sOk, sDoc, sErr) = await GetCapiJsonAsync("/shipyard", CurrentToken(), ct);
+                var (sOk, sDoc, sErr) = await GetCapiJsonAsync("/shipyard", CurrentToken(), effectiveCt);
                 if (sOk && sDoc is not null)
                 {
                     using (sDoc) ApplyShipyardJson(sDoc.RootElement);
@@ -471,7 +574,7 @@ public sealed class FrontierCapiService : IDisposable
             }
 
             if (syncedParts.Count > 0)
-                _lastAutoSyncUtc = DateTimeOffset.UtcNow;
+                Interlocked.Exchange(ref _lastAutoSyncTicks, DateTimeOffset.UtcNow.UtcTicks);
 
             string summary = syncedParts.Count > 0
                 ? $"Frontier cAPI OK: {string.Join(", ", syncedParts)} ({DateTime.Now:HH:mm:ss})"
@@ -479,9 +582,24 @@ public sealed class FrontierCapiService : IDisposable
             UpdateStatus(summary);
             return (syncedParts.Count > 0, summary);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "Frontier cAPI sync cancelled.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Frontier cAPI disposed.");
+        }
         finally
         {
-            _syncLock.Release();
+            if (acquired)
+            {
+                try { _syncLock.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -494,11 +612,11 @@ public sealed class FrontierCapiService : IDisposable
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, CapiBaseUrl + endpoint);
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", activeToken);
-                using var resp = await _httpClient.SendAsync(req, ct);
+                using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
 
                 if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
                 {
-                    string? refreshed = await EnsureValidAccessTokenAsync(ct, forceRefresh: true);
+                    string? refreshed = await EnsureValidAccessTokenAsync(ct, failedAccessToken: activeToken);
                     if (!string.IsNullOrWhiteSpace(refreshed))
                     {
                         activeToken = refreshed;
@@ -508,20 +626,22 @@ public sealed class FrontierCapiService : IDisposable
 
                 if ((int)resp.StatusCode == 418)
                 {
-                    _maintenanceUntilUtc = DateTimeOffset.UtcNow.AddMinutes(10);
+                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
                     UpdateStatus("Frontier cAPI en mantenimiento (HTTP 418).");
                     return (false, null, "MAINTENANCE");
                 }
                 if ((int)resp.StatusCode == 429)
                 {
-                    _maintenanceUntilUtc = DateTimeOffset.UtcNow.AddMinutes(5);
+                    TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(10))
+                        ?? TimeSpan.FromMinutes(5);
+                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
                     UpdateStatus("Frontier cAPI rate-limit (HTTP 429).");
                     return (false, null, "RATELIMIT");
                 }
                 if (!resp.IsSuccessStatusCode)
                     return (false, null, $"HTTP {(int)resp.StatusCode}");
 
-                string body = await resp.Content.ReadAsStringAsync(ct);
+                string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 15 * 1024 * 1024, ct);
                 if (string.IsNullOrWhiteSpace(body))
                     return (false, null, "EMPTY");
 
@@ -529,6 +649,10 @@ public sealed class FrontierCapiService : IDisposable
             }
 
             return (false, null, "HTTP 401");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -827,16 +951,16 @@ public sealed class FrontierCapiService : IDisposable
             {
                 if (balance.HasValue) carrier.Balance = balance;
             }
-            if (reserve.HasValue) carrier.Reserve = reserve;
-            if (available.HasValue) carrier.Available = available;
-            if (reservePct.HasValue) carrier.ReservePercent = reservePct;
-            if (taxRate.HasValue) carrier.TaxRate = taxRate;
-            if (weeklyUpkeep.HasValue && weeklyUpkeep.Value > 0) carrier.WeeklyUpkeep = weeklyUpkeep;
-            if (!string.IsNullOrWhiteSpace(dockingAccess)) carrier.DockingAccess = dockingAccess;
-            if (allowNotorious.HasValue) carrier.AllowNotorious = allowNotorious;
-            if (totalCap.HasValue) carrier.Capacity = totalCap;
-            if (freeSpace.HasValue) carrier.FreeSpace = freeSpace;
-            if (cargoUsed.HasValue) carrier.Cargo = cargoUsed;
+            if ((!localCarrierFresh || !carrier.Reserve.HasValue) && reserve.HasValue) carrier.Reserve = reserve;
+            if ((!localCarrierFresh || !carrier.Available.HasValue) && available.HasValue) carrier.Available = available;
+            if ((!localCarrierFresh || !carrier.ReservePercent.HasValue) && reservePct.HasValue) carrier.ReservePercent = reservePct;
+            if ((!localCarrierFresh || !carrier.TaxRate.HasValue) && taxRate.HasValue) carrier.TaxRate = taxRate;
+            if ((!localCarrierFresh || !carrier.WeeklyUpkeep.HasValue || carrier.WeeklyUpkeep <= 0) && weeklyUpkeep.HasValue && weeklyUpkeep.Value > 0) carrier.WeeklyUpkeep = weeklyUpkeep;
+            if ((!localCarrierFresh || string.IsNullOrWhiteSpace(carrier.DockingAccess)) && !string.IsNullOrWhiteSpace(dockingAccess)) carrier.DockingAccess = dockingAccess;
+            if ((!localCarrierFresh || !carrier.AllowNotorious.HasValue) && allowNotorious.HasValue) carrier.AllowNotorious = allowNotorious;
+            if ((!localCarrierFresh || !carrier.Capacity.HasValue) && totalCap.HasValue) carrier.Capacity = totalCap;
+            if ((!localCarrierFresh || !carrier.FreeSpace.HasValue) && freeSpace.HasValue) carrier.FreeSpace = freeSpace;
+            if ((!localCarrierFresh || !carrier.Cargo.HasValue) && cargoUsed.HasValue) carrier.Cargo = cargoUsed;
             carrier.ClearExpiredJump(DateTimeOffset.UtcNow);
             carrier.UpdatedAt = DateTimeOffset.UtcNow;
 
@@ -873,28 +997,33 @@ public sealed class FrontierCapiService : IDisposable
     /// </summary>
     public async Task<(bool Success, int LineCount, string Message)> FetchJournalHistoryAsync(DateTime? dateUtc = null, CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, 0, "Frontier cAPI service disposed.");
         if (!_configService.Current.EnableFrontierCapi || !IsConnected)
             return (false, 0, "Frontier cAPI is disabled or not connected.");
-        if (DateTimeOffset.UtcNow < _maintenanceUntilUtc)
+        if (DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _maintenanceUntilTicks))
             return (false, 0, "Frontier cAPI is temporarily paused (maintenance/rate-limit).");
-
-        string? token = await EnsureValidAccessTokenAsync(ct);
-        if (string.IsNullOrWhiteSpace(token))
-            return (false, 0, "Frontier cAPI token expired.");
 
         DateTime target = (dateUtc ?? DateTime.UtcNow).Date;
         string endpoint = $"/journal/{target:yyyy/MM/dd}";
         try
         {
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            string? token = await EnsureValidAccessTokenAsync(effectiveCt);
+            if (string.IsNullOrWhiteSpace(token))
+                return (false, 0, "Frontier cAPI token expired.");
+
             string activeToken = token;
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, CapiBaseUrl + endpoint);
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", activeToken);
-                using var resp = await _httpClient.SendAsync(req, ct);
+                using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, effectiveCt);
                 if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
                 {
-                    string? refreshed = await EnsureValidAccessTokenAsync(ct, forceRefresh: true);
+                    string? refreshed = await EnsureValidAccessTokenAsync(effectiveCt, failedAccessToken: activeToken);
                     if (!string.IsNullOrWhiteSpace(refreshed))
                     {
                         activeToken = refreshed;
@@ -903,13 +1032,15 @@ public sealed class FrontierCapiService : IDisposable
                 }
                 if ((int)resp.StatusCode == 418)
                 {
-                    _maintenanceUntilUtc = DateTimeOffset.UtcNow.AddMinutes(10);
+                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
                     UpdateStatus("Frontier cAPI en mantenimiento (HTTP 418).");
                     return (false, 0, LastStatus);
                 }
                 if ((int)resp.StatusCode == 429)
                 {
-                    _maintenanceUntilUtc = DateTimeOffset.UtcNow.AddMinutes(2);
+                    TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(10))
+                        ?? TimeSpan.FromMinutes(2);
+                    Interlocked.Exchange(ref _maintenanceUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
                     UpdateStatus("Frontier cAPI rate-limit (HTTP 429).");
                     return (false, 0, LastStatus);
                 }
@@ -918,12 +1049,24 @@ public sealed class FrontierCapiService : IDisposable
                 if (!resp.IsSuccessStatusCode)
                     return (false, 0, $"Frontier /journal HTTP {(int)resp.StatusCode}");
 
-                string raw = await resp.Content.ReadAsStringAsync(ct);
+                string raw = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 15 * 1024 * 1024, effectiveCt);
                 var (lines, summary) = SummarizeJournalLines(raw, target);
                 UpdateStatus(summary);
                 return (true, lines, summary);
             }
             return (false, 0, "Frontier /journal unauthorized.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, 0, "Frontier /journal cancelled.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, 0, "Frontier cAPI service disposed.");
         }
         catch (Exception ex)
         {
@@ -1061,6 +1204,7 @@ public sealed class FrontierCapiService : IDisposable
     private void ApplyShipyardJson(JsonElement root)
     {
         if (!root.TryGetProperty("ships", out var shipsObj) ||
+            shipsObj.ValueKind != JsonValueKind.Object ||
             !shipsObj.TryGetProperty("shipyard_list", out var listObj))
             return;
 
@@ -1110,15 +1254,16 @@ public sealed class FrontierCapiService : IDisposable
 
     private bool SaveTokensToDisk()
     {
-        if (_tokens is null) return false;
+        var tokens = _tokens;
+        if (tokens is null) return false;
+        string tempPath = $"{_tokenFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_tokenFilePath)!);
-            byte[] plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_tokens));
+            byte[] plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(tokens));
             try
             {
                 byte[] encrypted = ProtectedData.Protect(plain, optionalEntropy: null, DataProtectionScope.CurrentUser);
-                string tempPath = _tokenFilePath + ".tmp";
                 File.WriteAllBytes(tempPath, encrypted);
                 File.Move(tempPath, _tokenFilePath, overwrite: true);
                 return true;
@@ -1126,6 +1271,7 @@ public sealed class FrontierCapiService : IDisposable
             finally
             {
                 CryptographicOperations.ZeroMemory(plain);
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }
         catch (Exception ex)
@@ -1142,7 +1288,14 @@ public sealed class FrontierCapiService : IDisposable
             if (!File.Exists(_tokenFilePath)) return;
             byte[] encrypted = File.ReadAllBytes(_tokenFilePath);
             byte[] plain = ProtectedData.Unprotect(encrypted, optionalEntropy: null, DataProtectionScope.CurrentUser);
-            _tokens = JsonSerializer.Deserialize<CapiTokenStore>(Encoding.UTF8.GetString(plain));
+            try
+            {
+                _tokens = JsonSerializer.Deserialize<CapiTokenStore>(Encoding.UTF8.GetString(plain));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
         }
         catch (Exception ex)
         {
@@ -1175,17 +1328,20 @@ public sealed class FrontierCapiService : IDisposable
     private void UpdateStatus(string status)
     {
         LastStatus = status;
-        StatusChanged?.Invoke();
+        if (Volatile.Read(ref _disposed) == 0)
+            StatusChanged?.Invoke();
     }
-
-    private volatile bool _disposed;
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
+        Interlocked.Increment(ref _authEpoch);
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+        try { _syncLock.Dispose(); } catch { }
+        try { _tokenRefreshLock.Dispose(); } catch { }
+        try { _disposeCts.Dispose(); } catch { }
         _httpClient.Dispose();
     }
 }
