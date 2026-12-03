@@ -1,0 +1,547 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        HUDnopy.Tests/Suites/TelemetryAndModelsTests.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Regression tests for Journal/Status telemetry, full-session replay,
+//              ConfigService persistence, deterministic fuzzing, property invariants, and Block A.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using HUDnopy.Models;
+using HUDnopy.Services;
+using HUDnopy.Services.Integrations;
+
+namespace HUDnopy.Tests;
+
+internal static partial class Program
+{
+    private static void TestTelemetryWatcherSynthetic()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_telemetry_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "Status.json"),
+                """{"timestamp":"2026-11-21T12:00:05Z","Flags":16777224,"Flags2":0,"Pips":[4,8,0],"Fuel":{"FuelMain":24.5,"FuelReservoir":0.4},"Cargo":12.0,"LegalState":"Clean"}""");
+            File.WriteAllText(Path.Combine(tempDir, "Cargo.json"),
+                """{"timestamp":"2026-11-21T12:00:05Z","Vessel":"Ship","Count":12,"Inventory":[{"Name":"gold","Name_Localised":"Gold","Count":12,"Stolen":0}]}""");
+            File.WriteAllText(Path.Combine(tempDir, "Shipyard.json"),
+                """{"timestamp":"2026-11-21T12:00:05Z","StationName":"Jameson Memorial","StarSystem":"Shinrarta Dezhra","PriceList":[{"ShipType":"anaconda","ShipType_Localised":"Anaconda","ShipPrice":146969450},{"ShipType":"asp","ShipType_Localised":"Asp Explorer","ShipPrice":6661153}]}""");
+
+            string journalPath = Path.Combine(tempDir, "Journal.2026-11-21T120000.01.log");
+            File.WriteAllLines(journalPath,
+            [
+                """{"timestamp":"2026-11-21T12:00:00Z","event":"LoadGame","Commander":"Test","Ship":"Anaconda","FuelLevel":24.5,"FuelCapacity":32.0,"Credits":10000000}""",
+                """{"timestamp":"2026-11-21T12:00:01Z","event":"Location","StarSystem":"Shinrarta Dezhra","StarPos":[55.71875,17.59375,27.15625],"Docked":false}""",
+                """{"timestamp":"2026-11-21T12:00:02Z","event":"DockingGranted","LandingPad":14,"StationName":"Jameson Memorial","StationType":"Orbis"}"""
+            ]);
+
+            var cfgSvc = new ConfigService();
+            cfgSvc.Current.JournalFolderPath = tempDir;
+            cfgSvc.Current.CaptureUnhandledEvents = false;
+            var bindings = new BindingsService(cfgSvc);
+            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            var eventHub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, eventHub);
+            watcher.RefreshStateForTest();
+
+            var st = watcher.State;
+            Assert(st.CommanderName == "CMDR Test", $"Expected CMDR Test, got '{st.CommanderName}'.");
+            Assert(st.CurrentSystem == "Shinrarta Dezhra", $"Expected Shinrarta Dezhra, got '{st.CurrentSystem}'.");
+            Assert(st.AssignedLandingPad == 14, $"Expected AssignedLandingPad=14, got {st.AssignedLandingPad}.");
+            Assert(st.CargoInventory.Any(c => c.Name.Equals("Gold", StringComparison.OrdinalIgnoreCase) && c.Count == 12),
+                "Expected 12t Gold in CargoInventory.");
+            Assert(st.Shipyard.Items.Count == 2, $"Expected 2 ships in Shipyard.Items, got {st.Shipyard.Items.Count}.");
+            Assert(st.Shipyard.StationName == "Jameson Memorial", $"Expected Shipyard.StationName='Jameson Memorial', got '{st.Shipyard.StationName}'.");
+
+            // Jumping to another system must clear stale AssignedLandingPad
+            File.AppendAllText(journalPath,
+                """{"timestamp":"2026-11-21T12:05:00Z","event":"FSDJump","StarSystem":"Sol","StarPos":[0,0,0],"JumpDist":64.2}""" + Environment.NewLine);
+            watcher.RefreshStateForTest();
+            Assert(watcher.State.CurrentSystem == "Sol", $"Expected Sol after FSDJump, got '{watcher.State.CurrentSystem}'.");
+            Assert(watcher.State.AssignedLandingPad is null or 0, $"Expected AssignedLandingPad cleared after FSDJump, got '{watcher.State.AssignedLandingPad}'.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void TestFullSessionJournalReplay()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_replay_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string journalPath = Path.Combine(tempDir, "Journal.2026-11-22T010000.01.log");
+            File.WriteAllLines(journalPath,
+            [
+                """{"timestamp":"2026-11-22T01:00:00Z","event":"LoadGame","Commander":"ReplayCmdr","Ship":"Mandalay","ShipName":"Starlight","ShipIdent":"STR-01","FuelLevel":32.0,"FuelCapacity":32.0,"Credits":50000000}""",
+                """{"timestamp":"2026-11-22T01:00:05Z","event":"Location","StarSystem":"Sol","StarPos":[0,0,0],"Docked":true,"StationName":"Galileo"}""",
+                """{"timestamp":"2026-11-22T01:01:00Z","event":"Undocked","StationName":"Galileo"}""",
+                """{"timestamp":"2026-11-22T01:02:00Z","event":"FSDJump","StarSystem":"Alpha Centauri","StarPos":[3.03,-0.09,3.15],"JumpDist":4.37}""",
+                """{"timestamp":"2026-11-22T01:03:00Z","event":"Scan","BodyName":"Alpha Centauri 3","PlanetClass":"Earthlike body","DistanceFromArrivalLS":520.0,"WasDiscovered":false,"WasMapped":false}""",
+                """{"timestamp":"2026-11-22T01:04:00Z","event":"SAASignalsFound","BodyName":"Alpha Centauri 3","Signals":[{"Type":"$SAA_SignalType_Biological;","Count":3}]}""",
+                """{"timestamp":"2026-11-22T01:05:00Z","event":"ScanOrganic","ScanType":"Log","Species":"$Codex_Ent_Stratum_07_Name;","Species_Localised":"Stratum Tectonicas","Body":3}""",
+                """{"timestamp":"2026-11-22T01:06:00Z","event":"ScanOrganic","ScanType":"Sample","Species":"$Codex_Ent_Stratum_07_Name;","Species_Localised":"Stratum Tectonicas","Body":3}""",
+                """{"timestamp":"2026-11-22T01:07:00Z","event":"ScanOrganic","ScanType":"Analyse","Species":"$Codex_Ent_Stratum_07_Name;","Species_Localised":"Stratum Tectonicas","Body":3}""",
+                """{"timestamp":"2026-11-22T01:08:00Z","event":"MiningRefined","Type":"$platinum_name;","Type_Localised":"Platinum"}""",
+                """{"timestamp":"2026-11-22T01:09:00Z","event":"Bounty","Target":"python","TotalReward":350000,"VictimFaction":"Pirate Gang"}""",
+                """{"timestamp":"2026-11-22T01:10:00Z","event":"DockingGranted","LandingPad":27,"StationName":"Hutton Orbital","StationType":"Outpost"}"""
+            ]);
+
+            var cfgSvc = new ConfigService();
+            cfgSvc.Current.JournalFolderPath = tempDir;
+            cfgSvc.Current.CaptureUnhandledEvents = false;
+            cfgSvc.Current.EnableEdsmSync = false;
+            var bindings = new BindingsService(cfgSvc);
+            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            var hub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
+            watcher.RefreshStateForTest();
+
+            var st = watcher.State;
+            Assert(st.CommanderName == "CMDR ReplayCmdr", $"Expected CMDR ReplayCmdr, got '{st.CommanderName}'.");
+            Assert(st.CurrentSystem == "Alpha Centauri", $"Expected Alpha Centauri, got '{st.CurrentSystem}'.");
+            Assert(st.ExplorationBodies.Any(b => b.BodyName == "Alpha Centauri 3"), "Expected Earthlike body recorded in ExplorationBodies.");
+            Assert(st.MiningSession.TotalRefinedTons == 1, $"Expected 1t refined Platinum, got {st.MiningSession.TotalRefinedTons}.");
+            Assert(st.CombatSession.TotalKills == 1 && st.CombatSession.PendingCredits == 350000,
+                $"Expected 1 kill / 350k CR bounty, got {st.CombatSession.TotalKills} / {st.CombatSession.PendingCredits}.");
+            Assert(st.AssignedLandingPad == 27, $"Expected LandingPad 27, got {st.AssignedLandingPad}.");
+            Assert(st.RecentEvents.Count >= 4, $"Expected >= 4 recent flight-log events, got {st.RecentEvents.Count}.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void TestConfigRoundTripAndResilience()
+    {
+        var original = new AppConfig
+        {
+            InterfaceLanguage = "es-ES",
+            WebServerPort = 8443,
+            EnableFrontierCapi = true,
+            EnableEdsmSync = true,
+            EnableDiscord = true,
+            MiningMinPercent = 35,
+            MiningTargetMinerals = "Platinum, Osmium",
+            EngineeringWishlistBlueprints = ["fsd_range_g5", "thrusters_dirty_g5"]
+        };
+
+        string json = JsonSerializer.Serialize(original, AppConfigJsonContext.Default.AppConfig);
+        var restored = JsonSerializer.Deserialize(json, AppConfigJsonContext.Default.AppConfig);
+        Assert(restored is not null, "AppConfig deserialized to null.");
+        Assert(restored!.InterfaceLanguage == "es-ES" && restored.WebServerPort == 8443, "Core config fields lost on round-trip.");
+        Assert(restored.EnableFrontierCapi && restored.EnableEdsmSync && restored.EnableDiscord, "Integration opt-in flags lost on round-trip.");
+        Assert(restored.MiningMinPercent == 35 && restored.EngineeringWishlistBlueprints.Count == 2, "Operational config fields lost on round-trip.");
+
+        // C# 14 field-backed property clamping must keep out-of-range settings safe
+        var clamped = new AppConfig { WebServerPort = 80, DesktopFontScalePercent = 500, AlertSoundVolumePercent = -20, MiningMinPercent = 0 };
+        Assert(clamped.WebServerPort == 1024 && clamped.DesktopFontScalePercent == 200 && clamped.AlertSoundVolumePercent == 0 && clamped.MiningMinPercent == 1,
+            "AppConfig field-backed clamping failed.");
+
+        // Unknown/legacy JSON fields must not break deserialization
+        string legacyJson = """{"InterfaceLanguage":"fr-FR","LegacyRemovedField":true,"ObsoleteCounter":999}""";
+        var fromLegacy = JsonSerializer.Deserialize(legacyJson, AppConfigJsonContext.Default.AppConfig);
+        Assert(fromLegacy is { InterfaceLanguage: "fr-FR", EnableEddnUpload: false },
+            "AppConfig must ignore unknown legacy fields and keep opt-in defaults false.");
+    }
+
+    private static void TestDeterministicFuzzingAndCorruptionResilience()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_fuzz_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 1. Corrupt/truncated/wrong-type Journal lines mixed with a valid final event
+            string journalPath = Path.Combine(tempDir, "Journal.2026-11-22T020000.01.log");
+            File.WriteAllLines(journalPath,
+            [
+                "",
+                "   ",
+                "{truncated json without closing brace",
+                "NOT_JSON_AT_ALL_!@#$%^&*()",
+                """{"event":12345,"timestamp":null}""",
+                """{"timestamp":"2026-11-22T02:00:00Z","event":"LoadGame","Commander":null,"FuelLevel":"nan","FuelCapacity":-5,"Credits":"oops"}""",
+                """{"timestamp":"2026-11-22T02:00:01Z","event":"Location","StarSystem":null,"StarPos":"not-an-array","Docked":"maybe"}""",
+                """{"timestamp":"2026-11-22T02:00:02Z","event":"DockingGranted","LandingPad":-999,"StationName":12345}""",
+                """{"timestamp":"2026-11-22T02:00:03Z","event":"Scan","BodyName":null,"DistanceFromArrivalLS":"inf","WasDiscovered":"yes"}""",
+                """{"timestamp":"2026-11-22T02:00:04Z","event":"FSDJump","StarSystem":"Beagle Point","StarPos":[-1111.56,-134.22,65269.75],"JumpDist":64.2}"""
+            ]);
+
+            // Corrupt Status.json and Cargo.json must not crash watcher
+            File.WriteAllText(Path.Combine(tempDir, "Status.json"), "{ \"Flags\": \"broken\", ");
+            File.WriteAllText(Path.Combine(tempDir, "Cargo.json"), "[]");
+
+            var cfgSvc = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfgSvc.Current.JournalFolderPath = tempDir;
+            cfgSvc.Current.CaptureUnhandledEvents = false;
+            cfgSvc.Current.EnableEdsmSync = false;
+            var bindings = new BindingsService(cfgSvc);
+            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            var hub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
+            watcher.RefreshStateForTest();
+
+            Assert(watcher.State.CurrentSystem == "Beagle Point",
+                $"Watcher failed to recover from corrupt journal lines; got '{watcher.State.CurrentSystem}'.");
+
+            // 2. Corrupt/empty .binds XML must fall back cleanly without throwing
+            File.WriteAllText(Path.Combine(tempDir, "Broken.4.0.binds"), "<Root><BrokenTag attr=\"unterminated");
+            cfgSvc.Current.BindingsFolderPath = tempDir;
+            cfgSvc.Current.SelectedBindsFile = "Broken.4.0.binds";
+            var brokenBindings = new BindingsService(cfgSvc);
+            Assert(brokenBindings.Bindings is not null, "BindingsService should remain non-null after corrupt XML.");
+
+            // 3. Adversarial inputs to COVAS AI helpers & tag sanitizer
+            string[] adversarial =
+            [
+                "",
+                "   \t\r\n  ",
+                new string('[', 500) + "ACTION:TEST" + new string(']', 500),
+                "[[QUERY:SYSTEM_INTEL]] [[ACTION:PIP_PRESET:SYS]] [QUERY:INVALID] \0\uFFFD🚀",
+                "a".PadRight(8192, 'x')
+            ];
+            foreach (string input in adversarial)
+            {
+                string sanitized = AiCopilotService.StripInternalTags(input);
+                Assert(sanitized is not null, "StripInternalTags returned null on adversarial input.");
+                _ = AiCopilotService.IsRepeatVoiceCommand(input, "COVAS");
+                _ = AiCopilotService.IsSilenceVoiceCommand(input);
+                _ = AiCopilotService.IsScreenVisionPrompt(input, "COVAS");
+            }
+
+            // 4. AppDiagnosticsLogger writes daily rolling log, redacts secrets, formats AggregateException/HResult, and prunes old logs
+            string logsDir = Path.Combine(tempDir, "diag-logs");
+            string prevLogsDir = AppDiagnosticsLogger.LogsDirectory;
+            try
+            {
+                Directory.CreateDirectory(logsDir);
+                string staleLog = Path.Combine(logsDir, "hudnopy-2020-01-01.log");
+                File.WriteAllText(staleLog, "old");
+                AppDiagnosticsLogger.LogsDirectory = logsDir;
+
+                AppDiagnosticsLogger.LogStartupBanner(cfgSvc.Current);
+                AppDiagnosticsLogger.RecordBreadcrumb("UI", "TestAction");
+                for (int r = 0; r < 5; r++)
+                    AppDiagnosticsLogger.Warn("StormTest", "Repeated transient warning");
+                var aggEx = new AggregateException(new InvalidOperationException(@"Webhook failed at https://discord.com/api/webhooks/123456/SUPER_SECRET_TOKEN in C:\Users\PrivateUser\Saved Games with apiKey=MY_PRIVATE_KEY and Bearer eyJhbGciOi.secret"));
+                AppDiagnosticsLogger.Error("TestSuite", "Synthetic diagnostic error apiKey=TOPSECRET", aggEx);
+
+                string todayLog = AppDiagnosticsLogger.CurrentLogFilePath;
+                Assert(File.Exists(todayLog), "Expected AppDiagnosticsLogger to write today's rolling log file.");
+                string logContent = File.ReadAllText(todayLog);
+                Assert(logContent.Contains("Synthetic diagnostic error", StringComparison.Ordinal) &&
+                       logContent.Contains("HResult=0x", StringComparison.Ordinal) &&
+                       logContent.Contains("AggregateException (1 inner):", StringComparison.Ordinal) &&
+                       logContent.Contains("Recent breadcrumbs:", StringComparison.Ordinal) &&
+                       logContent.Contains("[UI] TestAction", StringComparison.Ordinal) &&
+                       logContent.Contains("Suppressed 4 identical repeated log message(s)", StringComparison.Ordinal),
+                    "Expected enriched HResult, flattened AggregateException, breadcrumbs, and storm deduplication in diagnostic log.");
+                Assert(!logContent.Contains("SUPER_SECRET_TOKEN", StringComparison.Ordinal) &&
+                       !logContent.Contains("MY_PRIVATE_KEY", StringComparison.Ordinal) &&
+                       !logContent.Contains("TOPSECRET", StringComparison.Ordinal) &&
+                       !logContent.Contains("eyJhbGciOi.secret", StringComparison.Ordinal) &&
+                       !logContent.Contains("PrivateUser", StringComparison.Ordinal) &&
+                       logContent.Contains("[REMOVED]", StringComparison.Ordinal) &&
+                       logContent.Contains("[USER]", StringComparison.Ordinal),
+                    "AppDiagnosticsLogger failed to strip secrets or Windows username from log output.");
+                Assert(!File.Exists(staleLog), "Expected AppDiagnosticsLogger to prune logs older than 7 days.");
+
+                // 5. Support ZIP bundle export must use strict allowlist (zero personal info, commander names, memories, notes, or keys)
+                cfgSvc.Current.EdsmCommanderName = "CMDR_PRIVATE_IDENTITY";
+                cfgSvc.Current.EdsmApiKey = "EDSM_SUPER_SECRET_KEY";
+                cfgSvc.Current.InaraCommanderName = "INARA_PRIVATE_NAME";
+                cfgSvc.Current.DiscordWebhookUrl = "https://discord.com/api/webhooks/999/WEBHOOK_SECRET";
+                cfgSvc.Current.AiCommanderMemory.Add("My secret home address");
+                cfgSvc.Current.SystemNotes["Sol"] = "Private commander note";
+                cfgSvc.Current.EliteBgsWatchedFactions = "Secret Squadron Faction";
+                string zipPath = AppDiagnosticsLogger.ExportSupportBundle(cfgSvc.Current, Path.Combine(tempDir, "support.zip"));
+                Assert(File.Exists(zipPath), "Expected Support ZIP bundle to be created.");
+                using var zip = ZipFile.OpenRead(zipPath);
+                var cfgEntry = zip.GetEntry("config.sanitized.json");
+                Assert(zip.GetEntry("environment.txt") is not null && cfgEntry is not null,
+                    "Support ZIP missing environment.txt or config.sanitized.json.");
+                using var cfgReader = new StreamReader(cfgEntry!.Open(), Encoding.UTF8);
+                string safeCfg = cfgReader.ReadToEnd();
+                string[] forbiddenInZip =
+                [
+                    "CMDR_PRIVATE_IDENTITY", "EDSM_SUPER_SECRET_KEY", "INARA_PRIVATE_NAME",
+                    "WEBHOOK_SECRET", "My secret home address", "Private commander note", "Secret Squadron Faction"
+                ];
+                foreach (string secret in forbiddenInZip)
+                    Assert(!safeCfg.Contains(secret, StringComparison.Ordinal),
+                        $"Support ZIP leaked personal/private data '{secret}' in config.sanitized.json.");
+                Assert(safeCfg.Contains("\"HasEdsmCredentials\": true", StringComparison.Ordinal),
+                    "Expected sanitized config to preserve boolean diagnostic flags.");
+            }
+            finally
+            {
+                AppDiagnosticsLogger.LogsDirectory = prevLogsDir;
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void TestPropertyBasedInvariants()
+    {
+        var rng = new Random(42);
+
+        // 1. SurfaceNavigationService invariants across 200 random planetary coordinate pairs
+        for (int i = 0; i < 200; i++)
+        {
+            double lat1 = rng.NextDouble() * 178.0 - 89.0;
+            double lon1 = rng.NextDouble() * 360.0 - 180.0;
+            double lat2 = rng.NextDouble() * 178.0 - 89.0;
+            double lon2 = rng.NextDouble() * 360.0 - 180.0;
+            double radius = 200_000.0 + rng.NextDouble() * 10_000_000.0;
+            double heading = rng.NextDouble() * 360.0;
+
+            double d12 = SurfaceNavigationService.CalculateDistanceMeters(lat1, lon1, lat2, lon2, radius);
+            double d21 = SurfaceNavigationService.CalculateDistanceMeters(lat2, lon2, lat1, lon1, radius);
+            double dSelf = SurfaceNavigationService.CalculateDistanceMeters(lat1, lon1, lat1, lon1, radius);
+
+            Assert(double.IsFinite(d12) && d12 >= 0, $"Invalid distance {d12}.");
+            Assert(Math.Abs(d12 - d21) <= Math.Max(1e-3, d12 * 1e-9), $"Distance asymmetry: {d12} vs {d21}.");
+            Assert(dSelf < 1e-6, $"Self distance must be 0, got {dSelf}.");
+
+            var sol = SurfaceNavigationService.Compute(lat1, lon1, heading, lat2, lon2, radius);
+            Assert(sol.BearingDegrees >= 0.0 && sol.BearingDegrees < 360.0, $"Bearing out of range: {sol.BearingDegrees}.");
+            Assert(sol.TurnDeltaDegrees >= -180.0 && sol.TurnDeltaDegrees <= 180.0, $"TurnDelta out of range: {sol.TurnDeltaDegrees}.");
+            Assert(!string.IsNullOrEmpty(sol.CompassTape) && !string.IsNullOrEmpty(sol.SteeringArrow), "Empty steering output.");
+        }
+
+        // Antipodal pole distance invariant: North Pole to South Pole = pi * R
+        double poleDist = SurfaceNavigationService.CalculateDistanceMeters(90, 0, -90, 0, 1_000_000.0);
+        Assert(Math.Abs(poleDist - Math.PI * 1_000_000.0) < 1.0, $"Expected pi*R, got {poleDist}.");
+
+        // 2. LandingPadLocatorService invariants: all 45 pads x 5 station types x 6 languages
+        string[] stationTypes = ["Coriolis", "Orbis", "Ocellus", "Outpost", "FleetCarrier"];
+        string[] langs = ["en-GB", "es-ES", "fr-FR", "de-DE", "ru-RU", "pt-BR"];
+        for (int pad = 1; pad <= 45; pad++)
+        {
+            foreach (string stType in stationTypes)
+            {
+                var info = LandingPadLocatorService.Resolve(pad, stType);
+                Assert(info.PadNumber == pad, $"Pad mismatch for {pad}/{stType}.");
+                foreach (string lang in langs)
+                {
+                    string g = info.FormatGuidance(lang);
+                    Assert(!string.IsNullOrWhiteSpace(g), $"Empty guidance for pad {pad}, {stType}, {lang}.");
+                }
+            }
+        }
+
+        // 3. 3D Galactic coordinate distance invariants: non-negativity, symmetry, triangle inequality
+        static double Dist3D(double[] a, double[] b)
+        {
+            double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        for (int i = 0; i < 100; i++)
+        {
+            double[] a = [rng.NextDouble() * 40000 - 20000, rng.NextDouble() * 4000 - 2000, rng.NextDouble() * 65000 - 10000];
+            double[] b = [rng.NextDouble() * 40000 - 20000, rng.NextDouble() * 4000 - 2000, rng.NextDouble() * 65000 - 10000];
+            double[] c = [rng.NextDouble() * 40000 - 20000, rng.NextDouble() * 4000 - 2000, rng.NextDouble() * 65000 - 10000];
+            double dab = Dist3D(a, b), dbc = Dist3D(b, c), dac = Dist3D(a, c);
+            Assert(dab >= 0 && Math.Abs(dab - Dist3D(b, a)) < 1e-9, "3D distance symmetry violated.");
+            Assert(dac <= dab + dbc + 1e-6, $"Triangle inequality violated: {dac} > {dab} + {dbc}.");
+        }
+
+        // 4. ShipLoadoutExportService GZip+Base64 URL round-trip invariant
+        string sampleLoadout = """{"event":"Loadout","Ship":"Mandalay","ShipName":"Explorer","Modules":[{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_overcharge_size5_class5"}]}""";
+        string? edsyUrl = ShipLoadoutExportService.BuildEdsyUrl(sampleLoadout);
+        Assert(!string.IsNullOrEmpty(edsyUrl) && edsyUrl.StartsWith("https://edsy.org/#/I=", StringComparison.Ordinal), "Unexpected EDSY URL prefix.");
+        string b64 = Uri.UnescapeDataString(edsyUrl!["https://edsy.org/#/I=".Length..]);
+        byte[] gzBytes = Convert.FromBase64String(b64);
+        using var gzStream = new GZipStream(new MemoryStream(gzBytes), CompressionMode.Decompress);
+        using var reader = new StreamReader(gzStream, Encoding.UTF8);
+        string decoded = reader.ReadToEnd();
+        using var parsed = JsonDocument.Parse(decoded);
+        Assert(parsed.RootElement.GetProperty("Ship").GetString() == "Mandalay", "EDSY GZip round-trip JSON mismatch.");
+    }
+
+    private static Task TestBlockATelemetryAndModelHardeningAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_blocka_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string cfgPath = Path.Combine(tempDir, "config.json");
+        try
+        {
+            var cfg = new ConfigService(cfgPath);
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            cfg.Current.SystemNotes["Sol"] = "Capital";
+            cfg.Current.MaterialWishlist["raw:iron"] = 150;
+            cfg.Save();
+
+            // 1. ConfigService reload preserves StringComparer.OrdinalIgnoreCase
+            var reloadedCfg = new ConfigService(cfgPath);
+            Assert(reloadedCfg.Current.SystemNotes.TryGetValue("SOL", out string? solNote) && solNote == "Capital",
+                "ConfigService.SystemNotes must remain case-insensitive after JSON reload.");
+            Assert(reloadedCfg.Current.MaterialWishlist.TryGetValue("RAW:IRON", out int ironTarget) && ironTarget == 150,
+                "ConfigService.MaterialWishlist must remain case-insensitive after JSON reload.");
+
+            // 2. Telemetry: snapshot publication before GameEventHub, Backpack.json preservation,
+            //    ModulesInfo passive slot preservation, LoadGame Rank preservation, RedeemVoucher selective zero,
+            //    ColonisationContribution CommodityMatches + MarketID, ReplaceMaterialInventory partial categories, MissionRedirected.
+            string backpackJson = """
+                {
+                  "timestamp":"2026-12-01T10:00:05Z",
+                  "event":"Backpack",
+                  "Items":[{"Name":"healthpack","Name_Localised":"Medkit","Count":2}]
+                }
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "Backpack.json"), backpackJson);
+
+            string modulesInfoJson = """
+                {
+                  "timestamp":"2026-12-01T10:00:06Z",
+                  "event":"ModulesInfo",
+                  "Modules":[{"Slot":"MainEngines","Item":"int_engine_size5_class5","Power":6.2,"Priority":0}]
+                }
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "ModulesInfo.json"), modulesInfoJson);
+
+            string journalPath = Path.Combine(tempDir, "Journal.2026-12-01T100000.01.log");
+            File.WriteAllLines(journalPath,
+            [
+                """{"timestamp":"2026-12-01T10:00:00Z","event":"Fileheader","part":1,"gameversion":"3.8.0.400","build":"r280000","Odyssey":false}""",
+                """{"timestamp":"2026-12-01T10:00:01Z","event":"Rank","Combat":5,"Trade":4,"Explore":6}""",
+                """{"timestamp":"2026-12-01T10:00:02Z","event":"LoadGame","Commander":"BlockATest","Ship":"Python","ShipID":42,"Credits":1000000,"FuelCapacity":32.0}""",
+                """{"timestamp":"2026-12-01T10:00:03Z","event":"Loadout","Ship":"Python","ShipID":42,"HullHealth":0.005,"CargoCapacity":64,"Modules":[{"Slot":"Armour","Item":"python_armour_grade1","On":true,"Priority":0,"Health":1.0},{"Slot":"MainEngines","Item":"int_engine_size5_class5","On":true,"Priority":0,"Health":1.0}]}""",
+                """{"timestamp":"2026-12-01T10:00:04Z","event":"FSDJump","StarSystem":"Achenar","SystemAddress":999,"StarPos":[10.0,20.0,30.0]}""",
+                """{"timestamp":"2026-12-01T10:00:05Z","event":"Backpack"}""",
+                """{"timestamp":"2026-12-01T10:00:07Z","event":"Materials","Raw":[{"Name":"iron","Count":40}]}""",
+                """{"timestamp":"2026-12-01T10:00:08Z","event":"MissionAccepted","MissionID":777,"Name":"Courier Run","DestinationSystem":"Sol","DestinationStation":"Galileo"}""",
+                """{"timestamp":"2026-12-01T10:00:09Z","event":"MissionRedirected","MissionID":777,"NewDestinationSystem":"Sirius","NewDestinationStation":"Patterson Enterprise"}""",
+                """{"timestamp":"2026-12-01T10:00:10Z","event":"Bounty","AwardingFaction":"Faction A","TotalReward":100000}""",
+                """{"timestamp":"2026-12-01T10:00:11Z","event":"Bounty","AwardingFaction":"Faction B","TotalReward":250000}""",
+                """{"timestamp":"2026-12-01T10:00:12Z","event":"RedeemVoucher","Type":"bounty","Factions":[{"Faction":"Faction A","Amount":100000}]}""",
+                """{"timestamp":"2026-12-01T10:00:13Z","event":"ColonisationConstructionDepot","MarketID":555,"ResourcesRequired":[{"Name":"$ceramiccomposites_name;","Name_Localised":"Ceramic Composites","RequiredAmount":100,"ProvidedAmount":10,"Payment":500}]}""",
+                """{"timestamp":"2026-12-01T10:00:14Z","event":"ColonisationContribution","MarketID":555,"Contributions":[{"Name":"CeramicComposites","Amount":25}]}""",
+                """{"timestamp":"2026-12-01T10:00:15Z","event":"ColonisationContribution","MarketID":999,"Contributions":[{"Name":"CeramicComposites","Amount":50}]}"""
+            ]);
+
+            var hub = new GameEventHub();
+            bool? hubSawLegacy = null;
+            string? hubSawSystem = null;
+
+            var bindings = new BindingsService(reloadedCfg);
+            var inputSim = new InputSimulatorService(bindings, reloadedCfg);
+            using var watcher = new EliteFileWatcherService(reloadedCfg, inputSim, hub);
+            hub.JournalEventReceived += e =>
+            {
+                if (e.EventType == "FSDJump")
+                {
+                    hubSawLegacy = watcher.State.IsLegacyGalaxy;
+                    hubSawSystem = watcher.State.CurrentSystem;
+                }
+            };
+
+            watcher.RefreshStateForTest();
+            var st = watcher.State;
+
+            Assert(hubSawLegacy == true && hubSawSystem == "Achenar",
+                $"GameEventHub must see up-to-date State (Legacy=true, Achenar), got Legacy={hubSawLegacy}, Sys={hubSawSystem}.");
+            Assert(st.CommanderProfile.Any(p => p.CategoryKey == "Rank" && p.Name == "Combat" && p.Value == "5"),
+                "CommanderProfile ranks must survive LoadGame reconstruction.");
+            Assert(st.BackpackInventory.Count == 1 && st.BackpackInventory[0].DisplayName == "Medkit",
+                "Backpack.json must populate BackpackInventory and ignore empty Odyssey Backpack journal stub.");
+            Assert(st.ShipModules.Any(m => m.Slot == "Armour") && st.ShipModules.Any(m => m.Slot == "MainEngines"),
+                "ModulesInfo.json must not delete passive Loadout modules like Armour.");
+            Assert(st.MaterialsInventory.Any(m => m.Name == "iron" && m.Count == 40),
+                "ReplaceMaterialInventory must not discard Raw when Manufactured/Encoded are absent.");
+            Assert(st.ActiveMissions.Any(m => m.Id == "777" && m.DestinationSystem == "Sirius" && m.DestinationStation == "Patterson Enterprise"),
+                "MissionRedirected must update DestinationSystem and DestinationStation.");
+            Assert(st.CombatSession.PendingCredits == 250000 &&
+                   st.CombatSession.ByFaction.Any(f => f.Faction == "Faction A" && f.PendingCredits == 0) &&
+                   st.CombatSession.ByFaction.Any(f => f.Faction == "Faction B" && f.PendingCredits == 250000),
+                $"RedeemVoucher must clear only Faction A credits, leaving 250000 (got {st.CombatSession.PendingCredits}).");
+            Assert(st.Colonisation.Resources.Count == 1 && st.Colonisation.Resources[0].ProvidedAmount == 35,
+                $"ColonisationContribution must match commodity key & MarketID (expected 35, got {st.Colonisation.Resources.FirstOrDefault()?.ProvidedAmount}).");
+
+            // 3. HeaderTelemetry 0.5% hull & mid-route remaining jumps
+            var headerState = new ShipState
+            {
+                CommanderName = "CMDR BlockA",
+                HasHullTelemetry = true,
+                HullHealth = 0.5,
+                CurrentSystem = "Sol",
+                NavRoute =
+                [
+                    new RouteWaypoint { Index = 1, StarSystem = "Lave", IsCurrentSystem = true },
+                    new RouteWaypoint { Index = 2, StarSystem = "Sol", IsCurrentSystem = false },
+                    new RouteWaypoint { Index = 3, StarSystem = "Alpha Centauri", IsCurrentSystem = false },
+                    new RouteWaypoint { Index = 4, StarSystem = "Achenar", IsCurrentSystem = false }
+                ]
+            };
+            var modules = HeaderTelemetry.Present(headerState, reloadedCfg.Current, "en-GB");
+            var hullMod = modules.First(m => m.Id == "hullShield");
+            var jumpsMod = modules.First(m => m.Id == "jumps");
+            var routeMod = modules.First(m => m.Id == "route");
+            Assert(hullMod.Value.Contains("0.5%", StringComparison.Ordinal) && Math.Abs(hullMod.Percent - 0.5) < 0.01,
+                $"Header hull 0.5% must NOT be multiplied by 100 (got '{hullMod.Value}', pct={hullMod.Percent}).");
+            Assert(jumpsMod.Value == "2" && routeMod.Value == "Achenar",
+                $"Header mid-route jumps expected '2' to 'Achenar', got Jumps='{jumpsMod.Value}', Route='{routeMod.Value}'.");
+
+            // 4. Exobiology ±180° antimeridian wrap & ExplorationBodyItem decimals/star types
+            var antimeridianPts = ExobiologyTrackerState.ProjectSamplePoints(
+                [(0.0, 179.99)], playerLat: 0.0, playerLon: -179.99, headingDeg: 0.0, planetRadiusMeters: 1_000_000.0);
+            Assert(antimeridianPts.Count == 1 && antimeridianPts[0].DistanceMeters < 1000.0 && antimeridianPts[0].RelativeX < 0,
+                $"Antimeridian sample distance should be <1000m west, got dist={antimeridianPts[0].DistanceMeters}, x={antimeridianPts[0].RelativeX}.");
+
+            var wrBody = new ExplorationBodyItem { StarType = "WN", Eccentricity = 0.25 };
+            var smbBody = new ExplorationBodyItem { StarType = "SupermassiveBlackHole" };
+            Assert(wrBody.IsInteresting && smbBody.IsInteresting && wrBody.OrbitalDetailsDisplay.Contains("0,25", StringComparison.Ordinal),
+                $"ExplorationBodyItem WN/SupermassiveBlackHole interest or Eccentricity decimals failed ('{wrBody.OrbitalDetailsDisplay}').");
+
+            // 5. UnifiedDataMerger faction dedup/Live badge & carrier Sell+Buy orders
+            var mergeState = new ShipState
+            {
+                CurrentSystem = "Sol",
+                SystemFactions = [new SystemFactionItem { Name = "Mother Gaia", InfluencePercent = 55, FactionState = "Boom", DataSource = "Journal" }]
+            };
+            var watchList = new List<EliteBgsFactionWatchItem>
+            {
+                new() { FactionName = "Mother Gaia", SystemName = "Sol", UpdatedAtUtc = DateTimeOffset.UtcNow.AddHours(-6) },
+                new() { FactionName = "Remote Co", SystemName = "Sirius", UpdatedAtUtc = DateTimeOffset.UtcNow.AddHours(-2) },
+                new() { FactionName = "Remote Co", SystemName = "Sirius", UpdatedAtUtc = DateTimeOffset.UtcNow.AddHours(-1) }
+            };
+            var facs = UnifiedDataMerger.BuildUnifiedFactions(mergeState, watchList, includeRemoteWatchlist: true);
+            Assert(facs.Count == 2 && facs[0].UpdatedDisplay == "Live",
+                $"UnifiedDataMerger factions must deduplicate remote entries (count={facs.Count}) and keep 'Live' for Journal factions ('{facs[0].UpdatedDisplay}').");
+
+            var carrierInv = UnifiedDataMerger.BuildUnifiedCarrierInventory(
+                [new CarrierCargoItem { Commodity = "Tritium", Quantity = 100 }],
+                [
+                    new CarrierMarketOrderItem { Commodity = "Tritium", OrderType = "Sell", Quantity = 50, Price = 60000 },
+                    new CarrierMarketOrderItem { Commodity = "Tritium", OrderType = "Buy", Quantity = 200, Price = 40000 }
+                ]);
+            Assert(carrierInv.Count == 2 &&
+                   carrierInv.Any(r => r.OrderType == "Sell" && r.OrderPrice == 60000) &&
+                   carrierInv.Any(r => r.OrderType == "Buy" && r.OrderPrice == 40000),
+                $"BuildUnifiedCarrierInventory must preserve both Sell and Buy orders (got {carrierInv.Count} rows).");
+
+            return Task.CompletedTask;
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+}

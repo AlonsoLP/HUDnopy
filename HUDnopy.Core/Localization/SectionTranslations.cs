@@ -7,11 +7,7 @@
 // Description: Localized titles for collapsible UI sections across desktop and web views.
 // -----------------------------------------------------------------------------
 
-using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Text.Json;
 
 namespace HUDnopy.Localization;
 
@@ -20,25 +16,9 @@ namespace HUDnopy.Localization;
 /// </summary>
 internal static class SectionTranslations
 {
-    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
+        DictionaryTranslationCatalog.Load("sections");
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
         DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
-
-    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
-    {
-        var catalog = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-        HashSet<string>? expected = null;
-        foreach (string language in LanguageCatalog.Languages)
-        {
-            var sections = LanguageCatalog.GetSection(language, "sections").Deserialize<Dictionary<string, string>>();
-            if (sections is null || sections.Count == 0 || sections.Any(item => string.IsNullOrWhiteSpace(item.Value)))
-                throw new InvalidDataException($"Sections catalog is incomplete for '{language}'.");
-            expected ??= new HashSet<string>(sections.Keys, StringComparer.Ordinal);
-            if (!expected.SetEquals(sections.Keys))
-                throw new InvalidDataException($"Section catalog keys do not match baseline for '{language}'.");
-            catalog.Add(language, new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(sections));
-        }
-        return catalog;
-    }
 }

@@ -8,13 +8,8 @@
 // -----------------------------------------------------------------------------
 
 using HUDnopy.Models;
-using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Text.Json;
 
 namespace HUDnopy.Localization;
 
@@ -25,13 +20,24 @@ internal record AlertLocalization(string MessageKey, params object[] Arguments);
 
 internal static class CoreAlertTranslations
 {
-    private static readonly string[] Keys =
+    private static readonly IReadOnlyDictionary<string, int> KeyPlaceholders = new Dictionary<string, int>
     {
-        "dangerTitle", "fuelLow", "fuelCritical", "fuelUnknown", "overheating", "hullCritical",
-        "shieldsDown", "interdiction", "danger", "cockpitBreach", "activeOne", "activeMany"
+        ["dangerTitle"] = 0,
+        ["fuelLow"] = 4,
+        ["fuelCritical"] = 4,
+        ["fuelUnknown"] = 0,
+        ["overheating"] = 0,
+        ["hullCritical"] = 2,
+        ["shieldsDown"] = 0,
+        ["interdiction"] = 0,
+        ["danger"] = 0,
+        ["cockpitBreach"] = 0,
+        ["activeOne"] = 1,
+        ["activeMany"] = 2
     };
 
-    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
+        DictionaryTranslationCatalog.Load("coreAlerts", KeyPlaceholders);
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
         DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
@@ -53,34 +59,5 @@ internal static class CoreAlertTranslations
             Title = title,
             Message = string.Format(CultureInfo.GetCultureInfo(normLang), text[localization.MessageKey], localization.Arguments)
         };
-    }
-
-    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
-    {
-        var catalog = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (string language in LanguageCatalog.Languages)
-        {
-            var text = LanguageCatalog.GetSection(language, "coreAlerts").Deserialize<Dictionary<string, string>>();
-            if (text is null || text.Count != Keys.Length || Keys.Any(key => !text.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"Core alerts catalog is incomplete for '{language}'.");
-            foreach (var (key, count) in new[]
-            {
-                ("fuelLow", 4), ("fuelCritical", 4), ("hullCritical", 2), ("activeOne", 1),
-                ("activeMany", 2), ("fuelUnknown", 0), ("overheating", 0), ("shieldsDown", 0),
-                ("interdiction", 0), ("danger", 0), ("cockpitBreach", 0)
-            })
-            {
-                string template = text[key];
-                for (int i = 0; i < count; i++)
-                {
-                    if (!template.Contains($"{{{i}", StringComparison.Ordinal))
-                        throw new InvalidDataException($"Missing format placeholder {i} for '{key}' in catalog '{language}'.");
-                }
-                try { _ = string.Format(CultureInfo.InvariantCulture, template, Enumerable.Repeat<object>(1d, count).ToArray()); }
-                catch (FormatException exception) { throw new InvalidDataException($"Invalid format template for '{key}' in catalog '{language}'.", exception); }
-            }
-            catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
-        }
-        return catalog;
     }
 }

@@ -1,0 +1,469 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        HUDnopy.Tests/Suites/AiCopilotTests.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Regression tests for COVAS AI Copilot helpers, tag/markdown sanitization,
+//              Level 3 config proposals, voice confirmation, detail inspector, and Block C.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using HUDnopy.Localization;
+using HUDnopy.Models;
+using HUDnopy.Services;
+
+namespace HUDnopy.Tests;
+
+internal static partial class Program
+{
+    private static void TestAiCopilotHelpers()
+    {
+        string spokenEn = AiCopilotService.NormalizeTextForSpeech("**CMDR**, 1,250,000 CR at 42.5 LY (12/64 t)", "en-GB");
+        Assert(!spokenEn.Contains('*'), "Markdown asterisks should be stripped.");
+        Assert(spokenEn.Contains("Commander", StringComparison.OrdinalIgnoreCase), $"Expected 'Commander' in '{spokenEn}'");
+        Assert(spokenEn.Contains("1250000 credits", StringComparison.OrdinalIgnoreCase), $"Expected normalized credits in '{spokenEn}'");
+        Assert(spokenEn.Contains("42.5 light years", StringComparison.OrdinalIgnoreCase), $"Expected normalized light years in '{spokenEn}'");
+
+        string crhEs = AiCopilotService.NormalizeTextForSpeech("500,000 CR/h", "es-ES");
+        Assert(crhEs.Contains("500000 créditos por hora", StringComparison.OrdinalIgnoreCase), $"Expected '500000 créditos por hora', got '{crhEs}'");
+        string crhEn = AiCopilotService.NormalizeTextForSpeech("500,000 CR/h", "en-GB");
+        Assert(crhEn.Contains("500000 credits per hour", StringComparison.OrdinalIgnoreCase), $"Expected '500000 credits per hour', got '{crhEn}'");
+
+        Assert(!AiCopilotService.IsComplexPrompt("Hull status"), "Short status query should be classified as fast/simple.");
+        Assert(AiCopilotService.IsComplexPrompt("Compare my Anaconda build strategy for AX combat"), "Comparison/strategy query should trigger complex thinking.");
+
+        string normMacro = AiCopilotService.NormalizeVoiceMatchText("COVAS, ¡Evasión máxima!", "COVAS");
+        Assert(normMacro == "evasion maxima", $"Expected 'evasion maxima', got '{normMacro}'");
+    }
+
+    private static void TestCovasTagSanitizer()
+    {
+        string dirty = "Hull is nominal. [[QUERY:MATERIAL:g5]] [ACTION:BIND|\"LandingGearToggle\"] Ready.";
+        string clean = AiCopilotService.StripInternalTags(dirty);
+        Assert(!clean.Contains("QUERY", StringComparison.OrdinalIgnoreCase), $"Residual QUERY tag leaked: '{clean}'");
+        Assert(!clean.Contains("ACTION", StringComparison.OrdinalIgnoreCase), $"Residual ACTION tag leaked: '{clean}'");
+        Assert(clean.Contains("Hull is nominal.", StringComparison.Ordinal) && clean.Contains("Ready.", StringComparison.Ordinal),
+            $"Unexpected sanitized output: '{clean}'");
+
+        // Multilingual silence & repeat voice commands
+        Assert(AiCopilotService.IsSilenceVoiceCommand("COVAS silencio"), "Expected ES silence match.");
+        Assert(AiCopilotService.IsSilenceVoiceCommand("Ruhe"), "Expected DE silence match.");
+        Assert(AiCopilotService.IsSilenceVoiceCommand("Стоп"), "Expected RU silence match.");
+        Assert(AiCopilotService.IsRepeatVoiceCommand("COVAS por favor repite eso", "COVAS"), "Expected ES repeat match with filler.");
+        Assert(AiCopilotService.IsRepeatVoiceCommand("please say again", "COVAS"), "Expected EN repeat match with filler.");
+        Assert(AiCopilotService.IsScreenVisionPrompt("COVAS mira mi pantalla", "COVAS"), "Expected ES vision prompt match.");
+        Assert(AiCopilotService.IsScreenVisionPrompt("please look at my screen", "COVAS"), "Expected EN vision prompt match.");
+
+        // Fuzzy macro distance & filler stripping
+        Assert(AiCopilotService.NormalizeVoiceMatchText("COVAS por favor tren de aterrizaje", "COVAS") == "tren de aterrizaje",
+            "Expected wake word and filler stripped.");
+        Assert(AiCopilotService.ComputeLevenshteinDistance("tren de aterizaje", "tren de aterrizaje") == 1,
+            "Expected Levenshtein distance 1 for minor STT slip.");
+
+        // Synthesis readiness calculation
+        var synthMats = new List<MaterialItem>
+        {
+            new() { Name = "iron", DisplayName = "Iron", Count = 20 },
+            new() { Name = "nickel", DisplayName = "Nickel", Count = 10 },
+            new() { Name = "vanadium", DisplayName = "Vanadium", Count = 4 },
+            new() { Name = "germanium", DisplayName = "Germanium", Count = 2 }
+        };
+        string synth = AiCopilotService.BuildSynthesisReadinessReport(synthMats);
+        Assert(synth.Contains("Básica ×2", StringComparison.Ordinal) && synth.Contains("O2: ×10", StringComparison.Ordinal) && synth.Contains("Drones (×4): ×1", StringComparison.Ordinal),
+            $"Unexpected synthesis report: {synth}");
+
+        // Frontier cAPI /journal summary parser
+        string sampleJournal = "{\"event\":\"FSDJump\",\"StarSystem\":\"Sol\"}\n{\"event\":\"Scan\",\"BodyName\":\"Earth\"}\n{\"event\":\"MissionCompleted\",\"Reward\":250000}";
+        var (jLines, jSum) = FrontierCapiService.SummarizeJournalLines(sampleJournal, new DateTime(2026, 11, 21));
+        Assert(jLines == 3 && jSum.Contains("1 jumps", StringComparison.Ordinal) && jSum.Contains("1 scans", StringComparison.Ordinal) && jSum.Contains("250", StringComparison.Ordinal),
+            $"Unexpected Frontier /journal summary: {jSum}");
+
+        // EDDN schema sanitization: strip Taxi/Latitude on journal/1, preserve Latitude/Longitude on ApproachSettlement
+        using var locDoc = JsonDocument.Parse("{\"event\":\"Location\",\"Taxi\":true,\"Latitude\":12.5,\"Longitude\":-45.1,\"StarSystem\":\"Sol\"}");
+        var sanitizedLoc = CommunitySyncService.SanitizeElementToDictionary(locDoc.RootElement, preserveLatLon: false);
+        Assert(!sanitizedLoc.ContainsKey("Taxi") && !sanitizedLoc.ContainsKey("Latitude") && sanitizedLoc.ContainsKey("StarSystem"),
+            "Expected journal/1 sanitizer to strip Taxi and Latitude.");
+        var sanitizedSettle = CommunitySyncService.SanitizeElementToDictionary(locDoc.RootElement, preserveLatLon: true);
+        Assert(sanitizedSettle.ContainsKey("Latitude") && sanitizedSettle.ContainsKey("Longitude") && !sanitizedSettle.ContainsKey("Taxi"),
+            "Expected ApproachSettlement sanitizer to preserve Latitude/Longitude while stripping Taxi.");
+    }
+
+    private static void TestV060CovasProposalsVoiceAndTriggers()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-v060-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            cfg.Current.EnableAiCopilot = true;
+            cfg.Current.AiSpeakReplies = false; // Silent in tests
+            cfg.Current.AudioMasterVolumePercent = 100;
+            cfg.Current.AudioMasterMuted = true;
+            cfg.Current.FuelLowThresholdPercent = 25;
+            cfg.Current.FuelCriticalThresholdPercent = 10;
+            cfg.Current.EliteBgsWatchedFactions = "Jerome Archer, Pilot Syndicate";
+
+            using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
+            using var fx = new TestAiQueryFixture(cfg, galpedia);
+            var ai = fx.Ai;
+
+            // 1. Reject empty / placeholder proposals (no ghost popups)
+            string bad = "Test [[PROPOSE_CONFIG|AudioMasterVolumePercent||¿Cambiar volumen?]] [[PROPOSE_CONFIG|AudioMasterVolumePercent|?|¿Cambiar volumen?]] [[PROPOSE_CONFIG|AiWakeWord|x|¿Cambiar palabra?]]";
+            ai.ExtractConfigProposals(ref bad);
+            Assert(ai.GetPendingConfigProposals().Count == 0, "Empty/placeholder/invalid proposals must be rejected before enqueueing.");
+
+            // 2. Normalize % suffix, auto-unmute on positive volume, and FIFO queue + same-key replacement
+            string turn1 = "Propongo [[PROPOSE_CONFIG|AudioMasterVolumePercent|80%|¿Poner maestro al 80%?]] [[PROPOSE_CONFIG|AudioMasterVolumePercent|cincuenta|¿Poner maestro al 50%?]] [[PROPOSE_CONFIG|HighGravityThresholdG|9,5g|¿Poner gravedad alta en 9.5G?]]";
+            ai.ExtractConfigProposals(ref turn1);
+            var pending = ai.GetPendingConfigProposals();
+            Assert(pending.Count == 2, $"Expected 2 FIFO proposals (same key replaced), got {pending.Count}.");
+            Assert(pending[0].Key == "AudioMasterVolumePercent" && pending[0].Value == "50", $"Expected FIFO[0] AudioMasterVolumePercent=50, got {pending[0].Key}={pending[0].Value}.");
+            Assert(pending[1].Key == "HighGravityThresholdG", $"Expected FIFO[1] HighGravityThresholdG, got {pending[1].Key}.");
+
+            var (appliedCount, _) = ai.ApplyAllConfigProposals();
+            Assert(appliedCount == 2, $"ApplyAllConfigProposals should apply 2 proposals, got {appliedCount}.");
+            Assert(cfg.Current.AudioMasterVolumePercent == 50 && !cfg.Current.AudioMasterMuted, "Master volume must be 50 and auto-unmuted.");
+            Assert(Math.Abs(cfg.Current.HighGravityThresholdG - 5.0) < 0.01, $"HighGravityThresholdG must clamp to 5.0, got {cfg.Current.HighGravityThresholdG}.");
+            Assert(ai.GetPendingConfigProposals().Count == 0, "Queue must be empty after ApplyAllConfigProposals.");
+
+            // 3. Spoken words in FR/DE/RU/PT + question fallback + quoted AiWakeWord + FuelCritical < FuelLow + fuzzy RemoveBgsFaction
+            string turn2 = "[[PROPOSE_CONFIG|AudioVoiceVolumePercent|cinquante|¿Voz al 50%?]] " +
+                           "[[PROPOSE_CONFIG|SpeechRate|menos dos|¿Velocidad -2?]] " +
+                           "[[PROPOSE_CONFIG|AiWakeWord|\"Jarvis\"|¿Palabra Jarvis?]] " +
+                           "[[PROPOSE_CONFIG|FuelCriticalThresholdPercent|30|¿Critico 30%?]] " +
+                           "[[PROPOSE_CONFIG|RemoveBgsFaction|Jeremy Archer|¿Quitar Jeremy Archer?]]";
+            ai.ExtractConfigProposals(ref turn2);
+            var (applied2, _) = ai.ApplyAllConfigProposals();
+            Assert(applied2 == 5, $"Expected 5 multilingual/sanitized proposals applied, got {applied2}.");
+            Assert(cfg.Current.AudioVoiceVolumePercent == 50, "French 'cinquante' must apply as 50.");
+            Assert(cfg.Current.SpeechRate == -2, "Spanish 'menos dos' must apply as -2.");
+            Assert(cfg.Current.AiWakeWord == "Jarvis", $"Quoted AiWakeWord must strip quotes, got '{cfg.Current.AiWakeWord}'.");
+            Assert(cfg.Current.FuelCriticalThresholdPercent < cfg.Current.FuelLowThresholdPercent, "FuelCriticalThresholdPercent must stay strictly below FuelLowThresholdPercent.");
+            Assert(!cfg.Current.EliteBgsWatchedFactions.Contains("Jerome Archer", StringComparison.OrdinalIgnoreCase) &&
+                   cfg.Current.EliteBgsWatchedFactions.Contains("Pilot Syndicate", StringComparison.OrdinalIgnoreCase),
+                   $"Fuzzy RemoveBgsFaction must remove 'Jerome Archer' and keep 'Pilot Syndicate', got '{cfg.Current.EliteBgsWatchedFactions}'.");
+
+            // 4. Hands-free voice confirmation classifier (6 languages + safety guards)
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("COVAS, confirma si en este sistema hay estaciones", "COVAS", allowShortYesNo: true) == AiCopilotService.ProposalVoiceAction.None,
+                "Long sentences (>4 words) must never trigger proposal voice confirmation.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("sí", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.None,
+                "Bare 'sí' must be rejected when wake word was not spoken.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("COVAS, sí", "COVAS", allowShortYesNo: true) == AiCopilotService.ProposalVoiceAction.ConfirmOne,
+                "'COVAS, sí' with wake word must classify as ConfirmOne.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("tout confirmer", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.ConfirmAll,
+                "French 'tout confirmer' must classify as ConfirmAll even without wake word.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("alle abbrechen", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.DismissAll,
+                "German 'alle abbrechen' must classify as DismissAll.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("отменить все", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.DismissAll,
+                "Russian 'отменить все' must classify as DismissAll.");
+
+            // End-to-end voice confirmation execution
+            string turn3 = "[[PROPOSE_CONFIG|RadioVolumePercent|65%|¿Radio al 65%?]]";
+            ai.ExtractConfigProposals(ref turn3);
+            var (handled, voiceReply) = ai.TryHandlePendingProposalVoiceCommand(cfg.Current, "confirmar", allowShortYesNo: false, speakOverride: false);
+            Assert(handled && !string.IsNullOrWhiteSpace(voiceReply), "TryHandlePendingProposalVoiceCommand must handle 'confirmar'.");
+            Assert(cfg.Current.RadioVolumePercent == 65 && ai.GetPendingConfigProposals().Count == 0, "Voice confirmation must apply RadioVolumePercent=65 and clear queue.");
+
+            // 5. Phonetic & Levenshtein wake word matching
+            Assert(AiCopilotService.ContainsWakeWord("Cobas, qué volumen tengo", "COVAS"), "'Cobas' must match wake word 'COVAS'.");
+            Assert(AiCopilotService.ContainsWakeWord("Kovas dime el tick", "COVAS"), "'Kovas' must match wake word 'COVAS'.");
+            Assert(!AiCopilotService.ContainsWakeWord("cuánto combustible queda", "COVAS"), "Unrelated sentence must not match wake word 'COVAS'.");
+
+            // 6. 6-language pre-injected config audit & short commodity alias word-boundary guard
+            string frAudit = ai.BuildPreInjectedAnalytics(fx.State, "Quels sont mes réglages de volume ?");
+            string deAudit = ai.BuildPreInjectedAnalytics(fx.State, "Wie sind meine Einstellungen für Lautstärke?");
+            string ruAudit = ai.BuildPreInjectedAnalytics(fx.State, "Какие настройки громкости?");
+            string ptAudit = ai.BuildPreInjectedAnalytics(fx.State, "Qual é a configuração de volume?");
+            Assert(frAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "FR config prompt must inject config audit.");
+            Assert(deAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "DE config prompt must inject config audit.");
+            Assert(ruAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "RU config prompt must inject config audit.");
+            Assert(ptAudit.Contains("Configuración actual de HUDnopy", StringComparison.OrdinalIgnoreCase), "PT config prompt must inject config audit.");
+
+            fx.State.Market = new MarketSnapshot
+            {
+                StationName = "Jameson Memorial",
+                Items = new List<MarketCommodityItem>
+                {
+                    new() { Name = "gold", DisplayName = "Gold", SellPrice = 50000, BuyPrice = 45000, Demand = 100 }
+                }
+            };
+            Assert(AiCopilotService.FindMentionedMarketCommodity(fx.State, "exploro este sistema") is null,
+                "Short commodity alias 'oro' must NOT match inside 'exploro'.");
+            Assert(AiCopilotService.FindMentionedMarketCommodity(fx.State, "cuanto pagan por oro aqui") == "gold",
+                "Whole-word 'oro' must match 'gold'.");
+
+            // 7. Server & BGS status report contains current UTC reference
+            string serverStatus = ai.QueryServerAndIntegrationsStatus();
+            Assert(serverStatus.Contains("UTC", StringComparison.Ordinal),
+                $"QueryServerAndIntegrationsStatus must include UTC reference, got: {serverStatus}");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestV060DetailPopupAlertsAndWebActionsAsync()
+    {
+        // 1. DetailPopupTranslations: 6-language parity, non-empty values, covasPrompt format placeholders & fallback
+        var enDp = DetailPopupTranslations.ForLanguage("en-GB");
+        Assert(enDp.Count >= 90, $"Expected >=90 DetailPopupTranslations keys, got {enDp.Count}.");
+        foreach (string lang in LanguageCatalog.Languages)
+        {
+            var dp = DetailPopupTranslations.ForLanguage(lang);
+            Assert(dp.Count == enDp.Count, $"DetailPopupTranslations key count mismatch for {lang}: {dp.Count} vs {enDp.Count}.");
+            foreach (var kv in dp)
+            {
+                Assert(!string.IsNullOrWhiteSpace(kv.Value), $"Empty DetailPopupTranslations value for '{kv.Key}' in {lang}.");
+                if (kv.Key.StartsWith("covasPrompt", StringComparison.Ordinal))
+                {
+                    string formatted = string.Format(System.Globalization.CultureInfo.InvariantCulture, kv.Value, "Sol", "Test detail");
+                    Assert(!string.IsNullOrWhiteSpace(formatted), $"Invalid format template '{kv.Key}' in {lang}.");
+                }
+            }
+        }
+        var fallbackDp = DetailPopupTranslations.ForLanguage("xx-XX");
+        Assert(fallbackDp["askCovas"] == enDp["askCovas"], "Unknown language must fall back to en-GB in DetailPopupTranslations.");
+
+        // 2. Alert visual styles by channel (banner vs popup) & toast duration clamping
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("banner") == "banner", "NormalizeVisualStyle('banner') failed.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("BANNER") == "banner", "NormalizeVisualStyle('BANNER') failed.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("popup") == "popup", "NormalizeVisualStyle('popup') failed.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle("toast") == "popup", "NormalizeVisualStyle('toast') must default to 'popup'.");
+        Assert(AlertChannelPreferences.NormalizeVisualStyle(null) == "popup", "NormalizeVisualStyle(null) must default to 'popup'.");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-v060-reg-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        int port;
+        using (var tcp = new TcpListener(IPAddress.Loopback, 0))
+        {
+            tcp.Start();
+            port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+        }
+
+        try
+        {
+            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            cfg.Current.WebAccessMode = "local";
+            cfg.Current.WebServerPort = port;
+            cfg.Current.EnableSpanshSystemData = false;
+            cfg.Current.EnableEdsmSync = false;
+            cfg.Current.EnableInaraSync = false;
+            cfg.Current.EnableEddnUpload = false;
+            cfg.Current.EnableAiCopilot = true;
+            cfg.Current.AiSpeakReplies = false;
+            cfg.Current.AlertToastDurationSeconds = 99;
+            cfg.Current.AlertPreferences["under-attack"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "banner" };
+            cfg.Current.AlertPreferences["fighter-srv-damage"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "popup" };
+
+            var bindings = new BindingsService(cfg);
+            var inputSim = new InputSimulatorService(bindings, cfg);
+            var hub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub);
+            var alerts = new AlertService(cfg, watcher, hub);
+            Assert(cfg.Current.AlertToastDurationSeconds == 15, $"AlertToastDurationSeconds must clamp to 15, got {cfg.Current.AlertToastDurationSeconds}.");
+
+            var toastAlertIds = new List<string>();
+            alerts.AlertRaised += a => toastAlertIds.Add(a.AlertId);
+            using var atkDoc = JsonDocument.Parse("""{"timestamp":"2026-11-30T21:00:00Z","event":"UnderAttack","Target":"You"}""");
+            hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, atkDoc.RootElement.Clone(), IsHistorical: false));
+            using var dmgDoc = JsonDocument.Parse("""{"timestamp":"2026-11-30T21:00:01Z","event":"HullDamage","Health":0.25,"PlayerPilot":false,"Fighter":true}""");
+            hub.Publish(new GameJournalEvent("HullDamage", DateTimeOffset.UtcNow, dmgDoc.RootElement.Clone(), IsHistorical: false));
+
+            Assert(alerts.Alerts.Count >= 2, $"Expected >=2 alerts in history, got {alerts.Alerts.Count}.");
+            Assert(alerts.ActiveAlerts.Any(a => a.AlertId == "under-attack"), "Banner-styled 'under-attack' must appear in ActiveAlerts.");
+            Assert(!toastAlertIds.Contains("under-attack"), "Banner-styled 'under-attack' must NOT fire popup toast AlertRaised.");
+            Assert(toastAlertIds.Contains("fighter-srv-damage"), "Popup-styled 'fighter-srv-damage' must fire popup toast AlertRaised.");
+            Assert(!alerts.ActiveAlerts.Any(a => a.AlertId == "fighter-srv-damage"), "Popup-styled 'fighter-srv-damage' must NOT appear in ActiveAlerts.");
+            int dismissed = alerts.DismissAllActiveAlerts();
+            Assert(dismissed >= 1 && alerts.ActiveAlerts.Count == 0, "DismissAllActiveAlerts must clear active banner alerts.");
+
+            // 3. Static Web HUD v0.6.0 contracts (formatNumber, 7 dashboard cards, PWA tools, meta tag)
+            string webDir = Path.Combine(FindRepoRoot(), "Web");
+            string html = File.ReadAllText(Path.Combine(webDir, "index.html"));
+            string js = File.ReadAllText(Path.Combine(webDir, "app.js"));
+            Assert(html.Contains("name=\"mobile-web-app-capable\"", StringComparison.Ordinal) &&
+                   !html.Contains("apple-mobile-web-app-capable", StringComparison.Ordinal),
+                   "Web/index.html must use mobile-web-app-capable without deprecated apple-mobile-web-app-capable.");
+            foreach (string dashId in new[] { "commander", "location", "vitals", "session", "alerts", "route", "activity" })
+                Assert(html.Contains($"data-dash-card=\"{dashId}\"", StringComparison.Ordinal), $"Web/index.html missing data-dash-card='{dashId}'.");
+            Assert(html.Contains("id=\"btnWebFullscreen\"", StringComparison.Ordinal) && html.Contains(">⛶</button>", StringComparison.Ordinal),
+                "Web/index.html missing fullscreen button with Desktop icon '⛶'.");
+            Assert(html.Contains("id=\"btnWebWakeLock\"", StringComparison.Ordinal), "Web/index.html missing Wake Lock button.");
+            foreach (string fn in new[] { "function formatNumber(", "function openWebDashboardCardDetail(", "function toggleWebFullscreen(", "function toggleWebWakeLock(", "function toggleWebHaptics(", "function applyWebCovasProposalPopup(", "function applyAllWebCovasProposals(", "function dismissWebCovasProposalPopup(" })
+                Assert(js.Contains(fn, StringComparison.Ordinal), $"Web/app.js missing '{fn}'.");
+
+            // 4. Loopback HTTP test for /api/ai/config-proposal/{dismiss,apply,apply-all}
+            using var piper = new PiperTtsService();
+            var speech = new AlertSpeechService(alerts, cfg, piper);
+            using var spansh = new SpanshSystemDataService(cfg, watcher);
+            using var comm = new CommunitySyncService(cfg, watcher, hub);
+            using var galnet = new GalnetService();
+            using var galStatus = new GalaxyStatusService();
+            using var ai = new AiCopilotService(cfg, watcher, bindings, inputSim, spansh, comm, galnet, galStatus, speech, hub);
+            using var server = new WebServerService(cfg, watcher, bindings, inputSim, alerts, spansh, ai, galStatus, galnet);
+
+            await server.StartAsync();
+            Assert(server.IsRunning, $"WebServerService failed to start on port {port}: {server.StatusMessage}");
+
+            string rawProposals = "[[PROPOSE_CONFIG|AudioVoiceVolumePercent|70|¿Voz 70%?]] [[PROPOSE_CONFIG|AudioMasterVolumePercent|60|¿Maestro 60%?]] [[PROPOSE_CONFIG|RadioVolumePercent|55|¿Radio 55%?]]";
+            ai.ExtractConfigProposals(ref rawProposals);
+            var queued = ai.GetPendingConfigProposals();
+            Assert(queued.Count == 3, $"Expected 3 queued proposals, got {queued.Count}.");
+
+            using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true };
+            using var http = new HttpClient(handler) { BaseAddress = new Uri($"https://localhost:{port}") };
+            http.DefaultRequestHeaders.Add("Origin", $"https://localhost:{port}");
+
+            var resDismiss = await http.PostAsync("/api/ai/config-proposal/dismiss", new StringContent($"{{\"id\":\"{queued[0].Id}\"}}", Encoding.UTF8, "application/json"));
+            Assert(resDismiss.IsSuccessStatusCode, $"POST /api/ai/config-proposal/dismiss failed: {resDismiss.StatusCode}");
+
+            var resApply = await http.PostAsync("/api/ai/config-proposal/apply", new StringContent($"{{\"id\":\"{queued[1].Id}\"}}", Encoding.UTF8, "application/json"));
+            Assert(resApply.IsSuccessStatusCode, $"POST /api/ai/config-proposal/apply failed: {resApply.StatusCode}");
+            Assert(cfg.Current.AudioMasterVolumePercent == 60, $"Expected AudioMasterVolumePercent=60 after /apply, got {cfg.Current.AudioMasterVolumePercent}.");
+
+            var resAll = await http.PostAsync("/api/ai/config-proposal/apply-all", new StringContent("{}", Encoding.UTF8, "application/json"));
+            Assert(resAll.IsSuccessStatusCode, $"POST /api/ai/config-proposal/apply-all failed: {resAll.StatusCode}");
+            Assert(cfg.Current.RadioVolumePercent == 55 && ai.GetPendingConfigProposals().Count == 0, "Expected RadioVolumePercent=55 and empty queue after /apply-all.");
+
+            await server.StopAsync();
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestBlockCCovasHardeningAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-blockc-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            cfg.Current.EnableAiCopilot = true;
+            cfg.Current.AiSpeakReplies = false;
+            cfg.Current.EliteBgsWatchedFactions = "Sirius Corporation, Pilot Syndicate";
+            cfg.Current.CustomMacros = new List<DeckMacroDefinition>
+            {
+                new() { Id = "Macro:PanicDump", Name = "Panic", Steps = "DeployHeatSink, EjectAllCargo" },
+                new() { Id = "Macro:SafeDock", Name = "Safe Dock", Steps = "LandingGearToggle, ShipSpotLightToggle" }
+            };
+
+            // 1. Recursive DangerousHandsFreeBindings enforcement across Seq: / comma / custom macros
+            Assert(AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "EjectAllCargo"),
+                "Direct EjectAllCargo must be blocked hands-free.");
+            Assert(AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "Macro:SilentEscape"),
+                "Built-in Macro:SilentEscape must be blocked hands-free.");
+            Assert(AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "Seq:LandingGearToggle,EjectAllCargo"),
+                "Inline Seq containing EjectAllCargo must be blocked hands-free.");
+            Assert(AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "LandingGearToggle,SilentRunning"),
+                "Comma sequence containing SilentRunning must be blocked hands-free.");
+            Assert(AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "Macro:PanicDump"),
+                "Custom macro containing EjectAllCargo must be blocked hands-free.");
+            Assert(!AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "Macro:SafeDock"),
+                "Safe custom macro must remain allowed hands-free.");
+            Assert(!AiCopilotService.IsDangerousHandsFreeAction(cfg.Current, "Seq:LandingGearToggle,NightVisionToggle"),
+                "Safe inline sequence must remain allowed hands-free.");
+
+            // 2. ExtractGeminiReplyText skips thought parts and joins multiple visible parts
+            using (var thoughtOnly = JsonDocument.Parse("""{"candidates":[{"content":{"parts":[{"text":"internal chain of thought","thought":true}]}}]}"""))
+            {
+                Assert(AiCopilotService.ExtractGeminiReplyText(thoughtOnly.RootElement) is null,
+                    "ExtractGeminiReplyText must never fall back to thought:true text.");
+            }
+            using (var multiPart = JsonDocument.Parse("""{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"Hello "},{"text":"Commander."}]}}]}"""))
+            {
+                string? extracted = AiCopilotService.ExtractGeminiReplyText(multiPart.RootElement, preserveWhitespace: true);
+                Assert(extracted == "Hello Commander.",
+                    $"ExtractGeminiReplyText must concatenate visible parts, got '{extracted}'.");
+            }
+            using (var arrayRoot = JsonDocument.Parse("[]"))
+            {
+                Assert(AiCopilotService.ExtractGeminiReplyText(arrayRoot.RootElement) is null,
+                    "ExtractGeminiReplyText must safely return null on non-object JSON.");
+            }
+
+            // 3. Tag stripping, apostrophe quote trimming, and Russian/English voice normalization
+            string stripped = AiCopilotService.StripInternalTags("Hola [[WAKE]] [[ACTION:COPY|\"Barnard's Loop\"]] [[QUERY:SYSTEM|Sol]]");
+            Assert(stripped == "Hola", $"StripInternalTags must remove [[WAKE]], ACTION, and QUERY cleanly, got '{stripped}'.");
+            Assert(AiCopilotService.TrimOuterQuotes("\"Barnard's Loop\"") == "Barnard's Loop",
+                "TrimOuterQuotes must preserve internal apostrophes.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("применяй", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.ConfirmOne,
+                "Russian 'применяй' must preserve Cyrillic 'й' and classify as ConfirmOne.");
+            Assert(AiCopilotService.ClassifyPendingProposalVoiceCommand("don't apply", "COVAS", allowShortYesNo: false) == AiCopilotService.ProposalVoiceAction.DismissOne,
+                "English 'don't apply' must classify as DismissOne.");
+            Assert(AiCopilotService.IsScreenVisionPrompt("Hey COVAS, what's on my screen?", "COVAS"),
+                "IsScreenVisionPrompt must match contracted 'what's on my screen'.");
+            Assert(AiCopilotService.NormalizeVoiceMatchText("Hey Cobas, combustible", "COVAS") == "combustible",
+                "NormalizeVoiceMatchText must strip leading filler and phonetic wake word.");
+
+            // 4. Endpoint URI validation + HTTPS enforcement for API keys
+            Assert(!AiCopilotService.TryBuildAiEndpointUri("http://api.example.com/v1", "/chat/completions", "secret-key", out _, out _),
+                "Non-loopback HTTP endpoint with API key must be rejected.");
+            Assert(AiCopilotService.TryBuildAiEndpointUri("http://localhost:11434/v1", "/chat/completions", "", out Uri? localUri, out _) &&
+                   localUri!.AbsoluteUri == "http://localhost:11434/v1/chat/completions",
+                $"Expected valid loopback Ollama URI, got '{localUri?.AbsoluteUri}'.");
+            Assert(AiCopilotService.TryBuildAiEndpointUri("https://api.example.com/openai?api-version=2024", "/chat/completions", "secret", out Uri? qUri, out _) &&
+                   qUri!.Query == "?api-version=2024",
+                $"Expected preserved query string on OpenAI URI, got '{qUri?.Query}'.");
+
+            // 5. Coordinate preservation in NormalizeTextForSpeech
+            string spokenCoords = AiCopilotService.NormalizeTextForSpeech("LAT 12.345, LON -45.678 · 1,250,000 CR", "en-GB");
+            Assert(spokenCoords.Contains("12.345", StringComparison.Ordinal) &&
+                   spokenCoords.Contains("-45.678", StringComparison.Ordinal) &&
+                   spokenCoords.Contains("1250000", StringComparison.Ordinal),
+                $"NormalizeTextForSpeech corrupted coordinates or thousands separator: '{spokenCoords}'.");
+
+            // 6. Bool mute guard, multi-faction proposal queue & safe RemoveBgsFaction
+            Assert(!AiCopilotService.TryParseFlexibleBool("mute", out _, allowMuteWords: false),
+                "'mute' must not parse as true for non-muted booleans.");
+            Assert(AiCopilotService.TryParseFlexibleBool("mute", out bool mutedVal, allowMuteWords: true) && mutedVal,
+                "'mute' must parse as true for *Muted settings.");
+
+            using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
+            using var fx = new TestAiQueryFixture(cfg, galpedia);
+            var ai = fx.Ai;
+
+            string twoFactions = "[[PROPOSE_CONFIG|AddBgsFaction|Faction Alpha|¿Añadir Alpha?]] [[PROPOSE_CONFIG|AddBgsFaction|Faction Beta|¿Añadir Beta?]]";
+            ai.ExtractConfigProposals(ref twoFactions);
+            Assert(ai.GetPendingConfigProposals().Count == 2,
+                $"Multiple AddBgsFaction proposals must stay queued, got {ai.GetPendingConfigProposals().Count}.");
+            ai.DismissAllConfigProposals();
+
+            string safeRemove = "[[PROPOSE_CONFIG|RemoveBgsFaction|Corporation|¿Quitar Corporation?]]";
+            ai.ExtractConfigProposals(ref safeRemove);
+            var (removedGenericCount, _) = ai.ApplyAllConfigProposals();
+            Assert(removedGenericCount == 0 &&
+                   cfg.Current.EliteBgsWatchedFactions.Contains("Sirius Corporation", StringComparison.OrdinalIgnoreCase) &&
+                   cfg.Current.EliteBgsWatchedFactions.Contains("Pilot Syndicate", StringComparison.OrdinalIgnoreCase),
+                $"Generic/unmatched RemoveBgsFaction must fail (applied={removedGenericCount}) and preserve both watched factions, got '{cfg.Current.EliteBgsWatchedFactions}'.");
+
+            // 7. Dispose idempotency & post-Dispose AskAsync returns cleanly without ObjectDisposedException
+            ai.Dispose();
+            ai.Dispose();
+            var (postOk, _) = await ai.AskAsync("dame un resumen tactico completo");
+            Assert(!postOk, "AskAsync after Dispose must return cleanly without throwing.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+}

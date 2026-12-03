@@ -1452,4 +1452,29 @@ public partial class MainWindow : Window
             : string.Format(explorationText["milestonesCount"], explorationRows.Count);
     }
 
+    /// <summary>
+    /// Updates the bottom status bar text and color semantics, optionally mirroring to the Web HUD.
+    /// </summary>
+    internal void SetStatusBarMessage(string message) =>
+        SetStatusBarMessage(message, mirrorToWeb: true);
+
+    /// <summary>
+    /// Updates the bottom status bar text and color semantics with optional Web HUD mirroring.
+    /// </summary>
+    internal void SetStatusBarMessage(string message, bool mirrorToWeb)
+    {
+        if (TxtStatusBarLeft is null || string.IsNullOrWhiteSpace(message))
+            return;
+        TxtStatusBarLeft.Text = message;
+        TxtStatusBarLeft.ToolTip = message;
+        if (message.StartsWith("⚠", StringComparison.Ordinal))
+            TxtStatusBarLeft.SetResourceReference(TextBlock.ForegroundProperty, "HudDangerBrush");
+        else if (message.StartsWith("✓", StringComparison.Ordinal) || message.StartsWith("⬆", StringComparison.Ordinal))
+            TxtStatusBarLeft.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
+        else
+            TxtStatusBarLeft.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+        if (mirrorToWeb)
+            _webServer?.SetStatusBarMessage(message);
+    }
+
 }

@@ -32,16 +32,41 @@ internal static partial class DictionaryTranslationCatalog
         return catalog["en-GB"];
     }
 
-    public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load(string section)
+    public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load(
+        string section,
+        IReadOnlyCollection<string>? requiredKeys = null) =>
+        LoadCore(section, requiredKeys, requiredKeyPlaceholders: null);
+
+    public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load(
+        string section,
+        IReadOnlyDictionary<string, int> requiredKeyPlaceholders)
+    {
+        ArgumentNullException.ThrowIfNull(requiredKeyPlaceholders);
+        return LoadCore(section, requiredKeyPlaceholders.Keys as IReadOnlyCollection<string> ?? requiredKeyPlaceholders.Keys.ToArray(), requiredKeyPlaceholders);
+    }
+
+    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> LoadCore(
+        string section,
+        IReadOnlyCollection<string>? requiredKeys,
+        IReadOnlyDictionary<string, int>? requiredKeyPlaceholders)
     {
         var catalog = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, string>? source = null;
         HashSet<string>? sourceKeys = null;
+
         foreach (string language in LanguageCatalog.Languages)
         {
             var text = LanguageCatalog.GetSection(language, section).Deserialize<Dictionary<string, string>>();
             if (text is null || text.Count == 0 || text.Any(pair => string.IsNullOrWhiteSpace(pair.Value)))
                 throw new InvalidDataException($"Translation catalog '{section}' is incomplete for '{language}'.");
+
+            if (requiredKeys is not null &&
+                (text.Count != requiredKeys.Count ||
+                 requiredKeys.Any(key => !text.TryGetValue(key, out string? value) || string.IsNullOrWhiteSpace(value))))
+            {
+                throw new InvalidDataException($"Translation catalog '{section}' does not match required keys for '{language}'.");
+            }
+
             if (source is null)
             {
                 source = text;
@@ -51,20 +76,42 @@ internal static partial class DictionaryTranslationCatalog
             {
                 throw new InvalidDataException($"Translation keys in '{section}' do not match baseline for '{language}'.");
             }
+
             foreach (var (key, value) in text)
             {
                 string sourceValue = source[key];
-                if (!sourceValue.Contains('{') && !value.Contains('{') && !value.Contains('}'))
-                    continue;
+                if (sourceValue.Contains('{') || value.Contains('{') || value.Contains('}'))
+                {
+                    var expected = PlaceholderRegex().Matches(sourceValue).Select(m => m.Value).Order();
+                    var actual = PlaceholderRegex().Matches(value).Select(m => m.Value).Order();
+                    if (!expected.SequenceEqual(actual))
+                        throw new InvalidDataException($"Format placeholders in '{section}' do not match baseline: {language}/{key}.");
+                    _ = string.Format(CultureInfo.InvariantCulture, value, DummyFormatArgs);
+                }
 
-                var expected = PlaceholderRegex().Matches(sourceValue).Select(m => m.Value).Order();
-                var actual = PlaceholderRegex().Matches(value).Select(m => m.Value).Order();
-                if (!expected.SequenceEqual(actual))
-                    throw new InvalidDataException($"Format placeholders in '{section}' do not match baseline: {language}/{key}.");
-                _ = string.Format(CultureInfo.InvariantCulture, value, DummyFormatArgs);
+                if (requiredKeyPlaceholders is not null &&
+                    requiredKeyPlaceholders.TryGetValue(key, out int expectedCount) &&
+                    expectedCount > 0)
+                {
+                    for (int i = 0; i < expectedCount; i++)
+                    {
+                        if (!value.Contains($"{{{i}", StringComparison.Ordinal))
+                            throw new InvalidDataException($"Missing format placeholder {i} for '{key}' in '{section}' ({language}).");
+                    }
+                    try
+                    {
+                        _ = string.Format(CultureInfo.InvariantCulture, value, Enumerable.Repeat<object>(1d, expectedCount).ToArray());
+                    }
+                    catch (FormatException exception)
+                    {
+                        throw new InvalidDataException($"Invalid format template for '{key}' in '{section}' ({language}).", exception);
+                    }
+                }
             }
+
             catalog.Add(language, text.ToFrozenDictionary(StringComparer.Ordinal));
         }
+
         return catalog.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 }

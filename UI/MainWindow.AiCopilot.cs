@@ -2172,4 +2172,60 @@ public partial class MainWindow
         return vk != 0 && (isFunctionKey || hasModifier) ? (mods, vk) : defaultBinding;
     }
 
+    private void CmbAiSttEngine_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || _configService is null || CmbAiSttEngine?.SelectedValue is not string engine)
+            return;
+        _configService.Current.AiSttEngine = engine;
+        _configService.Save();
+        if (!string.Equals(engine, "whisper_local", StringComparison.OrdinalIgnoreCase))
+        {
+            _whisperStt.StopResidentServer();
+        }
+        else if (!_whisperStt.IsEngineInstalled() || !_whisperStt.IsModelInstalled(_configService.Current.WhisperModelId))
+        {
+            SetStatusBarMessage("⚠ Whisper Offline no está instalado todavía. Pulsa '⬇ Install Whisper' para descargarlo.");
+        }
+        RefreshWhisperStatusUi();
+    }
+
+    private void CmbWhisperModel_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || _configService is null || CmbWhisperModel?.SelectedValue is not string modelId)
+            return;
+        _configService.Current.WhisperModelId = modelId;
+        _configService.Save();
+        _whisperStt.StopResidentServer();
+        RefreshWhisperStatusUi();
+    }
+
+    private async void BtnInstallWhisper_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Whisper Offline Install", async () =>
+        {
+            if (BtnInstallWhisper is null)
+                return;
+
+            BtnInstallWhisper.IsEnabled = false;
+            string modelId = _configService.Current.WhisperModelId;
+            var progress = new Progress<string>(msg => SetStatusBarMessage($"🎤 Whisper: {msg}"));
+            try
+            {
+                var (ok, msg) = await _whisperStt.EnsureInstalledAsync(modelId, progress);
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+            finally
+            {
+                BtnInstallWhisper.IsEnabled = true;
+            }
+        });
+
+    private void RefreshWhisperStatusUi()
+    {
+        if (BtnInstallWhisper is null || _whisperStt is null)
+            return;
+        string modelId = _configService.Current.WhisperModelId;
+        bool ready = _whisperStt.IsEngineInstalled() && _whisperStt.IsModelInstalled(modelId);
+        BtnInstallWhisper.Content = ready ? $"✓ Whisper ({modelId})" : "⬇ Install Whisper";
+    }
+
 }

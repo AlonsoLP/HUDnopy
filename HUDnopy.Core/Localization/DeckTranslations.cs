@@ -8,9 +8,6 @@
 // -----------------------------------------------------------------------------
 
 using HUDnopy.Models;
-using System.Collections.ObjectModel;
-using System.IO;
-using System.Text.Json;
 
 namespace HUDnopy.Localization;
 
@@ -23,27 +20,11 @@ internal sealed record DeckBindingView(
 
 internal static class DeckTranslations
 {
-    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
+        DictionaryTranslationCatalog.Load("deck");
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
         DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
-
-    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
-    {
-        var catalog = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-        HashSet<string>? expected = null;
-        foreach (string language in LanguageCatalog.Languages)
-        {
-            var text = LanguageCatalog.GetSection(language, "deck").Deserialize<Dictionary<string, string>>();
-            if (text is null || text.Count == 0 || text.Any(pair => string.IsNullOrWhiteSpace(pair.Value)))
-                throw new InvalidDataException($"Deck catalog is incomplete for '{language}'.");
-            expected ??= new HashSet<string>(text.Keys, StringComparer.Ordinal);
-            if (!expected.SetEquals(text.Keys))
-                throw new InvalidDataException($"Deck catalog keys do not match baseline for '{language}'.");
-            catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
-        }
-        return catalog;
-    }
 
     public static string Category(string category, string language)
     {

@@ -83,7 +83,7 @@ HUDnopy/
 │   ├── Controls/                    # Reusable WPF controls, attached localization properties, and strict InputConstraint behavior
 │   ├── Converters/                  # WPF DataGrid IValueConverter adapters backed by Core localization catalogs
 │   └── MainWindow.*.cs & Wpf*.cs    # Modular MainWindow partials + Desktop theme/QR/screen-capture adapters
-├── HUDnopy.Tests/                   # Zero-dependency automated regression test suite (47 suites, CI + JUnit XML)
+├── HUDnopy.Tests/                   # Zero-dependency CI runner + domain Suites/*.cs modules (47 suites, --filter, JUnit XML)
 ├── Web/                             # Modular responsive HTTPS Web HUD & PWA (index.html, styles.css, app.js, manifest.json, sw.js, icon.svg)
 ├── installer/                       # Inno Setup 6 Windows x64 per-user installer script (HUDnopy.iss)
 ├── docs/                            # Modular GitHub Pages site (index.html, styles.css, i18n.js, app.js) & OAuth callback relay

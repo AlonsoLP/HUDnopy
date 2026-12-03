@@ -7,12 +7,7 @@
 // Description: Localized labels for alert configuration controls and sound selectors.
 // -----------------------------------------------------------------------------
 
-using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.IO;
-using System.Linq;
-using System.Text.Json;
 
 namespace HUDnopy.Localization;
 
@@ -37,28 +32,9 @@ internal static class AlertControlTranslations
         "visualStyleTooltip", "visualStylePopup", "visualStyleBanner", "dismissBannerTip"
     };
 
-    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
+        DictionaryTranslationCatalog.Load("alertControls", Keys);
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
         DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
-
-    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
-    {
-        var catalog = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (string language in LanguageCatalog.Languages)
-        {
-            var text = LanguageCatalog.GetSection(language, "alertControls").Deserialize<Dictionary<string, string>>();
-            if (text is null || text.Count != Keys.Length || Keys.Any(key => !text.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"Alert controls catalog is incomplete for '{language}'.");
-            foreach (string key in new[] { "showInfoName", "hideInfoName", "testSound", "testVoice" })
-            {
-                if (!text[key].Contains("{0}", StringComparison.Ordinal))
-                    throw new InvalidDataException($"Missing format placeholder for '{key}' in catalog '{language}'.");
-                try { _ = string.Format(text[key], "test"); }
-                catch (FormatException exception) { throw new InvalidDataException($"Invalid format template for '{key}' in catalog '{language}'.", exception); }
-            }
-            catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
-        }
-        return catalog;
-    }
 }

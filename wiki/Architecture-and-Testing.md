@@ -42,15 +42,17 @@ HUDnopy/
 │   ├── WpfQrCodeRenderer.cs             # WPF vector DrawingImage renderer for Core QrCodeGenerator.BuildMatrix
 │   ├── WindowsScreenCaptureProvider.cs  # IScreenCaptureProvider implementation (WinForms Screen + GDI+ JPEG resize)
 │   ├── Converters/LocalizationConverters.cs # WPF IValueConverters backed by Core localization catalogs
-│   ├── MainWindow.AiCopilot.cs          # WhatsApp chat bubbles, Level 3 popup, PTT/VAD recorder & global hotkeys
+│   ├── MainWindow.AiCopilot.cs          # WhatsApp chat bubbles, Level 3 popup, Whisper STT, PTT/VAD recorder & hotkeys
+│   ├── MainWindow.AudioAndRadio.cs      # Audio mixer sliders/DSP, Cockpit Radio controls, sleep timer & avionics gauges
 │   ├── MainWindow.DeckEditor.cs         # 4-accordion Deck Editor, macros & atomic 2 MB JSON export/import
-│   ├── MainWindow.Integrations.cs       # Community APIs, Connected Devices/IP Blocklist & cancellable startup sync
+│   ├── MainWindow.DetailInspector.cs    # Universal Touch Detail Inspector (GetParentSafe), Ask COVAS inline, swipe/Ardent
+│   ├── MainWindow.Integrations.cs       # Community APIs, TLS cert trust UI, Connected Devices/IP Blocklist & startup sync
 │   ├── MainWindow.Localization.cs       # Recursive LogicalTree UI & DataGrid header/formatter translation binder
-│   ├── MainWindow.Operations.cs         # Surface compass, audio mixer, theme pickers, diagnostics & Support ZIP
+│   ├── MainWindow.Operations.cs         # Surface compass, theme pickers, diagnostics & Support ZIP
+│   ├── MainWindow.Overlay.cs            # Click-through multi-monitor overlay toggle, window lifecycle & global hotkey
 │   ├── MainWindow.SettingsAndAlerts.cs  # Alert accordions/thresholds (400 ms debounce), Piper controls, header modules & zoom
-│   ├── MainWindow.Spansh.cs             # Spansh plotters, CSV import (10 MB / 10k rows), trade, mining & GalNet
+│   ├── MainWindow.Spansh.cs             # Spansh plotters, CSV import (10 MB / 10k rows), trade, mining, GalNet & Galpedia
 │   ├── MainWindow.Telemetry.cs          # Telemetry tables, Tritium calc, safe CSV export (CWE-1236) & EDSY/Coriolis
-│   ├── MainWindow.V6Features.cs         # Universal Touch Detail Inspector (GetParentSafe), Ask COVAS inline & Radio/Overlay
 │   └── Controls/                        # SystemMap2DControl, ExobiologyRadarControl, AvionicsVisualControls, InputConstraint, SectionNavigationPanel, TableHeader, UiText
 ├── HUDnopy.Core/                        # Headless .NET 10 class library (0 WPF/WinForms/System.Drawing dependencies)
 │   ├── HUDnopy.Core.csproj              # AspNetCore.App, NAudio 3.3, System.Speech, ProtectedData + embedded resources
@@ -77,7 +79,7 @@ HUDnopy/
 ├── installer/                           # HUDnopy.iss (Inno Setup 6 per-user installer + [UninstallDelete])
 ├── docs/                                # 6-language GitHub Pages site + hardened OAuth callback.html
 ├── wiki/                                # 15 domain-structured Markdown docs + _Sidebar.md (synced by wiki-sync.yml)
-└── HUDnopy.Tests/                       # 47 zero-dependency automated CI regression suites + JUnit XML output
+└── HUDnopy.Tests/                       # Slim zero-dependency CI runner (Program.cs) + 7 domain Suites/*.cs files & TestDoubles (47 suites, --filter, JUnit XML)
 ```
 
 ---

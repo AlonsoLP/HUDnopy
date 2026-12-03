@@ -10,11 +10,8 @@
 using HUDnopy.Models;
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 
 namespace HUDnopy.Localization;
 
@@ -122,7 +119,8 @@ internal static class ActivityAlertTranslations
         ["galnetNewsTitle"] = 0, ["galnetNews"] = 1
     };
 
-    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
+        DictionaryTranslationCatalog.Load("activityAlerts", Keys);
 
     public static AlertNotification Translate(AlertNotification alert, ActivityAlertLocalization localization, string language) =>
         alert with
@@ -152,29 +150,5 @@ internal static class ActivityAlertTranslations
         if (remaining.TotalHours >= 1)
             return string.Format(culture, text["durationHours"], (int)remaining.TotalHours, remaining.Minutes);
         return string.Format(culture, text["durationMinutes"], Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes)));
-    }
-
-    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
-    {
-        var catalog = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (string language in LanguageCatalog.Languages)
-        {
-            var text = LanguageCatalog.GetSection(language, "activityAlerts").Deserialize<Dictionary<string, string>>();
-            if (text is null || text.Count != Keys.Count || Keys.Any(item => !text.TryGetValue(item.Key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"Activity alerts catalog is incomplete for '{language}'.");
-            foreach (var (key, count) in Keys)
-            {
-                string template = text[key];
-                for (int i = 0; i < count; i++)
-                {
-                    if (!template.Contains($"{{{i}", StringComparison.Ordinal))
-                        throw new InvalidDataException($"Missing format placeholder {i} for '{key}' in catalog '{language}'.");
-                }
-                try { _ = string.Format(CultureInfo.InvariantCulture, template, Enumerable.Repeat<object>(1d, count).ToArray()); }
-                catch (FormatException exception) { throw new InvalidDataException($"Invalid format template for '{key}' in catalog '{language}'.", exception); }
-            }
-            catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
-        }
-        return catalog;
     }
 }

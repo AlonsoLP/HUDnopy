@@ -7,12 +7,7 @@
 // Description: Localized strings for the main dashboard and session summary cards.
 // -----------------------------------------------------------------------------
 
-using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.IO;
-using System.Linq;
-using System.Text.Json;
 
 namespace HUDnopy.Localization;
 
@@ -35,21 +30,9 @@ internal static class DashboardTranslations
         "sessionStatsTitle", "sessionReset", "sessionStatsSummary"
     };
 
-    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog = Load();
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
+        DictionaryTranslationCatalog.Load("dashboard", Keys);
 
     public static IReadOnlyDictionary<string, string> ForLanguage(string language) =>
         DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
-
-    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Load()
-    {
-        var catalog = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (string language in LanguageCatalog.Languages)
-        {
-            var text = LanguageCatalog.GetSection(language, "dashboard").Deserialize<Dictionary<string, string>>();
-            if (text is null || text.Count != Keys.Length || Keys.Any(key => !text.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidDataException($"Dashboard catalog is incomplete for '{language}'.");
-            catalog.Add(language, new ReadOnlyDictionary<string, string>(text));
-        }
-        return catalog;
-    }
 }

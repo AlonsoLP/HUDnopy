@@ -459,4 +459,122 @@ public partial class MainWindow
         BtnSearchSpanshService_Click(new System.Windows.Controls.Button { Tag = serviceKey }, new RoutedEventArgs());
     }
 
+    private void RefreshGalpediaUi()
+    {
+        if (TxtGalpediaSummary is null || TxtGalpediaHeading is null)
+            return;
+
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        var entry = _galpedia.CurrentEntry;
+
+        if (_galpedia.IsLoading)
+        {
+            string target = !string.IsNullOrWhiteSpace(TxtGalpediaSearch?.Text)
+                ? TxtGalpediaSearch.Text.Trim()
+                : _fileWatcher.State.StationName;
+            TxtGalpediaHeading.Visibility = Visibility.Collapsed;
+            TxtGalpediaSummary.Text = string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                fl["galpediaLoading"],
+                string.IsNullOrWhiteSpace(target) ? "..." : target);
+            if (BtnOpenGalpediaWiki is not null)
+                BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (entry is null || string.IsNullOrWhiteSpace(entry.StationName))
+        {
+            TxtGalpediaHeading.Visibility = Visibility.Collapsed;
+            TxtGalpediaSummary.Text = fl["galpediaEmpty"];
+            if (BtnOpenGalpediaWiki is not null)
+                BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (!entry.Found)
+        {
+            TxtGalpediaHeading.Visibility = Visibility.Collapsed;
+            TxtGalpediaSummary.Text = string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                fl["galpediaNotFound"],
+                entry.StationName);
+            if (BtnOpenGalpediaWiki is not null)
+                BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string subtitlePart = string.IsNullOrWhiteSpace(entry.Subtitle) ? "" : $" · {entry.Subtitle}";
+        string sourcePart = string.IsNullOrWhiteSpace(entry.Source) ? "" : $" [{entry.Source}]";
+        TxtGalpediaHeading.Text = $"{entry.Title}{subtitlePart}{sourcePart}";
+        TxtGalpediaHeading.Visibility = Visibility.Visible;
+        TxtGalpediaSummary.Text = entry.Summary;
+        if (BtnOpenGalpediaWiki is not null)
+            BtnOpenGalpediaWiki.Visibility = string.IsNullOrWhiteSpace(entry.ArticleUrl) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void BtnSearchGalpedia_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Galpedia Lookup", async () =>
+        {
+            string query = TxtGalpediaSearch?.Text?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(query))
+                query = _fileWatcher.State.StationName;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                RefreshGalpediaUi();
+                return;
+            }
+            await _galpedia.LookupStationAsync(query, _uiLanguage);
+            RefreshGalpediaUi();
+        });
+
+    private void TxtGalpediaSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter)
+        {
+            e.Handled = true;
+            BtnSearchGalpedia_Click(sender, new RoutedEventArgs());
+        }
+    }
+
+    private void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)
+    {
+        var entry = _galpedia.CurrentEntry;
+        if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary))
+            return;
+        string spoken = string.IsNullOrWhiteSpace(entry.Subtitle)
+            ? $"{entry.Title}. {entry.Summary}"
+            : $"{entry.Title}, {entry.Subtitle}. {entry.Summary}";
+        _alertSpeechService.SpeakCustomText(spoken);
+    }
+
+    private void BtnOpenGalpediaWiki_Click(object sender, RoutedEventArgs e)
+    {
+        string url = _galpedia.CurrentEntry?.ArticleUrl ?? "";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var wikiUri) ||
+            wikiUri.Scheme != Uri.UriSchemeHttps ||
+            !wikiUri.IsDefaultPort ||
+            !string.IsNullOrEmpty(wikiUri.UserInfo))
+            return;
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(wikiUri.AbsoluteUri) { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Galpedia", $"Failed to open Wikipedia URL '{url}': {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+    }
+
+    private void BtnOpenGalpediaInara_Click(object sender, RoutedEventArgs e)
+    {
+        string station = !string.IsNullOrWhiteSpace(_galpedia.CurrentEntry?.StationName)
+            ? _galpedia.CurrentEntry!.StationName
+            : (!string.IsNullOrWhiteSpace(TxtGalpediaSearch?.Text) ? TxtGalpediaSearch.Text.Trim() : _fileWatcher.State.StationName);
+        string url = GalpediaService.BuildInaraStationUrl(station);
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Galpedia", $"Failed to open Inara URL '{url}': {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+    }
+
 }

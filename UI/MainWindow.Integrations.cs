@@ -1490,4 +1490,32 @@ public partial class MainWindow
         ExitApplicationDefinitively();
     }
 
+    private void RefreshWebCertificateTrustUi()
+    {
+        if (BtnTrustWebCertificate is null || _webServer is null)
+            return;
+
+        if (!_webServer.IsRunning)
+        {
+            BtnTrustWebCertificate.IsEnabled = false;
+            BtnTrustWebCertificate.Content = "🔒 Trust HTTPS Cert (PWA)";
+            return;
+        }
+
+        BtnTrustWebCertificate.IsEnabled = true;
+        bool trusted = _webServer.IsCertificateTrusted;
+        BtnTrustWebCertificate.Content = trusted ? "🔓 Remove Trusted HTTPS Cert" : "🔒 Trust HTTPS Cert (PWA)";
+    }
+
+    private async void BtnTrustWebCertificate_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Trust HTTPS Certificate", () =>
+        {
+            bool ok = _webServer.IsCertificateTrusted
+                ? _webServer.TryUntrustCertificate(out string msg)
+                : _webServer.TryTrustCertificate(out msg);
+            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            RefreshWebCertificateTrustUi();
+            return Task.CompletedTask;
+        });
+
 }

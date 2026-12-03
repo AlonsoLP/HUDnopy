@@ -1,0 +1,168 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        HUDnopy.Tests/Suites/TestDoubles.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Shared test doubles, mock HTTP handlers, WebSocket helpers, and service fixtures.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.IO;
+using System.Net.Http;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using HUDnopy.Models;
+using HUDnopy.Services;
+using HUDnopy.Services.Integrations;
+using NAudio.Wave;
+
+namespace HUDnopy.Tests;
+
+internal static partial class Program
+{
+    private sealed class InstantTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ThreadPool.QueueUserWorkItem(_ => callback(state));
+            return NullTimer.Instance;
+        }
+
+        private sealed class NullTimer : ITimer
+        {
+            public static readonly NullTimer Instance = new();
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class FakeHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
+    }
+
+    private sealed class DelegateHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
+    private sealed class LambdaHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(handler(request));
+    }
+
+    private sealed class NaNTestSampleProvider : ISampleProvider
+    {
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(44100, 1);
+
+        public int Read(Span<float> buffer)
+        {
+            for (int i = 0; i < buffer.Length; i++)
+                buffer[i] = i == 0 ? float.NaN : (i == 1 ? float.PositiveInfinity : 0.25f);
+            return buffer.Length;
+        }
+    }
+
+    private sealed class RecordingThemeApplier : IHudThemeApplier
+    {
+        public string? AccentHex { get; private set; }
+        public string? SecondaryHex { get; private set; }
+        public int CallCount { get; private set; }
+
+        public void ApplyTheme(string accentHex, string secondaryHex)
+        {
+            AccentHex = accentHex;
+            SecondaryHex = secondaryHex;
+            CallCount++;
+        }
+    }
+
+    private sealed class StubScreenCaptureProvider(byte[] payload) : IScreenCaptureProvider
+    {
+        public int LastMaxWidth { get; private set; }
+        public long LastJpegQuality { get; private set; }
+
+        public byte[]? CapturePrimaryScreenJpeg(int maxWidth = 1280, long jpegQuality = 78)
+        {
+            LastMaxWidth = maxWidth;
+            LastJpegQuality = jpegQuality;
+            return payload;
+        }
+    }
+
+    private static async Task<string> ReceiveFullWebSocketTextAsync(ClientWebSocket ws, CancellationToken ct)
+    {
+        var buffer = new byte[16384];
+        using var ms = new MemoryStream();
+        while (true)
+        {
+            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+            if (result.MessageType == WebSocketMessageType.Close)
+                break;
+            ms.Write(buffer, 0, result.Count);
+            if (result.EndOfMessage)
+                break;
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private sealed class TestAiQueryFixture : IDisposable
+    {
+        public ShipState State => _watcher.State;
+        public AiCopilotService Ai { get; }
+        private readonly EliteFileWatcherService _watcher;
+        private readonly BindingsService _bindings;
+        private readonly InputSimulatorService _input;
+        private readonly GameEventHub _hub;
+        private readonly SpanshSystemDataService _spansh;
+        private readonly CommunitySyncService _comm;
+        private readonly GalnetService _galnet;
+        private readonly GalaxyStatusService _galStatus;
+        private readonly AlertService _alerts;
+        private readonly PiperTtsService _piper;
+        private readonly AlertSpeechService _speech;
+        private readonly CockpitRadioService _radio;
+
+        public TestAiQueryFixture(ConfigService cfg, GalpediaService galpedia)
+        {
+            _hub = new GameEventHub();
+            _bindings = new BindingsService(cfg);
+            _input = new InputSimulatorService(_bindings, cfg);
+            _watcher = new EliteFileWatcherService(cfg, _input, _hub);
+            _alerts = new AlertService(cfg, _watcher, _hub);
+            _piper = new PiperTtsService();
+            _speech = new AlertSpeechService(_alerts, cfg, _piper);
+            _spansh = new SpanshSystemDataService(cfg, _watcher);
+            _comm = new CommunitySyncService(cfg, _watcher, _hub);
+            _galnet = new GalnetService();
+            _galStatus = new GalaxyStatusService();
+            _radio = new CockpitRadioService(cfg);
+            Ai = new AiCopilotService(cfg, _watcher, _bindings, _input, _spansh, _comm, _galnet, _galStatus, _speech, _hub)
+            {
+                Galpedia = galpedia,
+                CockpitRadio = _radio
+            };
+        }
+
+        public void Dispose()
+        {
+            Ai.Dispose();
+            _radio.Dispose();
+            _galStatus.Dispose();
+            _galnet.Dispose();
+            _comm.Dispose();
+            _spansh.Dispose();
+            _speech.Dispose();
+            _alerts.Dispose();
+            _piper.Dispose();
+            _watcher.Dispose();
+        }
+    }
+}
