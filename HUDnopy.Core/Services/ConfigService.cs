@@ -15,8 +15,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Windows;
-using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Localization;
 
@@ -122,13 +120,16 @@ public class ConfigService
         return Path.Combine(localDir, "config.json");
     }
 
-    public ConfigService() : this(ResolveConfigPath())
+    public IHudThemeApplier? ThemeApplier { get; set; }
+
+    public ConfigService(IHudThemeApplier? themeApplier = null) : this(ResolveConfigPath(), themeApplier)
     {
     }
 
-    internal ConfigService(string configPath)
+    internal ConfigService(string configPath, IHudThemeApplier? themeApplier = null)
     {
         _configPath = configPath;
+        ThemeApplier = themeApplier;
         Current = Load();
     }
 
@@ -554,52 +555,9 @@ public class ConfigService
         }
     }
 
-    private static SolidColorBrush CreateFrozenBrush(System.Windows.Media.Color color)
-    {
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
-    }
-
     public void ApplyThemeToApplication()
     {
-        var app = System.Windows.Application.Current;
-        if (app == null) return;
-
-        // Never block a background caller (web endpoints, timers) on the UI thread: marshal asynchronously.
-        if (app.Dispatcher.CheckAccess())
-            ApplyThemeCore();
-        else
-            app.Dispatcher.BeginInvoke(ApplyThemeCore);
-    }
-
-    private void ApplyThemeCore()
-    {
-        {
-            try
-            {
-                var accentColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(Current.ThemeAccentHex);
-                var secondaryColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(Current.ThemeSecondaryHex);
-
-                var dimColor = System.Windows.Media.Color.FromArgb(45, accentColor.R, accentColor.G, accentColor.B);
-                var borderColor = System.Windows.Media.Color.FromArgb(140, accentColor.R, accentColor.G, accentColor.B);
-                var glowColor = System.Windows.Media.Color.FromArgb(90, accentColor.R, accentColor.G, accentColor.B);
-
-                if (System.Windows.Application.Current is not { Resources: { } res })
-                    return;
-                res["HudAccentColor"] = accentColor;
-                res["HudAccentBrush"] = CreateFrozenBrush(accentColor);
-                res["HudSecondaryBrush"] = CreateFrozenBrush(secondaryColor);
-                res["HudAccentDimBrush"] = CreateFrozenBrush(dimColor);
-                res["HudBorderBrush"] = CreateFrozenBrush(borderColor);
-                res["HudGlowBrush"] = CreateFrozenBrush(glowColor);
-            }
-            catch (Exception ex)
-            {
-                // Invalid color, keep the current one
-                AppDiagnosticsLogger.Warn("ConfigService", $"Invalid HUD theme color HEX: {ex.Message}");
-            }
-        }
+        ThemeApplier?.ApplyTheme(Current.ThemeAccentHex, Current.ThemeSecondaryHex);
     }
 
     /// <summary>

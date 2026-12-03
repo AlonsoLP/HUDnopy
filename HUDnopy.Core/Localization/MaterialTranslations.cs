@@ -11,7 +11,6 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
-using System.Windows.Data;
 
 namespace HUDnopy.Localization;
 
@@ -55,38 +54,4 @@ internal static class MaterialTranslations
         }
         return catalog;
     }
-}
-
-internal sealed class MaterialValueConverter(string language, bool isCategory) : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-    {
-        var text = MaterialTranslations.ForLanguage(language);
-        if (isCategory)
-        {
-            string category = value as string ?? "";
-            string? key = category switch
-            {
-                "En bruto" => "raw",
-                "Manufacturados" => "manufactured",
-                "Datos codificados" => "encoded",
-                _ => null
-            };
-            return key is null ? category : text[key];
-        }
-
-        string rarity = value switch
-        {
-            1 => "veryCommon",
-            2 => "common",
-            3 => "standard",
-            4 => "rare",
-            5 => "veryRare",
-            _ => "unclassified"
-        };
-        return text[rarity];
-    }
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
 }

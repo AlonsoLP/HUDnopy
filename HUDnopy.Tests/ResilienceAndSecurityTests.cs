@@ -2133,4 +2133,126 @@ internal static partial class Program
 
         return Task.CompletedTask;
     }
+
+    private sealed class RecordingThemeApplier : IHudThemeApplier
+    {
+        public string? AccentHex { get; private set; }
+        public string? SecondaryHex { get; private set; }
+        public int CallCount { get; private set; }
+
+        public void ApplyTheme(string accentHex, string secondaryHex)
+        {
+            AccentHex = accentHex;
+            SecondaryHex = secondaryHex;
+            CallCount++;
+        }
+    }
+
+    private sealed class StubScreenCaptureProvider(byte[] payload) : IScreenCaptureProvider
+    {
+        public int LastMaxWidth { get; private set; }
+        public long LastJpegQuality { get; private set; }
+
+        public byte[]? CapturePrimaryScreenJpeg(int maxWidth = 1280, long jpegQuality = 78)
+        {
+            LastMaxWidth = maxWidth;
+            LastJpegQuality = jpegQuality;
+            return payload;
+        }
+    }
+
+    private static void TestCoreArchitectureIsolation()
+    {
+        var coreAsm = typeof(ApplicationServices).Assembly;
+        Assert(string.Equals(coreAsm.GetName().Name, "HUDnopy.Core", StringComparison.Ordinal),
+            $"Expected core assembly 'HUDnopy.Core', got '{coreAsm.GetName().Name}'.");
+
+        var forbiddenDesktopAssemblies = new[]
+        {
+            "PresentationFramework",
+            "PresentationCore",
+            "WindowsBase",
+            "System.Windows.Forms",
+            "System.Drawing",
+            "System.Drawing.Common"
+        };
+
+        var coreRefs = coreAsm.GetReferencedAssemblies()
+            .Select(static a => a.Name ?? "")
+            .ToArray();
+
+        foreach (string forbidden in forbiddenDesktopAssemblies)
+        {
+            Assert(!coreRefs.Any(r => string.Equals(r, forbidden, StringComparison.OrdinalIgnoreCase)),
+                $"HUDnopy.Core must stay free of desktop UI framework reference '{forbidden}'.");
+        }
+
+        // Verify Directory.Build.props version parity between HUDnopy.Core and Desktop HUDnopy
+        var desktopAsm = typeof(HUDnopy.App).Assembly;
+        string? desktopInfo = desktopAsm
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        string expectedDesktopVer = string.IsNullOrWhiteSpace(desktopInfo)
+            ? "0.0.0"
+            : (desktopInfo.IndexOf('+') is int plus && plus >= 0 ? desktopInfo[..plus] : desktopInfo).Trim();
+
+        Assert(!string.IsNullOrWhiteSpace(HttpClientHeaderDefaults.ProductVersion) &&
+               HttpClientHeaderDefaults.ProductVersion != "0.0.0" &&
+               HttpClientHeaderDefaults.ProductVersion != "1.0.0",
+            $"HttpClientHeaderDefaults.ProductVersion must reflect Directory.Build.props version, got '{HttpClientHeaderDefaults.ProductVersion}'.");
+        Assert(string.Equals(HttpClientHeaderDefaults.ProductVersion, expectedDesktopVer, StringComparison.Ordinal),
+            $"Version mismatch between HUDnopy.Core ('{HttpClientHeaderDefaults.ProductVersion}') and Desktop ('{expectedDesktopVer}').");
+
+        // Verify Web HUD favicon is embedded directly in HUDnopy.Core without WPF Application.GetResourceStream
+        using (var icoStream = coreAsm.GetManifestResourceStream("HUDnopy.HUDnopy.ico"))
+        {
+            Assert(icoStream is not null, "HUDnopy.Core must embed HUDnopy.HUDnopy.ico for headless /favicon.ico serving.");
+            byte[] header = new byte[4];
+            int read = icoStream!.Read(header, 0, 4);
+            Assert(read == 4 && header[0] == 0x00 && header[1] == 0x00 && header[2] == 0x01 && header[3] == 0x00,
+                "Embedded HUDnopy.HUDnopy.ico stream must start with a valid ICO header.");
+        }
+
+        // Verify IHudThemeApplier & IScreenCaptureProvider ports decouple Core from WPF/WinForms
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_arch_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var themeApplier = new RecordingThemeApplier();
+            var cfgSvc = new ConfigService(Path.Combine(tempDir, "config.json"), themeApplier);
+            cfgSvc.ApplyThemeToApplication();
+            Assert(themeApplier.CallCount == 1 &&
+                   string.Equals(themeApplier.AccentHex, cfgSvc.Current.ThemeAccentHex, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(themeApplier.SecondaryHex, cfgSvc.Current.ThemeSecondaryHex, StringComparison.OrdinalIgnoreCase),
+                "ConfigService.ApplyThemeToApplication() must delegate to injected IHudThemeApplier.");
+
+            byte[] stubJpeg = { 0xFF, 0xD8, 0xFF, 0xE0 };
+            var captureStub = new StubScreenCaptureProvider(stubJpeg);
+            var hub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfgSvc, new InputSimulatorService(new BindingsService(cfgSvc), cfgSvc), hub);
+            var bindings = new BindingsService(cfgSvc);
+            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
+            using var comm = new CommunitySyncService(cfgSvc, watcher, hub);
+            using var galnet = new GalnetService();
+            using var galStatus = new GalaxyStatusService();
+            using var alerts = new AlertService(cfgSvc, watcher, hub);
+            using var piper = new PiperTtsService();
+            var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+            using var ai = new AiCopilotService(cfgSvc, watcher, bindings, inputSim, spansh, comm, galnet, galStatus, speech, hub)
+            {
+                ScreenCaptureProvider = captureStub
+            };
+
+            byte[]? captured = ai.CapturePrimaryScreenJpeg(640, 75);
+            Assert(captured is not null && captured.SequenceEqual(stubJpeg) &&
+                   captureStub.LastMaxWidth == 640 && captureStub.LastJpegQuality == 75,
+                "AiCopilotService.CapturePrimaryScreenJpeg() must delegate cleanly to IScreenCaptureProvider.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
 }

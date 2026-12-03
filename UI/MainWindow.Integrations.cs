@@ -329,7 +329,7 @@ public partial class MainWindow
         var qrFg = new SolidColorBrush(accentColor);
         qrFg.Freeze();
 
-        ImgWebQrCode.Source = QrCodeGenerator.CreateQrImage(qrPayload, qrFg, qrBg);
+        ImgWebQrCode.Source = HUDnopy.UI.WpfQrCodeRenderer.CreateQrImage(qrPayload, qrFg, qrBg);
         WebQrContainer.Visibility = ImgWebQrCode.Source is not null ? Visibility.Visible : Visibility.Collapsed;
     }
 

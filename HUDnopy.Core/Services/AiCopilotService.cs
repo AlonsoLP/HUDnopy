@@ -54,6 +54,7 @@ public sealed partial class AiCopilotService : IDisposable
     public Func<string>? WebHudStatusProvider { get; set; }
     public GalpediaService? Galpedia { get; set; }
     public CockpitRadioService? CockpitRadio { get; set; }
+    public IScreenCaptureProvider? ScreenCaptureProvider { get; set; }
     private readonly HttpClient _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(75));
     private readonly Lock _historyLock = new();
     private readonly List<(string Role, string Content)> _history = new();

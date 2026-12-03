@@ -24,15 +24,24 @@
 
 ---
 
-## Complete Modular Repository Layout
+## Complete Modular Repository Layout (`HUDnopy.Core` + Desktop)
+
+HUDnopy enforces a strict **two-project architecture** verified by CI Suite #47: **`HUDnopy.Core`** holds all headless domain models, localization, telemetry, alerts, audio/radio, integrations, AI copilot, and Kestrel Web Server with **zero WPF, WinForms, or `System.Drawing` references**, while **`HUDnopy`** (`HUDnopy.csproj`) hosts only the WPF shell and desktop OS adapters (`WpfThemeApplier`, `WpfQrCodeRenderer`, `WindowsScreenCaptureProvider`). Shared version and assembly metadata live in `Directory.Build.props`.
 
 ```text
 HUDnopy/
-├── App.xaml / App.xaml.cs               # Global exception circuit breaker, OnSessionEnding & Freezable trace filter
+├── Directory.Build.props                # Single source of truth for Version, Authors, Copyright, License & AssemblyMetadata
+├── HUDnopy.slnx                         # Solution linking HUDnopy.Core, HUDnopy (Desktop) & HUDnopy.Tests
+├── HUDnopy.csproj                       # Desktop WPF executable shell (UseWPF/UseWindowsForms, PublishReadyToRun)
+├── App.xaml / App.xaml.cs               # Global exception circuit breaker, OnSessionEnding, Freezable trace filter & Core port injection
 ├── MainWindow.xaml / .xaml.cs           # Main WPF cockpit shell, BeginUiDispatch, tray lifecycle & safe shutdown
 ├── UI/
 │   ├── FirstRunWizardWindow.cs          # 4-step touch onboarding & theme/TLS setup wizard
 │   ├── HudOverlayWindow.cs              # WS_EX_TRANSPARENT + WS_EX_NOACTIVATE multi-monitor Click-Through overlay
+│   ├── WpfThemeApplier.cs               # IHudThemeApplier implementation updating WPF dynamic theme brushes
+│   ├── WpfQrCodeRenderer.cs             # WPF vector DrawingImage renderer for Core QrCodeGenerator.BuildMatrix
+│   ├── WindowsScreenCaptureProvider.cs  # IScreenCaptureProvider implementation (WinForms Screen + GDI+ JPEG resize)
+│   ├── Converters/LocalizationConverters.cs # WPF IValueConverters backed by Core localization catalogs
 │   ├── MainWindow.AiCopilot.cs          # WhatsApp chat bubbles, Level 3 popup, PTT/VAD recorder & global hotkeys
 │   ├── MainWindow.DeckEditor.cs         # 4-accordion Deck Editor, macros & atomic 2 MB JSON export/import
 │   ├── MainWindow.Integrations.cs       # Community APIs, Connected Devices/IP Blocklist & cancellable startup sync
@@ -43,28 +52,32 @@ HUDnopy/
 │   ├── MainWindow.Telemetry.cs          # Telemetry tables, Tritium calc, safe CSV export (CWE-1236) & EDSY/Coriolis
 │   ├── MainWindow.V6Features.cs         # Universal Touch Detail Inspector (GetParentSafe), Ask COVAS inline & Radio/Overlay
 │   └── Controls/                        # SystemMap2DControl, ExobiologyRadarControl, AvionicsVisualControls, InputConstraint, SectionNavigationPanel, TableHeader, UiText
-├── Models/                              # ShipState (Volatile snapshots), ExplorationModels, OperationsModels, HeaderTelemetry, AlertModels, CarrierState, AppConfig
-├── Localization/                        # LanguageCatalog (boundary-safe TryNormalize + ResolveOrDefault), DictionaryTranslationCatalog & 22 typed *Translations catalogs
-├── Resources/Languages/                 # 6 JSON packs (en-GB, es-ES, fr-FR, de-DE, ru-RU, pt-BR) — 100% key & placeholder parity
-├── Services/
-│   ├── AiCopilot/                       # Partials: Prompt, Queries (47), ConfigProposals (Level 3, 36 keys), Actions (45), Providers
-│   ├── Integrations/                    # DiscordIntegrationService, EliteBgsWatchlistService, ArdentMarketService, EdastroCanonnService
-│   ├── Telemetry/                       # EliteFileWatcherService partials: Core, Snapshots, Journal, Exploration
-│   ├── WebServer/                       # Partials: Security, Endpoints, Snapshot
-│   ├── WebServerService.cs              # Kestrel _lifecycleLock, immutable record caches & /ws slot management
-│   ├── WebAccessControl.cs              # CSPRNG PIN, per-IP 256-entry lockout, IP-normalized token tracking & RevokeTokensForIp
-│   ├── ConfigService.cs                 # Atomic writes, Windows DPAPI secret encryption, %LocalAppData% fallback & StateSyncRoot
-│   ├── AlertService.cs / AlertSpeechService.cs / AlertSoundService.cs / AudioPlaybackHelper.cs / CockpitRadioService.cs
-│   ├── PiperTtsService.cs / WhisperSttService.cs
-│   ├── BindingsService.cs / InputSimulatorService.cs / DeckLayoutService.cs
-│   ├── CommunitySyncService.cs / FrontierCapiService.cs / SpanshSystemDataService.cs / GalaxyStatusService.cs / GalnetService.cs / GalpediaService.cs / UpdateCheckService.cs
-│   ├── AppDiagnosticsLogger.cs / JsonElementExtensions.cs / QrCodeGenerator.cs / GameHudThemeImportService.cs
-│   └── LandingPadLocatorService.cs / SurfaceNavigationService.cs / ExpeditionAnalyticsService.cs / EngineeringWishlistService.cs / ExobiologyPredictor.cs / ExplorationValueEstimator.cs / ShipLoadoutExportService.cs / UnifiedDataMerger.cs
+├── HUDnopy.Core/                        # Headless .NET 10 class library (0 WPF/WinForms/System.Drawing dependencies)
+│   ├── HUDnopy.Core.csproj              # AspNetCore.App, NAudio 3.3, System.Speech, ProtectedData + embedded resources
+│   ├── Audio/                           # Default alert sound library metadata (alert-sound-library.json)
+│   ├── Models/                          # ShipState (Volatile snapshots), ExplorationModels, OperationsModels, HeaderTelemetry, AlertModels, CarrierState, AppConfig
+│   ├── Localization/                    # LanguageCatalog (boundary-safe TryNormalize + ResolveOrDefault), DictionaryTranslationCatalog & 22 typed *Translations catalogs
+│   ├── Resources/Languages/             # 6 JSON packs (en-GB, es-ES, fr-FR, de-DE, ru-RU, pt-BR) — 100% key & placeholder parity
+│   └── Services/
+│       ├── IHudThemeApplier.cs / IScreenCaptureProvider.cs # Platform boundary ports injected from Desktop
+│       ├── AiCopilot/                   # Partials: Prompt, Queries (47), ConfigProposals (Level 3, 36 keys), Actions (45), Providers
+│       ├── Integrations/                # DiscordIntegrationService, EliteBgsWatchlistService, ArdentMarketService, EdastroCanonnService
+│       ├── Telemetry/                   # EliteFileWatcherService partials: Core, Snapshots, Journal, Exploration
+│       ├── WebServer/                   # Partials: Security, Endpoints, Snapshot
+│       ├── WebServerService.cs          # Kestrel _lifecycleLock, immutable record caches & /ws slot management
+│       ├── WebAccessControl.cs          # CSPRNG PIN, per-IP 256-entry lockout, IP-normalized token tracking & RevokeTokensForIp
+│       ├── ConfigService.cs             # Atomic writes, Windows DPAPI secret encryption, %LocalAppData% fallback & StateSyncRoot
+│       ├── AlertService.cs / AlertSpeechService.cs / AlertSoundService.cs / AudioPlaybackHelper.cs / CockpitRadioService.cs
+│       ├── PiperTtsService.cs / WhisperSttService.cs
+│       ├── BindingsService.cs / InputSimulatorService.cs / DeckLayoutService.cs
+│       ├── CommunitySyncService.cs / FrontierCapiService.cs / SpanshSystemDataService.cs / GalaxyStatusService.cs / GalnetService.cs / GalpediaService.cs / UpdateCheckService.cs
+│       ├── AppDiagnosticsLogger.cs / JsonElementExtensions.cs / QrCodeGenerator.cs / GameHudThemeImportService.cs
+│       └── LandingPadLocatorService.cs / SurfaceNavigationService.cs / ExpeditionAnalyticsService.cs / EngineeringWishlistService.cs / ExobiologyPredictor.cs / ExplorationValueEstimator.cs / ShipLoadoutExportService.cs / UnifiedDataMerger.cs
 ├── Web/                                 # index.html, styles.css, app.js, manifest.json, sw.js (hudnopy-shell-v0.6.0), icon.svg
 ├── installer/                           # HUDnopy.iss (Inno Setup 6 per-user installer + [UninstallDelete])
 ├── docs/                                # 6-language GitHub Pages site + hardened OAuth callback.html
 ├── wiki/                                # 15 domain-structured Markdown docs + _Sidebar.md (synced by wiki-sync.yml)
-└── HUDnopy.Tests/                       # 46 zero-dependency automated CI regression suites + JUnit XML output
+└── HUDnopy.Tests/                       # 47 zero-dependency automated CI regression suites + JUnit XML output
 ```
 
 ---
@@ -86,7 +99,7 @@ HUDnopy/
 
 ---
 
-## Automated Verification (**46 CI Test Suites**)
+## Automated Verification (**47 CI Test Suites**)
 
 `HUDnopy.Tests` runs natively in CI (`.github/workflows/ci.yml` & `release.yml` alongside `node --check Web/app.js`, `Web/sw.js`, `docs/i18n.js`, `docs/app.js`) with zero external NuGet test packages:
 - **Suites #1–#10:** Nested 6-language JSON parity & `string.Format` placeholders (including `alerts` and `navigation`), `ModuleDisplayCatalog`, all 45 Landing Pads, Spherical Surface Math, 11 Engineering Wishlist blueprints, COVAS helpers, EDSY/Coriolis export, Expedition Analytics.
@@ -94,3 +107,4 @@ HUDnopy/
 - **Suites #21–#32:** Live Kestrel loopback HTTP/WebSocket concurrency stress, 12-event full session replay, mocked Spansh/EDSM/Ardent HTTP, DPAPI config round-trip, deterministic fuzzing, property-based invariants, 8-thread `EventHub` stress, EDDN privacy/dedup, LAN auth/CSP/429 security, External Data Unification, sanitized Support ZIP & WPF `MainWindow` STA layout smoke-test.
 - **Suites #33–#38:** v0.5.0 EDHM/Exo Radar/2D System Map/SemVer, Overlay/PWA/Deck/Whisper/Cockpit Radio, Galpedia, v0.6.0 COVAS Level 3 proposals/Voice Confirmation/BGS Tick, Touch Detail Inspector/Popup vs Banner routing/Web actions, DPAPI & macro cycle security.
 - **Suites #39–#46 *(Second-Round Deep Hardening, Blocks A–H)*:** Snapshot ordering, Odyssey `Backpack.json`, `±180°` antimeridian wrap, ICY regex & DSP `NaN` guards, COVAS hands-free & URI checks, Spansh/cAPI/Discord/UpdateCheck edge cases, ISO QR matrix & `InputConstraint` drop/paste, WebServer `q=0`/object-JSON/413/IP revocation, and Block H localization, `ParseGlobalHotkey`, `docs/callback.html`, CI & installer contracts.
+- **Suite #47 *(Core Architecture Isolation)*:** Verifies by reflection that `HUDnopy.Core` has **zero** WPF, WinForms, or `System.Drawing` assembly references, shares `Directory.Build.props` version metadata with Desktop `HUDnopy`, embeds `HUDnopy.HUDnopy.ico` for headless `/favicon.ico`, and delegates theme application (`IHudThemeApplier`) and screen capture (`IScreenCaptureProvider`) cleanly through core boundary ports.

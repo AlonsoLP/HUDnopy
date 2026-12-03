@@ -8,7 +8,7 @@
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20ES%20%7C%20FR%20%7C%20DE%20%7C%20RU%20%7C%20PT-brightgreen)](#localization)
 
 > [!NOTE]
-> **HUDnopy `v0.6.0`** — Touch-First Cockpit UX, COVAS Level 3 Config Proposals, Unified Settings & Deep Security Hardening: **Universal Touch Detail Inspector** (tappable Dashboard KPI cards, **14 compact Header Telemetry Modules**, DataGrid rows, status bar & service health cards with inline `🤖 Ask COVAS` across Desktop + Web), **COVAS Level 3 Config Auditor & floating confirmation popup** (`✓✓ Apply All` + 6-language Hands-Free voice confirm/dismiss), **WhatsApp-style chat bubbles** with pinned 18-band live mic equalizer, **Hot-Plug Microphone Auto-Disable**, **PTT Auto-Stop**, **Wake-Word Follow-Up Window**, holographic **Settings → About**, unified exclusive persisted **Settings accordions**, per-alert **Popup vs Top Banner** visual styles, **Connected Devices & Session IP Blocklist** in Web Server, **PWA Fullscreen / Wake Lock / Haptics**, **EDCD BGS Tick Detector (`tick.edcd.io`)**, **DPAPI-encrypted secrets**, and **46 automated CI test suites**. Feedback and bug reports are always welcome.
+> **HUDnopy `v0.6.0`** — Touch-First Cockpit UX, COVAS Level 3 Config Proposals, Unified Settings & Deep Security Hardening: **Universal Touch Detail Inspector** (tappable Dashboard KPI cards, **14 compact Header Telemetry Modules**, DataGrid rows, status bar & service health cards with inline `🤖 Ask COVAS` across Desktop + Web), **COVAS Level 3 Config Auditor & floating confirmation popup** (`✓✓ Apply All` + 6-language Hands-Free voice confirm/dismiss), **WhatsApp-style chat bubbles** with pinned 18-band live mic equalizer, **Hot-Plug Microphone Auto-Disable**, **PTT Auto-Stop**, **Wake-Word Follow-Up Window**, holographic **Settings → About**, unified exclusive persisted **Settings accordions**, per-alert **Popup vs Top Banner** visual styles, **Connected Devices & Session IP Blocklist** in Web Server, **PWA Fullscreen / Wake Lock / Haptics**, **EDCD BGS Tick Detector (`tick.edcd.io`)**, **DPAPI-encrypted secrets**, and **47 automated CI test suites**. Feedback and bug reports are always welcome.
 
 **HUDnopy** is an open-source desktop telemetry HUD, responsive Web MFD, Fleet Carrier manager, Spansh route/trade assistant, and voice-enabled AI Copilot (COVAS) for **Elite Dangerous**.
 
@@ -65,23 +65,29 @@ dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
 
 ```text
 HUDnopy/
-├── HUDnopy.Tests/         # Zero-dependency automated regression test suite (46 suites, CI + JUnit XML)
-├── Localization/          # Strongly-typed FrozenDictionary translation catalogs and parity validators
-├── Models/                # Domain models (ShipState, Exploration, Operations, ModuleDisplayCatalog, AppConfig)
-├── Resources/Languages/   # 6-language JSON packs (en-GB default, es-ES, fr-FR, de-DE, ru-RU, pt-BR)
-├── Services/
-│   ├── AiCopilot/         # Modular AiCopilotService partials (Prompt, Queries, Actions, ConfigProposals, Providers)
-│   ├── Integrations/      # Opt-in external integrations (Discord, EliteBGS, Ardent, EDAstro/Canonn)
-│   ├── Telemetry/         # EliteFileWatcherService partials (Core, Snapshots, Journal, Exploration)
-│   ├── WebServer/         # Modular WebServerService partials (Security, Endpoints, Snapshot)
-│   └── *.cs               # Alerts, Audio (NAudio 3.3), Piper TTS, Diagnostics, cAPI, Community Sync, Spansh, Web Server
+├── Directory.Build.props            # Single source of truth for version, copyright, license & assembly metadata
+├── HUDnopy.slnx                     # Solution coordinating HUDnopy.Core, HUDnopy Desktop & HUDnopy.Tests
+├── HUDnopy.csproj                   # Desktop WPF application host (App.xaml, MainWindow.xaml & UI/)
+├── HUDnopy.Core/                    # Headless .NET 10 core library (0 WPF/WinForms dependencies)
+│   ├── Audio/                       # Default alert sound library metadata (alert-sound-library.json)
+│   ├── Localization/                # Strongly-typed FrozenDictionary translation catalogs & parity validators
+│   ├── Models/                      # Domain models (ShipState, Exploration, Operations, ModuleDisplayCatalog, AppConfig)
+│   ├── Resources/Languages/         # 6-language JSON packs (en-GB default, es-ES, fr-FR, de-DE, ru-RU, pt-BR)
+│   └── Services/
+│       ├── AiCopilot/               # Modular AiCopilotService partials (Prompt, Queries, Actions, ConfigProposals, Providers)
+│       ├── Integrations/            # Opt-in external integrations (Discord, EliteBGS, Ardent, EDAstro/Canonn)
+│       ├── Telemetry/               # EliteFileWatcherService partials (Core, Snapshots, Journal, Exploration)
+│       ├── WebServer/               # Modular WebServerService partials (Security, Endpoints, Snapshot)
+│       └── *.cs                     # Alerts, Audio (NAudio 3.3), Piper TTS, Diagnostics, cAPI, Community Sync, Spansh, Web Server & Core Ports
 ├── UI/
-│   ├── Controls/          # Reusable WPF controls, attached localization properties, and strict InputConstraint behavior
-│   └── MainWindow.*.cs    # Modular partial classes for MainWindow by functional domain
-├── Web/                   # Modular responsive HTTPS Web HUD & PWA (index.html, styles.css, app.js, manifest.json, sw.js, icon.svg)
-├── installer/             # Inno Setup 6 Windows x64 per-user installer script (HUDnopy.iss)
-├── docs/                  # Modular GitHub Pages site (index.html, styles.css, i18n.js, app.js) & OAuth callback relay
-└── wiki/                  # Full technical and user documentation (GitHub Wiki source)
+│   ├── Controls/                    # Reusable WPF controls, attached localization properties, and strict InputConstraint behavior
+│   ├── Converters/                  # WPF DataGrid IValueConverter adapters backed by Core localization catalogs
+│   └── MainWindow.*.cs & Wpf*.cs    # Modular MainWindow partials + Desktop theme/QR/screen-capture adapters
+├── HUDnopy.Tests/                   # Zero-dependency automated regression test suite (47 suites, CI + JUnit XML)
+├── Web/                             # Modular responsive HTTPS Web HUD & PWA (index.html, styles.css, app.js, manifest.json, sw.js, icon.svg)
+├── installer/                       # Inno Setup 6 Windows x64 per-user installer script (HUDnopy.iss)
+├── docs/                            # Modular GitHub Pages site (index.html, styles.css, i18n.js, app.js) & OAuth callback relay
+└── wiki/                            # Full technical and user documentation (GitHub Wiki source)
 ```
 
 ---
@@ -104,7 +110,7 @@ Detailed user manuals, exact settings catalogs, and technical reference pages li
 
 ### Getting Started
 - **[Wiki Home](wiki/Home.md)** — `v0.6.0` highlights, Desktop ↔ Web parity matrix & index
-- **[Installation & Setup](wiki/Installation-and-Setup.md)** — Installer/Portable/Source builds (**46 suites**), First-Run Wizard, `%LocalAppData%` fallback, 7 HUD Theme Presets, and XML/EDHM import
+- **[Installation & Setup](wiki/Installation-and-Setup.md)** — Installer/Portable/Source builds (**47 suites**), First-Run Wizard, `%LocalAppData%` fallback, 7 HUD Theme Presets, and XML/EDHM import
 - **[Cockpit UI & Navigation Guide](wiki/Cockpit-UI-Guide.md)** — Guided tour of all 7 operational views (28 sub-sections), 14 Header Modules, Universal Touch Detail Inspector, Click-Through Overlay (`Ctrl+Alt+O`), and 10 Settings tabs (44 accordions)
 
 ### Flight, Exploration & Operations
@@ -123,7 +129,7 @@ Detailed user manuals, exact settings catalogs, and technical reference pages li
 - **[Web HUD, PWA & Network Security](wiki/Web-HUD-and-Security.md)** — Installable PWA (`hudnopy-shell-v0.6.0`), Fullscreen/Wake Lock/Haptics, access modes, Connected Devices & IP Blocklist, QR pairing, and HTTP/WS/CSRF hardening
 - **[Frontier cAPI & 10 Opt-In Integrations](wiki/Frontier-cAPI-and-Integrations.md)** — OAuth 2.0 + PKCE + DPAPI tokens, EDDN (14 schemas), EDSM/Inara, Spansh, EDCD BGS Tick (`tick.edcd.io`) & EliteBGS, Ardent, EDAstro/Canonn, Discord, and Galpedia
 - **[Diagnostics & Troubleshooting](wiki/Diagnostics-and-Troubleshooting.md)** — 3 Diagnostics accordions, secret redaction rules, Support ZIP, Crash Dialog, and common fixes
-- **[Architecture, Security & Testing](wiki/Architecture-and-Testing.md)** — Modular layout, concurrency/immutable snapshots, deterministic shutdown order, DPAPI model, and 46 CI test suites
+- **[Architecture, Security & Testing](wiki/Architecture-and-Testing.md)** — Modular layout (`HUDnopy.Core` + Desktop), concurrency/immutable snapshots, deterministic shutdown order, DPAPI model, and 47 CI test suites
 
 ---
 

@@ -29,6 +29,7 @@ using Forms = System.Windows.Forms;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
+using HUDnopy.UI.Converters;
 
 namespace HUDnopy;
 

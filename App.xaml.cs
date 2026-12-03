@@ -38,7 +38,9 @@ public partial class App : System.Windows.Application
 
         try
         {
-            var services = new ApplicationServices();
+            var services = new ApplicationServices(
+                themeApplier: new HUDnopy.UI.WpfThemeApplier(),
+                screenCaptureProvider: new HUDnopy.UI.WindowsScreenCaptureProvider());
             _services = services;
             _activeConfig = services.Configuration.Current;
             AppDiagnosticsLogger.LogStartupBanner(_activeConfig);

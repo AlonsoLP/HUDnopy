@@ -46,11 +46,23 @@ public sealed class ApplicationServices : IDisposable
     public AiCopilotService AiCopilot { get; } = null!;
     public WebServerService WebServer { get; } = null!;
 
-    public ApplicationServices(ConfigService? customConfiguration = null)
+    public ApplicationServices(
+        ConfigService? customConfiguration = null,
+        IHudThemeApplier? themeApplier = null,
+        IScreenCaptureProvider? screenCaptureProvider = null)
     {
         try
         {
-            Configuration = customConfiguration ?? new ConfigService();
+            if (customConfiguration is not null)
+            {
+                if (themeApplier is not null)
+                    customConfiguration.ThemeApplier = themeApplier;
+                Configuration = customConfiguration;
+            }
+            else
+            {
+                Configuration = new ConfigService(themeApplier);
+            }
             Bindings = new BindingsService(Configuration);
             InputSimulator = new InputSimulatorService(Bindings, Configuration);
             GameEvents = new GameEventHub();
@@ -80,7 +92,8 @@ public sealed class ApplicationServices : IDisposable
             {
                 OfflineWhisperStt = WhisperStt,
                 Galpedia = Galpedia,
-                CockpitRadio = CockpitRadio
+                CockpitRadio = CockpitRadio,
+                ScreenCaptureProvider = screenCaptureProvider
             };
             WebServer = new WebServerService(Configuration, ShipState, Bindings, InputSimulator, Alerts, SpanshSystemData, AiCopilot, GalaxyStatus, Galnet, EliteBgsWatchlist, ArdentMarket, EdastroCanonn, CommunitySync, AlertSpeech, FrontierCapi, Discord)
             {

@@ -109,6 +109,7 @@ internal static partial class Program
         await RunTestAsync("44. Block F Controls, Bindings, Input, QR, Security & Config Hardening", TestBlockFControlsInputSecurityConfigAsync);
         await RunTestAsync("45. Block G WebServer Concurrency, Security, Endpoints, Web HUD & PWA Hardening", TestBlockGWebServerAndPwaHardeningAsync);
         await RunTestAsync("46. Block H Desktop UI, Localization, Docs & Installer Hardening", TestBlockHDesktopUiLocalizationAndDocsAsync);
+        RunTest("47. Architecture Isolation: HUDnopy.Core has 0 WPF/WinForms/Drawing refs & shared metadata", TestCoreArchitectureIsolation);
         }
         finally
         {
@@ -231,11 +232,14 @@ internal static partial class Program
         throw new DirectoryNotFoundException("Could not locate HUDnopy.csproj repository root.");
     }
 
+    private static string GetLanguagesDirectory() =>
+        Path.Combine(FindRepoRoot(), "HUDnopy.Core", "Resources", "Languages");
+
     private static Dictionary<string, Dictionary<string, string>> LoadLanguageSections(string lang)
     {
         if (CachedLanguageSections.TryGetValue(lang, out var cached))
             return cached;
-        string path = Path.Combine(FindRepoRoot(), "Resources", "Languages", $"{lang}.json");
+        string path = Path.Combine(GetLanguagesDirectory(), $"{lang}.json");
         Assert(File.Exists(path), $"Missing language file: {path}");
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         var sections = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);

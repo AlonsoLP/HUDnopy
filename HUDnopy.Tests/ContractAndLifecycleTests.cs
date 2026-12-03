@@ -36,7 +36,7 @@ internal static partial class Program
         string repoRoot = FindRepoRoot();
         string xamlPath = Path.Combine(repoRoot, "MainWindow.xaml");
         string locCsPath = Path.Combine(repoRoot, "UI", "MainWindow.Localization.cs");
-        string enJsonPath = Path.Combine(repoRoot, "Resources", "Languages", "en-GB.json");
+        string enJsonPath = Path.Combine(GetLanguagesDirectory(), "en-GB.json");
 
         string xamlText = File.ReadAllText(xamlPath, Encoding.UTF8);
         string locCsText = File.ReadAllText(locCsPath, Encoding.UTF8);
@@ -107,7 +107,7 @@ internal static partial class Program
         string repoRoot = FindRepoRoot();
         string html = File.ReadAllText(Path.Combine(repoRoot, "Web", "index.html"), Encoding.UTF8);
         string js = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"), Encoding.UTF8);
-        using var enDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(repoRoot, "Resources", "Languages", "en-GB.json"), Encoding.UTF8));
+        using var enDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(GetLanguagesDirectory(), "en-GB.json"), Encoding.UTF8));
 
         var sectionMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {

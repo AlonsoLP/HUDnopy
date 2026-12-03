@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>HUDnopy</RootNamespace>
+    <AssemblyName>HUDnopy.Core</AssemblyName>
+    <Description>HUDnopy headless core engine (telemetry, localization, alerts, audio/radio, integrations, AI copilot, and HTTPS Web server).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HUDnopy" />
+    <InternalsVisibleTo Include="HUDnopy.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="NAudio" Version="3.3.0" />
+    <PackageReference Include="System.Speech" Version="10.0.15" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\Languages\*.json" LogicalName="HUDnopy.Resources.Languages.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\HUDnopy.ico" Link="HUDnopy.ico" LogicalName="HUDnopy.HUDnopy.ico" />
+    <Content Include="Audio\alert-sound-library.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Web\**\*" Link="Web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -403,11 +403,10 @@ public partial class WebServerService
     {
         try
         {
-            var streamInfo = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/HUDnopy.ico"));
-            if (streamInfo?.Stream != null)
+            using Stream? stream = typeof(WebServerService).Assembly.GetManifestResourceStream("HUDnopy.HUDnopy.ico");
+            if (stream is not null)
             {
-                using var stream = streamInfo.Stream;
-                using var ms = new System.IO.MemoryStream();
+                using var ms = new MemoryStream();
                 stream.CopyTo(ms);
                 return ms.ToArray();
             }
