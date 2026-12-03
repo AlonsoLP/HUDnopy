@@ -19,6 +19,16 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>HUDnopy // MFD WEB HUD</title>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="modulepreload" href="/app.js" />
+  <link rel="modulepreload" href="/js/state.js" />
+  <link rel="modulepreload" href="/js/utils.js" />
+  <link rel="modulepreload" href="/js/audio-radio.js" />
+  <link rel="modulepreload" href="/js/ws.js" />
+  <link rel="modulepreload" href="/js/covas.js" />
+  <link rel="modulepreload" href="/js/operations.js" />
+  <link rel="modulepreload" href="/js/detail-popup.js" />
+  <link rel="modulepreload" href="/js/avionics-maps.js" />
+  <link rel="modulepreload" href="/js/render-core.js" />
 </head>
 <body>
   <header>
@@ -32,8 +42,8 @@
     </div>
     <div class="header-telemetry" id="headerTelemetry"></div>
     <div class="header-quick-tools">
-      <button id="btnWebWakeLock" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webWakeLockTip" title="Mantener pantalla encendida" aria-label="Wake Lock" hidden onclick="toggleWebWakeLock()">☀</button>
-      <button id="btnWebFullscreen" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webFullscreenTip" title="Pantalla completa" aria-label="Fullscreen" hidden onclick="toggleWebFullscreen()">⛶</button>
+      <button id="btnWebWakeLock" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webWakeLockTip" title="Mantener pantalla encendida" aria-label="Wake Lock" hidden data-action="toggle-wake-lock">☀</button>
+      <button id="btnWebFullscreen" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webFullscreenTip" title="Pantalla completa" aria-label="Fullscreen" hidden data-action="toggle-fullscreen">⛶</button>
     </div>
   </header>
   <div id="webLandingPadBanner" hidden></div>
@@ -43,18 +53,18 @@
       <div id="activeAlertBannerTitle"></div>
       <div id="activeAlertBannerMessage"></div>
     </div>
-    <button id="activeAlertBannerDismiss" type="button" class="alert-banner-dismiss" aria-label="Dismiss active alert" onclick="dismissActiveAlertBanner()">×</button>
+    <button id="activeAlertBannerDismiss" type="button" class="alert-banner-dismiss" aria-label="Dismiss active alert" data-action="dismiss-alert-banner">×</button>
   </div>
 
   <div class="workspace layout-left" id="workspace">
     <nav class="tabs">
-      <button class="active" data-nav-key="dashboard" title="Resumen general" aria-label="Panel" onclick="switchTab('dashboard', this)"><span class="nav-icon">⌂</span><span class="nav-label">PANEL</span></button>
-      <button data-nav-key="flight" title="Estado y controles de vuelo" aria-label="Vuelo" onclick="switchTab('flight', this)"><span class="nav-icon">◉</span><span class="nav-label">VUELO</span></button>
-      <button data-nav-key="navigation" title="Sistema actual y ruta" aria-label="Navegación" onclick="switchTab('nav', this)"><span class="nav-icon">⌖</span><span class="nav-label">NAVEGACIÓN</span></button>
-      <button data-nav-key="operations" title="Misiones, minería y colonización" aria-label="Operaciones" onclick="switchTab('operations', this)"><span class="nav-icon">▣</span><span class="nav-label">OPERACIONES</span></button>
-      <button data-nav-key="inventory" title="Carga, materiales, ingenieros y estación" aria-label="Inventario" onclick="switchTab('inventory', this)"><span class="nav-icon">◫</span><span class="nav-label">INVENTARIO</span></button>
-      <button data-nav-key="activity" title="Actividad reciente" aria-label="Actividad" onclick="switchTab('activity', this)"><span class="nav-icon">≡</span><span class="nav-label">ACTIVIDAD</span></button>
-      <button data-nav-key="controls" title="Botonera y asignaciones" aria-label="Botonera" onclick="switchTab('deck', this)"><span class="nav-icon">&#x2328;&#xFE0E;</span><span class="nav-label">BOTONERA</span></button>
+      <button class="active" data-nav-key="dashboard" title="Resumen general" aria-label="Panel" data-action="switch-tab" data-arg="dashboard"><span class="nav-icon">⌂</span><span class="nav-label">PANEL</span></button>
+      <button data-nav-key="flight" title="Estado y controles de vuelo" aria-label="Vuelo" data-action="switch-tab" data-arg="flight"><span class="nav-icon">◉</span><span class="nav-label">VUELO</span></button>
+      <button data-nav-key="navigation" title="Sistema actual y ruta" aria-label="Navegación" data-action="switch-tab" data-arg="nav"><span class="nav-icon">⌖</span><span class="nav-label">NAVEGACIÓN</span></button>
+      <button data-nav-key="operations" title="Misiones, minería y colonización" aria-label="Operaciones" data-action="switch-tab" data-arg="operations"><span class="nav-icon">▣</span><span class="nav-label">OPERACIONES</span></button>
+      <button data-nav-key="inventory" title="Carga, materiales, ingenieros y estación" aria-label="Inventario" data-action="switch-tab" data-arg="inventory"><span class="nav-icon">◫</span><span class="nav-label">INVENTARIO</span></button>
+      <button data-nav-key="activity" title="Actividad reciente" aria-label="Actividad" data-action="switch-tab" data-arg="activity"><span class="nav-icon">≡</span><span class="nav-label">ACTIVIDAD</span></button>
+      <button data-nav-key="controls" title="Botonera y asignaciones" aria-label="Botonera" data-action="switch-tab" data-arg="deck"><span class="nav-icon">&#x2328;&#xFE0E;</span><span class="nav-label">BOTONERA</span></button>
     </nav>
 
   <main>
@@ -67,7 +77,7 @@
         </div>
         <div class="dashboard-overview">
           <div class="hud-card wide-card dashboard-tappable" data-dash-card="vitals" style="padding:10px 12px;"><div id="webDashVitals" class="avionics-vitals-host"></div></div>
-          <div class="hud-card wide-card dashboard-tappable" data-dash-card="session"><h3><span data-dashboard-key="sessionStatsTitle">Resumen financiero y estadístico de la sesión</span><button class="hud-mini-btn" type="button" onclick="resetWebSessionStats()" data-dashboard-tooltip-key="sessionReset" title="Reiniciar sesión">🔄</button></h3><div id="webSessionStatsSummary" style="color:var(--hud-secondary);font-weight:600;">---</div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;"><span id="webGalaxyStatusLine" style="color:var(--hud-muted);font-size:0.8rem;"></span><button class="hud-mini-btn" type="button" onclick="refreshWebGalaxyStatus()" title="Actualizar">🔄</button></div></div>
+          <div class="hud-card wide-card dashboard-tappable" data-dash-card="session"><h3><span data-dashboard-key="sessionStatsTitle">Resumen financiero y estadístico de la sesión</span><button class="hud-mini-btn" type="button" data-action="reset-session-stats" data-dashboard-tooltip-key="sessionReset" title="Reiniciar sesión">🔄</button></h3><div id="webSessionStatsSummary" style="color:var(--hud-secondary);font-weight:600;">---</div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;"><span id="webGalaxyStatusLine" style="color:var(--hud-muted);font-size:0.8rem;"></span><button class="hud-mini-btn" type="button" data-action="refresh-galaxy-status" title="Actualizar">🔄</button></div></div>
           <div class="hud-card wide-card" id="webCapiSummaryCard" hidden><h3>FRONTIER cAPI — FLEET &amp; COMMUNITY GOALS</h3><div id="webCapiSummary" style="color:var(--hud-text);font-size:0.88rem;"></div></div>
           <div class="hud-card dashboard-tappable" data-dash-card="alerts"><h3 data-dashboard-key="visualAlerts">Centro de alertas visuales</h3><div id="alertList" class="alert-list" style="color:var(--hud-muted);">Sin alertas visuales.</div></div>
           <div class="hud-card dashboard-tappable" data-dash-card="route"><h3 data-dashboard-key="nextRoute">Siguiente etapa de ruta</h3><div id="dashRoute">No hay ruta activa</div></div>
@@ -89,19 +99,19 @@
             <div>
               <h3><span data-flight-key="power">Distribución de Energía (Pips)</span></h3>
               <div class="pips-container">
-                <div class="pip-col" onclick="sendCmd('IncreaseSystemsPower')">
+                <div class="pip-col" data-action="send-cmd" data-arg="IncreaseSystemsPower">
                   <div data-flight-key="pipSystems" style="font-size:0.75rem;color:var(--hud-muted);">SIS</div>
                   <div class="pip-val" id="pipSys">2.0</div>
                 </div>
-                <div class="pip-col" onclick="sendCmd('IncreaseEnginesPower')">
+                <div class="pip-col" data-action="send-cmd" data-arg="IncreaseEnginesPower">
                   <div data-flight-key="pipEngines" style="font-size:0.75rem;color:var(--hud-muted);">MOT</div>
                   <div class="pip-val" id="pipEng">2.0</div>
                 </div>
-                <div class="pip-col" onclick="sendCmd('IncreaseWeaponsPower')">
+                <div class="pip-col" data-action="send-cmd" data-arg="IncreaseWeaponsPower">
                   <div data-flight-key="pipWeapons" style="font-size:0.75rem;color:var(--hud-muted);">ARM</div>
                   <div class="pip-val" id="pipWep">2.0</div>
                 </div>
-                <div class="pip-col" onclick="sendCmd('ResetPowerDistribution')">
+                <div class="pip-col" data-action="send-cmd" data-arg="ResetPowerDistribution">
                   <div style="font-size:0.75rem;color:var(--hud-muted);">RST</div>
                   <div class="pip-val">⚖</div>
                 </div>
@@ -125,16 +135,16 @@
           <div class="status-matrix" id="statusMatrix"></div>
           <h3 style="margin-top:20px;"><span data-flight-key="quickActions">Acciones rápidas de vuelo y defensa</span></h3>
           <div class="deck-grid flight-action-grid">
-            <button class="deck-button" onclick="sendCmd('Supercruise')" data-flight-key="supercruise">🚀 Supercrucero</button>
-            <button class="deck-button" onclick="sendCmd('HyperSuperCombination')" data-flight-key="fsdJump">✦ Salto FSD</button>
-            <button class="deck-button" onclick="sendCmd('TargetNextRouteSystem')" data-flight-key="nextSystem">🧭 Siguiente Sistema</button>
-            <button class="deck-button" onclick="sendCmd('DeployHeatSink')" data-flight-key="heatSink">❄ Eyector Térmico</button>
-            <button class="deck-button" onclick="sendCmd('FireChaffLauncher')" data-flight-key="chaff">✨ Lanzar Chaff</button>
-            <button class="deck-button" onclick="sendCmd('UseShieldCell')" data-flight-key="shieldCell">🛡 Célula Escudo</button>
-            <button class="deck-button" onclick="sendCmd('SetSpeedZero')" data-flight-key="stop">⏹ Parada 0%</button>
-            <button class="deck-button" onclick="sendCmd('SetSpeed75')" data-flight-key="cruise">⏩ Crucero 75%</button>
-            <button class="deck-button" onclick="sendCmd('GalaxyMapOpen')" data-flight-key="galaxyMap">🌌 Mapa Galáctico</button>
-            <button class="deck-button" onclick="sendCmd('SystemMapOpen')" data-flight-key="systemMap">🪐 Mapa del Sistema</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="Supercruise" data-flight-key="supercruise">🚀 Supercrucero</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="HyperSuperCombination" data-flight-key="fsdJump">✦ Salto FSD</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="TargetNextRouteSystem" data-flight-key="nextSystem">🧭 Siguiente Sistema</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="DeployHeatSink" data-flight-key="heatSink">❄ Eyector Térmico</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="FireChaffLauncher" data-flight-key="chaff">✨ Lanzar Chaff</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="UseShieldCell" data-flight-key="shieldCell">🛡 Célula Escudo</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="SetSpeedZero" data-flight-key="stop">⏹ Parada 0%</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="SetSpeed75" data-flight-key="cruise">⏩ Crucero 75%</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="GalaxyMapOpen" data-flight-key="galaxyMap">🌌 Mapa Galáctico</button>
+            <button class="deck-button" data-action="send-cmd" data-arg="SystemMapOpen" data-flight-key="systemMap">🪐 Mapa del Sistema</button>
           </div>
         </div>
         <div class="hud-card full-width-card module-section" data-section-title="Módulos y vehículos" data-section-key="ship-modules">
@@ -168,7 +178,7 @@
           </div>
         </div>
         <div class="hud-card full-width-card operations-section module-section" data-section-title="Combate y Masacres" data-section-key="combat">
-          <h3><span data-operations-key="combatTitle">Sesión de combate, recompensas y masacres</span><button class="hud-mini-btn" type="button" onclick="resetWebCombatSession()" data-operations-tooltip-key="miningResetSession" title="Reiniciar sesión">🔄</button></h3>
+          <h3><span data-operations-key="combatTitle">Sesión de combate, recompensas y masacres</span><button class="hud-mini-btn" type="button" data-action="reset-combat-session" data-operations-tooltip-key="miningResetSession" title="Reiniciar sesión">🔄</button></h3>
           <p id="webCombatSessionStats" style="color:var(--hud-secondary);font-weight:700;margin-bottom:10px;"></p>
           <div class="hud-split-2">
             <div class="table-scroll"><table class="hud-table">
@@ -193,15 +203,15 @@
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
         <input id="deckSearch" class="deck-search" style="margin:0;flex:1;" type="search" placeholder="Buscar botones..." aria-label="Buscar botones de la botonera" />
         <label style="display:inline-flex;align-items:center;gap:6px;color:var(--hud-text);font-size:0.84rem;cursor:pointer;">
-          <input id="webAutoContextDeck" type="checkbox" onchange="toggleWebAutoContextDeck(this.checked)" />
+          <input id="webAutoContextDeck" type="checkbox" data-change-action="toggle-auto-context-deck" />
           <span data-deck-key="autoContext">Cambio contextual automático</span>
         </label>
         <label style="display:inline-flex;align-items:center;gap:6px;color:var(--hud-text);font-size:0.84rem;cursor:pointer;">
-          <input id="webLocalSfxToggle" type="checkbox" onchange="toggleWebLocalSfx(this.checked)" />
+          <input id="webLocalSfxToggle" type="checkbox" data-change-action="toggle-local-sfx" />
           <span data-flight-key="audioWebLocalSfx">SFX locales en tablet/navegador</span>
         </label>
         <label id="webHapticsToggleWrap" style="display:inline-flex;align-items:center;gap:6px;color:var(--hud-text);font-size:0.84rem;cursor:pointer;" hidden>
-          <input id="webHapticsToggle" type="checkbox" onchange="toggleWebHaptics(this.checked)" />
+          <input id="webHapticsToggle" type="checkbox" data-change-action="toggle-haptics" />
           <span data-flight-key="webHapticsToggle">Vibración háptica</span>
         </label>
       </div>
@@ -226,18 +236,18 @@
                 <div class="nav-telemetry-item"><div class="nav-telemetry-label" data-flight-key="surface">TELEMETRÍA DE SUPERFICIE</div><div class="nav-telemetry-value" id="navCoords">Sin telemetría de superficie activa</div></div>
               </div>
               <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="deck-button" style="flex:1;min-height:52px;" onclick="sendCmd('GalaxyMapOpen')" data-flight-key="galaxyMap">🌌 Mapa Galáctico</button>
-                <button class="deck-button" style="flex:1;min-height:52px;" onclick="sendCmd('SystemMapOpen')" data-flight-key="systemMap">🪐 Mapa del Sistema</button>
-                <button class="deck-button" style="flex:1;min-height:52px;" onclick="sendCmd('ExplorationFSSEnter')" data-flight-key="fss">📡 Escáner FSS</button>
-                <button class="deck-button" style="flex:1;min-height:52px;" onclick="sendCmd('TargetNextRouteSystem')" data-flight-key="nextSystem">🧭 Siguiente Sistema</button>
+                <button class="deck-button" style="flex:1;min-height:52px;" data-action="send-cmd" data-arg="GalaxyMapOpen" data-flight-key="galaxyMap">🌌 Mapa Galáctico</button>
+                <button class="deck-button" style="flex:1;min-height:52px;" data-action="send-cmd" data-arg="SystemMapOpen" data-flight-key="systemMap">🪐 Mapa del Sistema</button>
+                <button class="deck-button" style="flex:1;min-height:52px;" data-action="send-cmd" data-arg="ExplorationFSSEnter" data-flight-key="fss">📡 Escáner FSS</button>
+                <button class="deck-button" style="flex:1;min-height:52px;" data-action="send-cmd" data-arg="TargetNextRouteSystem" data-flight-key="nextSystem">🧭 Siguiente Sistema</button>
               </div>
               <div id="webSystemNoteCard" class="hud-card" style="margin-top:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
                   <h3 style="margin:0;" data-flight-key="systemNoteTitle">Cuaderno de bitácora (Nota del sistema)</h3>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                    <button class="deck-button icon-action-btn" onclick="openWebInaraCurrentSystem()" title="Inara">🌐</button>
-                    <button class="deck-button icon-action-btn" onclick="fetchWebEdsmIntel()" data-flight-tooltip-key="edsmIntelBtn" title="Tráfico EDSM">🛰</button>
-                    <button class="deck-button icon-action-btn" onclick="saveWebSystemNote()" data-flight-tooltip-key="saveNote" title="Guardar nota">💾</button>
+                    <button class="deck-button icon-action-btn" data-action="open-inara-system" title="Inara">🌐</button>
+                    <button class="deck-button icon-action-btn" data-action="fetch-edsm-intel" data-flight-tooltip-key="edsmIntelBtn" title="Tráfico EDSM">🛰</button>
+                    <button class="deck-button icon-action-btn" data-action="save-system-note" data-flight-tooltip-key="saveNote" title="Guardar nota">💾</button>
                   </div>
                 </div>
                 <p id="webEdsmTrafficText" style="color:var(--hud-secondary);font-weight:700;margin-bottom:6px;" hidden></p>
@@ -253,14 +263,14 @@
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                   <h3 style="margin:0;" data-flight-key="galpediaTitle">Galpedia — Historia de la estación</h3>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                    <button class="deck-button icon-action-btn" onclick="speakWebGalpedia(false)" data-flight-tooltip-key="galpediaSpeakTooltip" title="Leer historia en voz alta">🔊</button>
+                    <button class="deck-button icon-action-btn" data-action="speak-galpedia" data-arg="false" data-flight-tooltip-key="galpediaSpeakTooltip" title="Leer historia en voz alta">🔊</button>
                     <a id="webGalpediaWikiLink" href="#" target="_blank" rel="noopener" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaWikiTooltip" title="Abrir artículo completo" hidden>📖</a>
                     <a id="webGalpediaInaraLink" href="https://inara.cz/elite/stations/" target="_blank" rel="noopener" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaInaraTooltip" title="Abrir estación en Inara">🌐</a>
                   </div>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-                  <input id="webGalpediaInput" type="search" data-flight-placeholder="galpediaSearchPlaceholder" placeholder="Nombre de estación (ej. Jameson Memorial)..." style="flex:1;min-width:160px;min-height:38px;" onkeydown="if(event.key==='Enter'){lookupWebGalpedia();}" />
-                  <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="lookupWebGalpedia()" data-flight-key="galpediaSearchBtn">🔍 Consultar</button>
+                  <input id="webGalpediaInput" type="search" data-flight-placeholder="galpediaSearchPlaceholder" placeholder="Nombre de estación (ej. Jameson Memorial)..." style="flex:1;min-width:160px;min-height:38px;" data-enter-action="lookup-galpedia" />
+                  <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="lookup-galpedia" data-flight-key="galpediaSearchBtn">🔍 Consultar</button>
                 </div>
                 <p id="webGalpediaHeading" style="color:var(--hud-secondary);font-weight:700;margin:0 0 4px 0;" hidden></p>
                 <p id="webGalpediaSummary" style="color:var(--hud-text);font-size:0.86rem;line-height:1.45;margin:0;"></p>
@@ -270,7 +280,7 @@
               <div id="webBgsCard" class="hud-card">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
                   <h3 style="margin:0;" data-flight-key="bgsTitle">Facciones del sistema (BGS) y Powerplay</h3>
-                  <button id="btnWebRefreshEliteBgs" class="deck-button icon-action-btn" onclick="refreshWebEliteBgs()" title="Actualizar BGS" hidden>🔄</button>
+                  <button id="btnWebRefreshEliteBgs" class="deck-button icon-action-btn" data-action="refresh-elite-bgs" title="Actualizar BGS" hidden>🔄</button>
                 </div>
                 <p id="webPowerplaySummary" style="color:var(--hud-secondary);font-weight:700;margin-bottom:4px;"></p>
                 <p id="webBgsTickInfo" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:4px;"></p>
@@ -320,9 +330,9 @@
               </select>
               <input id="webSpanshRouteDest" type="text" data-flight-placeholder="spanshRouteDestPlaceholder" placeholder="Sistema de destino..." style="min-width:160px;" />
               <input id="webSpanshRouteRange" type="text" data-min="5" data-max="500" maxlength="6" value="50" inputmode="decimal" data-input-mode="udecimal" style="width:70px;" />
-              <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="plotWebSpanshRoute()" data-flight-key="spanshPlotRoute">🧭 Calcular ruta</button>
-              <button class="deck-button icon-action-btn" onclick="document.getElementById('webSpanshCsvInput').click()" data-flight-tooltip-key="spanshImportCsv" title="Importar CSV">📂</button>
-              <input id="webSpanshCsvInput" type="file" accept=".csv,text/csv" hidden onchange="importWebSpanshCsv(this)" />
+              <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="plot-spansh-route" data-flight-key="spanshPlotRoute">🧭 Calcular ruta</button>
+              <button class="deck-button icon-action-btn" data-action="trigger-click" data-target-id="webSpanshCsvInput" data-flight-tooltip-key="spanshImportCsv" title="Importar CSV">📂</button>
+              <input id="webSpanshCsvInput" type="file" accept=".csv,text/csv" hidden data-change-action="import-spansh-csv" />
               <label style="display:inline-flex;align-items:center;gap:5px;color:var(--hud-text);font-size:0.84rem;cursor:pointer;">
                 <input id="webSpanshAutoCopy" type="checkbox" checked />
                 <span data-flight-key="spanshAutoCopy">Auto-copiar siguiente salto</span>
@@ -353,7 +363,7 @@
           </div>
           <div id="webSystemMapSection" style="padding:10px;border:1px solid var(--hud-border);background:#080B10;margin-bottom:10px;" hidden>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-              <button id="btnWebToggleSystemMap" type="button" class="deck-button" onclick="toggleWebSystemMap()" style="padding:6px 12px;min-height:38px;font-size:0.84em;font-weight:700;letter-spacing:0.05em;">🗺 2D SYSTEM MAP &nbsp;▴</button>
+              <button id="btnWebToggleSystemMap" type="button" class="deck-button" data-action="toggle-system-map" style="padding:6px 12px;min-height:38px;font-size:0.84em;font-weight:700;letter-spacing:0.05em;">🗺 2D SYSTEM MAP &nbsp;▴</button>
               <span id="webSystemMapLegend" style="color:var(--hud-muted);font-size:0.78em;">ELW / WW / BIO / HIGH-G</span>
             </div>
             <div id="webSystemMapBody">
@@ -379,14 +389,14 @@
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
                 <input id="webTargetLat" type="text" data-min="-90" data-max="90" maxlength="10" inputmode="decimal" data-input-mode="decimal" data-allow-empty="true" placeholder="LAT" style="width:110px;" />
                 <input id="webTargetLon" type="text" data-min="-180" data-max="180" maxlength="11" inputmode="decimal" data-input-mode="decimal" data-allow-empty="true" placeholder="LON" style="width:110px;" />
-                <button class="deck-button icon-action-btn" onclick="targetWebLastExoSample()" data-flight-tooltip-key="targetLastExo" title="Última muestra Exo">🎯</button>
+                <button class="deck-button icon-action-btn" data-action="target-last-exo" data-flight-tooltip-key="targetLastExo" title="Última muestra Exo">🎯</button>
               </div>
               <p id="webSurfaceCompassTape" style="color:var(--hud-accent);font-family:Consolas,monospace;font-weight:700;margin-bottom:4px;" hidden></p>
               <p id="webSurfaceGuidance" style="color:var(--hud-secondary);font-weight:700;margin-bottom:12px;"></p>
               <h4 style="color:var(--hud-accent);margin-bottom:6px;" data-flight-key="surfaceBookmarksTitle">Marcadores de superficie</h4>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
                 <input id="webBookmarkLabel" type="text" data-flight-placeholder="bookmarkLabelPlaceholder" placeholder="Etiqueta del marcador..." style="min-width:170px;" />
-                <button class="deck-button icon-action-btn" onclick="saveWebSurfaceBookmark()" data-flight-tooltip-key="saveBookmark" title="Guardar posición actual">📍</button>
+                <button class="deck-button icon-action-btn" data-action="save-surface-bookmark" data-flight-tooltip-key="saveBookmark" title="Guardar posición actual">📍</button>
               </div>
               <div class="table-scroll"><table class="hud-table">
                 <thead><tr><th data-translation-key="system">Sistema</th><th data-translation-key="body">Cuerpo</th><th data-translation-key="label">Etiqueta</th><th data-translation-key="coordinates">Coordenadas</th><th></th></tr></thead>
@@ -443,16 +453,16 @@
         <div class="hud-card full-width-card module-section" data-section-title="Servicios Spansh" data-section-key="spansh-services">
           <h3><span data-flight-key="spanshServicesTitle">Buscador de Servicios Cercanos (Spansh)</span></h3>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-            <button class="deck-button" style="min-height:42px;padding:0 12px;" onclick="searchWebSpanshService('material_trader')">🔄 Material Trader</button>
-            <button class="deck-button" style="min-height:42px;padding:0 12px;" onclick="searchWebSpanshService('tech_broker')">🧬 Tech Broker</button>
-            <button class="deck-button" style="min-height:42px;padding:0 12px;" onclick="searchWebSpanshService('interstellar_factors')">⚖ Interstellar Factors</button>
-            <button class="deck-button" style="min-height:42px;padding:0 12px;" onclick="searchWebSpanshService('tritium')">⛽ Tritium</button>
+            <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="material_trader">🔄 Material Trader</button>
+            <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="tech_broker">🧬 Tech Broker</button>
+            <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="interstellar_factors">⚖ Interstellar Factors</button>
+            <button class="deck-button" style="min-height:42px;padding:0 12px;" data-action="spansh-service" data-arg="tritium">⛽ Tritium</button>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
             <select id="webSpanshItemType"><option value="module" data-flight-key="spanshTypeModule">Módulo</option><option value="ship" data-flight-key="spanshTypeShip">Nave</option></select>
             <input id="webSpanshItemQuery" type="search" data-flight-placeholder="spanshItemPlaceholder" placeholder="5A Frame Shift Drive / Anaconda..." style="min-width:190px;" />
             <label style="color:var(--hud-text);font-size:0.84rem;display:inline-flex;align-items:center;gap:4px;"><input id="webSpanshItemLyr" type="checkbox" /> Li Yong-Rui (-15%)</label>
-            <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="searchWebSpanshItem()" data-flight-key="spanshSearchItem">🔍 Buscar</button>
+            <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-spansh-item" data-flight-key="spanshSearchItem">🔍 Buscar</button>
           </div>
           <p id="webSpanshServiceStatus" style="color:var(--hud-muted);margin-bottom:8px;"></p>
           <div class="table-scroll" hidden><table class="hud-table">
@@ -463,7 +473,7 @@
             <h4 style="color:var(--hud-accent);margin-bottom:8px;" data-flight-key="spanshDeepSearchTitle">Exploración profunda: Cuerpos, Portanaves (Spansh) y DSSA (EDAstro)</h4>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <input id="webSpanshBodyQuery" type="search" data-flight-placeholder="spanshBodyPlaceholder" placeholder="Selenium, Polonium..." style="min-width:160px;" />
-              <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="searchWebSpanshBodies()" data-flight-key="spanshSearchBodiesBtn">🪐 Buscar Cuerpos</button>
+              <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-spansh-bodies" data-flight-key="spanshSearchBodiesBtn">🪐 Buscar Cuerpos</button>
               <select id="webSpanshCarrierService">
                 <option value="Vista Genomics">Vista Genomics</option>
                 <option value="Universal Cartographics">Universal Cartographics</option>
@@ -471,8 +481,8 @@
                 <option value="Refuel">Refuel</option>
                 <option value="Shipyard">Shipyard</option>
               </select>
-              <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="searchWebSpanshCarriers()" data-flight-key="spanshSearchCarriersBtn">🚢 Buscar Carriers</button>
-              <button id="btnWebNearestDssa" class="deck-button" style="min-height:38px;padding:0 12px;" onclick="fetchWebNearestDssa()" data-flight-key="edastroDssaBtn">🛰 DSSA Cercanos (EDAstro)</button>
+              <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-spansh-carriers" data-flight-key="spanshSearchCarriersBtn">🚢 Buscar Carriers</button>
+              <button id="btnWebNearestDssa" class="deck-button" style="min-height:38px;padding:0 12px;" data-action="fetch-nearest-dssa" data-flight-key="edastroDssaBtn">🛰 DSSA Cercanos (EDAstro)</button>
             </div>
             <p id="webDeepSearchStatus" style="color:var(--hud-muted);margin-bottom:8px;"></p>
             <div class="table-scroll" hidden><table class="hud-table">
@@ -520,8 +530,8 @@
                 <input id="webMiningTargets" type="text" style="min-width:170px;flex:1;" />
                 <span data-operations-key="miningMinPctLabel" style="color:var(--hud-muted);font-size:0.84rem;">Mín. %:</span>
                 <input id="webMiningMinPercent" type="text" data-min="1" data-max="90" maxlength="2" value="25" inputmode="numeric" data-input-mode="int" style="width:68px;" />
-                <button class="deck-button icon-action-btn" onclick="saveWebMiningFilter()" data-operations-tooltip-key="miningApplyFilter" title="Aplicar">✔</button>
-                <button class="deck-button icon-action-btn" onclick="resetWebMiningSession()" data-operations-tooltip-key="miningResetSession" title="Reiniciar sesión">🔄</button>
+                <button class="deck-button icon-action-btn" data-action="save-mining-filter" data-operations-tooltip-key="miningApplyFilter" title="Aplicar">✔</button>
+                <button class="deck-button icon-action-btn" data-action="reset-mining-session" data-operations-tooltip-key="miningResetSession" title="Reiniciar sesión">🔄</button>
               </div>
               <p id="webMiningSessionStats" style="color:var(--hud-secondary);margin-bottom:8px;"></p>
               <div id="webMiningRefinedBar" class="seg-bar-host" hidden></div>
@@ -543,7 +553,7 @@
                   <option value="Low Temperature Diamonds">Low Temperature Diamonds</option>
                   <option value="Void Opals">Void Opals</option>
                 </select>
-                <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="searchWebSpanshMining()" data-operations-key="spanshMiningBtn">⛏ Buscar anillos</button>
+                <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-spansh-mining" data-operations-key="spanshMiningBtn">⛏ Buscar anillos</button>
               </div>
               <p id="webSpanshMiningStatus" style="color:var(--hud-muted);margin-bottom:6px;"></p>
               <div class="table-scroll" hidden><table class="hud-table">
@@ -559,7 +569,7 @@
           <p id="colonisationProgress" style="color:var(--hud-muted);margin-bottom:8px;">Progreso: ---</p>
           <div id="webColonisationBar" class="seg-bar-host" hidden></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-            <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="searchWebColonisationSupplier()" data-operations-key="colonisationFindSupplier">🛒 Buscar proveedor cercano (Spansh)</button>
+            <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-colonisation-supplier" data-operations-key="colonisationFindSupplier">🛒 Buscar proveedor cercano (Spansh)</button>
           </div>
           <div style="margin-bottom:12px;">
             <p id="webColonisationSupplierStatus" style="color:var(--hud-secondary);margin-bottom:6px;"></p>
@@ -607,7 +617,7 @@
           </select>
           <div style="display:flex;gap:6px;align-items:center;">
             <input id="webWishlistTarget" type="text" data-min="1" data-max="300" maxlength="3" value="50" inputmode="numeric" data-input-mode="int" style="width:74px;" title="Objetivo de seguimiento" />
-            <button id="btnWebToggleWishlist" class="deck-button icon-action-btn" onclick="toggleSelectedWebMaterialWishlist()" title="Seguir / Quitar">★</button>
+            <button id="btnWebToggleWishlist" class="deck-button icon-action-btn" data-action="toggle-material-wishlist" title="Seguir / Quitar">★</button>
           </div>
         </div>
         <p id="materialsFilterStatus" style="color:var(--hud-muted);font-size:0.78rem;margin-bottom:8px;"></p>
@@ -624,9 +634,9 @@
               <h4 style="color:var(--hud-accent);margin-bottom:8px;"><span data-operations-key="wishlistPlannerTitle">Lista de la compra de ingeniería (Wishlist)</span></h4>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                 <select id="webEngineeringBlueprint" style="width:auto;max-width:100%;"></select>
-                <button class="deck-button icon-action-btn" onclick="updateWebWishlist('add')" data-operations-tooltip-key="wishlistAddBtn" title="Añadir plano">➕</button>
-                <button class="deck-button icon-action-btn" onclick="updateWebWishlist('clear')" data-operations-tooltip-key="wishlistClearBtn" title="Limpiar">🗑</button>
-                <button class="deck-button icon-action-btn" onclick="findWebWishlistTrader()" data-operations-tooltip-key="wishlistFindTraderBtn" title="Material Trader">🔍</button>
+                <button class="deck-button icon-action-btn" data-action="update-wishlist" data-arg="add" data-operations-tooltip-key="wishlistAddBtn" title="Añadir plano">➕</button>
+                <button class="deck-button icon-action-btn" data-action="update-wishlist" data-arg="clear" data-operations-tooltip-key="wishlistClearBtn" title="Limpiar">🗑</button>
+                <button class="deck-button icon-action-btn" data-action="find-wishlist-trader" data-operations-tooltip-key="wishlistFindTraderBtn" title="Material Trader">🔍</button>
               </div>
               <div class="table-scroll"><table class="hud-table">
                 <thead><tr><th data-translation-key="material">Material</th><th data-translation-key="category">Categoría</th><th data-translation-key="required">Necesario</th><th data-translation-key="current">Actual</th><th data-translation-key="status">Estado</th></tr></thead>
@@ -644,8 +654,8 @@
           <p id="backpackStatus" style="color:var(--hud-muted);margin-bottom:2px;">Esperando evento Backpack del Journal.</p>
           <p id="shipLockerStatus" style="color:var(--hud-muted);font-size:0.82rem;margin-bottom:8px;">Esperando datos de la taquilla de la nave.</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-            <input id="webShipLockerSearch" type="search" data-operations-placeholder="shipLockerSearchPlaceholder" placeholder="Buscar en mochila / taquilla..." style="min-width:min(100%, 210px);" oninput="renderWebShipLockerFilter()" />
-            <select id="webOnFootLocationFilter" onchange="renderWebShipLockerFilter()">
+            <input id="webShipLockerSearch" type="search" data-operations-placeholder="shipLockerSearchPlaceholder" placeholder="Buscar en mochila / taquilla..." style="min-width:min(100%, 210px);" data-input-action="ship-locker-filter" />
+            <select id="webOnFootLocationFilter" data-change-action="ship-locker-filter">
               <option value="all" data-operations-key="onFootFilterAll">Todos</option>
               <option value="backpack" data-operations-key="onFootFilterBackpack">Mochila</option>
               <option value="locker" data-operations-key="onFootFilterLocker">Taquilla</option>
@@ -672,7 +682,7 @@
           <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="spanshTradeTitle">Planificador de Rutas Comerciales (Spansh)</h4>
-              <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="plotWebSpanshTrade()" data-operations-key="spanshTradeBtn">💰 Buscar ruta comercial</button>
+              <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="plot-spansh-trade" data-operations-key="spanshTradeBtn">💰 Buscar ruta comercial</button>
             </div>
             <p id="webSpanshTradeStatus" style="color:var(--hud-muted);margin-bottom:6px;"></p>
             <div class="table-scroll" hidden><table class="hud-table">
@@ -685,7 +695,7 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <input id="webArdentCommodity" type="search" data-operations-placeholder="ardentCommodityPlaceholder" placeholder="Mercancía (Platinum, Tritium)..." style="min-width:160px;" />
               <select id="webArdentMode"><option value="sell" data-operations-key="ardentModeSell">💰 Mejor Venta</option><option value="buy" data-operations-key="ardentModeBuy">🛒 Mejor Compra</option></select>
-              <button class="deck-button" style="min-height:38px;padding:0 12px;" onclick="searchWebArdentMarket()" data-operations-key="ardentSearchBtn">🔍 Consultar Ardent</button>
+              <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-ardent-market" data-operations-key="ardentSearchBtn">🔍 Consultar Ardent</button>
             </div>
             <p id="webArdentStatus" style="color:var(--hud-muted);margin-bottom:6px;"></p>
             <div class="table-scroll" hidden><table class="hud-table">
@@ -730,10 +740,10 @@
         <div class="hud-card module-section" data-section-title="Copiloto IA" data-section-key="ai-copilot">
           <h3><span data-operations-key="aiCopilotTitle">Copiloto IA Conversacional (COVAS)</span></h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-            <button class="deck-button icon-action-btn" onclick="speakWebGalnet(true)" data-operations-tooltip-key="galnetStop" title="Detener voz">⏹</button>
-            <button class="deck-button icon-action-btn" onclick="copyWebAiChat()" data-operations-tooltip-key="aiCopyChatBtn" title="Copiar chat">📋</button>
-            <button class="deck-button icon-action-btn" onclick="exportWebAiChat()" data-operations-tooltip-key="aiExportChatBtn" title="Exportar chat">📝</button>
-            <button class="deck-button icon-action-btn" onclick="runWebAiQuick('clear')" data-operations-tooltip-key="aiClearChat" title="Limpiar">🧹</button>
+            <button class="deck-button icon-action-btn" data-action="speak-galnet" data-arg="true" data-operations-tooltip-key="galnetStop" title="Detener voz">⏹</button>
+            <button class="deck-button icon-action-btn" data-action="copy-ai-chat" data-operations-tooltip-key="aiCopyChatBtn" title="Copiar chat">📋</button>
+            <button class="deck-button icon-action-btn" data-action="export-ai-chat" data-operations-tooltip-key="aiExportChatBtn" title="Exportar chat">📝</button>
+            <button class="deck-button icon-action-btn" data-action="ai-quick" data-arg="clear" data-operations-tooltip-key="aiClearChat" title="Limpiar">🧹</button>
           </div>
           <div id="webAiVisualizer" class="audio-viz-box" style="margin-bottom:10px;">
             <div class="audio-viz-meta"><span id="webAiVizBeacon" class="audio-viz-beacon">● STANDBY</span><span id="webAiVizSub" class="audio-viz-sub">COVAS ready</span></div>
@@ -741,15 +751,15 @@
           </div>
           <div id="webAiChatLog" class="web-ai-chat-log"></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <input id="webAiPrompt" type="text" data-operations-placeholder="aiPromptPlaceholder" placeholder="Pregunta a COVAS o da una orden..." style="flex:1;min-width:180px;padding:8px 10px;background:#080A0E;color:var(--hud-text);border:1px solid var(--hud-border);" onkeydown="if(event.key==='Enter')sendWebAiPrompt();" />
-            <button id="btnWebAiVision" class="deck-button icon-action-btn" onclick="sendWebAiVision()" data-operations-tooltip-key="aiVisionBtn" title="Analizar pantalla">👁</button>
-            <button id="btnWebAiHandsFree" class="deck-button icon-action-btn" onclick="toggleWebAiHandsFree()" data-operations-tooltip-key="aiHandsFreeBtn" title="Manos libres">🎙</button>
-            <button id="btnWebAiMic" class="deck-button icon-action-btn" onclick="toggleWebAiVoice()" data-operations-tooltip-key="aiVoiceBtn" title="Hablar">🎤</button>
-            <button id="btnWebAiSend" class="deck-button icon-action-btn" onclick="sendWebAiPrompt()" data-operations-tooltip-key="aiSend" title="Enviar">➤</button>
+            <input id="webAiPrompt" type="text" data-operations-placeholder="aiPromptPlaceholder" placeholder="Pregunta a COVAS o da una orden..." style="flex:1;min-width:180px;padding:8px 10px;background:#080A0E;color:var(--hud-text);border:1px solid var(--hud-border);" data-enter-action="send-ai-prompt" />
+            <button id="btnWebAiVision" class="deck-button icon-action-btn" data-action="send-ai-vision" data-operations-tooltip-key="aiVisionBtn" title="Analizar pantalla">👁</button>
+            <button id="btnWebAiHandsFree" class="deck-button icon-action-btn" data-action="toggle-ai-handsfree" data-operations-tooltip-key="aiHandsFreeBtn" title="Manos libres">🎙</button>
+            <button id="btnWebAiMic" class="deck-button icon-action-btn" data-action="toggle-ai-voice" data-operations-tooltip-key="aiVoiceBtn" title="Hablar">🎤</button>
+            <button id="btnWebAiSend" class="deck-button icon-action-btn" data-action="send-ai-prompt" data-operations-tooltip-key="aiSend" title="Enviar">➤</button>
           </div>
         </div>
         <div class="hud-card module-section" data-section-title="GalNet" data-section-key="galnet">
-          <h3><span data-operations-key="galnetTitle">GalNet News</span><span style="display:inline-flex;gap:6px;"><button class="hud-mini-btn" type="button" onclick="refreshWebGalnet()" data-operations-tooltip-key="galnetRefresh" title="Actualizar GalNet">🔄</button><button class="hud-mini-btn" type="button" onclick="speakWebGalnet(false)" data-operations-tooltip-key="galnetSpeak" title="Leer en voz alta">🔊</button><button class="hud-mini-btn" type="button" onclick="speakWebGalnet(true)" data-operations-tooltip-key="galnetStop" title="Detener voz">⏹</button></span></h3>
+          <h3><span data-operations-key="galnetTitle">GalNet News</span><span style="display:inline-flex;gap:6px;"><button class="hud-mini-btn" type="button" data-action="refresh-galnet" data-operations-tooltip-key="galnetRefresh" title="Actualizar GalNet">🔄</button><button class="hud-mini-btn" type="button" data-action="speak-galnet" data-arg="false" data-operations-tooltip-key="galnetSpeak" title="Leer en voz alta">🔊</button><button class="hud-mini-btn" type="button" data-action="speak-galnet" data-arg="true" data-operations-tooltip-key="galnetStop" title="Detener voz">⏹</button></span></h3>
           <div class="hud-split-2">
             <div class="table-scroll"><table class="hud-table">
               <thead><tr><th data-translation-key="date">Fecha</th><th data-translation-key="headline">Titular</th></tr></thead>
@@ -768,25 +778,25 @@
           </div>
           <div id="webRadioNowPlaying" data-operations-key="radioWaitingIcy" style="font-family:Consolas,monospace;font-size:0.86rem;font-weight:600;color:var(--hud-secondary);background:#080C12;border:1px solid var(--hud-border);padding:8px 12px;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">♪ Waiting for ICY stream metadata...</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
-            <button type="button" class="deck-button icon-action-btn" onclick="stepWebRadioStation('prev')" data-flight-tooltip-key="radioPrevTooltip" title="Frecuencia anterior">◀</button>
-            <select id="webRadioStation" onchange="changeWebRadioStation()" style="min-width:min(100%, 210px);min-height:42px;flex:1;max-width:340px;"></select>
-            <button type="button" class="deck-button icon-action-btn" onclick="stepWebRadioStation('next')" data-flight-tooltip-key="radioNextTooltip" title="Siguiente frecuencia">▶</button>
-            <button id="btnWebRadioToggle" type="button" class="deck-button" onclick="toggleWebRadio()" style="min-height:42px;min-width:110px;padding:8px 16px;">▶ Play</button>
-            <button id="btnWebRadioFavorite" type="button" class="deck-button icon-action-btn" onclick="toggleWebRadioFavorite()" data-flight-tooltip-key="radioFavoriteTooltip" title="Favorito">☆</button>
+            <button type="button" class="deck-button icon-action-btn" data-action="radio-step" data-arg="prev" data-flight-tooltip-key="radioPrevTooltip" title="Frecuencia anterior">◀</button>
+            <select id="webRadioStation" data-change-action="change-radio-station" style="min-width:min(100%, 210px);min-height:42px;flex:1;max-width:340px;"></select>
+            <button type="button" class="deck-button icon-action-btn" data-action="radio-step" data-arg="next" data-flight-tooltip-key="radioNextTooltip" title="Siguiente frecuencia">▶</button>
+            <button id="btnWebRadioToggle" type="button" class="deck-button" data-action="toggle-radio" style="min-height:42px;min-width:110px;padding:8px 16px;">▶ Play</button>
+            <button id="btnWebRadioFavorite" type="button" class="deck-button icon-action-btn" data-action="toggle-radio-favorite" data-flight-tooltip-key="radioFavoriteTooltip" title="Favorito">☆</button>
           </div>
           <div id="webRadioPresets" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;"></div>
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-            <button id="btnWebMuteRadio" type="button" class="deck-button icon-action-btn" onclick="toggleWebAudioMute('radio')">🔊</button>
+            <button id="btnWebMuteRadio" type="button" class="deck-button icon-action-btn" data-action="toggle-audio-mute" data-arg="radio">🔊</button>
             <span style="font-size:0.86rem;color:var(--hud-muted);">Vol:</span>
-            <button id="btnWebRadioVolMinus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webRadioVolume', -5, setWebRadioVolume)">−</button>
-            <input id="webRadioVolume" type="range" min="0" max="100" step="5" value="45" onchange="setWebRadioVolume(this.value)" style="flex:1;min-width:110px;" />
-            <button id="btnWebRadioVolPlus" type="button" class="deck-button icon-action-btn" onclick="stepWebSlider('webRadioVolume', 5, setWebRadioVolume)">+</button>
+            <button id="btnWebRadioVolMinus" type="button" class="deck-button icon-action-btn" data-action="radio-vol-step" data-delta="-5">−</button>
+            <input id="webRadioVolume" type="range" min="0" max="100" step="5" value="45" data-change-action="set-radio-volume" style="flex:1;min-width:110px;" />
+            <button id="btnWebRadioVolPlus" type="button" class="deck-button icon-action-btn" data-action="radio-vol-step" data-delta="5">+</button>
             <span id="webRadioVolumeVal" style="min-width:44px;text-align:right;font-weight:700;color:var(--hud-accent);">45 %</span>
           </div>
           <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--hud-muted);">
               <span data-flight-key="radioDspLabel">DSP:</span>
-              <select id="webRadioDspMode" onchange="setWebRadioDsp(this.value)" style="min-height:38px;">
+              <select id="webRadioDspMode" data-change-action="set-radio-dsp" style="min-height:38px;">
                 <option value="hifi" data-flight-key="radioDspHifi">Hi-Fi (Original)</option>
                 <option value="cockpit" data-flight-key="radioDspCockpit">Cabina (Cálido)</option>
                 <option value="comms" data-flight-key="radioDspComms">Comms Subespacial</option>
@@ -794,7 +804,7 @@
             </label>
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--hud-muted);">
               <span data-flight-key="radioSleepLabel">Sleep:</span>
-              <select id="webRadioSleepTimer" onchange="setWebRadioSleep(this.value)" style="min-height:38px;">
+              <select id="webRadioSleepTimer" data-change-action="set-radio-sleep" style="min-height:38px;">
                 <option value="0" data-flight-key="radioSleepOff">Off</option>
                 <option value="15">15 min</option>
                 <option value="30">30 min</option>
@@ -803,11 +813,11 @@
             </label>
           </div>
           <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:0.84rem;color:var(--hud-text);">
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioAutoDuck" type="checkbox" onchange="updateWebRadioOptions()" /> Auto-Duck COVAS</label>
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioSquelch" type="checkbox" onchange="updateWebRadioOptions()" /> <span data-flight-key="radioSquelch">Tuning Squelch</span></label>
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioCombatDuck" type="checkbox" onchange="updateWebRadioOptions()" /> <span data-flight-key="radioCombatDuck">Combat Duck</span></label>
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioWitchspaceStatic" type="checkbox" onchange="updateWebRadioOptions()" /> <span data-flight-key="radioWitchspaceStatic">Witchspace Static</span></label>
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webLocalRadioToggle" type="checkbox" onchange="toggleWebLocalRadioMirror(this.checked)" /> <span data-flight-key="audioWebLocalRadio">Escuchar radio en este navegador</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioAutoDuck" type="checkbox" data-change-action="update-radio-options" /> Auto-Duck COVAS</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioSquelch" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioSquelch">Tuning Squelch</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioCombatDuck" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioCombatDuck">Combat Duck</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webRadioWitchspaceStatic" type="checkbox" data-change-action="update-radio-options" /> <span data-flight-key="radioWitchspaceStatic">Witchspace Static</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input id="webLocalRadioToggle" type="checkbox" data-change-action="toggle-local-radio-mirror" /> <span data-flight-key="audioWebLocalRadio">Escuchar radio en este navegador</span></label>
           </div>
           <div id="webRadioStatus" style="color:var(--hud-muted);font-size:0.84rem;font-weight:600;">Standby</div>
           <div id="webRadioVisualizer" class="audio-viz-box" style="margin-top:10px;">
@@ -826,12 +836,12 @@
       <div class="hud-card module-section" data-section-title="Diario" data-section-key="journal">
         <h3><span data-operations-key="journalTitle">Registro de eventos del diario</span></h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-          <select id="webJournalHistorySelect" onchange="onWebJournalHistoryChange()" style="min-width:min(100%, 210px);flex:1;max-width:340px;"></select>
-          <button class="deck-button icon-action-btn" onclick="refreshWebJournalFiles()" title="Actualizar">🔄</button>
-          <button class="deck-button icon-action-btn" onclick="exportWebJournal('csv')" data-operations-tooltip-key="exportCsv" title="Exportar CSV">📄</button>
-          <button class="deck-button icon-action-btn" onclick="exportWebJournal('json')" data-operations-tooltip-key="exportJson" title="Exportar JSON">{}</button>
-          <button class="deck-button icon-action-btn" onclick="analyzeWebExpedition()" data-operations-tooltip-key="expeditionAnalyzeBtn" title="Estadísticas históricas">📊</button>
-          <button id="btnWebExportExpeditionMd" class="deck-button icon-action-btn" onclick="exportWebExpeditionMarkdown()" data-operations-tooltip-key="expeditionExportMdBtn" title="Informe MD" disabled>📝</button>
+          <select id="webJournalHistorySelect" data-change-action="journal-history-change" style="min-width:min(100%, 210px);flex:1;max-width:340px;"></select>
+          <button class="deck-button icon-action-btn" data-action="refresh-journal-files" title="Actualizar">🔄</button>
+          <button class="deck-button icon-action-btn" data-action="export-journal" data-arg="csv" data-operations-tooltip-key="exportCsv" title="Exportar CSV">📄</button>
+          <button class="deck-button icon-action-btn" data-action="export-journal" data-arg="json" data-operations-tooltip-key="exportJson" title="Exportar JSON">{}</button>
+          <button class="deck-button icon-action-btn" data-action="analyze-expedition" data-operations-tooltip-key="expeditionAnalyzeBtn" title="Estadísticas históricas">📊</button>
+          <button id="btnWebExportExpeditionMd" class="deck-button icon-action-btn" data-action="export-expedition-md" data-operations-tooltip-key="expeditionExportMdBtn" title="Informe MD" disabled>📝</button>
         </div>
         <p id="webExpeditionSummary" style="color:var(--hud-secondary);font-weight:700;margin-bottom:8px;" hidden></p>
         <div class="table-scroll"><table class="hud-table">
@@ -866,11 +876,11 @@
     <div class="bottom-status-right">
       <div id="webServiceHealthStrip" class="service-health-strip" role="button" tabindex="0"
            title="Estado en vivo de integraciones externas (clic para detalles)"
-           onclick="toggleWebServiceHealthOverlay()"
-           onkeydown="onWebServiceHealthStripKeydown(event)"></div>
+           data-action="toggle-service-health"
+           data-keydown-action="service-health-strip-keydown"></div>
       <button id="webStatusBarIssuesPill" type="button" class="status-issues-pill" hidden
               title="Incidencias registradas en esta sesión (clic para ver detalles)"
-              onclick="toggleWebIssuesOverlay()">🐛 0</button>
+              data-action="toggle-issues-overlay">🐛 0</button>
     </div>
   </footer>
 
@@ -878,8 +888,8 @@
     <div class="bottom-popup-header">
       <span class="bottom-popup-title" data-flight-key="svcHealthTitle">ESTADO DE SERVICIOS EXTERNOS</span>
       <div class="bottom-popup-actions">
-        <button id="btnWebRefreshServicesHealth" type="button" class="deck-button icon-action-btn" data-flight-tooltip-key="svcHealthSyncTooltip" title="Sincronizar servicios activos" onclick="refreshWebServicesHealth()">🔄</button>
-        <button type="button" class="deck-button icon-action-btn" title="Cerrar" onclick="closeWebServiceHealthOverlay()">×</button>
+        <button id="btnWebRefreshServicesHealth" type="button" class="deck-button icon-action-btn" data-flight-tooltip-key="svcHealthSyncTooltip" title="Sincronizar servicios activos" data-action="refresh-services-health">🔄</button>
+        <button type="button" class="deck-button icon-action-btn" title="Cerrar" data-action="close-service-health">×</button>
       </div>
     </div>
     <div id="webServiceHealthCardsGrid" class="service-health-cards-grid"></div>
@@ -889,7 +899,7 @@
     <div class="bottom-popup-header">
       <span id="webIssuesOverlayTitle" data-ui-key="diagIssuesTitle" class="bottom-popup-title">Session issues</span>
       <div class="bottom-popup-actions">
-        <button type="button" class="deck-button icon-action-btn" title="Cerrar" onclick="closeWebIssuesOverlay()">×</button>
+        <button type="button" class="deck-button icon-action-btn" title="Cerrar" data-action="close-issues-overlay">×</button>
       </div>
     </div>
     <div id="webIssuesList" class="web-issues-list"></div>
@@ -904,13 +914,13 @@
       <div id="webCovasProposalQuestion" class="covas-proposal-question"></div>
     </div>
     <div class="covas-proposal-actions">
-      <button id="btnWebApplyAllCovasProposals" type="button" class="deck-button icon-action-btn" style="min-width:64px;min-height:54px;font-size:1.3rem;font-weight:800;" hidden onclick="applyAllWebCovasProposals()">✓✓</button>
-      <button id="btnWebApplyCovasProposal" type="button" class="deck-button icon-action-btn" style="min-width:58px;min-height:54px;font-size:1.45rem;font-weight:800;" onclick="applyWebCovasProposalPopup()">✓</button>
-      <button id="btnWebDismissCovasProposal" type="button" class="deck-button icon-action-btn" style="min-width:58px;min-height:54px;font-size:1.4rem;" onclick="dismissWebCovasProposalPopup()">✕</button>
+      <button id="btnWebApplyAllCovasProposals" type="button" class="deck-button icon-action-btn" style="min-width:64px;min-height:54px;font-size:1.3rem;font-weight:800;" hidden data-action="apply-all-covas-proposals">✓✓</button>
+      <button id="btnWebApplyCovasProposal" type="button" class="deck-button icon-action-btn" style="min-width:58px;min-height:54px;font-size:1.45rem;font-weight:800;" data-action="apply-covas-proposal">✓</button>
+      <button id="btnWebDismissCovasProposal" type="button" class="deck-button icon-action-btn" style="min-width:58px;min-height:54px;font-size:1.4rem;" data-action="dismiss-covas-proposal">✕</button>
     </div>
   </div>
 
-  <div id="webRowDetailOverlay" class="row-detail-overlay" hidden onclick="onWebRowDetailBackdropClick(event)">
+  <div id="webRowDetailOverlay" class="row-detail-overlay" hidden data-action="row-detail-backdrop">
     <div class="row-detail-card" role="dialog" aria-modal="true">
       <div class="row-detail-header">
         <div class="row-detail-titles">
@@ -918,19 +928,19 @@
           <div id="webRowDetailTitle" class="row-detail-title">---</div>
         </div>
         <div class="row-detail-actions">
-          <button id="btnWebPrevRowDetail" type="button" class="deck-button icon-action-btn" onclick="stepWebRowDetail(-1)" title="Fila anterior">◀</button>
+          <button id="btnWebPrevRowDetail" type="button" class="deck-button icon-action-btn" data-action="step-row-detail" data-delta="-1" title="Fila anterior">◀</button>
           <span id="webRowDetailCounter" class="row-detail-counter">1 / 1</span>
-          <button id="btnWebNextRowDetail" type="button" class="deck-button icon-action-btn" onclick="stepWebRowDetail(1)" title="Fila siguiente">▶</button>
-          <button id="btnWebRowDetailArdent" type="button" class="deck-button" style="min-height:38px;padding:0 10px;" onclick="searchArdentFromRowDetail()" title="Consultar en Ardent Insight" hidden>🔍 Ardent</button>
-          <button type="button" class="deck-button icon-action-btn" onclick="copyWebRowDetail()" title="Copiar">📋</button>
-          <button type="button" class="deck-button icon-action-btn" onclick="closeWebRowDetail()" title="Cerrar">✕</button>
+          <button id="btnWebNextRowDetail" type="button" class="deck-button icon-action-btn" data-action="step-row-detail" data-delta="1" title="Fila siguiente">▶</button>
+          <button id="btnWebRowDetailArdent" type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="search-ardent-row-detail" title="Consultar en Ardent Insight" hidden>🔍 Ardent</button>
+          <button type="button" class="deck-button icon-action-btn" data-action="copy-row-detail" title="Copiar">📋</button>
+          <button type="button" class="deck-button icon-action-btn" data-action="close-row-detail" title="Cerrar">✕</button>
         </div>
       </div>
       <div id="webRowDetailFields" class="row-detail-fields"></div>
       <div id="webRowDetailCovasBox" class="row-detail-covas-box" hidden>
         <div class="row-detail-covas-head">
           <span class="row-detail-covas-title">🤖 COVAS</span>
-          <button id="btnWebOpenRowDetailInCovas" type="button" class="deck-button" style="min-height:38px;padding:0 12px;" onclick="openWebRowDetailInCovas()">💬 Abrir en COVAS</button>
+          <button id="btnWebOpenRowDetailInCovas" type="button" class="deck-button" style="min-height:38px;padding:0 12px;" data-action="open-row-detail-covas">💬 Abrir en COVAS</button>
         </div>
         <div id="webRowDetailCovasReply" class="row-detail-covas-reply"></div>
       </div>
@@ -938,6 +948,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

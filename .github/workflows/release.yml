@@ -63,7 +63,9 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          node --check Web/app.js
+          Get-ChildItem -Path Web/app.js, Web/js/*.js | ForEach-Object {
+            Get-Content -Raw $_.FullName | node --input-type=module --check
+          }
           node --check Web/sw.js
           node --check docs/i18n.js
           node --check docs/app.js

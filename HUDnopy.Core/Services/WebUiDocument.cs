@@ -24,4 +24,11 @@ internal static class WebUiDocument
         string path = Path.Combine(AppContext.BaseDirectory, "Web", fileName);
         return File.ReadAllText(path);
     }
+
+    /// <summary>Loads an ES module source file from <c>Web/js/</c>.</summary>
+    public static string LoadJsModule(string fileName)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Web", "js", fileName);
+        return File.ReadAllText(path);
+    }
 }

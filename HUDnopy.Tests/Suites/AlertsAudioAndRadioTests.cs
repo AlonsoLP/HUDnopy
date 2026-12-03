@@ -361,6 +361,70 @@ internal static partial class Program
             using var speechSvc = new AlertSpeechService(alerts, cfg, piperSvc);
             using var whisperSvc = new WhisperSttService();
 
+            // 8. Phase 3B regressions:
+            // (a) Synthesis resets _warnedFullMaterials when material count drops below cap
+            File.AppendAllLines(journalPath,
+            [
+                """{"timestamp":"2026-12-01T19:00:15Z","event":"Materials","Raw":[{"Name":"iron","Count":300}],"Manufactured":[],"Encoded":[]}"""
+            ]);
+            watcher.RefreshStateForTest();
+            using (var matCapDoc1 = JsonDocument.Parse("""{"timestamp":"2026-12-01T19:00:16Z","event":"MaterialCollected","Category":"Raw","Name":"iron","Count":1}"""))
+                hub.Publish(new GameJournalEvent("MaterialCollected", DateTimeOffset.UtcNow, matCapDoc1.RootElement.Clone(), IsHistorical: false));
+            int matFullBeforeSynth = alerts.Alerts.Count(a => a.AlertId == "material-full");
+            Assert(matFullBeforeSynth >= 1, "MaterialCollected at cap for iron (300/300) must raise material-full.");
+
+            File.AppendAllLines(journalPath,
+            [
+                """{"timestamp":"2026-12-01T19:00:17Z","event":"Materials","Raw":[{"Name":"iron","Count":295}],"Manufactured":[],"Encoded":[]}"""
+            ]);
+            watcher.RefreshStateForTest();
+            using (var synthDoc = JsonDocument.Parse("""{"timestamp":"2026-12-01T19:00:18Z","event":"Synthesis","Name":"SRV Repair"}"""))
+                hub.Publish(new GameJournalEvent("Synthesis", DateTimeOffset.UtcNow, synthDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Any(a => a.AlertId == "synthesis-complete"),
+                "Synthesis must still raise synthesis-complete notification.");
+
+            File.AppendAllLines(journalPath,
+            [
+                """{"timestamp":"2026-12-01T19:00:19Z","event":"Materials","Raw":[{"Name":"iron","Count":300}],"Manufactured":[],"Encoded":[]}"""
+            ]);
+            watcher.RefreshStateForTest();
+            using (var matCapDoc2 = JsonDocument.Parse("""{"timestamp":"2026-12-01T19:00:20Z","event":"MaterialCollected","Category":"Raw","Name":"iron","Count":5}"""))
+                hub.Publish(new GameJournalEvent("MaterialCollected", DateTimeOffset.UtcNow, matCapDoc2.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Count(a => a.AlertId == "material-full") > matFullBeforeSynth,
+                "Synthesis must clear full-material warning cache so refilling to max raises material-full again.");
+
+            // (b) Dismissing a non-condition alert configured as banner must NOT permanently suppress future occurrences
+            cfg.Current.AlertPreferences["jump-arrival"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "banner" };
+            using (var jump1 = JsonDocument.Parse("""{"timestamp":"2026-12-01T19:00:19Z","event":"FSDJump","StarSystem":"Lave"}"""))
+                hub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, jump1.RootElement.Clone(), IsHistorical: false));
+            var jumpBanner = alerts.ActiveAlerts.FirstOrDefault(a => a.AlertId == "jump-arrival");
+            Assert(jumpBanner is not null, "Non-condition alert set to banner style must appear in ActiveAlerts.");
+            Assert(alerts.DismissActiveAlert(jumpBanner!.Id), "DismissActiveAlert must dismiss non-condition banner.");
+            Assert(!alerts.ActiveAlerts.Any(a => a.AlertId == "jump-arrival"), "Dismissed jump-arrival banner must be removed from ActiveAlerts.");
+            using (var jump2 = JsonDocument.Parse("""{"timestamp":"2026-12-01T19:00:20Z","event":"FSDJump","StarSystem":"Leesti"}"""))
+                hub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, jump2.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.ActiveAlerts.Any(a => a.AlertId == "jump-arrival"),
+                "Dismissing a non-condition banner must NOT permanently suppress subsequent occurrences.");
+
+            // (c) Concurrent telemetry, Journal, and GalNet alerts without race exceptions or deadlocks
+            var concurrentTasks = new List<Task>();
+            for (int t = 0; t < 4; t++)
+            {
+                int worker = t;
+                concurrentTasks.Add(Task.Run(() =>
+                {
+                    for (int iter = 0; iter < 25; iter++)
+                    {
+                        using var jDoc = JsonDocument.Parse($"{{\"timestamp\":\"2026-12-01T19:01:{iter:00}Z\",\"event\":\"FSDJump\",\"StarSystem\":\"Conc_{worker}_{iter}\"}}");
+                        hub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, jDoc.RootElement.Clone(), IsHistorical: false));
+                        alerts.NotifyGalnetArticles([new GalnetArticle($"cg_{worker}_{iter}", "01 DEC 3312", $"GalNet {worker}-{iter}", "Body")]);
+                        _ = alerts.ActiveAlerts;
+                        _ = alerts.Alerts;
+                    }
+                }));
+            }
+            Task.WaitAll(concurrentTasks.ToArray());
+
             return Task.CompletedTask;
         }
         finally

@@ -537,11 +537,65 @@ internal static partial class Program
                    carrierInv.Any(r => r.OrderType == "Buy" && r.OrderPrice == 40000),
                 $"BuildUnifiedCarrierInventory must preserve both Sell and Buy orders (got {carrierInv.Count} rows).");
 
+            // 6. Phase 3C TelemetryStateEngine pure in-memory replay (zero disk files, zero FileSystemWatcher, zero timers)
+            var fixedTime = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+            var callbackOrder = new List<string>();
+            ShipState? lastSyncedSnapshot = null;
+            var engine = new TelemetryStateEngine(
+                reloadedCfg,
+                new TelemetryEngineCallbacks
+                {
+                    SyncPublishedSnapshot = snap =>
+                    {
+                        lastSyncedSnapshot = snap;
+                        callbackOrder.Add("snapshot");
+                    },
+                    PublishJournalEvent = ev => callbackOrder.Add($"event:{ev.EventType}")
+                },
+                new FixedUtcTimeProvider(fixedTime));
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:00:01Z","event":"LoadGame","Commander":"PureMem","Ship":"Krait_MkII","ShipID":42,"Credits":123456,"FuelCapacity":32.0}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:00:02Z","event":"Loadout","Ship":"Krait_MkII","ShipID":42,"Modules":[{"Slot":"Armour","Item":"krait_mkii_armour_grade1","On":true,"Priority":0,"Health":1.0},{"Slot":"MediumHardpoint1","Item":"hpt_beamlaser_gimbal_medium","On":true,"Priority":1,"Health":1.0}]}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:00:03Z","event":"FSDJump","StarSystem":"Shinrarta Dezhra","SystemAddress":3932277478106,"StarPos":[55.71875,17.59375,27.15625],"JumpDist":14.5}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:00:04Z","event":"Scan","BodyName":"Shinrarta Dezhra A 1","BodyID":2,"PlanetClass":"Water world","SurfaceGravity":9.80665}""", flushBatch: true);
+            using (var modDoc = JsonDocument.Parse("""{"Modules":[{"Slot":"MediumHardpoint1","Item":"hpt_beamlaser_gimbal_medium","Power":1.42,"Priority":2}]}"""))
+                engine.ApplyModulesInfoJson(modDoc.RootElement);
+            uint latLongFlags = (uint)(EliteStatusFlags.HasLatLong | EliteStatusFlags.InMainShip);
+            using (var stDoc1 = JsonDocument.Parse($"{{\"Flags\":{latLongFlags},\"Flags2\":0,\"Latitude\":10.0,\"Longitude\":20.0,\"PlanetRadius\":1000000.0,\"Heading\":90.0}}"))
+                engine.ApplyStatusJson(stDoc1.RootElement);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:00:05Z","event":"ScanOrganic","ScanType":"Log","Species":"Stratum Tectonicas","Genus":"Stratum","Body":2}""", flushBatch: true);
+            using (var stDoc2 = JsonDocument.Parse($"{{\"Flags\":{latLongFlags},\"Flags2\":0,\"Latitude\":10.02,\"Longitude\":20.02,\"PlanetRadius\":1000000.0,\"Heading\":180.0}}"))
+                engine.ApplyStatusJson(stDoc2.RootElement);
+            engine.SyncSessionStatsToState();
+
+            var engSnap = engine.CreateSnapshot();
+            Assert(lastSyncedSnapshot is not null && lastSyncedSnapshot.CurrentSystem == "Shinrarta Dezhra",
+                "TelemetryStateEngine must publish in-memory snapshot.");
+            Assert(callbackOrder.IndexOf("snapshot") < callbackOrder.IndexOf("event:LoadGame") &&
+                   callbackOrder.IndexOf("event:LoadGame") < callbackOrder.LastIndexOf("snapshot") &&
+                   callbackOrder.LastIndexOf("snapshot") < callbackOrder.IndexOf("event:ScanOrganic"),
+                "TelemetryStateEngine must invoke SyncPublishedSnapshot before PublishJournalEvent on every line.");
+            Assert(engSnap.ShipModules.Any(m => m.Slot == "Armour") &&
+                   engSnap.ShipModules.First(m => m.Slot == "MediumHardpoint1").Priority == 3,
+                "TelemetryStateEngine must merge ModulesInfo power/priority while preserving Armour.");
+            Assert(engSnap.ExobiologyTracker is { SamplesCollected: 1 } trk && trk.CurrentDistanceMeters > 0,
+                "TelemetryStateEngine must project Exobiology distance in-memory from ScanOrganic + Status.");
+            Assert(engSnap.SessionStats?.StartedAtUtc == new DateTimeOffset(2026, 12, 3, 12, 0, 1, TimeSpan.Zero),
+                "TelemetryStateEngine LoadGame must seed SessionStats StartedAtUtc from event timestamp.");
+            engine.ResetSessionStats();
+            Assert(engine.CreateSnapshot().SessionStats?.StartedAtUtc == fixedTime,
+                "TelemetryStateEngine ResetSessionStats must use injected TimeProvider.");
+
             return Task.CompletedTask;
         }
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private sealed class FixedUtcTimeProvider(DateTimeOffset fixedUtc) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => fixedUtc;
     }
 }

@@ -1,0 +1,917 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Alerts/AlertService.JournalRules.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Journal event dispatch and stateful combat, scanning, mining, and mission alert evaluators.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using HUDnopy.Localization;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+public sealed partial class AlertService
+{
+    private static readonly string[] PromotionRankKeys =
+        ["Combat", "Trade", "Explore", "Exobiologist", "Soldier", "Mercenary", "CQC", "Federation", "Empire"];
+
+    private void OnJournalEvent(GameJournalEvent gameEvent)
+    {
+        try
+        {
+            RunSynchronizedEvaluation(() => OnJournalEventCore(gameEvent));
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("AlertService", $"Unhandled error evaluating journal alert '{gameEvent.EventType}': {ex.Message}");
+        }
+    }
+
+    private void OnJournalEventCore(GameJournalEvent gameEvent)
+    {
+        if (gameEvent.IsHistorical)
+            return;
+
+        if (gameEvent.EventType == "LoadGame")
+        {
+            ClearAllActiveAlerts();
+            _missionAlertConditions.Clear();
+            _initializedMissionConditions = false;
+            ResetSessionTrackingState();
+        }
+
+        if (TryCreateExplorationAlert(gameEvent, out var explorationAlert))
+        {
+            Notify(explorationAlert);
+            return;
+        }
+
+        if (TryCreateJournalActivityAlert(gameEvent, out var activityAlert))
+        {
+            Notify(activityAlert);
+            if (gameEvent.EventType == "FSDJump")
+            {
+                EvaluateRouteCompleteAlert(gameEvent);
+                EvaluateHostileSystemAlert(gameEvent);
+            }
+            else if (gameEvent.EventType == "CommitCrime")
+            {
+                string? crimeType = GetJournalText(gameEvent.Data, "CrimeType");
+                if (crimeType is not null && crimeType.Contains("murder", StringComparison.OrdinalIgnoreCase))
+                {
+                    string crimeLabel = GetJournalText(gameEvent.Data, "CrimeType_Localised", "CrimeType") ?? "Murder";
+                    NotifyActivity(
+                        "notoriety-increase",
+                        "Aumento de notoriedad",
+                        $"Notoriedad aumentada ({crimeLabel}).",
+                        AlertSeverity.Warning,
+                        gameEvent.Timestamp,
+                        "notorietyIncreaseTitle",
+                        "notorietyIncrease",
+                        crimeLabel);
+                }
+            }
+            return;
+        }
+
+        switch (gameEvent.EventType)
+        {
+            case "HeatWarning":
+                if ((DateTimeOffset.UtcNow - _lastEmergencyDropAlertUtc).TotalSeconds >= 20)
+                {
+                    _lastEmergencyDropAlertUtc = DateTimeOffset.UtcNow;
+                    NotifyActivity(
+                        "emergency-drop",
+                        "Aviso térmico / emergencia",
+                        "Alerta térmica (80%+): reduce temperatura para evitar daños.",
+                        AlertSeverity.Warning,
+                        gameEvent.Timestamp,
+                        "emergencyDropTitle",
+                        "emergencyDrop",
+                        "Heat Warning");
+                }
+                break;
+
+            case "SupercruiseExit":
+                if (string.Equals(GetJournalText(gameEvent.Data, "BodyType"), "Star", StringComparison.OrdinalIgnoreCase) &&
+                    (DateTimeOffset.UtcNow - _lastEmergencyDropAlertUtc).TotalSeconds >= 20)
+                {
+                    _lastEmergencyDropAlertUtc = DateTimeOffset.UtcNow;
+                    string body = GetJournalText(gameEvent.Data, "Body") ?? "Star";
+                    NotifyActivity(
+                        "emergency-drop",
+                        "Caída de emergencia cerca de estrella",
+                        $"Salida de supercrucero junto a {body}.",
+                        AlertSeverity.Warning,
+                        gameEvent.Timestamp,
+                        "emergencyDropTitle",
+                        "emergencyDrop",
+                        body);
+                }
+                break;
+
+            case "AfmuRepairs":
+                {
+                    bool full = gameEvent.Data.TryGetProperty("FullyRepaired", out var fp) && fp.ValueKind == JsonValueKind.True;
+                    if (full || (TryGetJournalNumber(gameEvent.Data, "Health", out double h) && h >= 0.99))
+                    {
+                        string mod = GetJournalText(gameEvent.Data, "Module_Localised", "Module") ?? "Module";
+                        NotifyActivity(
+                            "afmu-repairs",
+                            "Reparación AFMU completada",
+                            $"{mod} reparado al 100%.",
+                            AlertSeverity.Information,
+                            gameEvent.Timestamp,
+                            "afmuRepairsTitle",
+                            "afmuRepairs",
+                            mod);
+                    }
+                }
+                break;
+
+            case "MissionRedirected":
+                {
+                    string dest = GetJournalText(gameEvent.Data, "NewDestinationStation", "NewDestinationSystem") ?? "Estación";
+                    string? missionId = JsonElementExtensions.GetStr(gameEvent.Data, "MissionID")
+                        ?? (TryGetJournalNumber(gameEvent.Data, "MissionID", out double mIdNum)
+                            ? ((long)mIdNum).ToString(CultureInfo.InvariantCulture)
+                            : null);
+                    bool isPassenger = !string.IsNullOrWhiteSpace(missionId) &&
+                        _fileWatcher.State.PassengerManifest.Any(p => string.Equals(p.MissionId, missionId, StringComparison.OrdinalIgnoreCase));
+                    NotifyActivity(
+                        isPassenger ? "passenger-alert" : "mission-redirected",
+                        isPassenger ? "Aviso de pasajero VIP" : "Misión redirigida / lista",
+                        $"Nuevo destino de misión: {dest}.",
+                        isPassenger ? AlertSeverity.Warning : AlertSeverity.Information,
+                        gameEvent.Timestamp,
+                        isPassenger ? "passengerAlertTitle" : "missionRedirectedTitle",
+                        isPassenger ? "passengerAlert" : "missionRedirected",
+                        dest);
+                }
+                break;
+
+            case "Promotion":
+            case "EngineerProgress":
+                EvaluatePromotionOrEngineerAlert(gameEvent);
+                break;
+
+            case "SAASignalsFound":
+                EvaluateMiningHotspotAlert(gameEvent);
+                break;
+
+            case "ShipyardTransfer":
+            case "ModuleRetrieve":
+                RegisterPendingTransfer(gameEvent);
+                break;
+
+            case "Synthesis":
+                {
+                    string synthName = GetJournalText(gameEvent.Data, "Name") ?? "Synthesis";
+                    NotifyActivity(
+                        "synthesis-complete",
+                        "Síntesis completada",
+                        $"Síntesis completada: {synthName}.",
+                        AlertSeverity.Information,
+                        gameEvent.Timestamp,
+                        "synthesisCompleteTitle",
+                        "synthesisComplete",
+                        synthName);
+                    RefreshWarnedFullMaterials();
+                }
+                break;
+
+            case "Music":
+                {
+                    string? track = GetJournalText(gameEvent.Data, "MusicTrack");
+                    if (track is not null &&
+                        (track.Contains("Thargoid", StringComparison.OrdinalIgnoreCase) ||
+                         track.Contains("Unknown", StringComparison.OrdinalIgnoreCase)) &&
+                        (DateTimeOffset.UtcNow - _lastThargoidAlertUtc).TotalSeconds >= 30)
+                    {
+                        _lastThargoidAlertUtc = DateTimeOffset.UtcNow;
+                        NotifyActivity(
+                            "thargoid-contact",
+                            "Contacto Thargoid detectado",
+                            $"Actividad Thargoid detectada ({track}).",
+                            AlertSeverity.Critical,
+                            gameEvent.Timestamp,
+                            "thargoidContactTitle",
+                            "thargoidContact",
+                            track);
+                    }
+                }
+                break;
+
+            case "Touchdown":
+            case "Liftoff":
+                {
+                    bool playerCtrl = !gameEvent.Data.TryGetProperty("PlayerControlled", out var pc) || pc.ValueKind != JsonValueKind.False;
+                    if (playerCtrl)
+                    {
+                        string body = GetJournalText(gameEvent.Data, "Body") ?? _fileWatcher.State.BodyName;
+                        if (string.IsNullOrWhiteSpace(body)) body = "Surface";
+                        string label = gameEvent.EventType == "Touchdown" ? $"Touchdown · {body}" : $"Liftoff · {body}";
+                        NotifyActivity(
+                            "surface-touchdown",
+                            gameEvent.EventType == "Touchdown" ? "Aterrizaje completado" : "Despegue completado",
+                            label,
+                            AlertSeverity.Information,
+                            gameEvent.Timestamp,
+                            "surfaceTouchdownTitle",
+                            "surfaceTouchdown",
+                            label);
+                    }
+                }
+                break;
+
+            case "DropshipDeploy":
+                {
+                    string body = GetJournalText(gameEvent.Data, "Body") ?? "Combat Zone";
+                    NotifyActivity(
+                        "odyssey-combat-alert",
+                        "Despliegue en zona de combate",
+                        $"Despliegue a pie en {body}.",
+                        AlertSeverity.Warning,
+                        gameEvent.Timestamp,
+                        "odysseyCombatTitle",
+                        "odysseyCombat",
+                        body);
+                }
+                break;
+
+            case "HeatDamage":
+                _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
+                NotifyActivity(
+                    "heat-damage",
+                    "Daño por calor",
+                    "La nave está sufriendo daño térmico en los módulos.",
+                    AlertSeverity.Critical,
+                    gameEvent.Timestamp,
+                    "heatDamageTitle",
+                    "heatDamage");
+                break;
+
+            case "ModuleMalfunction":
+                {
+                    _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
+                    string modName = GetJournalText(gameEvent.Data, "Module_Localised", "Module") ?? "Módulo";
+                    NotifyActivity(
+                        "heat-damage",
+                        "Fallo de módulo",
+                        $"Mal funcionamiento detectado en {modName}.",
+                        AlertSeverity.Critical,
+                        gameEvent.Timestamp,
+                        "moduleMalfunctionTitle",
+                        "moduleMalfunction",
+                        modName);
+                }
+                break;
+
+            case "FighterDestroyed":
+                NotifyActivity(
+                    "fighter-srv-damage",
+                    "Caza SLF destruido",
+                    "Tu caza lanzado desde nave (SLF) ha sido destruido.",
+                    AlertSeverity.Critical,
+                    gameEvent.Timestamp,
+                    "fighterSrvDamageTitle",
+                    "fighterSrvDamage",
+                    "SLF");
+                break;
+
+            case "HullDamage":
+                {
+                    bool isFighter = gameEvent.Data.TryGetProperty("Fighter", out var fProp) && fProp.ValueKind == JsonValueKind.True;
+                    bool isSrv = _fileWatcher.State.InSRV;
+                    if ((isFighter || isSrv) && TryGetJournalNumber(gameEvent.Data, "Health", out double vehHealth) && vehHealth <= 0.5)
+                    {
+                        string vehLabel = isFighter ? $"SLF ({vehHealth * 100:0}%)" : $"SRV ({vehHealth * 100:0}%)";
+                        NotifyActivity(
+                            "fighter-srv-damage",
+                            "Daños críticos en vehículo",
+                            $"Integridad crítica en {vehLabel}.",
+                            AlertSeverity.Critical,
+                            gameEvent.Timestamp,
+                            "fighterSrvDamageTitle",
+                            "fighterSrvDamage",
+                            vehLabel);
+                    }
+                }
+                break;
+
+            case "DockingGranted":
+                {
+                    string station = GetJournalText(gameEvent.Data, "StationName") ?? "Estación";
+                    string stationType = GetJournalText(gameEvent.Data, "StationType") ?? "";
+                    int pad = TryGetJournalNumber(gameEvent.Data, "LandingPad", out double padNum) ? (int)padNum : 0;
+                    if (pad > 0)
+                    {
+                        string guidance = LandingPadLocatorService.Resolve(pad, stationType).FormatGuidance(_configService.Current.InterfaceLanguage);
+                        NotifyActivity(
+                            "docking-pad",
+                            "Plataforma asignada",
+                            $"{station} · {guidance}.",
+                            AlertSeverity.Information,
+                            gameEvent.Timestamp,
+                            "dockingPadTitle",
+                            "dockingPad",
+                            station,
+                            guidance);
+                    }
+                }
+                break;
+
+            case "DockingDenied":
+                {
+                    string station = GetJournalText(gameEvent.Data, "StationName") ?? "Estación";
+                    string reason = GetJournalText(gameEvent.Data, "Reason") ?? "Denied";
+                    NotifyActivity(
+                        "docking-denied",
+                        "Permiso de atraque denegado",
+                        $"{station}: {reason}.",
+                        AlertSeverity.Warning,
+                        gameEvent.Timestamp,
+                        "dockingDeniedTitle",
+                        "dockingDenied",
+                        station,
+                        reason);
+                }
+                break;
+
+            case "JetConeBoost":
+                {
+                    double boost = TryGetJournalNumber(gameEvent.Data, "BoostValue", out double bv) ? bv : 1.5;
+                    NotifyActivity(
+                        "jet-cone-boost",
+                        "FSD sobrecargado",
+                        $"Sobrecarga de cono de chorro completada ({boost:0.0}x).",
+                        AlertSeverity.Information,
+                        gameEvent.Timestamp,
+                        "jetConeBoostTitle",
+                        "jetConeBoost",
+                        $"{boost:0.0}");
+                }
+                break;
+
+            case "Scan":
+            case "FSSBodySignals":
+                EvaluateHighValueBodyAlert(gameEvent);
+                break;
+
+            case "CommunityGoal":
+                EvaluateCommunityGoalAlert(gameEvent);
+                break;
+
+            case "ReceiveText":
+                EvaluatePlayerMessageAlert(gameEvent);
+                break;
+
+            case "ShieldState":
+                if (gameEvent.Data.TryGetProperty("ShieldsUp", out var shieldsUp) &&
+                    shieldsUp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    bool isUp = shieldsUp.GetBoolean();
+                    var st = _fileWatcher.State;
+                    if (isUp)
+                    {
+                        SetCondition("shields-down", false, "", "", AlertSeverity.Warning);
+                    }
+                    else if (st.InMainShip && !st.Docked && !st.Landed && !st.SilentRunning &&
+                             (!st.HasLoadoutTelemetry || st.HasShieldGenerator))
+                    {
+                        SetCondition(
+                            "shields-down",
+                            true,
+                            "Escudos caídos",
+                            "Los escudos de la nave están desactivados.",
+                            AlertSeverity.Warning,
+                            new AlertLocalization("shieldsDown"));
+                    }
+                }
+                break;
+
+            case "CockpitBreached":
+                SetCondition(
+                    "cockpit-breach",
+                    true,
+                    "Cabina comprometida",
+                    "La cabina ha perdido integridad. Comprueba el soporte vital.",
+                    AlertSeverity.Critical,
+                    new AlertLocalization("cockpitBreach"));
+                break;
+
+            case "ShipTargeted":
+                EvaluateShipTargetedAlert(gameEvent);
+                break;
+
+            case "Scanned":
+                EvaluateScannedAlert(gameEvent);
+                break;
+
+            case "UnderAttack":
+                if ((DateTimeOffset.UtcNow - _lastUnderAttackAlertUtc).TotalSeconds >= 15)
+                {
+                    _lastUnderAttackAlertUtc = DateTimeOffset.UtcNow;
+                    NotifyActivity(
+                        "under-attack",
+                        "Bajo ataque",
+                        "Tu nave está recibiendo fuego hostil.",
+                        AlertSeverity.Warning,
+                        gameEvent.Timestamp,
+                        "underAttackTitle",
+                        "underAttack");
+                }
+                break;
+
+            case "ProspectedAsteroid":
+                EvaluateProspectedAsteroidAlert(gameEvent);
+                break;
+
+            case "MaterialCollected":
+                EvaluateMaterialCollectedAlert(gameEvent);
+                break;
+
+            case "MaterialDiscarded":
+            case "MaterialTrade":
+            case "EngineerCraft":
+            case "TechnologyBroker":
+                RefreshWarnedFullMaterials();
+                break;
+
+            case "RepairAll":
+            case "Resurrect":
+                SetCondition("cockpit-breach", false, "", "", AlertSeverity.Critical);
+                break;
+
+            case "Repair":
+                if (JournalEventHelpers.IsLifeSupportRepair(gameEvent.Data))
+                    SetCondition("cockpit-breach", false, "", "", AlertSeverity.Critical);
+                break;
+        }
+    }
+
+    private void RefreshWarnedFullMaterials()
+    {
+        var inv = _fileWatcher.State.MaterialsInventory;
+        _warnedFullMaterials.RemoveWhere(name =>
+            !inv.Any(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase) && m.MaxCapacity > 0 && m.Count >= m.MaxCapacity));
+    }
+
+    private void EvaluateMaterialCollectedAlert(GameJournalEvent gameEvent)
+    {
+        string? rawName = GetJournalRawText(gameEvent.Data, "Name");
+        string? displayName = GetJournalText(gameEvent.Data, "Name_Localised", "Name");
+        string? category = GetJournalRawText(gameEvent.Data, "Category");
+        if (string.IsNullOrWhiteSpace(rawName))
+            return;
+
+        string id = !string.IsNullOrWhiteSpace(category)
+            ? $"{category.Trim().ToLowerInvariant()}:{rawName.Trim().ToLowerInvariant()}"
+            : "";
+        bool inWishlist;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var wishlist = _configService.Current.MaterialWishlist;
+            inWishlist = wishlist is { Count: > 0 } &&
+                (wishlist.ContainsKey(rawName) || (id.Length > 0 && wishlist.ContainsKey(id)));
+        }
+        if (inWishlist)
+        {
+            NotifyActivity(
+                "wishlist-material",
+                "Material buscado recogido",
+                $"★ {displayName ?? rawName} añadido a tu lista de seguimiento.",
+                AlertSeverity.Information,
+                gameEvent.Timestamp,
+                "wishlistMaterialTitle",
+                "wishlistMaterial",
+                displayName ?? rawName);
+        }
+
+        // Check if collected material reached 100% max capacity (MaterialsInventory is synced prior to event publish)
+        var inv = _fileWatcher.State.MaterialsInventory;
+        var matItem = inv.FirstOrDefault(m => string.Equals(m.Name, rawName, StringComparison.OrdinalIgnoreCase));
+        int deltaCount = TryGetJournalNumber(gameEvent.Data, "Count", out double c) ? (int)c : 0;
+        if (matItem is not null && matItem.MaxCapacity > 0)
+        {
+            int total = Math.Max(matItem.Count, deltaCount);
+            if (total >= matItem.MaxCapacity && _warnedFullMaterials.Add(rawName))
+            {
+                NotifyActivity(
+                    "material-full",
+                    "Material al máximo",
+                    $"{displayName ?? rawName} ha alcanzado el 100% ({matItem.MaxCapacity}).",
+                    AlertSeverity.Information,
+                    gameEvent.Timestamp,
+                    "materialFullTitle",
+                    "materialFull",
+                    displayName ?? rawName,
+                    matItem.MaxCapacity);
+            }
+            else if (total < matItem.MaxCapacity)
+            {
+                _warnedFullMaterials.Remove(rawName);
+            }
+        }
+    }
+
+    private void EvaluateShipTargetedAlert(GameJournalEvent gameEvent)
+    {
+        var data = gameEvent.Data;
+        if (!data.TryGetProperty("TargetLocked", out var locked) || locked.ValueKind != JsonValueKind.True)
+        {
+            _lastTargetHadShields = false;
+            _lastTargetKey = "";
+            _lastWantedTargetKey = "";
+            return;
+        }
+        string ship = GetJournalText(data, "Ship_Localised", "Ship") ?? "Objetivo";
+        string pilot = GetJournalText(data, "PilotName_Localised", "PilotName") ?? "";
+        string targetKey = string.IsNullOrWhiteSpace(pilot) ? ship : $"{pilot}|{ship}";
+        if (!string.Equals(targetKey, _lastTargetKey, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastTargetKey = targetKey;
+            _lastTargetHadShields = false;
+            _lastWantedTargetKey = "";
+        }
+        if (TryGetJournalNumber(data, "ShieldHealth", out double shieldPct))
+        {
+            if (shieldPct > 0.1)
+            {
+                _lastTargetHadShields = true;
+            }
+            else if (_lastTargetHadShields)
+            {
+                _lastTargetHadShields = false;
+                NotifyActivity(
+                    "target-shields-down",
+                    "Escudos del objetivo caídos",
+                    $"Escudos de {ship} desactivados.",
+                    AlertSeverity.Information,
+                    gameEvent.Timestamp,
+                    "targetShieldsDownTitle",
+                    "targetShieldsDown",
+                    ship);
+            }
+        }
+
+        if (!TryGetJournalNumber(data, "ScanStage", out double stage) || stage < 3)
+            return;
+        string? legal = GetJournalRawText(data, "LegalStatus");
+        if (!string.Equals(legal, "Wanted", StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!TryGetJournalNumber(data, "Bounty", out double bounty) || bounty < 200_000)
+            return;
+        if (string.Equals(_lastWantedTargetKey, targetKey, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _lastWantedTargetKey = targetKey;
+        NotifyActivity(
+            "wanted-target",
+            "Objetivo buscado de alta recompensa",
+            $"{ship} · Recompensa: {bounty:N0} CR.",
+            AlertSeverity.Information,
+            gameEvent.Timestamp,
+            "wantedTargetTitle",
+            "wantedTarget",
+            ship,
+            bounty);
+    }
+
+    private void EvaluateRouteCompleteAlert(GameJournalEvent gameEvent)
+    {
+        if (!_hadActiveRoute || string.IsNullOrWhiteSpace(_lastRouteFinalSystem))
+            return;
+        string? arrived = GetJournalText(gameEvent.Data, "StarSystem");
+        if (!string.IsNullOrWhiteSpace(arrived) &&
+            string.Equals(arrived, _lastRouteFinalSystem, StringComparison.OrdinalIgnoreCase))
+        {
+            _hadActiveRoute = false;
+            _lastRouteFinalSystem = "";
+            NotifyActivity(
+                "route-complete",
+                "Destino de ruta alcanzado",
+                $"Has llegado al destino final de la ruta: {arrived}.",
+                AlertSeverity.Information,
+                gameEvent.Timestamp,
+                "routeCompleteTitle",
+                "routeComplete",
+                arrived);
+        }
+    }
+
+    private void EvaluateCommunityGoalAlert(GameJournalEvent gameEvent)
+    {
+        if (!gameEvent.Data.TryGetProperty("CurrentGoals", out var goals) ||
+            goals.ValueKind != JsonValueKind.Array)
+            return;
+
+        foreach (var goal in goals.EnumerateArray())
+        {
+            int cgId = TryGetJournalNumber(goal, "CGID", out double idVal) ? (int)idVal : 0;
+            if (cgId == 0) continue;
+            long contrib = TryGetJournalNumber(goal, "PlayerContribution", out double cVal) ? (long)cVal : 0;
+            if (contrib <= 0) continue;
+
+            string title = GetJournalText(goal, "Title") ?? $"CG #{cgId}";
+            int band = TryGetJournalNumber(goal, "PlayerPercentileBand", out double bVal) ? (int)bVal : 100;
+            bool complete = goal.TryGetProperty("IsComplete", out var compProp) && compProp.ValueKind == JsonValueKind.True;
+            string status = complete ? "100%" : $"Top {band}%";
+
+            if (_lastCgState.TryGetValue(cgId, out string? prev) && !string.Equals(prev, status, StringComparison.Ordinal))
+            {
+                NotifyActivity(
+                    "community-goal-update",
+                    "Actualización de Objetivo Comunitario",
+                    $"{title} · {status}.",
+                    AlertSeverity.Information,
+                    gameEvent.Timestamp,
+                    "cgUpdateTitle",
+                    "cgUpdate",
+                    title,
+                    status);
+            }
+            _lastCgState[cgId] = status;
+        }
+    }
+
+    private void EvaluatePlayerMessageAlert(GameJournalEvent gameEvent)
+    {
+        string? channel = GetJournalText(gameEvent.Data, "Channel");
+        string? rawSender = GetJournalRawText(gameEvent.Data, "From");
+        string? rawMessage = GetJournalRawText(gameEvent.Data, "Message");
+        string sender = GetJournalText(gameEvent.Data, "From_Localised", "From") ?? "CMDR";
+        string message = GetJournalText(gameEvent.Data, "Message_Localised", "Message") ?? "";
+        if (string.IsNullOrWhiteSpace(message))
+            return;
+
+        if (channel is not null && channel.Equals("npc", StringComparison.OrdinalIgnoreCase) &&
+            _fileWatcher.State.PassengerManifest.Count > 0 &&
+            ((rawSender?.Contains("Passenger", StringComparison.OrdinalIgnoreCase) == true) ||
+             (rawMessage?.Contains("Passenger", StringComparison.OrdinalIgnoreCase) == true) ||
+             (rawMessage?.Contains("HullDamage", StringComparison.OrdinalIgnoreCase) == true) ||
+             (rawMessage?.Contains("Unhappy", StringComparison.OrdinalIgnoreCase) == true) ||
+             sender.Contains("Passenger", StringComparison.OrdinalIgnoreCase) ||
+             message.Contains("passenger", StringComparison.OrdinalIgnoreCase) ||
+             message.Contains("unhappy", StringComparison.OrdinalIgnoreCase) ||
+             message.Contains("hull", StringComparison.OrdinalIgnoreCase)))
+        {
+            string shortMsg = message.Length > 120 ? message[..117] + "..." : message;
+            NotifyActivity(
+                "passenger-alert",
+                "Aviso de pasajero VIP",
+                $"{sender}: {shortMsg}",
+                AlertSeverity.Warning,
+                gameEvent.Timestamp,
+                "passengerAlertTitle",
+                "passengerAlert",
+                shortMsg);
+            return;
+        }
+
+        if (channel is null ||
+            (!channel.Equals("player", StringComparison.OrdinalIgnoreCase) &&
+             !channel.Equals("wing", StringComparison.OrdinalIgnoreCase) &&
+             !channel.Equals("squadron", StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        if (message.Length > 120)
+            message = message[..117] + "...";
+
+        NotifyActivity(
+            "player-message",
+            "Mensaje directo",
+            $"{sender}: {message}",
+            AlertSeverity.Information,
+            gameEvent.Timestamp,
+            "playerMessageTitle",
+            "playerMessage",
+            sender,
+            message);
+    }
+
+    private void EvaluateHostileSystemAlert(GameJournalEvent gameEvent)
+    {
+        var data = gameEvent.Data;
+        string sys = GetJournalText(data, "StarSystem") ?? "System";
+        string? rawSec = GetJournalRawText(data, "SystemSecurity");
+        string? sec = GetJournalText(data, "SystemSecurity_Localised", "SystemSecurity");
+        bool isAnarchyOrLow =
+            (rawSec is not null && (
+                rawSec.Contains("Anarchy", StringComparison.OrdinalIgnoreCase) ||
+                rawSec.Contains("Low", StringComparison.OrdinalIgnoreCase))) ||
+            (sec is not null && (
+                sec.Contains("Anarchy", StringComparison.OrdinalIgnoreCase) ||
+                sec.Contains("Low", StringComparison.OrdinalIgnoreCase)));
+        bool isHostilePower = data.TryGetProperty("PowerplayState", out var pp) &&
+            pp.ValueKind == JsonValueKind.String &&
+            (pp.GetString()?.Contains("Hostile", StringComparison.OrdinalIgnoreCase) == true);
+
+        if (!isAnarchyOrLow && !isHostilePower)
+            return;
+
+        string status = isHostilePower ? "Hostile Powerplay" : (sec ?? rawSec ?? "Anarchy");
+        NotifyActivity(
+            "hostile-system",
+            "Sistema de riesgo",
+            $"{sys} ({status}).",
+            AlertSeverity.Warning,
+            gameEvent.Timestamp,
+            "hostileSystemTitle",
+            "hostileSystem",
+            sys,
+            status);
+    }
+
+    private void EvaluatePromotionOrEngineerAlert(GameJournalEvent gameEvent)
+    {
+        var data = gameEvent.Data;
+        if (gameEvent.EventType == "Promotion")
+        {
+            foreach (string rankField in PromotionRankKeys)
+            {
+                if (TryGetJournalNumber(data, rankField, out double rankVal))
+                {
+                    string displayRank = rankField == "Soldier" ? "Mercenary" : rankField;
+                    string label = $"{displayRank} ({(int)rankVal})";
+                    NotifyActivity(
+                        "rank-promotion",
+                        "¡Ascenso de rango!",
+                        $"Nuevo rango alcanzado: {label}.",
+                        AlertSeverity.Information,
+                        gameEvent.Timestamp,
+                        "rankPromotionTitle",
+                        "rankPromotion",
+                        label);
+                    return;
+                }
+            }
+        }
+        else if (gameEvent.EventType == "EngineerProgress")
+        {
+            string? eng = GetJournalText(data, "Engineer");
+            string? prog = GetJournalText(data, "Progress");
+            if (!string.IsNullOrWhiteSpace(eng) &&
+                (string.Equals(prog, "Unlocked", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(prog, "Invited", StringComparison.OrdinalIgnoreCase)))
+            {
+                string label = $"{eng} ({prog})";
+                NotifyActivity(
+                    "rank-promotion",
+                    "Progreso de ingeniero",
+                    $"{label}.",
+                    AlertSeverity.Information,
+                    gameEvent.Timestamp,
+                    "rankPromotionTitle",
+                    "rankPromotion",
+                    label);
+            }
+        }
+    }
+
+    private void EvaluateMiningHotspotAlert(GameJournalEvent gameEvent)
+    {
+        var data = gameEvent.Data;
+        string body = GetJournalText(data, "BodyName") ?? "Ring";
+        if (!body.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!data.TryGetProperty("Signals", out var signals) || signals.ValueKind != JsonValueKind.Array)
+            return;
+
+        var hotspotNames = new List<string>();
+        foreach (var sig in signals.EnumerateArray())
+        {
+            string? name = GetJournalText(sig, "Type_Localised", "Type");
+            if (!string.IsNullOrWhiteSpace(name) && !hotspotNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+                hotspotNames.Add(name);
+        }
+        if (hotspotNames.Count == 0)
+            return;
+
+        string summary = string.Join(", ", hotspotNames.Take(3));
+        NotifyActivity(
+            "mining-hotspot",
+            "Hotspots de minería detectados",
+            $"{body}: {summary}.",
+            AlertSeverity.Information,
+            gameEvent.Timestamp,
+            "miningHotspotTitle",
+            "miningHotspot",
+            body,
+            summary);
+    }
+
+    private void RegisterPendingTransfer(GameJournalEvent gameEvent)
+    {
+        var data = gameEvent.Data;
+        if (!TryGetJournalNumber(data, "TransferTime", out double seconds) || seconds <= 0)
+            return;
+
+        string item = gameEvent.EventType == "ShipyardTransfer"
+            ? (GetJournalText(data, "ShipType_Localised", "ShipType") ?? "Ship")
+            : (GetJournalText(data, "RetrievedItem_Localised", "RetrievedItem") ?? "Module");
+        string station = string.IsNullOrWhiteSpace(_fileWatcher.State.StationName) ? "Station" : _fileWatcher.State.StationName;
+        var arrivalUtc = gameEvent.Timestamp.ToUniversalTime().AddSeconds(seconds);
+        if (arrivalUtc <= DateTimeOffset.UtcNow)
+            return;
+
+        lock (_pendingTransfers)
+        {
+            _pendingTransfers.Add((item, station, arrivalUtc));
+        }
+    }
+
+    private void EvaluateScannedAlert(GameJournalEvent gameEvent)
+    {
+        string scanType = GetJournalText(gameEvent.Data, "ScanType") ?? "Scan";
+        if (_hasIllicitCargoOrPassengers)
+        {
+            NotifyActivity(
+                "ship-scanned",
+                "¡Escaneo con carga o pasajeros ilegales!",
+                $"Escaneo detectado ({scanType}) con carga robada o pasajeros buscados a bordo.",
+                AlertSeverity.Critical,
+                gameEvent.Timestamp,
+                "illegalScanTitle",
+                "illegalScan",
+                scanType);
+        }
+        else
+        {
+            NotifyActivity(
+                "ship-scanned",
+                "Nave escaneada",
+                $"Tu nave ha sido escaneada ({scanType}).",
+                AlertSeverity.Warning,
+                gameEvent.Timestamp,
+                "shipScannedTitle",
+                "shipScanned",
+                scanType);
+        }
+    }
+
+    private void EvaluateProspectedAsteroidAlert(GameJournalEvent gameEvent)
+    {
+        var data = gameEvent.Data;
+        string? motherlode = GetJournalText(data, "MotherlodeMaterial_Localised", "MotherlodeMaterial");
+        if (!string.IsNullOrWhiteSpace(motherlode))
+        {
+            NotifyActivity(
+                "mining-prospect",
+                "Núcleo de asteroide detectado",
+                $"Núcleo de {motherlode}.",
+                AlertSeverity.Information,
+                gameEvent.Timestamp,
+                "miningCoreTitle",
+                "miningCore",
+                motherlode);
+            return;
+        }
+
+        if (!data.TryGetProperty("Materials", out var mats) || mats.ValueKind != JsonValueKind.Array)
+            return;
+
+        string[] targets = (_configService.Current.MiningTargetMinerals ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        int minPct = Math.Clamp(_configService.Current.MiningMinPercent, 1, 100);
+
+        string? bestName = null;
+        double bestProp = 0;
+        foreach (var mat in mats.EnumerateArray())
+        {
+            string rawName = GetJournalText(mat, "Name") ?? "";
+            string dispName = GetJournalText(mat, "Name_Localised", "Name") ?? rawName;
+            if (!TryGetJournalNumber(mat, "Proportion", out double prop) || prop < minPct)
+                continue;
+            bool match = targets.Length == 0 || targets.Any(t =>
+                rawName.Contains(t, StringComparison.OrdinalIgnoreCase) ||
+                dispName.Contains(t, StringComparison.OrdinalIgnoreCase));
+            if (match && prop > bestProp)
+            {
+                bestProp = prop;
+                bestName = dispName;
+            }
+        }
+
+        if (bestName is not null)
+        {
+            NotifyActivity(
+                "mining-prospect",
+                "Asteroide rentable detectado",
+                $"{bestName} al {bestProp:0}%.",
+                AlertSeverity.Information,
+                gameEvent.Timestamp,
+                "miningTargetTitle",
+                "miningTarget",
+                bestName,
+                Math.Round(bestProp));
+        }
+    }
+}

@@ -84,6 +84,22 @@ internal static partial class Program
             Assert(rJs.Content.Headers.ContentEncoding.Contains("br"),
                 $"Expected Content-Encoding: br on /app.js, got '{string.Join(",", rJs.Content.Headers.ContentEncoding)}'.");
 
+            foreach (string modFile in WebServerService.JsModuleFiles)
+            {
+                using var modReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/js/{modFile}");
+                modReq.Headers.Add("Accept-Encoding", "br, gzip");
+                using var modRes = await http.SendAsync(modReq);
+                Assert(modRes.StatusCode == HttpStatusCode.OK, $"Expected 200 for /js/{modFile}, got {modRes.StatusCode}.");
+                Assert(modRes.Content.Headers.ContentEncoding.Contains("br"),
+                    $"Expected Content-Encoding: br on /js/{modFile}, got '{string.Join(",", modRes.Content.Headers.ContentEncoding)}'.");
+            }
+            using var rMissingMod = await http.GetAsync($"{baseUrl}/js/nonexistent.js");
+            Assert(rMissingMod.StatusCode == HttpStatusCode.NotFound,
+                $"Expected 404 for unknown /js module, got {rMissingMod.StatusCode}.");
+            using var rTraversalMod = await http.GetAsync($"{baseUrl}/js/..%2Fapp.js");
+            Assert(rTraversalMod.StatusCode == HttpStatusCode.NotFound,
+                $"Expected 404 for traversal /js request, got {rTraversalMod.StatusCode}.");
+
             using var rState = await http.GetAsync($"{baseUrl}/api/state");
             Assert(rState.StatusCode == HttpStatusCode.OK, $"Expected 200 for /api/state, got {rState.StatusCode}.");
             string stateJson = await rState.Content.ReadAsStringAsync();
@@ -392,7 +408,12 @@ internal static partial class Program
             Assert(unauthRoot.StatusCode == HttpStatusCode.Redirect &&
                    unauthRoot.Headers.Location?.ToString() == "/login",
                 $"Expected 302 redirect to /login, got {(int)unauthRoot.StatusCode}.");
-            Assert(unauthRoot.Headers.Contains("Content-Security-Policy"), "Missing Content-Security-Policy header.");
+            Assert(unauthRoot.Headers.TryGetValues("Content-Security-Policy", out var cspValues), "Missing Content-Security-Policy header.");
+            string cspHeader = string.Join(" ", cspValues ?? []);
+            Assert(cspHeader.Contains("script-src 'self';", StringComparison.Ordinal) &&
+                   !cspHeader.Contains("script-src 'self' 'unsafe-inline'", StringComparison.Ordinal) &&
+                   cspHeader.Contains("style-src 'self' 'unsafe-inline'", StringComparison.Ordinal),
+                $"Expected strict CSP without script 'unsafe-inline', got: {cspHeader}");
             Assert(unauthRoot.Headers.TryGetValues("X-Content-Type-Options", out var xcto) && xcto.Contains("nosniff"),
                 "Missing X-Content-Type-Options: nosniff.");
             Assert(unauthRoot.Headers.CacheControl?.NoStore == true, "Missing Cache-Control: no-store.");
@@ -421,6 +442,8 @@ internal static partial class Program
 
             var authRoot = await client.GetAsync($"{baseUrl}/");
             Assert(authRoot.StatusCode == HttpStatusCode.OK, $"Expected 200 on authenticated GET /, got {(int)authRoot.StatusCode}.");
+            var authJsMod = await client.GetAsync($"{baseUrl}/js/state.js");
+            Assert(authJsMod.StatusCode == HttpStatusCode.OK, $"Expected 200 on authenticated GET /js/state.js, got {(int)authJsMod.StatusCode}.");
 
             // 4. Repeated invalid login attempts trigger 429 Too Many Requests brute-force lockout
             HttpStatusCode lastBadStatus = HttpStatusCode.OK;
@@ -1013,13 +1036,14 @@ internal static partial class Program
                    stylesCss.Contains("min-height: 38px", StringComparison.Ordinal),
                 "Web/styles.css must style .connection-badge.reconnectable with min-height: 38px.");
 
-            string appJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"));
-            Assert(appJs.Contains("function safeStorageGet(", StringComparison.Ordinal) &&
-                   appJs.Contains("function safeStorageSet(", StringComparison.Ordinal) &&
-                   appJs.Contains("function markWebWsBlocked(", StringComparison.Ordinal) &&
-                   appJs.Contains("function safeHttpsUrl(", StringComparison.Ordinal) &&
-                   appJs.Contains("function safeCsvCell(", StringComparison.Ordinal),
-                "Web/app.js must define hardened safeStorage*, markWebWsBlocked, safeHttpsUrl, and safeCsvCell helpers.");
+            string allWebJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js")) + "\n" +
+                string.Join("\n", WebServerService.JsModuleFiles.Select(f => File.ReadAllText(Path.Combine(repoRoot, "Web", "js", f))));
+            Assert(allWebJs.Contains("function safeStorageGet(", StringComparison.Ordinal) &&
+                   allWebJs.Contains("function safeStorageSet(", StringComparison.Ordinal) &&
+                   allWebJs.Contains("function markWebWsBlocked(", StringComparison.Ordinal) &&
+                   allWebJs.Contains("function safeHttpsUrl(", StringComparison.Ordinal) &&
+                   allWebJs.Contains("function safeCsvCell(", StringComparison.Ordinal),
+                "Web HUD JS modules must define hardened safeStorage*, markWebWsBlocked, safeHttpsUrl, and safeCsvCell helpers.");
         }
         finally
         {

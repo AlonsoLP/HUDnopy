@@ -10,6 +10,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -37,7 +38,13 @@ namespace HUDnopy.Services;
 
 public partial class WebServerService
 {
-    private void MapWebEndpoints(WebApplication app, WebAccessControl? access, PrecompressedAsset webUiHtml, PrecompressedAsset webUiCss, PrecompressedAsset webUiJs)
+    private void MapWebEndpoints(
+        WebApplication app,
+        WebAccessControl? access,
+        PrecompressedAsset webUiHtml,
+        PrecompressedAsset webUiCss,
+        PrecompressedAsset webUiJs,
+        FrozenDictionary<string, PrecompressedAsset> webUiJsModules)
     {
             app.MapGet("/login", async context =>
             {
@@ -97,6 +104,16 @@ public partial class WebServerService
             app.MapGet("/styles.css", context => webUiCss.WriteAsync(context));
 
             app.MapGet("/app.js", context => webUiJs.WriteAsync(context));
+
+            app.MapGet("/js/{file}", (HttpContext context, string file) =>
+            {
+                if (!webUiJsModules.TryGetValue(file, out var moduleAsset))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return Task.CompletedTask;
+                }
+                return moduleAsset.WriteAsync(context);
+            });
 
             string webDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Web");
             app.MapGet("/manifest.json", async context =>

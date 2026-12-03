@@ -105,6 +105,7 @@ internal static partial class Program
             await RunTestAsync("45. Block G WebServer Concurrency, Security, Endpoints, Web HUD & PWA Hardening", TestBlockGWebServerAndPwaHardeningAsync);
             await RunTestAsync("46. Block H Desktop UI, Localization, Docs & Installer Hardening", TestBlockHDesktopUiLocalizationAndDocsAsync);
             RunTest("47. Architecture Isolation: HUDnopy.Core has 0 WPF/WinForms/Drawing refs & shared metadata", TestCoreArchitectureIsolation);
+            await RunTestAsync("48. COVAS Orchestration: AskAsync, 2-step ReAct [[QUERY]], Voice Gate, Vision & HttpAiProviderClient SSE", TestCovasOrchestrationWithStubProviderAsync);
         }
         finally
         {

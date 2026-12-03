@@ -25,7 +25,7 @@ cd HUDnopy
 dotnet run --project HUDnopy.csproj
 ```
 
-To produce a Release build and execute all **47 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
+To produce a Release build and execute all **48 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
 ```powershell
 dotnet build HUDnopy.csproj -c Release
 dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release

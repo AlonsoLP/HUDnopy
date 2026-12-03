@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Net.WebSockets;
@@ -16,6 +17,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 using HUDnopy.Services;
+using HUDnopy.Services.AiCopilot;
 using HUDnopy.Services.Integrations;
 using NAudio.Wave;
 
@@ -97,6 +99,90 @@ internal static partial class Program
         }
     }
 
+    private sealed class StubAiProviderClient : IAiProviderClient
+    {
+        public List<(AppConfig Cfg, string SystemPrompt, List<(string Role, string Content)> Messages, int ThinkingBudget)> TextCalls { get; } = new();
+        public List<(AppConfig Cfg, string SystemPrompt, string UserPrompt, byte[] JpegBytes)> VisionCalls { get; } = new();
+        public List<(AppConfig Cfg, string SystemPrompt, byte[] WavBytes, string? RequiredWakeWord, IReadOnlyList<AiConfigProposal> PendingProposals)> GeminiAudioCalls { get; } = new();
+        public bool Disposed { get; private set; }
+
+        public Func<AppConfig, string, List<(string Role, string Content)>, int, SentenceStreamSpeaker?, (bool Success, string Reply)>? OnText { get; set; }
+        public Func<AppConfig, string, string, byte[], SentenceStreamSpeaker?, (bool Success, string Reply)>? OnVision { get; set; }
+        public Func<AppConfig, string, byte[], string?, IReadOnlyList<AiConfigProposal>, SentenceStreamSpeaker?, List<(string Role, string Content)>?, (bool Success, string Reply)>? OnGeminiAudio { get; set; }
+        public Func<AppConfig, byte[], (bool Success, string Transcript)>? OnWhisper { get; set; }
+        public Func<string, string, string, (bool Success, List<string> Models, string Message)>? OnFetchModels { get; set; }
+
+        public Task<(bool Success, string Reply)> SendTextRequestAsync(
+            AppConfig cfg,
+            string systemPrompt,
+            List<(string Role, string Content)> messages,
+            int thinkingBudget = 0,
+            SentenceStreamSpeaker? streamSpeaker = null,
+            CancellationToken ct = default)
+        {
+            TextCalls.Add((cfg, systemPrompt, new List<(string, string)>(messages), thinkingBudget));
+            var res = OnText is not null
+                ? OnText(cfg, systemPrompt, messages, thinkingBudget, streamSpeaker)
+                : (true, "OK");
+            return Task.FromResult(res);
+        }
+
+        public Task<(bool Success, string Reply)> SendVisionRequestAsync(
+            AppConfig cfg,
+            string systemPrompt,
+            string userPrompt,
+            byte[] jpegBytes,
+            SentenceStreamSpeaker? streamSpeaker,
+            CancellationToken ct = default)
+        {
+            VisionCalls.Add((cfg, systemPrompt, userPrompt, jpegBytes));
+            var res = OnVision is not null
+                ? OnVision(cfg, systemPrompt, userPrompt, jpegBytes, streamSpeaker)
+                : (true, "Vision OK");
+            return Task.FromResult(res);
+        }
+
+        public Task<(bool Success, string Reply)> SendGeminiAudioAsync(
+            AppConfig cfg,
+            string systemPrompt,
+            byte[] wavBytes,
+            string? requiredWakeWord,
+            IReadOnlyList<AiConfigProposal> pendingProposals,
+            SentenceStreamSpeaker? streamSpeaker = null,
+            List<(string Role, string Content)>? history = null,
+            CancellationToken ct = default)
+        {
+            GeminiAudioCalls.Add((cfg, systemPrompt, wavBytes, requiredWakeWord, pendingProposals));
+            var res = OnGeminiAudio is not null
+                ? OnGeminiAudio(cfg, systemPrompt, wavBytes, requiredWakeWord, pendingProposals, streamSpeaker, history)
+                : (true, "Audio OK");
+            return Task.FromResult(res);
+        }
+
+        public Task<(bool Success, string Transcript)> TranscribeWithWhisperAsync(
+            AppConfig cfg,
+            byte[] wavBytes,
+            CancellationToken ct = default) =>
+            Task.FromResult(OnWhisper is not null ? OnWhisper(cfg, wavBytes) : (true, "whisper text"));
+
+        public (bool Success, string Transcript) TranscribeWithWindowsSpeech(
+            byte[] wavBytes,
+            string language,
+            AppConfig? cfg = null) =>
+            (true, "windows speech text");
+
+        public Task<(bool Success, List<string> Models, string Message)> FetchAvailableModelsAsync(
+            string provider,
+            string endpoint,
+            string apiKey,
+            CancellationToken ct = default) =>
+            Task.FromResult(OnFetchModels is not null
+                ? OnFetchModels(provider, endpoint, apiKey)
+                : (true, new List<string> { "stub-model" }, "1"));
+
+        public void Dispose() => Disposed = true;
+    }
+
     private static async Task<string> ReceiveFullWebSocketTextAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16384];
@@ -130,7 +216,7 @@ internal static partial class Program
         private readonly AlertSpeechService _speech;
         private readonly CockpitRadioService _radio;
 
-        public TestAiQueryFixture(ConfigService cfg, GalpediaService galpedia)
+        public TestAiQueryFixture(ConfigService cfg, GalpediaService galpedia, IAiProviderClient? providerClient = null)
         {
             _hub = new GameEventHub();
             _bindings = new BindingsService(cfg);
@@ -144,7 +230,10 @@ internal static partial class Program
             _galnet = new GalnetService();
             _galStatus = new GalaxyStatusService();
             _radio = new CockpitRadioService(cfg);
-            Ai = new AiCopilotService(cfg, _watcher, _bindings, _input, _spansh, _comm, _galnet, _galStatus, _speech, _hub)
+            Ai = new AiCopilotService(
+                cfg, _watcher, _bindings, _input, _spansh, _comm, _galnet, _galStatus, _speech, _hub,
+                eliteBgsWatchlist: null, ardentMarket: null, edastroCanonn: null, discord: null,
+                frontierCapi: null, alertService: _alerts, providerClient: providerClient)
             {
                 Galpedia = galpedia,
                 CockpitRadio = _radio

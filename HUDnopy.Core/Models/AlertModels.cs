@@ -64,6 +64,20 @@ public static class AlertDefinitions
         "silent-running", "mission-expiry", "carrier-jump-countdown", "carrier-tritium-low"
     };
 
+    private static readonly HashSet<string> ConditionAlertIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "fuel-low", "fuel-critical", "overheating", "hull-critical",
+        "shields-down", "interdiction", "danger", "cockpit-breach", "mission-expiry",
+        "high-gravity", "silent-running", "carrier-tritium-low", "carrier-jump-countdown",
+        "heat-damage", "under-attack"
+    };
+
+    /// <summary>
+    /// Returns whether the specified alert ID represents an ongoing stateful condition.
+    /// </summary>
+    public static bool IsConditionAlert(string? alertId) =>
+        !string.IsNullOrWhiteSpace(alertId) && ConditionAlertIds.Contains(alertId);
+
     public static Dictionary<string, AlertChannelPreferences> CreateDefaultPreferences()
     {
         var preferences = new Dictionary<string, AlertChannelPreferences>(StringComparer.OrdinalIgnoreCase);

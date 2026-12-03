@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -220,7 +221,25 @@ public partial class WebServerService : IDisposable
         return false;
     }
 
-    private sealed record StaticAssetBundle(PrecompressedAsset Html, PrecompressedAsset Css, PrecompressedAsset Js);
+    /// <summary>Ordered allowlist of modular ES module files served under <c>/js/</c>.</summary>
+    internal static readonly string[] JsModuleFiles =
+    [
+        "state.js",
+        "utils.js",
+        "audio-radio.js",
+        "ws.js",
+        "covas.js",
+        "operations.js",
+        "detail-popup.js",
+        "avionics-maps.js",
+        "render-core.js"
+    ];
+
+    private sealed record StaticAssetBundle(
+        PrecompressedAsset Html,
+        PrecompressedAsset Css,
+        PrecompressedAsset Js,
+        FrozenDictionary<string, PrecompressedAsset> JsModules);
     private sealed record GalnetArticlesCache(IReadOnlyList<GalnetArticle>? Source, object[] Views);
     private sealed record SpanshViewCache(SpanshSystemDataState? Source, string Language, SpanshSystemDisplay View);
     private sealed record CarrierViewCache(CarrierState? Source, string Language, CarrierDisplay View);
@@ -244,10 +263,15 @@ public partial class WebServerService : IDisposable
     {
         if (Volatile.Read(ref _cachedStaticAssets) is { } existing)
             return existing;
+        var jsModules = JsModuleFiles.ToFrozenDictionary(
+            file => file,
+            file => new PrecompressedAsset(WebUiDocument.LoadJsModule(file), "application/javascript; charset=utf-8"),
+            StringComparer.Ordinal);
         var created = new StaticAssetBundle(
             new PrecompressedAsset(WebUiDocument.Load(), "text/html; charset=utf-8"),
             new PrecompressedAsset(WebUiDocument.LoadAsset("styles.css"), "text/css; charset=utf-8"),
-            new PrecompressedAsset(WebUiDocument.LoadAsset("app.js"), "application/javascript; charset=utf-8"));
+            new PrecompressedAsset(WebUiDocument.LoadAsset("app.js"), "application/javascript; charset=utf-8"),
+            jsModules);
         Volatile.Write(ref _cachedStaticAssets, created);
         return created;
     }
@@ -467,7 +491,7 @@ public partial class WebServerService : IDisposable
                 KeepAliveTimeout = TimeSpan.FromSeconds(15)
             });
             ConfigureSecurityMiddleware(app, access);
-            MapWebEndpoints(app, access, webUiHtml, webUiCss, webUiJs);
+            MapWebEndpoints(app, access, webUiHtml, webUiCss, webUiJs, assets.JsModules);
             MapWebSocketEndpoint(app, access);
 
             await _app.StartAsync(_cts.Token);

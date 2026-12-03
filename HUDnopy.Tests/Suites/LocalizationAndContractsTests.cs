@@ -110,6 +110,22 @@ internal static partial class Program
             "Unexpected en-GB Armour decode.");
     }
 
+    private static IReadOnlyList<(string RelativeName, string Content)> LoadWebHudJsFiles()
+    {
+        string webDir = Path.Combine(FindRepoRoot(), "Web");
+        var list = new List<(string RelativeName, string Content)>
+        {
+            ("Web/app.js", File.ReadAllText(Path.Combine(webDir, "app.js"), Encoding.UTF8))
+        };
+        foreach (string moduleFile in WebServerService.JsModuleFiles)
+        {
+            string modulePath = Path.Combine(webDir, "js", moduleFile);
+            Assert(File.Exists(modulePath), $"Missing Web ES module: Web/js/{moduleFile}");
+            list.Add(($"Web/js/{moduleFile}", File.ReadAllText(modulePath, Encoding.UTF8)));
+        }
+        return list;
+    }
+
     private static void TestWebAssetsIntegrity()
     {
         string webDir = Path.Combine(FindRepoRoot(), "Web");
@@ -123,22 +139,40 @@ internal static partial class Program
 
         string html = File.ReadAllText(htmlPath);
         string css = File.ReadAllText(cssPath);
-        string js = File.ReadAllText(jsPath);
+        var jsFiles = LoadWebHudJsFiles();
+        string allJs = string.Join("\n", jsFiles.Select(f => f.Content));
 
         Assert(html.Contains("href=\"/styles.css\"", StringComparison.Ordinal), "index.html missing /styles.css link.");
-        Assert(html.Contains("src=\"/app.js\"", StringComparison.Ordinal), "index.html missing /app.js script.");
+        Assert(html.Contains("<script type=\"module\" src=\"/app.js\"></script>", StringComparison.Ordinal), "index.html missing type=\"module\" /app.js script.");
+        Assert(html.Contains("rel=\"modulepreload\" href=\"/app.js\"", StringComparison.Ordinal), "index.html missing modulepreload for /app.js.");
+        foreach (string moduleFile in WebServerService.JsModuleFiles)
+            Assert(html.Contains($"rel=\"modulepreload\" href=\"/js/{moduleFile}\"", StringComparison.Ordinal), $"index.html missing modulepreload for /js/{moduleFile}.");
         Assert(!html.Contains("<style>", StringComparison.OrdinalIgnoreCase), "index.html should not contain inline <style>.");
         Assert(css.Length > 5_000, "Web/styles.css appears unexpectedly small.");
-        Assert(js.Length > 20_000, "Web/app.js appears unexpectedly small.");
-        Assert(js.Contains("function escapeHtml(", StringComparison.Ordinal), "Web/app.js missing escapeHtml helper.");
+        Assert(allJs.Length > 20_000, "Web HUD JS modules appear unexpectedly small.");
+        Assert(allJs.Contains("function escapeHtml(", StringComparison.Ordinal), "Web HUD JS modules missing escapeHtml helper.");
 
-        // Ensure every getElementById('...') in Web/app.js exists in Web/index.html so Web HUD never crashes before becoming visible
-        var jsIds = Regex.Matches(js, @"getElementById\('([^']+)'\)")
+        // Ensure every getElementById('...') in Web HUD JS exists in Web/index.html so Web HUD never crashes before becoming visible
+        var jsIds = Regex.Matches(allJs, @"getElementById\('([^']+)'\)")
             .Select(m => m.Groups[1].Value)
             .Distinct(StringComparer.Ordinal);
         foreach (string id in jsIds)
         {
-            Assert(html.Contains($"id=\"{id}\"", StringComparison.Ordinal), $"Web/app.js references missing DOM id '{id}' not found in Web/index.html.");
+            Assert(html.Contains($"id=\"{id}\"", StringComparison.Ordinal), $"Web HUD JS references missing DOM id '{id}' not found in Web/index.html.");
+        }
+
+        // Verify zero inline HTML event handlers and verify every ES import resolves to a real file
+        Regex inlineEventAttr = new(@"\bon(?:click|change|input|keydown|keyup|keypress|submit|focus|blur)=", RegexOptions.Compiled);
+        Assert(!inlineEventAttr.IsMatch(html), "Web/index.html must not contain inline on*= event attributes.");
+        foreach (var (relName, content) in jsFiles)
+        {
+            Assert(!inlineEventAttr.IsMatch(content), $"{relName} must not contain inline on*= HTML event attributes.");
+            string fileDir = Path.GetDirectoryName(Path.Combine(FindRepoRoot(), relName.Replace('/', Path.DirectorySeparatorChar)))!;
+            foreach (Match imp in Regex.Matches(content, @"from\s+'(\./[^']+)'"))
+            {
+                string resolved = Path.GetFullPath(Path.Combine(fileDir, imp.Groups[1].Value.Replace('/', Path.DirectorySeparatorChar)));
+                Assert(File.Exists(resolved), $"{relName} imports missing module '{imp.Groups[1].Value}'.");
+            }
         }
 
         // Verify every data-translation-key in Web/index.html exists in tableHeaders
@@ -284,43 +318,8 @@ internal static partial class Program
         }
     }
 
-    private static void TestWebHudContracts()
+    private static void AssertJsBalanced(string relName, string js)
     {
-        string repoRoot = FindRepoRoot();
-        string html = File.ReadAllText(Path.Combine(repoRoot, "Web", "index.html"), Encoding.UTF8);
-        string js = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"), Encoding.UTF8);
-        using var enDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(GetLanguagesDirectory(), "en-GB.json"), Encoding.UTF8));
-
-        var sectionMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["nav"] = "navigation",
-            ["dashboard"] = "dashboard",
-            ["flight"] = "flight",
-            ["operations"] = "operations",
-            ["translation"] = "tableHeaders",
-            ["carrier"] = "carrier",
-            ["input"] = "input"
-        };
-
-        // 1. Every data-*-key / data-*-placeholder in Web/index.html must exist in en-GB.json
-        foreach (Match m in Regex.Matches(html, @"data-(nav|dashboard|flight|operations|translation|carrier|input)-(?:key|placeholder)=""([^""]+)"""))
-        {
-            string attrSection = m.Groups[1].Value;
-            string key = m.Groups[2].Value;
-            string jsonSection = sectionMap[attrSection];
-            Assert(enDoc.RootElement.TryGetProperty(jsonSection, out var secObj) && secObj.TryGetProperty(key, out _),
-                $"Web/index.html references missing localization key '{jsonSection}.{key}' (attr: data-{attrSection}-*).");
-        }
-
-        // 2. Every inline HTML handler (onclick/onchange/oninput) must exist as a function in Web/app.js
-        foreach (Match m in Regex.Matches(html, @"on(?:click|change|input)=""([a-zA-Z0-9_]+)\("))
-        {
-            string fn = m.Groups[1].Value;
-            Assert(Regex.IsMatch(js, $@"\bfunction\s+{Regex.Escape(fn)}\s*\("),
-                $"Web/index.html calls missing JS function '{fn}()'.");
-        }
-
-        // 3. Basic structural balance check for Web/app.js (catches accidental brace/paren truncation)
         int braceDepth = 0, parenDepth = 0;
         bool inSingle = false, inDouble = false, inTemplate = false, inLineComment = false, inBlockComment = false;
         bool inRegex = false, inRegexClass = false;
@@ -382,8 +381,59 @@ internal static partial class Program
                 lastNonWs = c;
             }
         }
-        Assert(braceDepth == 0, $"Unbalanced braces in Web/app.js (depth={braceDepth}).");
-        Assert(parenDepth == 0, $"Unbalanced parentheses in Web/app.js (depth={parenDepth}).");
+        Assert(braceDepth == 0, $"Unbalanced braces in {relName} (depth={braceDepth}).");
+        Assert(parenDepth == 0, $"Unbalanced parentheses in {relName} (depth={parenDepth}).");
+    }
+
+    private static void TestWebHudContracts()
+    {
+        string repoRoot = FindRepoRoot();
+        string html = File.ReadAllText(Path.Combine(repoRoot, "Web", "index.html"), Encoding.UTF8);
+        var jsFiles = LoadWebHudJsFiles();
+        string appJs = jsFiles[0].Content;
+        string combinedWebSources = html + "\n" + string.Join("\n", jsFiles.Skip(1).Select(f => f.Content));
+        using var enDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(GetLanguagesDirectory(), "en-GB.json"), Encoding.UTF8));
+
+        var sectionMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["nav"] = "navigation",
+            ["dashboard"] = "dashboard",
+            ["flight"] = "flight",
+            ["operations"] = "operations",
+            ["translation"] = "tableHeaders",
+            ["carrier"] = "carrier",
+            ["input"] = "input"
+        };
+
+        // 1. Every data-*-key / data-*-placeholder in Web/index.html must exist in en-GB.json
+        foreach (Match m in Regex.Matches(html, @"data-(nav|dashboard|flight|operations|translation|carrier|input)-(?:key|placeholder)=""([^""]+)"""))
+        {
+            string attrSection = m.Groups[1].Value;
+            string key = m.Groups[2].Value;
+            string jsonSection = sectionMap[attrSection];
+            Assert(enDoc.RootElement.TryGetProperty(jsonSection, out var secObj) && secObj.TryGetProperty(key, out _),
+                $"Web/index.html references missing localization key '{jsonSection}.{key}' (attr: data-{attrSection}-*).");
+        }
+
+        // 2. Every delegated data-*-action attribute must map to a handler registered in Web/app.js
+        foreach (Match m in Regex.Matches(combinedWebSources, @"data-(?:action|change-action|input-action|enter-action|keydown-action)=""([^""]+)"""))
+        {
+            string action = m.Groups[1].Value;
+            Assert(Regex.IsMatch(appJs, $@"'{Regex.Escape(action)}'\s*:"),
+                $"Delegated action '{action}' is not registered in Web/app.js.");
+        }
+
+        // 3. No legacy global window.* function shims or window._* mutable bags in Web ES modules
+        foreach (var (relName, content) in jsFiles)
+        {
+            Assert(!Regex.IsMatch(content, @"\bwindow\.[_a-zA-Z0-9]+\s*=\s*[a-zA-Z0-9_]+;", RegexOptions.Multiline) &&
+                   !content.Contains("window._", StringComparison.Ordinal),
+                $"{relName} must not re-introduce legacy window.* shims or globals.");
+            Assert(!content.Contains("eval(", StringComparison.Ordinal) &&
+                   !content.Contains("new Function(", StringComparison.Ordinal),
+                $"{relName} must not use dynamic eval/Function.");
+            AssertJsBalanced(relName, content);
+        }
     }
 
     private static Task TestBlockHDesktopUiLocalizationAndDocsAsync()

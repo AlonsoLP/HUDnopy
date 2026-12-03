@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/AiCopilot/AiCopilotService.ConfigProposals.cs
+// File:        Services/AiCopilot/AiConfigProposalManager.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -12,35 +12,35 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Speech.Recognition;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
 using HUDnopy.Models;
 using HUDnopy.Services.Integrations;
-using static HUDnopy.Services.JsonElementExtensions;
 
-namespace HUDnopy.Services;
+namespace HUDnopy.Services.AiCopilot;
 
-public sealed partial class AiCopilotService
+/// <summary>
+/// Manages Level 3 COVAS configuration proposals (enqueueing, TTL pruning, whitelist/range normalization,
+/// tactile/voice confirmation or dismissal, and secret-free configuration auditing).
+/// </summary>
+internal sealed class AiConfigProposalManager
 {
     private const long ConfigProposalTtlMs = 120_000;
+
+    private readonly ConfigService _configService;
+    private readonly EliteFileWatcherService _fileWatcher;
+    private readonly AlertSpeechService _speechService;
+    private readonly EliteBgsWatchlistService? _eliteBgsWatchlist;
+    private readonly DiscordIntegrationService? _discord;
+    private readonly Func<CockpitRadioService?> _getCockpitRadio;
+    private readonly Action _clearWakeWordFollowUpWindow;
+    private readonly Action<string>? _onProposalSpokenReply;
+
     private readonly object _proposalLock = new();
     private readonly List<(AiConfigProposal Proposal, long CreatedTickMs)> _pendingConfigProposals = new();
 
-    private void PruneExpiredConfigProposalsUnsafe()
-    {
-        long now = Environment.TickCount64;
-        _pendingConfigProposals.RemoveAll(entry => now - entry.CreatedTickMs > ConfigProposalTtlMs);
-    }
-
-    [GeneratedRegex(@"-?\d+(?:\.\d+)?")]
-    private static partial Regex FlexibleNumberRegex();
+    public event Action<AiConfigProposal>? ConfigProposalSuggested;
+    public event Action? ConfigProposalApplied;
 
     private static readonly FrozenSet<string> AllowedConfigProposalKeys = new[]
     {
@@ -59,6 +59,43 @@ public sealed partial class AiCopilotService
         "FuelLowThresholdPercent", "FuelCriticalThresholdPercent", "HullCriticalThresholdPercent",
         "HighGravityThresholdG"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> GenericBgsFactionWords = new[]
+    {
+        "corporation", "united", "empire", "federal", "federation", "alliance", "system", "systems",
+        "party", "future", "silver", "league", "cartel", "brotherhood", "company", "holdings",
+        "group", "network", "solutions", "industries", "galactic", "interstellar", "blue", "gold",
+        "green", "purple", "crimson", "jet", "mob", "mafia", "gang", "crew", "clan", "order",
+        "church", "council", "union", "front", "movement", "libre", "free", "people", "citizens",
+        "workers", "miners", "traders", "transport", "mining", "energy", "dynamic", "advanced",
+        "national", "imperial", "independent", "regulatory", "state", "pilot", "pilots", "syndicate"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    public AiConfigProposalManager(
+        ConfigService configService,
+        EliteFileWatcherService fileWatcher,
+        AlertSpeechService speechService,
+        EliteBgsWatchlistService? eliteBgsWatchlist,
+        DiscordIntegrationService? discord,
+        Func<CockpitRadioService?> getCockpitRadio,
+        Action clearWakeWordFollowUpWindow,
+        Action<string>? onProposalSpokenReply = null)
+    {
+        _configService = configService;
+        _fileWatcher = fileWatcher;
+        _speechService = speechService;
+        _eliteBgsWatchlist = eliteBgsWatchlist;
+        _discord = discord;
+        _getCockpitRadio = getCockpitRadio;
+        _clearWakeWordFollowUpWindow = clearWakeWordFollowUpWindow;
+        _onProposalSpokenReply = onProposalSpokenReply;
+    }
+
+    private void PruneExpiredConfigProposalsUnsafe()
+    {
+        long now = Environment.TickCount64;
+        _pendingConfigProposals.RemoveAll(entry => now - entry.CreatedTickMs > ConfigProposalTtlMs);
+    }
 
     public IReadOnlyList<AiConfigProposal> GetPendingConfigProposals()
     {
@@ -134,20 +171,18 @@ public sealed partial class AiCopilotService
         return removed;
     }
 
-    internal enum ProposalVoiceAction { None, ConfirmOne, ConfirmAll, DismissOne, DismissAll }
-
-    internal static ProposalVoiceAction ClassifyPendingProposalVoiceCommand(string rawPrompt, string? wakeWord, bool allowShortYesNo)
+    internal static AiCopilotService.ProposalVoiceAction ClassifyPendingProposalVoiceCommand(string rawPrompt, string? wakeWord, bool allowShortYesNo)
     {
         if (string.IsNullOrWhiteSpace(rawPrompt))
-            return ProposalVoiceAction.None;
+            return AiCopilotService.ProposalVoiceAction.None;
 
-        string normalized = NormalizeVoiceMatchText(rawPrompt, wakeWord);
+        string normalized = AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, wakeWord);
         if (string.IsNullOrWhiteSpace(normalized))
-            return ProposalVoiceAction.None;
+            return AiCopilotService.ProposalVoiceAction.None;
 
         string[] words = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0 || words.Length > 4)
-            return ProposalVoiceAction.None;
+            return AiCopilotService.ProposalVoiceAction.None;
 
         // 1. Multi-proposal batch commands (all 6 languages)
         if (normalized is "confirmar todo" or "confirmar todos" or "confirmar todas" or "aplicar todo" or "aplicar todos" or "aceptar todo" or "aceptar todos"
@@ -156,7 +191,7 @@ public sealed partial class AiCopilotService
             or "alle bestatigen" or "alle anwenden" or "alle akzeptieren"
             or "подтвердить все" or "применить все"
             or "confirmar tudo" or "aplicar tudo" or "aceitar tudo")
-            return ProposalVoiceAction.ConfirmAll;
+            return AiCopilotService.ProposalVoiceAction.ConfirmAll;
 
         if (normalized is "cancelar todo" or "cancelar todos" or "descartar todo" or "descartar todos" or "rechazar todo"
             or "cancel all" or "dismiss all" or "reject all"
@@ -164,7 +199,7 @@ public sealed partial class AiCopilotService
             or "alle abbrechen" or "alle verwerfen"
             or "отменить все" or "отклонить все"
             or "cancelar tudo" or "descartar tudo")
-            return ProposalVoiceAction.DismissAll;
+            return AiCopilotService.ProposalVoiceAction.DismissAll;
 
         // 2. Explicit single-proposal confirm verbs (safe even without wake word when a popup is open)
         if (normalized is "confirmar" or "confirma" or "confirmo" or "aceptar" or "acepta" or "acepto"
@@ -175,7 +210,7 @@ public sealed partial class AiCopilotService
             or "bestatigen" or "akzeptieren" or "anwenden" or "ja anwenden" or "ja bestatigen"
             or "подтвердить" or "подтверждаю" or "применить" or "применяй" or "да применить"
             or "aceitar" or "sim aplicar" or "sim confirmar")
-            return ProposalVoiceAction.ConfirmOne;
+            return AiCopilotService.ProposalVoiceAction.ConfirmOne;
 
         // 3. Explicit single-proposal dismiss verbs (safe even without wake word when a popup is open)
         if (normalized is "cancelar" or "cancela" or "cancelo" or "descartar" or "descarta" or "descarto"
@@ -185,7 +220,7 @@ public sealed partial class AiCopilotService
             or "abbrechen" or "verwerfen" or "ablehnen"
             or "отменить" or "отмена" or "отклонить"
             or "recusar" or "nao aplicar")
-            return ProposalVoiceAction.DismissOne;
+            return AiCopilotService.ProposalVoiceAction.DismissOne;
 
         // 4. Short yes/no replies (only when wake word was spoken, follow-up window is active, PTT, or typed)
         if (allowShortYesNo)
@@ -196,13 +231,13 @@ public sealed partial class AiCopilotService
                 or "ja" or "klar" or "einverstanden"
                 or "да" or "хорошо" or "ладно"
                 or "sim" or "beleza")
-                return ProposalVoiceAction.ConfirmOne;
+                return AiCopilotService.ProposalVoiceAction.ConfirmOne;
 
             if (normalized is "no" or "nope" or "nah" or "non" or "nein" or "nao" or "нет")
-                return ProposalVoiceAction.DismissOne;
+                return AiCopilotService.ProposalVoiceAction.DismissOne;
         }
 
-        return ProposalVoiceAction.None;
+        return AiCopilotService.ProposalVoiceAction.None;
     }
 
     internal (bool Handled, string Reply) TryHandlePendingProposalVoiceCommand(AppConfig cfg, string rawPrompt, bool allowShortYesNo = true, bool speakOverride = true)
@@ -212,7 +247,7 @@ public sealed partial class AiCopilotService
             return (false, "");
 
         var action = ClassifyPendingProposalVoiceCommand(rawPrompt, cfg.AiWakeWord, allowShortYesNo);
-        if (action == ProposalVoiceAction.None)
+        if (action == AiCopilotService.ProposalVoiceAction.None)
             return (false, "");
 
         string code = (cfg.InterfaceLanguage ?? "en-GB").ToLowerInvariant();
@@ -225,7 +260,7 @@ public sealed partial class AiCopilotService
         string reply;
         switch (action)
         {
-            case ProposalVoiceAction.ConfirmAll:
+            case AiCopilotService.ProposalVoiceAction.ConfirmAll:
                 {
                     var (count, _) = ApplyAllConfigProposals();
                     reply = count > 0
@@ -238,7 +273,7 @@ public sealed partial class AiCopilotService
                         : (isEs ? "No quedaban propuestas pendientes." : "No pending proposals left.");
                     break;
                 }
-            case ProposalVoiceAction.DismissAll:
+            case AiCopilotService.ProposalVoiceAction.DismissAll:
                 {
                     int count = DismissAllConfigProposals();
                     reply = count > 0
@@ -251,7 +286,7 @@ public sealed partial class AiCopilotService
                         : (isEs ? "No quedaban propuestas pendientes." : "No pending proposals left.");
                     break;
                 }
-            case ProposalVoiceAction.ConfirmOne:
+            case AiCopilotService.ProposalVoiceAction.ConfirmOne:
                 {
                     var (ok, _) = ApplyConfigProposal(pending[0].Id);
                     reply = ok
@@ -277,18 +312,18 @@ public sealed partial class AiCopilotService
                 }
         }
 
-        _lastSpokenReply = reply;
+        _onProposalSpokenReply?.Invoke(reply);
         if (speakOverride && cfg.AiSpeakReplies)
-            _speechService.SpeakCustomText(NormalizeTextForSpeech(reply, cfg.InterfaceLanguage ?? "en-GB"));
+            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(reply, cfg.InterfaceLanguage ?? "en-GB"));
         return (true, reply);
     }
 
-    private void ProcessGeminiProposalActionTags(ref string text)
+    internal void ProcessGeminiProposalActionTags(ref string text)
     {
         if (string.IsNullOrWhiteSpace(text) || !text.Contains("PROPOSAL_", StringComparison.OrdinalIgnoreCase))
             return;
 
-        var matches = ProposalActionTagRegex().Matches(text);
+        var matches = AiTextUtilities.ProposalActionTagRegex().Matches(text);
         if (matches.Count == 0)
             return;
 
@@ -298,7 +333,7 @@ public sealed partial class AiCopilotService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        text = ProposalActionTagRegex().Replace(text, "").Trim();
+        text = AiTextUtilities.ProposalActionTagRegex().Replace(text, "").Trim();
 
         var pending = GetPendingConfigProposals();
         if (pending.Count == 0)
@@ -326,12 +361,12 @@ public sealed partial class AiCopilotService
         }
     }
 
-    private static bool TryParseFlexibleInt(string raw, out int result)
+    internal static bool TryParseFlexibleInt(string raw, out int result)
     {
         result = 0;
         if (string.IsNullOrWhiteSpace(raw)) return false;
-        var match = FlexibleNumberRegex().Match(raw.Replace(',', '.'));
-        if (match.Success && double.TryParse(match.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d))
+        var match = AiTextUtilities.FlexibleNumberRegex().Match(raw.Replace(',', '.'));
+        if (match.Success && double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
         {
             result = (int)Math.Round(d);
             return true;
@@ -374,12 +409,12 @@ public sealed partial class AiCopilotService
         return false;
     }
 
-    private static bool TryParseFlexibleDouble(string raw, out double result)
+    internal static bool TryParseFlexibleDouble(string raw, out double result)
     {
         result = 0;
         if (string.IsNullOrWhiteSpace(raw)) return false;
-        var match = FlexibleNumberRegex().Match(raw.Replace(',', '.'));
-        return match.Success && double.TryParse(match.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out result);
+        var match = AiTextUtilities.FlexibleNumberRegex().Match(raw.Replace(',', '.'));
+        return match.Success && double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
     }
 
     internal static bool TryParseFlexibleBool(string raw, out bool result, bool allowMuteWords = false)
@@ -404,7 +439,7 @@ public sealed partial class AiCopilotService
         return false;
     }
 
-    private static string FormatLocalizedProposalQuestion(string? lang, string kind, string arg)
+    internal static string FormatLocalizedProposalQuestion(string? lang, string kind, string arg)
     {
         string code = (lang ?? "en-GB").ToLowerInvariant();
         bool isEs = code.StartsWith("es");
@@ -474,7 +509,7 @@ public sealed partial class AiCopilotService
             case "hullcriticalthresholdpercent":
                 if (TryParseFlexibleInt(val, out int n) || TryParseFlexibleInt(q, out n))
                 {
-                    normalizedValue = n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    normalizedValue = n.ToString(CultureInfo.InvariantCulture);
                     return true;
                 }
                 return false;
@@ -482,7 +517,7 @@ public sealed partial class AiCopilotService
             case "highgravitythresholdg":
                 if (TryParseFlexibleDouble(val, out double d) || TryParseFlexibleDouble(q, out d))
                 {
-                    normalizedValue = Math.Round(d, 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    normalizedValue = Math.Round(d, 1).ToString(CultureInfo.InvariantCulture);
                     return true;
                 }
                 return false;
@@ -551,17 +586,6 @@ public sealed partial class AiCopilotService
         }
     }
 
-    private static readonly FrozenSet<string> GenericBgsFactionWords = new[]
-    {
-        "corporation", "united", "empire", "federal", "federation", "alliance", "system", "systems",
-        "party", "future", "silver", "league", "cartel", "brotherhood", "company", "holdings",
-        "group", "network", "solutions", "industries", "galactic", "interstellar", "blue", "gold",
-        "green", "purple", "crimson", "jet", "mob", "mafia", "gang", "crew", "clan", "order",
-        "church", "council", "union", "front", "movement", "libre", "free", "people", "citizens",
-        "workers", "miners", "traders", "transport", "mining", "energy", "dynamic", "advanced",
-        "national", "imperial", "independent", "regulatory", "state", "pilot", "pilots", "syndicate"
-    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
-
     internal void EnqueueConfigProposal(string key, string value, string questionSummary)
     {
         if (!AllowedConfigProposalKeys.Contains(key) || string.IsNullOrWhiteSpace(questionSummary))
@@ -593,8 +617,8 @@ public sealed partial class AiCopilotService
         if (string.IsNullOrWhiteSpace(text) || !text.Contains("PROPOSE_CONFIG", StringComparison.OrdinalIgnoreCase))
             return;
 
-        var matches = ProposeConfigCaptureRegex().Matches(text);
-        text = ProposeConfigTagRegex().Replace(text, "").Trim();
+        var matches = AiTextUtilities.ProposeConfigCaptureRegex().Matches(text);
+        text = AiTextUtilities.ProposeConfigTagRegex().Replace(text, "").Trim();
 
         foreach (Match m in matches)
         {
@@ -666,8 +690,8 @@ public sealed partial class AiCopilotService
                         if (e.Equals(t, StringComparison.OrdinalIgnoreCase))
                             return true;
 
-                        string normA = NormalizeVoiceMatchText(e, null);
-                        string normB = NormalizeVoiceMatchText(t, null);
+                        string normA = AiTextUtilities.NormalizeVoiceMatchText(e, null);
+                        string normB = AiTextUtilities.NormalizeVoiceMatchText(t, null);
                         var wordsBAll = normB.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                         bool targetOnlyGeneric = wordsBAll.Length > 0 && wordsBAll.All(GenericBgsFactionWords.Contains);
 
@@ -677,7 +701,7 @@ public sealed partial class AiCopilotService
                         {
                             return true;
                         }
-                        if (normA.Length >= 4 && normB.Length >= 4 && ComputeEditDistance(normA, normB) <= 2)
+                        if (normA.Length >= 4 && normB.Length >= 4 && AiTextUtilities.ComputeLevenshteinDistance(normA, normB) <= 2)
                             return true;
                         // Match shared distinctive non-generic surname/word (>= 5 chars, e.g. "Jeremy Archer" vs "Jerome Archer")
                         var wordsA = normA.Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -723,7 +747,7 @@ public sealed partial class AiCopilotService
                 break;
             case "aiwakewordfollowupenabled":
                 cfg.AiWakeWordFollowUpEnabled = ParseBool(val);
-                if (!cfg.AiWakeWordFollowUpEnabled) ClearWakeWordFollowUpWindow();
+                if (!cfg.AiWakeWordFollowUpEnabled) _clearWakeWordFollowUpWindow();
                 break;
             case "aiwakewordfollowupseconds":
                 if (!TryParseFlexibleInt(val, out int fSecs)) return FailProposal("Invalid seconds.");
@@ -744,12 +768,12 @@ public sealed partial class AiCopilotService
                 if (!TryParseFlexibleInt(val, out int mVol)) return FailProposal("Invalid master volume.");
                 cfg.AudioMasterVolumePercent = Math.Clamp(mVol, 0, 100);
                 if (cfg.AudioMasterVolumePercent > 0) cfg.AudioMasterMuted = false;
-                CockpitRadio?.RefreshMixerGain();
+                _getCockpitRadio()?.RefreshMixerGain();
                 break;
             case "audiomastermuted":
                 cfg.AudioMasterMuted = ParseBool(val);
                 if (cfg.AudioMasterMuted) _speechService.StopSpeaking();
-                CockpitRadio?.RefreshMixerGain();
+                _getCockpitRadio()?.RefreshMixerGain();
                 break;
             case "audiovoicevolumepercent":
                 if (!TryParseFlexibleInt(val, out int vol)) return FailProposal("Invalid volume.");
@@ -770,12 +794,13 @@ public sealed partial class AiCopilotService
                 if (!TryParseFlexibleInt(val, out int rVol)) return FailProposal("Invalid radio volume.");
                 cfg.RadioVolumePercent = Math.Clamp(rVol, 0, 100);
                 if (cfg.RadioVolumePercent > 0) cfg.AudioRadioMuted = false;
-                CockpitRadio?.SetVolumePercent(cfg.RadioVolumePercent);
-                CockpitRadio?.RefreshMixerGain();
+                var radioForVol = _getCockpitRadio();
+                radioForVol?.SetVolumePercent(cfg.RadioVolumePercent);
+                radioForVol?.RefreshMixerGain();
                 break;
             case "audioradiomuted":
                 cfg.AudioRadioMuted = ParseBool(val);
-                CockpitRadio?.RefreshMixerGain();
+                _getCockpitRadio()?.RefreshMixerGain();
                 break;
             case "speechrate":
                 if (!TryParseFlexibleInt(val, out int sr)) return FailProposal("Invalid speech rate.");
@@ -838,5 +863,4 @@ public sealed partial class AiCopilotService
             $"UmbralesAlertas=[CombustibleBajo={cfg.FuelLowThresholdPercent}%, CombustibleCritico={cfg.FuelCriticalThresholdPercent}%, CascoCritico={cfg.HullCriticalThresholdPercent}%, GravedadAlta={cfg.HighGravityThresholdG:0.#}G], " +
             $"Integraciones=[EDSM={cfg.EnableEdsmSync}, Spansh={cfg.EnableSpanshSystemData}, EliteBGS={cfg.EnableEliteBgsWatchlist} (FaccionesConfiguradas: {watched}), Ardent={cfg.EnableArdentMarketApi}, Galpedia={cfg.EnableGalpedia}, DSSA={cfg.EnableEdastroDssa}, Inara={cfg.EnableInaraSync}, EDDN={cfg.EnableEddnUpload}, cAPI={cfg.EnableFrontierCapi}, Discord={cfg.EnableDiscord}].";
     }
-
 }

@@ -1,0 +1,468 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Telemetry/TelemetryStateEngine.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: I/O-free in-memory telemetry state engine processing Journal lines and JSON snapshots.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using HUDnopy.Localization;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Narrow OS/I/O/event callbacks invoked by <see cref="TelemetryStateEngine"/> without touching disk or locks.
+/// </summary>
+internal sealed class TelemetryEngineCallbacks
+{
+    public Action<ShipState> SyncPublishedSnapshot { get; init; } = static _ => { };
+    public Action<GameJournalEvent> PublishJournalEvent { get; init; } = static _ => { };
+    public Action<string, JsonElement> PublishSnapshotFileUpdated { get; init; } = static (_, _) => { };
+    public Action<string, string, string, string, string?> RecordUnhandledMessage { get; init; } = static (_, _, _, _, _) => { };
+    public Action ClearSnapshotFileStamps { get; init; } = static () => { };
+}
+
+/// <summary>
+/// I/O-free in-memory telemetry state engine processing Journal lines, JSON snapshots, and external enrichment.
+/// </summary>
+internal sealed partial class TelemetryStateEngine
+{
+    private readonly ConfigService _configService;
+    private readonly TelemetryEngineCallbacks _callbacks;
+    private readonly TimeProvider _timeProvider;
+
+    private readonly Dictionary<string, MaterialItem> _materialsInventory = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, MissionItem> _activeMissions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ExplorationBodyItem> _explorationBodies = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _explorationBodyOrder = new();
+    private readonly HashSet<string> _explorationHistoryResolvedSystems = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _pendingStationsByBodyKey = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(double Lat, double Lon)> _activeExoSampleCoords = new();
+    private readonly Dictionary<string, long> _unsoldCartographyByBody = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _unsoldExobiologyKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ShipModuleItem> _shipModulesBySlot = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, EngineerProgressItem> _engineersByName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _miningRefinedByMineral = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Kills, long Credits)> _combatByFaction = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _sessionVisitedSystems = new(StringComparer.OrdinalIgnoreCase);
+
+    private DateTimeOffset? _miningSessionStartedUtc;
+    private int _asteroidsProspected;
+    private DateTimeOffset? _combatSessionStartedUtc;
+    private DateTimeOffset? _sessionStartedUtc;
+    private long? _sessionStartCredits;
+    private double _sessionDistanceLy;
+    private int _sessionBodiesScanned;
+    private int _sessionOrganicsAnalysed;
+    private int _sessionMissionsCompleted;
+    private bool _hasMaterialSnapshot;
+    private bool? _journalSessionActive;
+    private string? _currentSystemAddress;
+    private ShipState _state = new();
+    private bool _explorationBodiesChanged;
+    private bool _materialsChanged;
+    private bool _missionsChanged;
+    private string _lastModuleLocalizationLang = "";
+    private MarketSnapshot? _lastSyncedMarketRef;
+    private ColonisationSnapshot? _lastSyncedColonisationRef;
+    private bool _stateDirty = true;
+
+    public TelemetryStateEngine(
+        ConfigService configService,
+        TelemetryEngineCallbacks? callbacks = null,
+        TimeProvider? timeProvider = null)
+    {
+        _configService = configService;
+        _callbacks = callbacks ?? new TelemetryEngineCallbacks();
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    public ShipState RawState => _state;
+    public bool StateDirty { get => _stateDirty; set => _stateDirty = value; }
+    public bool? JournalSessionActive { get => _journalSessionActive; set => _journalSessionActive = value; }
+    public string? CurrentSystemAddress => _currentSystemAddress;
+    public bool HasMaterialsInventory => _materialsInventory.Count > 0;
+    public bool HasMaterialsChanged { get => _materialsChanged; set => _materialsChanged = value; }
+
+    public ShipState CreateSnapshot() => _state.Snapshot();
+
+    public void MarkSessionActive() => _state.IsGameDetected = true;
+    public void ClearSessionActive() => _state.IsGameDetected = false;
+
+    public bool SyncThemeFromConfig(AppConfig cfg)
+    {
+        if (string.Equals(_state.ThemeAccentHex, cfg.ThemeAccentHex, StringComparison.Ordinal) &&
+            string.Equals(_state.ThemeSecondaryHex, cfg.ThemeSecondaryHex, StringComparison.Ordinal))
+            return false;
+
+        _state.ThemeAccentHex = cfg.ThemeAccentHex;
+        _state.ThemeSecondaryHex = cfg.ThemeSecondaryHex;
+        _stateDirty = true;
+        return true;
+    }
+
+    public void SyncDeferredMaterialsIfNeeded()
+    {
+        if (!_materialsChanged)
+            return;
+        SyncMaterialsToState();
+        _materialsChanged = false;
+        _stateDirty = true;
+    }
+
+    public void ResetOnFolderChanged()
+    {
+        _journalSessionActive = null;
+        _currentSystemAddress = null;
+        CarrierJournal.Reset();
+    }
+
+    public void OnJournalFileRotated(bool isContinuationPart)
+    {
+        if (isContinuationPart)
+            return;
+        _journalSessionActive = null;
+        _materialsInventory.Clear();
+        _hasMaterialSnapshot = false;
+        _state.HasMaterialsTelemetry = false;
+        _state.SystemAddress = "";
+        _materialsChanged = true;
+        _currentSystemAddress = null;
+    }
+
+    public bool FlushPendingJournalBatch()
+    {
+        bool changed = false;
+        if (_missionsChanged)
+        {
+            _state.ActiveMissions = GetActiveMissions();
+            SyncPassengerManifest();
+            _missionsChanged = false;
+            changed = true;
+        }
+        if (_explorationBodiesChanged)
+        {
+            RebuildExplorationBodiesSnapshot();
+            changed = true;
+        }
+        return changed;
+    }
+
+    public bool ApplyCarrierExpiryTick(DateTime nowUtc)
+    {
+        if (_state.Carrier is not null)
+        {
+            var nextCarrier = _state.Carrier.Snapshot();
+            if (nextCarrier.ClearExpiredJump(nowUtc))
+            {
+                _state.Carrier = nextCarrier;
+                CarrierJournal.SyncFromExternal(nextCarrier);
+                _stateDirty = true;
+            }
+        }
+        return _state.Carrier?.DepartureTime is DateTimeOffset dep && dep > nowUtc;
+    }
+
+    public void ApplyHistoricalRestoreLine(string eventType, JsonElement root)
+    {
+        if (string.Equals(eventType, "EngineerProgress", StringComparison.Ordinal))
+            ParseEngineerProgress(root);
+        else
+            CarrierJournal.Apply(_state, eventType, root);
+    }
+
+    public bool TryApplyEdsmShipyardFallback(string system, string station, ShipyardSnapshot snapshot)
+    {
+        if (!string.Equals(_state.CurrentSystem, system, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(_state.StationName, station, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (_state.Shipyard.Available &&
+            _state.Shipyard.Items.Count > 1 &&
+            string.Equals(_state.Shipyard.StationName, station, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        _state.Shipyard = snapshot;
+        _state.LastUpdated = _timeProvider.GetUtcNow().UtcDateTime;
+        return true;
+    }
+
+    public void AddCommandExecutedEntry(string actionId, string displayName)
+    {
+        if (!_state.IsGameDetected)
+            return;
+        AddLocalizedJournalEntry("Comando", "command", null, displayName, actionId);
+        _state.LastUpdated = _timeProvider.GetUtcNow().UtcDateTime;
+    }
+
+    public bool PurgeDisabledExternalData(AppConfig cfg)
+    {
+        bool changed = false;
+
+        if (!cfg.EnableSpanshSystemData)
+        {
+            var spanshKeys = _explorationBodies.Where(static kv => kv.Value.IsSpanshOnly).Select(static kv => kv.Key).ToList();
+            foreach (string key in spanshKeys)
+            {
+                _explorationBodies.Remove(key);
+                changed = true;
+            }
+            foreach (var b in _explorationBodies.Values)
+            {
+                if (string.Equals(b.DataSource, "Local+Spansh", StringComparison.OrdinalIgnoreCase))
+                {
+                    b.DataSource = "Local";
+                    changed = true;
+                }
+            }
+            if (changed) RebuildExplorationBodiesSnapshot();
+        }
+
+        if (!cfg.EnableEdsmSync)
+        {
+            if (_state.EdsmDiscoveryIntel is not null) { _state.EdsmDiscoveryIntel = null; changed = true; }
+            var edsmBodyKeys = _explorationBodies
+                .Where(static kv => string.Equals(kv.Value.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
+                .Select(static kv => kv.Key).ToList();
+            foreach (string key in edsmBodyKeys) { _explorationBodies.Remove(key); changed = true; }
+            if (edsmBodyKeys.Count > 0) RebuildExplorationBodiesSnapshot();
+            var remainingFacs = _state.SystemFactions
+                .Where(static f => !string.Equals(f.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (remainingFacs.Count != _state.SystemFactions.Count)
+            {
+                _state.SystemFactions = remainingFacs;
+                changed = true;
+            }
+        }
+
+        if (!cfg.EnableEliteBgsWatchlist && _state.WatchedBgsFactions.Count > 0)
+        {
+            _state.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>();
+            SyncWatchedFactionMarkers();
+            changed = true;
+        }
+
+        if (!cfg.EnableInaraSync && _state.InaraProfile is not null)
+        {
+            _state.InaraProfile = null;
+            SyncInaraProfileRows();
+            changed = true;
+        }
+
+        if (!cfg.EnableEdastroDssa && _state.NearestDssaCarriers.Count > 0)
+        {
+            _state.NearestDssaCarriers = new List<DssaCarrierItem>();
+            changed = true;
+        }
+
+        if (!cfg.EnableArdentMarketApi && _state.ArdentMarketOffers.Count > 0)
+        {
+            _state.ArdentMarketOffers = new List<ArdentMarketOfferItem>();
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    public void SyncWatchedFactionMarkers()
+    {
+        var watchedNames = new HashSet<string>(
+            _state.WatchedBgsFactions.Select(static f => f.FactionName),
+            StringComparer.OrdinalIgnoreCase);
+        _state.SystemFactions = _state.SystemFactions
+            .Select(f =>
+            {
+                var copy = f.Snapshot();
+                copy.IsWatched = watchedNames.Contains(copy.Name);
+                return copy;
+            })
+            .ToList();
+    }
+
+    public void SyncInaraProfileRows()
+    {
+        var updated = _state.CommanderProfile
+            .Where(static p => !string.Equals(p.Category, "Inara", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (_state.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
+        {
+            if (!string.IsNullOrWhiteSpace(ip.SquadronName))
+                updated.Add(new ProfileValueItem
+                {
+                    Category = "Inara",
+                    Name = "Squadron",
+                    Value = string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})"
+                });
+            if (!string.IsNullOrWhiteSpace(ip.PreferredAllegiance))
+                updated.Add(new ProfileValueItem
+                {
+                    Category = "Inara",
+                    Name = "Allegiance",
+                    Value = ip.PreferredAllegiance
+                });
+        }
+        _state.CommanderProfile = updated;
+    }
+
+    public void SyncSessionStatsToState()
+    {
+        DateTimeOffset utcNow = _timeProvider.GetUtcNow();
+        if (_sessionStartedUtc is null && _state.IsGameDetected)
+            _sessionStartedUtc = utcNow;
+        if (_sessionStartCredits is null && _state.Credits > 0)
+            _sessionStartCredits = _state.Credits;
+
+        long net = _sessionStartCredits.HasValue ? _state.Credits - _sessionStartCredits.Value : 0;
+        long crPerHour = 0;
+        if (_sessionStartedUtc.HasValue && net != 0)
+        {
+            double hours = Math.Max(1.0 / 60.0, (utcNow - _sessionStartedUtc.Value).TotalHours);
+            crPerHour = (long)Math.Round(net / hours);
+        }
+
+        int visited = _sessionVisitedSystems.Count;
+        double distLy = Math.Round(_sessionDistanceLy, 1);
+        var cur = _state.SessionStats;
+        if (cur is not null &&
+            cur.StartedAtUtc == _sessionStartedUtc &&
+            cur.StartCredits == _sessionStartCredits &&
+            cur.NetCredits == net &&
+            cur.CreditsPerHour == crPerHour &&
+            cur.SystemsVisited == visited &&
+            Math.Abs(cur.TotalDistanceLy - distLy) < 0.01 &&
+            cur.BodiesScanned == _sessionBodiesScanned &&
+            cur.OrganicsAnalysed == _sessionOrganicsAnalysed &&
+            cur.MissionsCompleted == _sessionMissionsCompleted)
+        {
+            return;
+        }
+
+        _state.SessionStats = new SessionStatsState
+        {
+            StartedAtUtc = _sessionStartedUtc,
+            StartCredits = _sessionStartCredits,
+            NetCredits = net,
+            CreditsPerHour = crPerHour,
+            SystemsVisited = visited,
+            TotalDistanceLy = distLy,
+            BodiesScanned = _sessionBodiesScanned,
+            OrganicsAnalysed = _sessionOrganicsAnalysed,
+            MissionsCompleted = _sessionMissionsCompleted
+        };
+    }
+
+    public void ResetSessionStats()
+    {
+        _sessionStartedUtc = _timeProvider.GetUtcNow();
+        _sessionStartCredits = _state.Credits;
+        _sessionVisitedSystems.Clear();
+        if (!string.IsNullOrWhiteSpace(_state.CurrentSystem))
+            _sessionVisitedSystems.Add(_state.CurrentSystem);
+        _sessionDistanceLy = 0;
+        _sessionBodiesScanned = 0;
+        _sessionOrganicsAnalysed = 0;
+        _sessionMissionsCompleted = 0;
+        SyncSessionStatsToState();
+    }
+
+    public bool SyncCurrentSystemNote()
+    {
+        string prev = _state.CurrentSystemNote;
+        string sys = _state.CurrentSystem ?? "";
+        string? note = null;
+        bool found = false;
+        if (!string.IsNullOrWhiteSpace(sys))
+        {
+            lock (ConfigService.StateSyncRoot)
+            {
+                found = _configService.Current.SystemNotes?.TryGetValue(sys, out note) == true;
+            }
+        }
+        _state.CurrentSystemNote = found ? (note ?? "") : "";
+        return !string.Equals(prev, _state.CurrentSystemNote, StringComparison.Ordinal);
+    }
+
+    public void ApplyExternalEnrichment(Action<ShipState> mutator)
+    {
+        mutator(_state);
+        SyncWatchedFactionMarkers();
+        SyncInaraProfileRows();
+        SyncMarketColonisationNeeds();
+        _state.LastUpdated = _timeProvider.GetUtcNow().UtcDateTime;
+    }
+
+    public void MergeCommunityGoals(IReadOnlyList<CommunityGoalItem> incoming, bool isAuthoritative)
+    {
+        var existing = _state.CommunityGoals ?? new List<CommunityGoalItem>();
+        if (isAuthoritative)
+        {
+            var merged = new List<CommunityGoalItem>(incoming.Count);
+            foreach (var g in incoming)
+            {
+                var prev = FindMatchingCommunityGoal(existing, g);
+                merged.Add(new CommunityGoalItem
+                {
+                    Id = g.Id > 0 ? g.Id : (prev?.Id ?? 0),
+                    Title = g.Title,
+                    StarSystem = !string.IsNullOrWhiteSpace(g.StarSystem) ? g.StarSystem : (prev?.StarSystem ?? ""),
+                    StationName = !string.IsNullOrWhiteSpace(g.StationName) ? g.StationName : (prev?.StationName ?? ""),
+                    ExpiryDisplay = !string.IsNullOrWhiteSpace(g.ExpiryDisplay) ? g.ExpiryDisplay : (prev?.ExpiryDisplay ?? ""),
+                    CurrentTotal = g.CurrentTotal > 0 ? g.CurrentTotal : (prev?.CurrentTotal ?? 0),
+                    PlayerContribution = g.PlayerContribution > 0 ? g.PlayerContribution : (prev?.PlayerContribution ?? 0)
+                });
+            }
+            _state.CommunityGoals = merged;
+        }
+        else if (incoming.Count > 0)
+        {
+            var merged = existing.Select(static g => new CommunityGoalItem
+            {
+                Id = g.Id,
+                Title = g.Title,
+                StarSystem = g.StarSystem,
+                StationName = g.StationName,
+                ExpiryDisplay = g.ExpiryDisplay,
+                CurrentTotal = g.CurrentTotal,
+                PlayerContribution = g.PlayerContribution
+            }).ToList();
+
+            foreach (var g in incoming)
+            {
+                var match = FindMatchingCommunityGoal(merged, g);
+                if (match is not null)
+                {
+                    if (match.Id == 0 && g.Id > 0) match.Id = g.Id;
+                    if (string.IsNullOrWhiteSpace(match.StarSystem)) match.StarSystem = g.StarSystem;
+                    if (string.IsNullOrWhiteSpace(match.StationName)) match.StationName = g.StationName;
+                    if (string.IsNullOrWhiteSpace(match.ExpiryDisplay)) match.ExpiryDisplay = g.ExpiryDisplay;
+                    if (match.CurrentTotal == 0 && g.CurrentTotal > 0) match.CurrentTotal = g.CurrentTotal;
+                }
+                else
+                {
+                    merged.Add(g);
+                }
+            }
+            _state.CommunityGoals = merged;
+        }
+
+        _state.LastUpdated = _timeProvider.GetUtcNow().UtcDateTime;
+    }
+
+    private static CommunityGoalItem? FindMatchingCommunityGoal(IReadOnlyList<CommunityGoalItem> list, CommunityGoalItem target)
+    {
+        if (target.Id > 0)
+        {
+            var byId = list.FirstOrDefault(g => g.Id == target.Id);
+            if (byId is not null)
+                return byId;
+        }
+        return list.FirstOrDefault(g => string.Equals(g.Title, target.Title, StringComparison.OrdinalIgnoreCase));
+    }
+}

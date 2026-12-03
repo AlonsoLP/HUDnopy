@@ -5,25 +5,20 @@
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
 // Description: Embedded [[ACTION:...]] execution, instant voice macros, voice
-//              normalization, and zero-LLM cockpit telemetry replies.
+//              timers, screen capture helper, and zero-LLM cockpit telemetry replies.
 // -----------------------------------------------------------------------------
 
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Speech.Recognition;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
-using HUDnopy.Services.Integrations;
-using static HUDnopy.Services.JsonElementExtensions;
+using HUDnopy.Services.AiCopilot;
 
 namespace HUDnopy.Services;
 
@@ -90,6 +85,43 @@ public sealed partial class AiCopilotService
         return false;
     }
 
+    /// <summary>
+    /// Captures the primary display via the injected <see cref="IScreenCaptureProvider"/>
+    /// for multimodal cockpit screen vision and Discord screenshot actions.
+    /// </summary>
+    public byte[]? CapturePrimaryScreenJpeg(int maxWidth = 1280, long jpegQuality = 78) =>
+        ScreenCaptureProvider?.CapturePrimaryScreenJpeg(maxWidth, jpegQuality);
+
+    private void ScheduleVoiceTimer(TimeSpan delay, string reason, string language)
+    {
+        CancellationToken token;
+        lock (_activeRequestCtsLock)
+        {
+            if (_disposed)
+                return;
+            token = _timerCts.Token;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, token);
+                string alert = string.Format(OperationsTranslations.ForLanguage(language)["covasTimerDone"], reason);
+                CopilotMessageAdded?.Invoke("COVAS ⏱", alert);
+                if (_configService.Current.AiSpeakReplies)
+                    _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(alert, language));
+            }
+            catch (OperationCanceledException)
+            {
+                // Application shutting down.
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("AI.Timer", $"Scheduled COVAS voice timer error: {ex.Message}");
+            }
+        }, token);
+    }
+
     private async Task<string> ProcessEmbeddedActionsAsync(
         AppConfig cfg,
         string rawReply,
@@ -97,21 +129,21 @@ public sealed partial class AiCopilotService
         CancellationToken ct = default)
     {
         // Always strip any residual [[QUERY:...]] tags and extract safe [[PROPOSE_CONFIG|...]] proposals
-        string sanitized = QueryTagRegex().Replace(rawReply, "").Trim();
-        ExtractConfigProposals(ref sanitized);
+        string sanitized = AiTextUtilities.QueryTagRegex().Replace(rawReply, "").Trim();
+        _proposalManager.ExtractConfigProposals(ref sanitized);
 
         if (!cfg.AiAllowActions || !sanitized.Contains("ACTION", StringComparison.OrdinalIgnoreCase))
-            return StripInternalTags(sanitized);
+            return AiTextUtilities.StripInternalTags(sanitized);
 
-        var matches = ActionCaptureRegex().Matches(sanitized);
-        string cleanText = ActionTagRegex().Replace(sanitized, "").Trim();
+        var matches = AiTextUtilities.ActionCaptureRegex().Matches(sanitized);
+        string cleanText = AiTextUtilities.ActionTagRegex().Replace(sanitized, "").Trim();
         var actionLogs = new List<string>();
 
         foreach (Match m in matches.Cast<Match>().Take(8))
         {
             ct.ThrowIfCancellationRequested();
             string kind = m.Groups[1].Value.Trim().ToUpperInvariant();
-            string param = TrimOuterQuotes(m.Groups[2].Value);
+            string param = AiTextUtilities.TrimOuterQuotes(m.Groups[2].Value);
 
             switch (kind)
             {
@@ -135,7 +167,7 @@ public sealed partial class AiCopilotService
                             var art = _galnetService.Articles[idx];
                             string fullText = $"{art.Title}. {art.Body}";
                             if (cfg.AiSpeakReplies)
-                                _speechService.SpeakCustomText(NormalizeTextForSpeech(fullText, cfg.InterfaceLanguage));
+                                _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(fullText, cfg.InterfaceLanguage));
                             actionLogs.Add($"📰 GalNet #{idx + 1}: {art.Title}\n{art.Body}");
                         }
                         else
@@ -403,11 +435,14 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "VOICE_RATE":
-                    if (TryParseFlexibleInt(param, out int delta))
+                    if (AiConfigProposalManager.TryParseFlexibleInt(param, out int delta))
                     {
                         int targetRate = delta == 0 ? 0 : Math.Clamp(cfg.SpeechRate + delta, -5, 5);
                         string sign = targetRate > 0 ? $"+{targetRate}" : targetRate.ToString(CultureInfo.InvariantCulture);
-                        EnqueueConfigProposal("SpeechRate", targetRate.ToString(CultureInfo.InvariantCulture), FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "speech_rate", sign));
+                        _proposalManager.EnqueueConfigProposal(
+                            "SpeechRate",
+                            targetRate.ToString(CultureInfo.InvariantCulture),
+                            AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "speech_rate", sign));
                     }
                     break;
 
@@ -562,7 +597,10 @@ public sealed partial class AiCopilotService
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         string fac = param.Trim();
-                        EnqueueConfigProposal("AddBgsFaction", fac, FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "bgs_add", fac));
+                        _proposalManager.EnqueueConfigProposal(
+                            "AddBgsFaction",
+                            fac,
+                            AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "bgs_add", fac));
                     }
                     break;
 
@@ -570,7 +608,10 @@ public sealed partial class AiCopilotService
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         string fac = param.Trim();
-                        EnqueueConfigProposal("RemoveBgsFaction", fac, FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "bgs_remove", fac));
+                        _proposalManager.EnqueueConfigProposal(
+                            "RemoveBgsFaction",
+                            fac,
+                            AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "bgs_remove", fac));
                     }
                     break;
 
@@ -688,7 +729,12 @@ public sealed partial class AiCopilotService
                                 _ => null
                             };
                             if (mappedKey is not null)
-                                EnqueueConfigProposal(mappedKey, enable ? "true" : "false", FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, enable ? "toggle_on" : "toggle_off", tgParts[0].ToUpperInvariant()));
+                            {
+                                _proposalManager.EnqueueConfigProposal(
+                                    mappedKey,
+                                    enable ? "true" : "false",
+                                    AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, enable ? "toggle_on" : "toggle_off", tgParts[0].ToUpperInvariant()));
+                            }
                         }
                         break;
                     }
@@ -705,13 +751,13 @@ public sealed partial class AiCopilotService
                             actionLogs.Add("📻 Radio detenida.");
                         }
                         else if (radioArg.StartsWith("volume:", StringComparison.OrdinalIgnoreCase) &&
-                                 TryParseFlexibleInt(radioArg[7..].Trim(), out int vol))
+                                 AiConfigProposalManager.TryParseFlexibleInt(radioArg[7..].Trim(), out int vol))
                         {
                             int clamped = Math.Clamp(vol, 0, 100);
-                            EnqueueConfigProposal(
+                            _proposalManager.EnqueueConfigProposal(
                                 "RadioVolumePercent",
                                 clamped.ToString(CultureInfo.InvariantCulture),
-                                FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "radio_volume", $"{clamped}%"));
+                                AiConfigProposalManager.FormatLocalizedProposalQuestion(cfg.InterfaceLanguage, "radio_volume", $"{clamped}%"));
                         }
                         else if (radioArg.Equals("play", StringComparison.OrdinalIgnoreCase) ||
                                  radioArg.Equals("on", StringComparison.OrdinalIgnoreCase))
@@ -748,55 +794,8 @@ public sealed partial class AiCopilotService
     }
 
     // =========================================================================
-    // Dynamic Bindings, Zero-LLM Voice Macros & 2-Step ReAct Live Queries
+    // Zero-LLM Voice Macros & Instant Cockpit Telemetry Replies
     // =========================================================================
-
-    /// <summary>
-    /// Builds a compact list of keyboard-bound actions and macros relevant to the active vehicle mode
-    /// (Main Ship, SRV, Fighter, or On-Foot) from the commander's live .binds profile.
-    /// </summary>
-    private string BuildDynamicBindingsPromptList(ShipState s)
-    {
-        var all = _bindingsService.Bindings;
-        if (all is null || all.Count == 0)
-            return "LandingGearToggle, ShipSpotLightToggle, ToggleCargoScoop, DeployHardpointToggle, NightVisionToggle";
-
-        IEnumerable<GameBinding> filtered = all.Where(static b =>
-            b.HasKeyboardBind || string.Equals(b.PrimaryDevice, "Macro", StringComparison.OrdinalIgnoreCase));
-
-        if (s.OnFoot)
-        {
-            filtered = filtered.Where(static b =>
-                b.Category.Contains("Pie", StringComparison.OrdinalIgnoreCase) ||
-                b.Category.Contains("Macro", StringComparison.OrdinalIgnoreCase) ||
-                b.ActionId.StartsWith("Humanoid", StringComparison.OrdinalIgnoreCase));
-        }
-        else if (s.InSRV)
-        {
-            filtered = filtered.Where(static b =>
-                b.Category.Contains("SRV", StringComparison.OrdinalIgnoreCase) ||
-                b.Category.Contains("Paneles", StringComparison.OrdinalIgnoreCase) ||
-                b.Category.Contains("Macro", StringComparison.OrdinalIgnoreCase));
-        }
-        else if (s.InFighter)
-        {
-            filtered = filtered.Where(static b =>
-                b.Category.Contains("Combate", StringComparison.OrdinalIgnoreCase) ||
-                b.Category.Contains("Energía", StringComparison.OrdinalIgnoreCase) ||
-                b.Category.Contains("Caza", StringComparison.OrdinalIgnoreCase) ||
-                b.Category.Contains("Macro", StringComparison.OrdinalIgnoreCase));
-        }
-        else
-        {
-            filtered = filtered.Where(static b =>
-                !b.Category.Contains("Pie", StringComparison.OrdinalIgnoreCase) &&
-                !b.Category.Contains("SRV", StringComparison.OrdinalIgnoreCase) &&
-                !b.Category.Contains("Otros", StringComparison.OrdinalIgnoreCase));
-        }
-
-        var ids = filtered.Select(static b => b.ActionId).Distinct(StringComparer.OrdinalIgnoreCase).Take(45).ToList();
-        return ids.Count > 0 ? string.Join(", ", ids) : "LandingGearToggle, ShipSpotLightToggle, ToggleCargoScoop";
-    }
 
     /// <summary>
     /// Checks whether the commander's input matches an instant zero-LLM voice macro and executes it immediately.
@@ -813,7 +812,7 @@ public sealed partial class AiCopilotService
         if (macrosSnapshot is not { Count: > 0 } || string.IsNullOrWhiteSpace(rawPrompt))
             return (false, "");
 
-        string normalizedInput = NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord);
+        string normalizedInput = AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord);
         if (string.IsNullOrWhiteSpace(normalizedInput))
             return (false, "");
 
@@ -826,7 +825,7 @@ public sealed partial class AiCopilotService
             var aliases = macro.TriggerPhrase.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             foreach (string alias in aliases)
             {
-                string normAlias = NormalizeVoiceMatchText(alias, null);
+                string normAlias = AiTextUtilities.NormalizeVoiceMatchText(alias, null);
                 if (string.IsNullOrWhiteSpace(normAlias))
                     continue;
 
@@ -841,7 +840,7 @@ public sealed partial class AiCopilotService
                 // Fuzzy tolerance for minor STT phonetic/spelling slips (Levenshtein distance)
                 int maxDist = normAlias.Length >= 10 ? 2 : (normAlias.Length >= 5 ? 1 : 0);
                 if (maxDist > 0 && Math.Abs(normalizedInput.Length - normAlias.Length) <= maxDist &&
-                    ComputeLevenshteinDistance(normalizedInput, normAlias) <= maxDist)
+                    AiTextUtilities.ComputeLevenshteinDistance(normalizedInput, normAlias) <= maxDist)
                 {
                     match = macro;
                     break;
@@ -889,119 +888,10 @@ public sealed partial class AiCopilotService
             : $"Macro ejecutada: {match.TriggerPhrase.Split(',')[0].Trim()}.";
 
         if (cfg.AiSpeakReplies)
-            _speechService.SpeakCustomText(NormalizeTextForSpeech(spoken, cfg.InterfaceLanguage));
+            _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(spoken, cfg.InterfaceLanguage));
 
         string reply = logs.Count > 0 ? $"{spoken}\n\n{string.Join("\n", logs)}" : spoken;
         return (true, reply);
-    }
-
-    internal static string NormalizeVoiceMatchText(string text, string? wakeWord)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return "";
-
-        string s = text.Trim().ToLowerInvariant();
-        string formD;
-        try
-        {
-            formD = s.Normalize(NormalizationForm.FormD);
-        }
-        catch (ArgumentException)
-        {
-            formD = s;
-        }
-
-        var sb = new StringBuilder(formD.Length);
-        for (int i = 0; i < formD.Length; i++)
-        {
-            char c = formD[i];
-            // Preserve Cyrillic 'й' ('и' + combining breve U+0306 in FormD)
-            if (c == 'и' && i + 1 < formD.Length && formD[i + 1] == '\u0306')
-            {
-                sb.Append('й');
-                i++;
-                continue;
-            }
-            var cat = CharUnicodeInfo.GetUnicodeCategory(c);
-            if (cat == UnicodeCategory.NonSpacingMark)
-                continue;
-            if (char.IsLetterOrDigit(c) || char.IsWhiteSpace(c))
-                sb.Append(c);
-            else
-                sb.Append(' ');
-        }
-
-        string cleaned = MultiWhitespaceRegex().Replace(sb.ToString(), " ").Trim();
-        string normWake = string.IsNullOrWhiteSpace(wakeWord) ? "" : NormalizeVoiceMatchText(wakeWord, null);
-        string phonWake = string.IsNullOrEmpty(normWake) ? "" : NormalizePhonetic(normWake);
-        string[] leadingFillers = ["por favor ", "oye ", "eh ", "please ", "hey ", "ok ", "okay ", "bitte ", "dis ", "ei "];
-
-        bool stripped;
-        do
-        {
-            stripped = false;
-            foreach (string filler in leadingFillers)
-            {
-                if (cleaned.StartsWith(filler, StringComparison.Ordinal))
-                {
-                    cleaned = cleaned[filler.Length..].TrimStart();
-                    stripped = true;
-                }
-            }
-
-            if (!string.IsNullOrEmpty(normWake))
-            {
-                if (cleaned.Equals(normWake, StringComparison.Ordinal))
-                {
-                    cleaned = "";
-                    stripped = true;
-                }
-                else if (cleaned.StartsWith(normWake + " ", StringComparison.Ordinal))
-                {
-                    cleaned = cleaned[(normWake.Length + 1)..].TrimStart();
-                    stripped = true;
-                }
-                else if (!normWake.Contains(' ') && phonWake.Length >= 4)
-                {
-                    int firstSpace = cleaned.IndexOf(' ');
-                    string firstToken = firstSpace > 0 ? cleaned[..firstSpace] : cleaned;
-                    string phonFirst = NormalizePhonetic(firstToken);
-                    bool phoneticMatch = firstSpace > 0
-                        ? Math.Abs(phonFirst.Length - phonWake.Length) <= 1 && ComputeEditDistance(phonFirst, phonWake) <= 1
-                        : string.Equals(phonFirst, phonWake, StringComparison.Ordinal);
-                    if (phoneticMatch)
-                    {
-                        cleaned = firstSpace > 0 ? cleaned[(firstSpace + 1)..].TrimStart() : "";
-                        stripped = true;
-                    }
-                }
-            }
-        } while (stripped);
-
-        return cleaned;
-    }
-
-    internal static int ComputeLevenshteinDistance(string a, string b)
-    {
-        if (string.IsNullOrEmpty(a)) return b?.Length ?? 0;
-        if (string.IsNullOrEmpty(b)) return a.Length;
-
-        int n = a.Length, m = b.Length;
-        int[] prev = new int[m + 1];
-        int[] curr = new int[m + 1];
-        for (int j = 0; j <= m; j++) prev[j] = j;
-
-        for (int i = 1; i <= n; i++)
-        {
-            curr[0] = i;
-            for (int j = 1; j <= m; j++)
-            {
-                int cost = a[i - 1] == b[j - 1] ? 0 : 1;
-                curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
-            }
-            (prev, curr) = (curr, prev);
-        }
-        return prev[m];
     }
 
     /// <summary>
@@ -1009,7 +899,7 @@ public sealed partial class AiCopilotService
     /// </summary>
     private (bool Matched, string Reply) TryAnswerInstantTelemetryQuery(AppConfig cfg, string rawPrompt)
     {
-        string norm = NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord);
+        string norm = AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord);
         if (string.IsNullOrWhiteSpace(norm))
             return (false, "");
 
@@ -1018,7 +908,7 @@ public sealed partial class AiCopilotService
             return (false, "");
 
         var s = _fileWatcher.State;
-        var ops = HUDnopy.Localization.OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
+        var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
         var cult = CultureInfo.GetCultureInfo(cfg.InterfaceLanguage);
 
         if (norm is "combustible" or "nivel de combustible" or "cuanto combustible" or "cuanto combustible tengo"
@@ -1118,7 +1008,7 @@ public sealed partial class AiCopilotService
         {
             if (s.CurrentTarget is null || string.IsNullOrWhiteSpace(s.CurrentTarget.PilotName))
                 return (true, ops["covasInstantNoTarget"]);
-            return (true, QueryCurrentTargetReport());
+            return (true, _queryExecutor.QueryCurrentTargetReport());
         }
 
         if (norm is "siguiente estrella" or "es repostable" or "estrella repostable"
@@ -1134,5 +1024,4 @@ public sealed partial class AiCopilotService
 
         return (false, "");
     }
-
 }

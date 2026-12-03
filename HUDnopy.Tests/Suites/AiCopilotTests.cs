@@ -21,6 +21,7 @@ using System.Threading.Tasks;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
+using HUDnopy.Services.AiCopilot;
 
 namespace HUDnopy.Tests;
 
@@ -295,7 +296,10 @@ internal static partial class Program
             // 3. Static Web HUD v0.6.0 contracts (formatNumber, 7 dashboard cards, PWA tools, meta tag)
             string webDir = Path.Combine(FindRepoRoot(), "Web");
             string html = File.ReadAllText(Path.Combine(webDir, "index.html"));
-            string js = File.ReadAllText(Path.Combine(webDir, "app.js"));
+            string js = string.Join("\n",
+                new[] { Path.Combine(webDir, "app.js") }
+                .Concat(Directory.GetFiles(Path.Combine(webDir, "js"), "*.js").OrderBy(p => p, StringComparer.Ordinal))
+                .Select(File.ReadAllText));
             Assert(html.Contains("name=\"mobile-web-app-capable\"", StringComparison.Ordinal) &&
                    !html.Contains("apple-mobile-web-app-capable", StringComparison.Ordinal),
                    "Web/index.html must use mobile-web-app-capable without deprecated apple-mobile-web-app-capable.");
@@ -305,7 +309,7 @@ internal static partial class Program
                 "Web/index.html missing fullscreen button with Desktop icon '⛶'.");
             Assert(html.Contains("id=\"btnWebWakeLock\"", StringComparison.Ordinal), "Web/index.html missing Wake Lock button.");
             foreach (string fn in new[] { "function formatNumber(", "function openWebDashboardCardDetail(", "function toggleWebFullscreen(", "function toggleWebWakeLock(", "function toggleWebHaptics(", "function applyWebCovasProposalPopup(", "function applyAllWebCovasProposals(", "function dismissWebCovasProposalPopup(" })
-                Assert(js.Contains(fn, StringComparison.Ordinal), $"Web/app.js missing '{fn}'.");
+                Assert(js.Contains(fn, StringComparison.Ordinal), $"Web HUD JS modules missing '{fn}'.");
 
             // 4. Loopback HTTP test for /api/ai/config-proposal/{dismiss,apply,apply-all}
             using var piper = new PiperTtsService();
@@ -460,6 +464,212 @@ internal static partial class Program
             ai.Dispose();
             var (postOk, _) = await ai.AskAsync("dame un resumen tactico completo");
             Assert(!postOk, "AskAsync after Dispose must return cleanly without throwing.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestCovasOrchestrationWithStubProviderAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-test-covas3d-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+            cfg.Current.EnableAiCopilot = true;
+            cfg.Current.AiSpeakReplies = false;
+            cfg.Current.AiAllowActions = true;
+            cfg.Current.AiActiveProvider = "gemini";
+            cfg.Current.AiGeminiApiKey = "stub-key";
+            cfg.Current.AiGeminiModel = "gemini-2.5-flash";
+            cfg.Current.AiRequireWakeWord = true;
+            cfg.Current.AiWakeWord = "COVAS";
+            cfg.Current.AiWakeWordFollowUpEnabled = true;
+            cfg.Current.AiWakeWordFollowUpSeconds = 15;
+            cfg.Current.InterfaceLanguage = "en-GB";
+            using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
+            var stub = new StubAiProviderClient();
+            using var fx = new TestAiQueryFixture(cfg, galpedia, stub);
+            var ai = fx.Ai;
+            fx.State.ShipType = "Anaconda";
+            fx.State.ShipName = "HMS Discovery";
+            fx.State.ShipModules.Add(new ShipModuleItem { Slot = "MainEngines", DisplayName = "Thrusters", Priority = 1, HealthPercent = 99 });
+
+            // 1. AskAsync round-trip + SentenceStreamSpeaker chunk emission + conversation history retention
+            var streamedChunks = new List<string>();
+            ai.CopilotStreamChunk += chunk => streamedChunks.Add(chunk);
+            stub.OnText = (_, _, _, _, speaker) =>
+            {
+                speaker?.Append("All core ship systems nominal! Ready to depart.");
+                return (true, "All core ship systems nominal! Ready to depart.");
+            };
+
+            var (ok1, reply1) = await ai.AskAsync("Give me a launch check");
+            Assert(ok1 && reply1 == "All core ship systems nominal! Ready to depart.",
+                $"Expected AskAsync reply, got ok={ok1}, reply='{reply1}'.");
+            Assert(streamedChunks.Count >= 1 && string.Concat(streamedChunks).Contains("nominal", StringComparison.OrdinalIgnoreCase),
+                "AskAsync must forward SentenceStreamSpeaker chunks to CopilotStreamChunk.");
+            Assert(ai.LastResponseLatencyMs >= 0 && stub.TextCalls.Count == 1,
+                "Expected 1 recorded provider call and non-negative response latency.");
+
+            // 2. Two-step ReAct [[QUERY:REPORT|ship]] loop + history sent on subsequent turn
+            int reactStep = 0;
+            stub.OnText = (_, _, msgs, _, speaker) =>
+            {
+                reactStep++;
+                if (reactStep == 1)
+                {
+                    Assert(msgs.Any(m => m.Role == "user" && m.Content == "Give me a launch check") &&
+                           msgs.Any(m => m.Role == "assistant" && m.Content.Contains("nominal", StringComparison.OrdinalIgnoreCase)),
+                        "Turn 2 must carry prior conversation history.");
+                    speaker?.Append("[[QUERY:REPORT|ship]]");
+                    return (true, "[[QUERY:REPORT|ship]]");
+                }
+                Assert(msgs.Any(m => m.Role == "user" && m.Content.Contains("HMS Discovery", StringComparison.Ordinal)),
+                    "ReAct follow-up message must include executed live query data ('HMS Discovery').");
+                speaker?.Append("Anaconda HMS Discovery modules are at ninety-nine percent.");
+                return (true, "Anaconda HMS Discovery modules are at ninety-nine percent.");
+            };
+
+            var (ok2, reply2) = await ai.AskAsync("How are my ship modules?");
+            Assert(ok2 && reply2.Contains("HMS Discovery", StringComparison.Ordinal) && !reply2.Contains("[[QUERY", StringComparison.OrdinalIgnoreCase),
+                $"2-step ReAct loop must resolve query and strip [[QUERY]] tags, got '{reply2}'.");
+            Assert(stub.TextCalls.Count == 3, $"Expected initial + follow-up text calls (total 3), got {stub.TextCalls.Count}.");
+
+            // 3. AskWithAudioWavAsync Gemini gates: [[IGNORE]], [[SILENCE]], [[WAKE]] + [[PROPOSAL_CONFIRM]], and follow-up window
+            byte[] wavDummy = new byte[64];
+            stub.OnGeminiAudio = (_, _, _, wake, _, _, _) =>
+            {
+                Assert(wake == "COVAS", $"Expected wake-word gate 'COVAS', got '{wake}'.");
+                return (true, "[[IGNORE]]");
+            };
+            var (igOk, igTr, igRep) = await ai.AskWithAudioWavAsync(wavDummy, isHandsFree: true);
+            Assert(igOk && igTr == "" && igRep == "", $"Expected [[IGNORE]] to return empty transcript/reply, got ({igOk}, '{igTr}', '{igRep}').");
+
+            stub.OnGeminiAudio = (_, _, _, _, _, _, _) => (true, "[[SILENCE]]");
+            var (silOk, silTr, silRep) = await ai.AskWithAudioWavAsync(wavDummy, isHandsFree: true);
+            Assert(silOk && silTr == "🔇" && silRep == "", $"Expected [[SILENCE]] mute result, got ({silOk}, '{silTr}', '{silRep}').");
+
+            string propTurn = "[[PROPOSE_CONFIG|RadioVolumePercent|45|Set radio volume to 45%?]]";
+            ai.ExtractConfigProposals(ref propTurn);
+            stub.OnGeminiAudio = (_, _, _, _, pending, _, _) =>
+            {
+                Assert(pending.Count == 1 && pending[0].Key == "RadioVolumePercent",
+                    $"Pending proposal must be forwarded to SendGeminiAudioAsync, count={pending.Count}.");
+                return (true, "[[WAKE]] Radio set to forty five percent. [[PROPOSAL_CONFIRM]]");
+            };
+            var (wakeOk, wakeTr, wakeRep) = await ai.AskWithAudioWavAsync(wavDummy, isHandsFree: true);
+            Assert(wakeOk && wakeTr.Contains("Comando", StringComparison.Ordinal) &&
+                   wakeRep == "Radio set to forty five percent." &&
+                   cfg.Current.RadioVolumePercent == 45 &&
+                   ai.GetPendingConfigProposals().Count == 0,
+                $"[[WAKE]] + [[PROPOSAL_CONFIRM]] failed: ok={wakeOk}, reply='{wakeRep}', vol={cfg.Current.RadioVolumePercent}.");
+
+            // Follow-up window should now be active -> requiredWakeWord == null on immediate next hands-free utterance
+            stub.OnGeminiAudio = (_, _, _, wake, _, _, _) =>
+            {
+                Assert(wake is null, $"Follow-up window should temporarily disable wake gate, got '{wake}'.");
+                return (true, "Follow-up confirmed.");
+            };
+            var (fuOk, _, fuRep) = await ai.AskWithAudioWavAsync(wavDummy, isHandsFree: true);
+            Assert(fuOk && fuRep == "Follow-up confirmed.", $"Expected follow-up response, got '{fuRep}'.");
+
+            // 4. AskWithScreenVisionAsync with StubScreenCaptureProvider
+            var fakeJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 };
+            var screenStub = new StubScreenCaptureProvider(fakeJpeg);
+            ai.ScreenCaptureProvider = screenStub;
+            stub.OnVision = (_, _, prompt, jpeg, _) =>
+            {
+                Assert(jpeg.SequenceEqual(fakeJpeg) && prompt.Contains("panel", StringComparison.OrdinalIgnoreCase),
+                    "Vision request must forward captured JPEG bytes and prompt.");
+                return (true, "Shield rings healthy at one hundred percent.");
+            };
+            var (visOk, visRep) = await ai.AskWithScreenVisionAsync("Check panel state");
+            Assert(visOk && visRep.Contains("Shield rings", StringComparison.Ordinal) && screenStub.LastMaxWidth == 1280,
+                $"Vision orchestration failed: ok={visOk}, reply='{visRep}', maxW={screenStub.LastMaxWidth}.");
+
+            // 5. Direct SentenceStreamSpeaker unit check: decimal preservation + [[ACTION]] strip + [[QUERY]] suppression
+            var dummyHub = new GameEventHub();
+            using var fwForSpeech = new EliteFileWatcherService(cfg, new InputSimulatorService(new BindingsService(cfg), cfg), dummyHub);
+            using var alerts = new AlertService(cfg, fwForSpeech, dummyHub);
+            using var piper = new PiperTtsService();
+            using var speech = new AlertSpeechService(alerts, cfg, piper);
+
+            var emitted = new List<string>();
+            var directSpeaker = new SentenceStreamSpeaker(speech, "en-GB", speakEnabled: false, chunk => emitted.Add(chunk));
+            directSpeaker.Append("Hull integrity is 98.5% overall. ");
+            directSpeaker.Append("[[ACTION:BIND|LandingGearToggle]] Gear stays locked!");
+            directSpeaker.FlushRemaining();
+            Assert(emitted.Count == 2 &&
+                   emitted[0].Contains("98.5%", StringComparison.Ordinal) &&
+                   !string.Concat(emitted).Contains("ACTION", StringComparison.OrdinalIgnoreCase),
+                $"SentenceStreamSpeaker must preserve decimals and strip ACTION tags, got [{string.Join(" | ", emitted)}].");
+
+            var queryEmitted = new List<string>();
+            var querySpeaker = new SentenceStreamSpeaker(speech, "en-GB", speakEnabled: false, chunk => queryEmitted.Add(chunk));
+            querySpeaker.Append("[[QUERY:REPORT|ship]]");
+            querySpeaker.FlushRemaining();
+            Assert(queryEmitted.Count == 0, "SentenceStreamSpeaker must suppress [[QUERY:...]] replies.");
+
+            // 6. Injected stub must NOT be disposed when AiCopilotService is disposed (_ownsProviderClient == false)
+            ai.Dispose();
+            Assert(!stub.Disposed, "AiCopilotService.Dispose must not dispose an externally injected IAiProviderClient.");
+
+            // 7. HttpAiProviderClient SSE streaming + HTTP 400 INVALID_ARGUMENT thinking fallback via LambdaHttpMessageHandler
+            int httpCalls = 0;
+            bool sawThinkingOnFirst = false;
+            bool omittedThinkingOnRetry = false;
+            var handler = new LambdaHttpMessageHandler(req =>
+            {
+                httpCalls++;
+                string reqBody = req.Content is not null ? req.Content.ReadAsStringAsync().GetAwaiter().GetResult() : "";
+                if (httpCalls == 1)
+                {
+                    sawThinkingOnFirst = reqBody.Contains("\"thinkingConfig\"", StringComparison.Ordinal);
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    {
+                        Content = new StringContent("{\"error\":{\"status\":\"INVALID_ARGUMENT\",\"message\":\"thinkingBudget rejected\"}}", Encoding.UTF8, "application/json")
+                    };
+                }
+
+                omittedThinkingOnRetry = !reqBody.Contains("\"thinkingConfig\"", StringComparison.Ordinal);
+                string ssePayload =
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"internal reasoning\",\"thought\":true}]}}]}\n\n" +
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello Commander. \"}]}}]}\n\n" +
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"All systems nominal!\"}]}}]}\n\n";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(ssePayload, Encoding.UTF8, "text/event-stream")
+                };
+            });
+
+            using var httpClient = new HttpClient(handler);
+            using var provider = new HttpAiProviderClient(httpClient, ownsHttpClient: false);
+            var sseChunks = new List<string>();
+            var sseSpeaker = new SentenceStreamSpeaker(speech, "en-GB", speakEnabled: false, chunk => sseChunks.Add(chunk));
+            var sseCfg = new AppConfig
+            {
+                AiActiveProvider = "gemini",
+                AiGeminiApiKey = "test-key",
+                AiGeminiModel = "gemini-2.5-flash-lite",
+                AiThinkingMode = "yes",
+                AiVerbosity = "normal"
+            };
+
+            var (httpOk, httpReply) = await provider.SendTextRequestAsync(
+                sseCfg,
+                "System",
+                new List<(string, string)> { ("user", "Status?") },
+                thinkingBudget: 512,
+                streamSpeaker: sseSpeaker);
+            sseSpeaker.FlushRemaining();
+
+            Assert(httpOk && httpReply == "Hello Commander. All systems nominal!" &&
+                   httpCalls == 2 && sawThinkingOnFirst && omittedThinkingOnRetry &&
+                   sseChunks.Count >= 1 && !string.Concat(sseChunks).Contains("internal reasoning", StringComparison.Ordinal),
+                $"HttpAiProviderClient SSE + 400 fallback failed: ok={httpOk}, calls={httpCalls}, sawThink={sawThinkingOnFirst}, omittedRetry={omittedThinkingOnRetry}, reply='{httpReply}'.");
         }
         finally
         {

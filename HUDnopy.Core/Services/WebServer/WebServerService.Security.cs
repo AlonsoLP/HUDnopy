@@ -314,7 +314,7 @@ public partial class WebServerService
                 context.Response.Headers["Referrer-Policy"] = "no-referrer";
                 context.Response.Headers.XFrameOptions = "DENY";
                 context.Response.Headers.ContentSecurityPolicy =
-                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' https:; connect-src 'self' wss:; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
+                    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' https:; connect-src 'self' wss:; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
                 if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
                 {
                     string fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();

@@ -62,24 +62,27 @@ HUDnopy/
 │   ├── Resources/Languages/             # 6 JSON packs (en-GB, es-ES, fr-FR, de-DE, ru-RU, pt-BR) — 100% key & placeholder parity
 │   └── Services/
 │       ├── IHudThemeApplier.cs / IScreenCaptureProvider.cs # Platform boundary ports injected from Desktop
-│       ├── AiCopilot/                   # Partials: Prompt, Queries (47), ConfigProposals (Level 3, 36 keys), Actions (45), Providers
+│       ├── AiCopilot/                   # Collaborators (IAiProviderClient, HttpAiProviderClient, SentenceStreamSpeaker, AiTextUtilities, AiPromptBuilder, AiQueryExecutor, AiConfigProposalManager) & Actions partial
+│       ├── Alerts/                      # AlertService partials (TelemetryRules, JournalRules, JournalFactories)
+│       ├── CommunitySync/               # EddnSyncClient, EdsmSyncClient, InaraSyncClient & CommunitySyncHelpers
 │       ├── Integrations/                # DiscordIntegrationService, EliteBgsWatchlistService, ArdentMarketService, EdastroCanonnService
-│       ├── Telemetry/                   # EliteFileWatcherService partials: Core, Snapshots, Journal, Exploration
+│       ├── Telemetry/                   # Pure I/O-free TelemetryStateEngine (with TimeProvider) & EliteFileWatcherService I/O shell partials
 │       ├── WebServer/                   # Partials: Security, Endpoints, Snapshot
 │       ├── WebServerService.cs          # Kestrel _lifecycleLock, immutable record caches & /ws slot management
 │       ├── WebAccessControl.cs          # CSPRNG PIN, per-IP 256-entry lockout, IP-normalized token tracking & RevokeTokensForIp
 │       ├── ConfigService.cs             # Atomic writes, Windows DPAPI secret encryption, %LocalAppData% fallback & StateSyncRoot
-│       ├── AlertService.cs / AlertSpeechService.cs / AlertSoundService.cs / AudioPlaybackHelper.cs / CockpitRadioService.cs
+│       ├── AlertService.cs              # Tactical alert coordinator & cooldown/suppression orchestrator (with Alerts/* partials)
+│       ├── AlertSpeechService.cs / AlertSoundService.cs / AudioPlaybackHelper.cs / CockpitRadioService.cs
 │       ├── PiperTtsService.cs / WhisperSttService.cs
 │       ├── BindingsService.cs / InputSimulatorService.cs / DeckLayoutService.cs
 │       ├── CommunitySyncService.cs / FrontierCapiService.cs / SpanshSystemDataService.cs / GalaxyStatusService.cs / GalnetService.cs / GalpediaService.cs / UpdateCheckService.cs
 │       ├── AppDiagnosticsLogger.cs / JsonElementExtensions.cs / QrCodeGenerator.cs / GameHudThemeImportService.cs
 │       └── LandingPadLocatorService.cs / SurfaceNavigationService.cs / ExpeditionAnalyticsService.cs / EngineeringWishlistService.cs / ExobiologyPredictor.cs / ExplorationValueEstimator.cs / ShipLoadoutExportService.cs / UnifiedDataMerger.cs
-├── Web/                                 # index.html, styles.css, app.js, manifest.json, sw.js (hudnopy-shell-v0.6.0), icon.svg
+├── Web/                                 # index.html (modulepreload + data-action), styles.css, app.js, js/*.js (9 ES modules), manifest.json, sw.js, icon.svg
 ├── installer/                           # HUDnopy.iss (Inno Setup 6 per-user installer + [UninstallDelete])
 ├── docs/                                # 6-language GitHub Pages site + hardened OAuth callback.html
 ├── wiki/                                # 15 domain-structured Markdown docs + _Sidebar.md (synced by wiki-sync.yml)
-└── HUDnopy.Tests/                       # Slim zero-dependency CI runner (Program.cs) + 7 domain Suites/*.cs files & TestDoubles (47 suites, --filter, JUnit XML)
+└── HUDnopy.Tests/                       # Slim zero-dependency CI runner (Program.cs) + 7 domain Suites/*.cs files & TestDoubles (48 suites, --filter, JUnit XML)
 ```
 
 ---
@@ -96,17 +99,18 @@ HUDnopy/
 ## Security Architecture Summary
 
 - **DPAPI Fail-Closed Secrets:** API keys, Discord webhook URLs, and Frontier cAPI tokens encrypt via Windows `ProtectedData` (`CurrentUser`); failures fail closed instead of persisting plaintext.
-- **Strict Network & Browser Hardening:** RSA-2048 HTTPS, `HttpOnly; Secure; SameSite=Strict` cookies, per-IP brute-force lockouts & session revocation, `Origin` + `Sec-Fetch-Site` enforcement, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, strict CSP, RFC `q=0` compression compliance, `hudnopy-shell-v0.6.0` SW rules, HTTPS domain/scheme allowlists with redirect disabling on webhooks, and `CWE-1236` CSV formula neutralization.
+- **Strict Network & Browser Hardening:** RSA-2048 HTTPS, `HttpOnly; Secure; SameSite=Strict` cookies, per-IP brute-force lockouts & session revocation, `Origin` + `Sec-Fetch-Site` enforcement, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, strict CSP (`script-src 'self'` without `'unsafe-inline'`, zero inline HTML event handlers, ES module allowlist under `/js/{file}`), RFC `q=0` compression compliance, `hudnopy-shell-v0.6.0` SW rules, HTTPS domain/scheme allowlists with redirect disabling on webhooks, and `CWE-1236` CSV formula neutralization.
 - **Input & Execution Containment:** Multi-preset `.binds` scope isolation, DTD-prohibited XML readers, validated `Process.Start` HTTPS launches, Set-1 scan code simulation scoped to *Elite Dangerous* windows, and recursive dangerous hands-free macro gating (`DangerousHandsFreeBindings`).
 
 ---
 
-## Automated Verification (**47 CI Test Suites**)
+## Automated Verification (**48 CI Test Suites**)
 
-`HUDnopy.Tests` runs natively in CI (`.github/workflows/ci.yml` & `release.yml` alongside `node --check Web/app.js`, `Web/sw.js`, `docs/i18n.js`, `docs/app.js`) with zero external NuGet test packages:
+`HUDnopy.Tests` runs natively in CI (`.github/workflows/ci.yml` & `release.yml` alongside ESM `--input-type=module --check` on `Web/app.js` + `Web/js/*.js` and `node --check` on `Web/sw.js`, `docs/i18n.js`, `docs/app.js`) with zero external NuGet test packages:
 - **Suites #1–#10:** Nested 6-language JSON parity & `string.Format` placeholders (including `alerts` and `navigation`), `ModuleDisplayCatalog`, all 45 Landing Pads, Spherical Surface Math, 11 Engineering Wishlist blueprints, COVAS helpers, EDSY/Coriolis export, Expedition Analytics.
 - **Suites #11–#20:** Web HUD & WPF XAML contracts, synthetic Journal/Status/Cargo lifecycle, COVAS tags, `.binds` & `LanguageCatalog` boundary normalization, Desktop ↔ Web parity, v0.3.0 integrations, zero-network opt-in isolation & double-`Dispose`, Alerts & Exobiology math.
 - **Suites #21–#32:** Live Kestrel loopback HTTP/WebSocket concurrency stress, 12-event full session replay, mocked Spansh/EDSM/Ardent HTTP, DPAPI config round-trip, deterministic fuzzing, property-based invariants, 8-thread `EventHub` stress, EDDN privacy/dedup, LAN auth/CSP/429 security, External Data Unification, sanitized Support ZIP & WPF `MainWindow` STA layout smoke-test.
 - **Suites #33–#38:** v0.5.0 EDHM/Exo Radar/2D System Map/SemVer, Overlay/PWA/Deck/Whisper/Cockpit Radio, Galpedia, v0.6.0 COVAS Level 3 proposals/Voice Confirmation/BGS Tick, Touch Detail Inspector/Popup vs Banner routing/Web actions, DPAPI & macro cycle security.
 - **Suites #39–#46 *(Second-Round Deep Hardening, Blocks A–H)*:** Snapshot ordering, Odyssey `Backpack.json`, `±180°` antimeridian wrap, ICY regex & DSP `NaN` guards, COVAS hands-free & URI checks, Spansh/cAPI/Discord/UpdateCheck edge cases, ISO QR matrix & `InputConstraint` drop/paste, WebServer `q=0`/object-JSON/413/IP revocation, and Block H localization, `ParseGlobalHotkey`, `docs/callback.html`, CI & installer contracts.
 - **Suite #47 *(Core Architecture Isolation)*:** Verifies by reflection that `HUDnopy.Core` has **zero** WPF, WinForms, or `System.Drawing` assembly references, shares `Directory.Build.props` version metadata with Desktop `HUDnopy`, embeds `HUDnopy.HUDnopy.ico` for headless `/favicon.ico`, and delegates theme application (`IHudThemeApplier`) and screen capture (`IScreenCaptureProvider`) cleanly through core boundary ports.
+- **Suite #48 *(COVAS Orchestration with Stub Provider)*:** Verifies `AiCopilotService` orchestration offline against a stubbed `IAiProviderClient` (`AskAsync` history & streaming chunks, 2-step ReAct `[[QUERY]]` loop, `AskWithAudioWavAsync` `[[IGNORE]]`/`[[SILENCE]]`/`[[WAKE]]`/`[[PROPOSAL_CONFIRM]]` & follow-up window, `AskWithScreenVisionAsync` capture forwarding, `SentenceStreamSpeaker` decimal/tag handling, injected provider disposal ownership, and `HttpAiProviderClient` SSE + HTTP 400 thinking-fallback via `LambdaHttpMessageHandler`).

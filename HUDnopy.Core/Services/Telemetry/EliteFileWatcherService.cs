@@ -12,12 +12,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
-using System.Timers;
+using System.Threading.Tasks;
 using HUDnopy.Models;
-using HUDnopy.Localization;
 
 namespace HUDnopy.Services;
 
@@ -28,18 +28,18 @@ public partial class EliteFileWatcherService : IDisposable
 {
     private readonly ConfigService _configService;
     private readonly GameEventHub _gameEvents;
+    private readonly InputSimulatorService _inputSimulator;
     private readonly Lock _refreshLock = new();
+    private readonly TelemetryStateEngine _engine;
+
     private FileSystemWatcher? _watcher;
     private readonly PeriodicTimer _pollTimer;
     private readonly CancellationTokenSource _pollCts = new();
     private string _currentJournalFile = "";
-    private long _lastJournalPosition = 0;
-    private readonly Dictionary<string, MaterialItem> _materialsInventory = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, MissionItem> _activeMissions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ExplorationBodyItem> _explorationBodies = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Queue<string> _explorationBodyOrder = new();
-    private readonly HashSet<string> _explorationHistoryResolvedSystems = new(StringComparer.Ordinal);
+    private long _lastJournalPosition;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _snapshotFileStamps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _pendingSnapshotStamps = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly Lock _unhandledLock = new();
     private readonly Dictionary<string, UnhandledGameMessageItem> _unhandledGrouped = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<UnhandledGameMessageItem> _unhandledHistory = new();
@@ -47,47 +47,21 @@ public partial class EliteFileWatcherService : IDisposable
     private readonly Queue<string> _recordedUnhandledKeyOrder = new();
     private const int MaxRecordedUnhandledKeys = 2000;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _unhandledFileStamps = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<(double Lat, double Lon)> _activeExoSampleCoords = new();
-    private readonly Dictionary<string, long> _unsoldCartographyByBody = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _unsoldExobiologyKeys = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ShipModuleItem> _shipModulesBySlot = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, EngineerProgressItem> _engineersByName = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, int> _miningRefinedByMineral = new(StringComparer.OrdinalIgnoreCase);
-    private DateTimeOffset? _miningSessionStartedUtc;
-    private int _asteroidsProspected;
-    private readonly Dictionary<string, (int Kills, long Credits)> _combatByFaction = new(StringComparer.OrdinalIgnoreCase);
-    private DateTimeOffset? _combatSessionStartedUtc;
-    private DateTimeOffset? _sessionStartedUtc;
-    private long? _sessionStartCredits;
-    private readonly HashSet<string> _sessionVisitedSystems = new(StringComparer.OrdinalIgnoreCase);
-    private double _sessionDistanceLy;
-    private int _sessionBodiesScanned;
-    private int _sessionOrganicsAnalysed;
-    private int _sessionMissionsCompleted;
+
     private bool _unhandledBatchDirty;
-    private bool _hasMaterialSnapshot;
     private bool _hasCompletedInitialJournalLoad;
-    private bool? _journalSessionActive;
     private DateTime? _processMissingSinceUtc;
-    private string? _currentSystemAddress;
-    private ShipState _state = new();
     private ShipState _publishedState = new();
-    private bool _explorationBodiesChanged;
-    private bool _materialsChanged;
-    private bool _missionsChanged;
     private int _watcherRefreshPending;
     private int _watcherRefreshRequested;
     private string _watchedJournalFolder = "";
     private static int? _cachedGameProcessId;
     private static long _lastProcessScanTick;
-    private static readonly System.Net.Http.HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
-    private readonly InputSimulatorService _inputSimulator;
+    private static readonly HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
     private string _lastEdsmShipyardLookupKey = "";
-    private string _lastModuleLocalizationLang = "";
-    private MarketSnapshot? _lastSyncedMarketRef;
-    private ColonisationSnapshot? _lastSyncedColonisationRef;
-    private bool _stateDirty = true;
     private DateTime _lastHeartbeatPublishUtc = DateTime.MinValue;
+    private volatile bool _disposed;
+    private bool _hasAttemptedIdleCarrierRestore;
 
     public ShipState State => Volatile.Read(ref _publishedState);
     public string UnhandledEventsFilePath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "unhandled_events.jsonl");
@@ -103,6 +77,17 @@ public partial class EliteFileWatcherService : IDisposable
         _configService = configService;
         _inputSimulator = inputSimulator;
         _gameEvents = gameEvents;
+        _engine = new TelemetryStateEngine(
+            configService,
+            new TelemetryEngineCallbacks
+            {
+                SyncPublishedSnapshot = snapshot => Volatile.Write(ref _publishedState, snapshot),
+                PublishJournalEvent = gameEvent => _gameEvents.Publish(gameEvent),
+                PublishSnapshotFileUpdated = (name, root) => SnapshotFileUpdated?.Invoke(name, root),
+                RecordUnhandledMessage = RecordUnhandledMessage,
+                ClearSnapshotFileStamps = () => _snapshotFileStamps.Clear()
+            });
+
         _configService.ConfigChanged += OnConfigChanged;
         _inputSimulator.CommandExecuted += OnCommandExecuted;
 
@@ -117,7 +102,7 @@ public partial class EliteFileWatcherService : IDisposable
         _ = RunPollLoopAsync();
     }
 
-    private async System.Threading.Tasks.Task RunPollLoopAsync()
+    private async Task RunPollLoopAsync()
     {
         try
         {
@@ -157,15 +142,13 @@ public partial class EliteFileWatcherService : IDisposable
                 _currentJournalFile = "";
                 _lastJournalPosition = 0;
                 _hasCompletedInitialJournalLoad = false;
-                _journalSessionActive = null;
                 _processMissingSinceUtc = null;
-                _currentSystemAddress = null;
                 _snapshotFileStamps.Clear();
-                CarrierJournal.Reset();
+                _engine.ResetOnFolderChanged();
             }
             InitializeWatcher();
-            if (_materialsInventory.Count > 0)
-                _materialsChanged = true;
+            if (_engine.HasMaterialsInventory)
+                _engine.HasMaterialsChanged = true;
             purged = PurgeDisabledExternalDataLocked(cfg);
         }
         RefreshState(forcePublish: purged);
@@ -175,115 +158,8 @@ public partial class EliteFileWatcherService : IDisposable
     /// Removes external API data from ShipState whenever its integration toggle is disabled,
     /// while preserving 100% of local in-game Journal telemetry.
     /// </summary>
-    internal bool PurgeDisabledExternalDataLocked(AppConfig cfg)
-    {
-        bool changed = false;
-
-        if (!cfg.EnableSpanshSystemData)
-        {
-            var spanshKeys = _explorationBodies.Where(static kv => kv.Value.IsSpanshOnly).Select(static kv => kv.Key).ToList();
-            foreach (string key in spanshKeys)
-            {
-                _explorationBodies.Remove(key);
-                changed = true;
-            }
-            foreach (var b in _explorationBodies.Values)
-            {
-                if (string.Equals(b.DataSource, "Local+Spansh", StringComparison.OrdinalIgnoreCase))
-                {
-                    b.DataSource = "Local";
-                    changed = true;
-                }
-            }
-            if (changed) RebuildExplorationBodiesSnapshot();
-        }
-
-        if (!cfg.EnableEdsmSync)
-        {
-            if (_state.EdsmDiscoveryIntel is not null) { _state.EdsmDiscoveryIntel = null; changed = true; }
-            var edsmBodyKeys = _explorationBodies
-                .Where(static kv => string.Equals(kv.Value.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
-                .Select(static kv => kv.Key).ToList();
-            foreach (string key in edsmBodyKeys) { _explorationBodies.Remove(key); changed = true; }
-            if (edsmBodyKeys.Count > 0) RebuildExplorationBodiesSnapshot();
-            var remainingFacs = _state.SystemFactions
-                .Where(static f => !string.Equals(f.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            if (remainingFacs.Count != _state.SystemFactions.Count)
-            {
-                _state.SystemFactions = remainingFacs;
-                changed = true;
-            }
-        }
-
-        if (!cfg.EnableEliteBgsWatchlist && _state.WatchedBgsFactions.Count > 0)
-        {
-            _state.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>();
-            SyncWatchedFactionMarkersLocked();
-            changed = true;
-        }
-
-        if (!cfg.EnableInaraSync && _state.InaraProfile is not null)
-        {
-            _state.InaraProfile = null;
-            SyncInaraProfileRowsLocked();
-            changed = true;
-        }
-
-        if (!cfg.EnableEdastroDssa && _state.NearestDssaCarriers.Count > 0)
-        {
-            _state.NearestDssaCarriers = new List<DssaCarrierItem>();
-            changed = true;
-        }
-
-        if (!cfg.EnableArdentMarketApi && _state.ArdentMarketOffers.Count > 0)
-        {
-            _state.ArdentMarketOffers = new List<ArdentMarketOfferItem>();
-            changed = true;
-        }
-
-        return changed;
-    }
-
-    private void SyncWatchedFactionMarkersLocked()
-    {
-        var watchedNames = new HashSet<string>(
-            _state.WatchedBgsFactions.Select(static f => f.FactionName),
-            StringComparer.OrdinalIgnoreCase);
-        _state.SystemFactions = _state.SystemFactions
-            .Select(f =>
-            {
-                var copy = f.Snapshot();
-                copy.IsWatched = watchedNames.Contains(copy.Name);
-                return copy;
-            })
-            .ToList();
-    }
-
-    private void SyncInaraProfileRowsLocked()
-    {
-        var updated = _state.CommanderProfile
-            .Where(static p => !string.Equals(p.Category, "Inara", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        if (_state.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
-        {
-            if (!string.IsNullOrWhiteSpace(ip.SquadronName))
-                updated.Add(new ProfileValueItem
-                {
-                    Category = "Inara",
-                    Name = "Squadron",
-                    Value = string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})"
-                });
-            if (!string.IsNullOrWhiteSpace(ip.PreferredAllegiance))
-                updated.Add(new ProfileValueItem
-                {
-                    Category = "Inara",
-                    Name = "Allegiance",
-                    Value = ip.PreferredAllegiance
-                });
-        }
-        _state.CommanderProfile = updated;
-    }
+    internal bool PurgeDisabledExternalDataLocked(AppConfig cfg) =>
+        _engine.PurgeDisabledExternalData(cfg);
 
     private void InitializeWatcher()
     {
@@ -325,7 +201,7 @@ public partial class EliteFileWatcherService : IDisposable
             Interlocked.Exchange(ref _watcherRefreshRequested, 1);
             if (Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
             {
-                _ = System.Threading.Tasks.Task.Run(async () =>
+                _ = Task.Run(async () =>
                 {
                     bool exitedCleanly = false;
                     try
@@ -334,7 +210,7 @@ public partial class EliteFileWatcherService : IDisposable
                         {
                             if (Interlocked.Exchange(ref _watcherRefreshRequested, 0) == 1)
                             {
-                                await System.Threading.Tasks.Task.Delay(40).ConfigureAwait(false);
+                                await Task.Delay(40).ConfigureAwait(false);
                                 if (_disposed)
                                     break;
                                 RefreshState(forcePublish: false);
@@ -369,7 +245,10 @@ public partial class EliteFileWatcherService : IDisposable
 
     internal void RefreshStateForTest()
     {
-        _journalSessionActive = true;
+        lock (_refreshLock)
+        {
+            _engine.JournalSessionActive = true;
+        }
         RefreshState(forcePublish: true);
     }
 
@@ -378,38 +257,29 @@ public partial class EliteFileWatcherService : IDisposable
         lock (_refreshLock)
         {
             var cfg = _configService.Current;
-            if (!string.Equals(_state.ThemeAccentHex, cfg.ThemeAccentHex, StringComparison.Ordinal) ||
-                !string.Equals(_state.ThemeSecondaryHex, cfg.ThemeSecondaryHex, StringComparison.Ordinal))
-            {
-                _state.ThemeAccentHex = cfg.ThemeAccentHex;
-                _state.ThemeSecondaryHex = cfg.ThemeSecondaryHex;
-                _stateDirty = true;
-            }
+            _engine.SyncThemeFromConfig(cfg);
 
             string folder = cfg.JournalFolderPath;
             long prevJournalPos = _lastJournalPosition;
             string prevJournalFile = _currentJournalFile;
-            bool prevGameDetected = _state.IsGameDetected;
+            bool prevGameDetected = _engine.RawState.IsGameDetected;
             bool isGameProcessRunning = IsEliteDangerousProcessRunning();
-            if (isGameProcessRunning || _journalSessionActive == true)
+
+            if (isGameProcessRunning || _engine.JournalSessionActive == true)
             {
                 ReadLatestJournal(folder);
             }
-            else if (!_hasCompletedInitialJournalLoad && !_hasAttemptedIdleCarrierRestore && _state.Carrier is null)
+            else if (!_hasCompletedInitialJournalLoad && !_hasAttemptedIdleCarrierRestore && _engine.RawState.Carrier is null)
             {
                 _hasAttemptedIdleCarrierRestore = true;
                 RestoreCarrierHistoryFromRecentJournals(folder, "");
             }
-            if (_lastJournalPosition != prevJournalPos || !string.Equals(_currentJournalFile, prevJournalFile, StringComparison.OrdinalIgnoreCase))
-                _stateDirty = true;
-            if (_materialsChanged)
-            {
-                SyncMaterialsToState();
-                _materialsChanged = false;
-                _stateDirty = true;
-            }
 
-            if (_journalSessionActive == true)
+            if (_lastJournalPosition != prevJournalPos || !string.Equals(_currentJournalFile, prevJournalFile, StringComparison.OrdinalIgnoreCase))
+                _engine.StateDirty = true;
+            _engine.SyncDeferredMaterialsIfNeeded();
+
+            if (_engine.JournalSessionActive == true)
             {
                 if (isGameProcessRunning)
                 {
@@ -421,7 +291,7 @@ public partial class EliteFileWatcherService : IDisposable
                     if (DateTime.UtcNow - _processMissingSinceUtc.Value >=
                         TimeSpan.FromSeconds(Math.Clamp(cfg.GameProcessExitGraceSeconds, 1, 300)))
                     {
-                        _journalSessionActive = false;
+                        _engine.JournalSessionActive = false;
                     }
                 }
             }
@@ -430,67 +300,57 @@ public partial class EliteFileWatcherService : IDisposable
                 _processMissingSinceUtc = null;
             }
 
-            bool isGameSessionActive = _journalSessionActive == true;
+            bool isGameSessionActive = _engine.JournalSessionActive == true;
             if (isGameSessionActive)
             {
-                _state.IsGameDetected = true;
+                _engine.MarkSessionActive();
                 ReadStatusJson(Path.Combine(folder, "Status.json"));
                 ReadNavRouteJson(Path.Combine(folder, "NavRoute.json"));
                 ReadCargoJson(Path.Combine(folder, "Cargo.json"));
                 ReadMarketJson(Path.Combine(folder, "Market.json"));
-                SyncMarketColonisationNeeds();
+                _engine.SyncMarketColonisationNeeds();
                 ReadOutfittingJson(Path.Combine(folder, "Outfitting.json"));
-                RelocalizeModuleNames();
+                _engine.RelocalizeModuleNames();
                 ReadShipyardJson(Path.Combine(folder, "Shipyard.json"));
                 TryEnsureEdsmShipyardFallback();
                 ReadModulesInfoJson(Path.Combine(folder, "ModulesInfo.json"));
                 ReadBackpackJson(Path.Combine(folder, "Backpack.json"));
                 ReadShipLockerJson(Path.Combine(folder, "ShipLocker.json"));
                 ReadCarrierMaterialsJson(Path.Combine(folder, "FCMaterials.json"));
-                SyncCurrentSystemNoteLocked();
-                SyncSessionStatsToState();
+                _engine.SyncCurrentSystemNote();
+                _engine.SyncSessionStatsToState();
                 if (cfg.CaptureUnhandledEvents)
                     ReadUnhandledJsonFiles(folder);
             }
             else
             {
-                _state.IsGameDetected = false;
+                _engine.ClearSessionActive();
             }
 
             FlushUnhandledBatchIfNeeded();
-            if (_state.IsGameDetected != prevGameDetected)
-                _stateDirty = true;
+            if (_engine.RawState.IsGameDetected != prevGameDetected)
+                _engine.StateDirty = true;
 
             DateTime nowUtc = DateTime.UtcNow;
-            if (_state.Carrier is not null)
-            {
-                var nextCarrier = _state.Carrier.Snapshot();
-                if (nextCarrier.ClearExpiredJump(nowUtc))
-                {
-                    _state.Carrier = nextCarrier;
-                    CarrierJournal.SyncFromExternal(nextCarrier);
-                    _stateDirty = true;
-                }
-            }
-            bool carrierCountdownActive = _state.Carrier?.DepartureTime is DateTimeOffset dep && dep > nowUtc;
+            bool carrierCountdownActive = _engine.ApplyCarrierExpiryTick(nowUtc);
             bool heartbeatDue = isGameSessionActive && (nowUtc - _lastHeartbeatPublishUtc).TotalSeconds >= 15;
 
-            if (forcePublish || _stateDirty || carrierCountdownActive || heartbeatDue)
+            if (forcePublish || _engine.StateDirty || carrierCountdownActive || heartbeatDue)
             {
-                _stateDirty = false;
+                _engine.StateDirty = false;
                 _lastHeartbeatPublishUtc = nowUtc;
-                _state.LastUpdated = nowUtc;
+                _engine.RawState.LastUpdated = nowUtc;
                 PublishState();
             }
         }
     }
 
     private void SyncPublishedStateSnapshot() =>
-        Volatile.Write(ref _publishedState, _state.Snapshot());
+        Volatile.Write(ref _publishedState, _engine.CreateSnapshot());
 
     private void PublishState()
     {
-        var snapshot = _state.Snapshot();
+        var snapshot = _engine.CreateSnapshot();
         Volatile.Write(ref _publishedState, snapshot);
         StateUpdated?.Invoke(snapshot);
     }
@@ -559,7 +419,7 @@ public partial class EliteFileWatcherService : IDisposable
                 }
                 catch (InvalidOperationException)
                 {
-                    // El proceso pudo cerrarse mientras se enumeraba.
+                    // Process exited while enumerating.
                 }
                 catch (System.ComponentModel.Win32Exception)
                 {
@@ -575,75 +435,18 @@ public partial class EliteFileWatcherService : IDisposable
     {
         lock (_refreshLock)
         {
-            if (!_state.IsGameDetected) return;
+            if (!_engine.RawState.IsGameDetected) return;
 
-            AddLocalizedJournalEntry("Comando", "command", null, displayName, actionId);
-            _state.LastUpdated = DateTime.UtcNow;
+            _engine.AddCommandExecutedEntry(actionId, displayName);
             PublishState();
         }
-    }
-
-
-    private void SyncSessionStatsToState()
-    {
-        if (_sessionStartedUtc is null && _state.IsGameDetected)
-            _sessionStartedUtc = DateTimeOffset.UtcNow;
-        if (_sessionStartCredits is null && _state.Credits > 0)
-            _sessionStartCredits = _state.Credits;
-
-        long net = _sessionStartCredits.HasValue ? _state.Credits - _sessionStartCredits.Value : 0;
-        long crPerHour = 0;
-        if (_sessionStartedUtc.HasValue && net != 0)
-        {
-            double hours = Math.Max(1.0 / 60.0, (DateTimeOffset.UtcNow - _sessionStartedUtc.Value).TotalHours);
-            crPerHour = (long)Math.Round(net / hours);
-        }
-
-        int visited = _sessionVisitedSystems.Count;
-        double distLy = Math.Round(_sessionDistanceLy, 1);
-        var cur = _state.SessionStats;
-        if (cur is not null &&
-            cur.StartedAtUtc == _sessionStartedUtc &&
-            cur.StartCredits == _sessionStartCredits &&
-            cur.NetCredits == net &&
-            cur.CreditsPerHour == crPerHour &&
-            cur.SystemsVisited == visited &&
-            Math.Abs(cur.TotalDistanceLy - distLy) < 0.01 &&
-            cur.BodiesScanned == _sessionBodiesScanned &&
-            cur.OrganicsAnalysed == _sessionOrganicsAnalysed &&
-            cur.MissionsCompleted == _sessionMissionsCompleted)
-        {
-            return;
-        }
-
-        _state.SessionStats = new SessionStatsState
-        {
-            StartedAtUtc = _sessionStartedUtc,
-            StartCredits = _sessionStartCredits,
-            NetCredits = net,
-            CreditsPerHour = crPerHour,
-            SystemsVisited = visited,
-            TotalDistanceLy = distLy,
-            BodiesScanned = _sessionBodiesScanned,
-            OrganicsAnalysed = _sessionOrganicsAnalysed,
-            MissionsCompleted = _sessionMissionsCompleted
-        };
     }
 
     public void ResetSessionStats()
     {
         lock (_refreshLock)
         {
-            _sessionStartedUtc = DateTimeOffset.UtcNow;
-            _sessionStartCredits = _state.Credits;
-            _sessionVisitedSystems.Clear();
-            if (!string.IsNullOrWhiteSpace(_state.CurrentSystem))
-                _sessionVisitedSystems.Add(_state.CurrentSystem);
-            _sessionDistanceLy = 0;
-            _sessionBodiesScanned = 0;
-            _sessionOrganicsAnalysed = 0;
-            _sessionMissionsCompleted = 0;
-            SyncSessionStatsToState();
+            _engine.ResetSessionStats();
             PublishState();
         }
     }
@@ -652,37 +455,16 @@ public partial class EliteFileWatcherService : IDisposable
     {
         lock (_refreshLock)
         {
-            string prev = _state.CurrentSystemNote;
-            SyncCurrentSystemNoteLocked();
-            if (!string.Equals(prev, _state.CurrentSystemNote, StringComparison.Ordinal))
+            if (_engine.SyncCurrentSystemNote())
                 PublishState();
         }
-    }
-
-    private void SyncCurrentSystemNoteLocked()
-    {
-        string sys = _state.CurrentSystem ?? "";
-        string? note = null;
-        bool found = false;
-        if (!string.IsNullOrWhiteSpace(sys))
-        {
-            lock (ConfigService.StateSyncRoot)
-            {
-                found = _configService.Current.SystemNotes?.TryGetValue(sys, out note) == true;
-            }
-        }
-        _state.CurrentSystemNote = found ? (note ?? "") : "";
     }
 
     public void ApplyCapiEnrichment(Action<ShipState> mutator)
     {
         lock (_refreshLock)
         {
-            mutator(_state);
-            SyncWatchedFactionMarkersLocked();
-            SyncInaraProfileRowsLocked();
-            SyncMarketColonisationNeeds();
-            _state.LastUpdated = DateTime.UtcNow;
+            _engine.ApplyExternalEnrichment(mutator);
             PublishState();
         }
     }
@@ -695,78 +477,10 @@ public partial class EliteFileWatcherService : IDisposable
     {
         lock (_refreshLock)
         {
-            var existing = _state.CommunityGoals ?? new List<CommunityGoalItem>();
-            if (isAuthoritative)
-            {
-                // Authoritative cAPI snapshot defines active initiatives and official player contribution;
-                // preserve any non-empty metadata from existing entries when missing in cAPI.
-                var merged = new List<CommunityGoalItem>(incoming.Count);
-                foreach (var g in incoming)
-                {
-                    var prev = FindMatchingCommunityGoal(existing, g);
-                    merged.Add(new CommunityGoalItem
-                    {
-                        Id = g.Id > 0 ? g.Id : (prev?.Id ?? 0),
-                        Title = g.Title,
-                        StarSystem = !string.IsNullOrWhiteSpace(g.StarSystem) ? g.StarSystem : (prev?.StarSystem ?? ""),
-                        StationName = !string.IsNullOrWhiteSpace(g.StationName) ? g.StationName : (prev?.StationName ?? ""),
-                        ExpiryDisplay = !string.IsNullOrWhiteSpace(g.ExpiryDisplay) ? g.ExpiryDisplay : (prev?.ExpiryDisplay ?? ""),
-                        CurrentTotal = g.CurrentTotal > 0 ? g.CurrentTotal : (prev?.CurrentTotal ?? 0),
-                        PlayerContribution = g.PlayerContribution > 0 ? g.PlayerContribution : (prev?.PlayerContribution ?? 0)
-                    });
-                }
-                _state.CommunityGoals = merged;
-            }
-            else if (incoming.Count > 0)
-            {
-                // Non-authoritative community feed (Inara): add missing goals and fill empty fields
-                // without ever overwriting PlayerContribution or removing cAPI initiatives.
-                var merged = existing.Select(static g => new CommunityGoalItem
-                {
-                    Id = g.Id,
-                    Title = g.Title,
-                    StarSystem = g.StarSystem,
-                    StationName = g.StationName,
-                    ExpiryDisplay = g.ExpiryDisplay,
-                    CurrentTotal = g.CurrentTotal,
-                    PlayerContribution = g.PlayerContribution
-                }).ToList();
-
-                foreach (var g in incoming)
-                {
-                    var match = FindMatchingCommunityGoal(merged, g);
-                    if (match is not null)
-                    {
-                        if (match.Id == 0 && g.Id > 0) match.Id = g.Id;
-                        if (string.IsNullOrWhiteSpace(match.StarSystem)) match.StarSystem = g.StarSystem;
-                        if (string.IsNullOrWhiteSpace(match.StationName)) match.StationName = g.StationName;
-                        if (string.IsNullOrWhiteSpace(match.ExpiryDisplay)) match.ExpiryDisplay = g.ExpiryDisplay;
-                        if (match.CurrentTotal == 0 && g.CurrentTotal > 0) match.CurrentTotal = g.CurrentTotal;
-                    }
-                    else
-                    {
-                        merged.Add(g);
-                    }
-                }
-                _state.CommunityGoals = merged;
-            }
-
-            _state.LastUpdated = DateTime.UtcNow;
+            _engine.MergeCommunityGoals(incoming, isAuthoritative);
             PublishState();
         }
     }
-
-    private static CommunityGoalItem? FindMatchingCommunityGoal(IReadOnlyList<CommunityGoalItem> list, CommunityGoalItem target)
-    {
-        if (target.Id > 0)
-        {
-            var byId = list.FirstOrDefault(g => g.Id == target.Id);
-            if (byId is not null)
-                return byId;
-        }
-        return list.FirstOrDefault(g => string.Equals(g.Title, target.Title, StringComparison.OrdinalIgnoreCase));
-    }
-
 
     private void RecordUnhandledMessage(
         string source,
@@ -880,8 +594,8 @@ public partial class EliteFileWatcherService : IDisposable
 
                     using var doc = JsonDocument.Parse(rawContent);
                     var root = doc.RootElement;
-                    string evt = ReadJsonString(root, "event", Path.GetFileNameWithoutExtension(info.Name));
-                    string ts = ReadJsonTimestamp(root, "timestamp")?.ToLocalTime().ToString("HH:mm:ss")
+                    string evt = TelemetryStateEngine.ReadJsonString(root, "event", Path.GetFileNameWithoutExtension(info.Name));
+                    string ts = TelemetryStateEngine.ReadJsonTimestamp(root, "timestamp")?.ToLocalTime().ToString("HH:mm:ss")
                         ?? info.LastWriteTime.ToString("HH:mm:ss");
 
                     using var compactStream = new MemoryStream();
@@ -904,13 +618,13 @@ public partial class EliteFileWatcherService : IDisposable
                 }
                 catch
                 {
-                    // Ignorar archivo en escritura o JSON parcial
+                    // Ignore partial or concurrently written files
                 }
             }
         }
         catch
         {
-            // Ignorar errores de acceso a carpeta
+            // Ignore directory access errors
         }
     }
 
@@ -943,7 +657,7 @@ public partial class EliteFileWatcherService : IDisposable
                             string evt = evtProp.GetString() ?? "";
                             if (IsJournalEventHandled(evt, root))
                                 continue;
-                            string ts = ReadJsonTimestamp(root, "timestamp")?.ToLocalTime().ToString("HH:mm:ss")
+                            string ts = TelemetryStateEngine.ReadJsonTimestamp(root, "timestamp")?.ToLocalTime().ToString("HH:mm:ss")
                                 ?? latestJournal.LastWriteTime.ToString("HH:mm:ss");
                             RecordUnhandledMessage("Journal", evt, ts, line, $"Journal:{journalFileName}:{endPosition}");
                         }
@@ -959,7 +673,7 @@ public partial class EliteFileWatcherService : IDisposable
         }
         catch
         {
-            // Ignorar errores de lectura concurrente
+            // Ignore concurrent read errors
         }
 
         FlushUnhandledBatchIfNeeded(notify);
@@ -1033,7 +747,7 @@ public partial class EliteFileWatcherService : IDisposable
         }
         catch
         {
-            // Ignorar errores de escritura en disco
+            // Ignore disk write errors
         }
     }
 
@@ -1071,12 +785,9 @@ public partial class EliteFileWatcherService : IDisposable
         }
         catch
         {
-            // Ignorar errores de lectura inicial
+            // Ignore initial read errors
         }
     }
-
-    private volatile bool _disposed;
-    private bool _hasAttemptedIdleCarrierRestore;
 
     public void Dispose()
     {
