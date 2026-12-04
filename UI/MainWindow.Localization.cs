@@ -30,6 +30,7 @@ using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 using HUDnopy.UI.Converters;
+using HUDnopy.UI.Views;
 
 namespace HUDnopy;
 
@@ -40,13 +41,20 @@ public partial class MainWindow
 {
     private void ApplyLanguageSettingsLabels()
     {
+        if (_settingsView is not { } sv)
+            return;
+        ApplyLanguageSettingsLabels(sv);
+    }
+
+    private void ApplyLanguageSettingsLabels(SettingsView sv)
+    {
         var text = LanguageSettingsTranslations.ForLanguage(_uiLanguage);
-        TxtLanguageLabel.Text = text.Label;
-        TxtLanguageLabel.Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
-        TxtLanguageWarning.Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
-        CmbUiLanguage.ToolTip = text.Tooltip;
-        TxtLanguageWarning.Text = text.PartialWarning;
-        TxtLanguageWarning.Visibility = string.IsNullOrEmpty(text.PartialWarning) ? Visibility.Collapsed : Visibility.Visible;
+        sv.TxtLanguageLabel.Text = text.Label;
+        sv.TxtLanguageLabel.Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
+        sv.TxtLanguageWarning.Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
+        sv.CmbUiLanguage.ToolTip = text.Tooltip;
+        sv.TxtLanguageWarning.Text = text.PartialWarning;
+        sv.TxtLanguageWarning.Visibility = string.IsNullOrEmpty(text.PartialWarning) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void ApplyDashboardLabels()
@@ -71,23 +79,27 @@ public partial class MainWindow
 
     private void InitializeTableHeaderKeys()
     {
-        var source = TableHeaderTranslations.ForLanguage("es-ES");
         System.Windows.Controls.DataGrid[] tables =
         {
-            GridNavRoute, GridExplorationBodies, GridCargo, GridMaterials, GridMissions, GridPassengers,
-            GridBackpack, GridMarket, GridOutfitting, GridShipyard, GridExplorationEvents, GridJournal,
-            GridCommanderProfile, GridColonisationResources, GridUnhandledEvents, GridDiagnosticIssues,
-            GridShipModules, GridEngineers,
-            GridSurfaceBookmarks, GridSurfaceEvents, GridMiningRefined,
+            GridMissions, GridPassengers, GridColonisationResources,
+            GridShipModules, GridMiningRefined,
             GridCombatFactions, GridMassacreStacks,
-            GridSystemFactions, GridCarrierMaterials,
-            GridSpanshServices, GridGalnetArticles,
-            GridSpanshRoute, GridSpanshTrade, GridSpanshMiningRings, GridColonisationSuppliers,
-            GridCarrierCargo, GridStoredShips, GridStoredModules, GridCommunityGoals, GridEngineeringWishlist,
-            GridSpanshBodiesSearch, GridSupportCarriers, GridArdentMarket
+            GridSpanshMiningRings, GridColonisationSuppliers, GridCommunityGoals
         };
+        RegisterTableHeadersFor(
+            tables
+                .Concat(ViewNavigation.GetTables())
+                .Concat(ViewInventory.GetTables())
+                .Concat(ViewActivity.GetTables()));
+    }
+
+    private void RegisterTableHeadersFor(IEnumerable<System.Windows.Controls.DataGrid> tables)
+    {
+        var source = TableHeaderTranslations.ForLanguage("es-ES");
         foreach (var column in tables.SelectMany(table => table.Columns))
         {
+            if (_tableHeaderKeys.ContainsKey(column))
+                continue;
             if (column.Header is not string header)
                 throw new InvalidOperationException("Encabezado de tabla no válido.");
             if (header is "#" or "ID")
@@ -99,6 +111,16 @@ public partial class MainWindow
         }
     }
 
+    private void ApplyTableHeadersFor(IEnumerable<System.Windows.Controls.DataGrid> tables)
+    {
+        var text = TableHeaderTranslations.ForLanguage(_uiLanguage);
+        foreach (var column in tables.SelectMany(table => table.Columns))
+        {
+            if (_tableHeaderKeys.TryGetValue(column, out string? key))
+                column.Header = text[key];
+        }
+    }
+
     private void ApplyTableHeaders()
     {
         var text = TableHeaderTranslations.ForLanguage(_uiLanguage);
@@ -106,12 +128,12 @@ public partial class MainWindow
             column.Header = text[key];
 
         string unit = DashboardTranslations.ForLanguage(_uiLanguage)["lightYears"];
-        GridNavRoute.Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
-        ((DataGridTextColumn)GridNavRoute.Columns[4]).Binding = new WpfBinding("StepDistanceLy")
+        ViewNavigation.GridNavRoute.Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
+        ((DataGridTextColumn)ViewNavigation.GridNavRoute.Columns[4]).Binding = new WpfBinding("StepDistanceLy")
         {
             StringFormat = $"{{0:0.0}} {unit}"
         };
-        ((DataGridTextColumn)GridNavRoute.Columns[5]).Binding = new WpfBinding("DistanceFromStartLy")
+        ((DataGridTextColumn)ViewNavigation.GridNavRoute.Columns[5]).Binding = new WpfBinding("DistanceFromStartLy")
         {
             StringFormat = $"{{0:0.0}} {unit}"
         };
@@ -120,36 +142,36 @@ public partial class MainWindow
     private void ApplyMaterialLabels()
     {
         var text = MaterialTranslations.ForLanguage(_uiLanguage);
-        LblMaterials.Text = text["title"].ToUpper(UiCulture);
-        TxtMaterialSearch.ToolTip = text["search"];
-        TxtWishlistTarget.ToolTip = text["wishlistTargetTip"];
-        BtnToggleWishlist.ToolTip = text["wishlistToggle"];
-        System.Windows.Automation.AutomationProperties.SetName(BtnToggleWishlist, text["wishlistToggle"]);
-        TxtShipLockerSearch.ToolTip = text["search"];
-        CmbMaterialCategory.ToolTip = text["categoryFilter"];
-        CmbMaterialRarity.ToolTip = text["rarityFilter"];
-        System.Windows.Automation.AutomationProperties.SetName(TxtMaterialSearch, text["search"]);
-        System.Windows.Automation.AutomationProperties.SetName(CmbMaterialCategory, text["categoryFilter"]);
-        System.Windows.Automation.AutomationProperties.SetName(CmbMaterialRarity, text["rarityFilter"]);
+        ViewInventory.LblMaterials.Text = text["title"].ToUpper(UiCulture);
+        ViewInventory.TxtMaterialSearch.ToolTip = text["search"];
+        ViewInventory.TxtWishlistTarget.ToolTip = text["wishlistTargetTip"];
+        ViewInventory.BtnToggleWishlist.ToolTip = text["wishlistToggle"];
+        System.Windows.Automation.AutomationProperties.SetName(ViewInventory.BtnToggleWishlist, text["wishlistToggle"]);
+        ViewInventory.TxtShipLockerSearch.ToolTip = text["search"];
+        ViewInventory.CmbMaterialCategory.ToolTip = text["categoryFilter"];
+        ViewInventory.CmbMaterialRarity.ToolTip = text["rarityFilter"];
+        System.Windows.Automation.AutomationProperties.SetName(ViewInventory.TxtMaterialSearch, text["search"]);
+        System.Windows.Automation.AutomationProperties.SetName(ViewInventory.CmbMaterialCategory, text["categoryFilter"]);
+        System.Windows.Automation.AutomationProperties.SetName(ViewInventory.CmbMaterialRarity, text["rarityFilter"]);
         var language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
-        LblMaterials.Language = language;
-        TxtMaterialSearch.Language = language;
-        CmbMaterialCategory.Language = language;
-        CmbMaterialRarity.Language = language;
-        GridMaterials.Language = language;
+        ViewInventory.LblMaterials.Language = language;
+        ViewInventory.TxtMaterialSearch.Language = language;
+        ViewInventory.CmbMaterialCategory.Language = language;
+        ViewInventory.CmbMaterialRarity.Language = language;
+        ViewInventory.GridMaterials.Language = language;
         string[] categories = { "allCategories", "raw", "manufactured", "encoded" };
         string[] rarities = { "allRarities", "veryCommon", "common", "standard", "rare", "veryRare", "unclassified" };
         for (int i = 0; i < categories.Length; i++)
-            ((System.Windows.Controls.ComboBoxItem)CmbMaterialCategory.Items[i]).Content = text[categories[i]];
+            ((System.Windows.Controls.ComboBoxItem)ViewInventory.CmbMaterialCategory.Items[i]).Content = text[categories[i]];
         for (int i = 0; i < rarities.Length; i++)
-            ((System.Windows.Controls.ComboBoxItem)CmbMaterialRarity.Items[i]).Content =
+            ((System.Windows.Controls.ComboBoxItem)ViewInventory.CmbMaterialRarity.Items[i]).Content =
                 i is >= 1 and <= 5 ? $"{text[rarities[i]]} ({i})" : text[rarities[i]];
 
-        ((DataGridTextColumn)GridMaterials.Columns[1]).Binding = new WpfBinding("Category")
+        ((DataGridTextColumn)ViewInventory.GridMaterials.Columns[1]).Binding = new WpfBinding("Category")
         {
             Converter = new MaterialValueConverter(_uiLanguage, true)
         };
-        ((DataGridTextColumn)GridMaterials.Columns[2]).Binding = new WpfBinding("Grade")
+        ((DataGridTextColumn)ViewInventory.GridMaterials.Columns[2]).Binding = new WpfBinding("Grade")
         {
             Converter = new MaterialValueConverter(_uiLanguage, false),
             TargetNullValue = text["unclassified"]
@@ -210,28 +232,6 @@ public partial class MainWindow
     private void ApplySettingsLabels()
     {
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
-        ApplyTextTree(ViewConfig, text);
-        TxtConfigPathsTitle.Text = text["pathsTitle"];
-        TxtBindsProfileLabel.Text = text["profileShort"];
-        TxtConfigSelectedBindsFile.ToolTip = text["profilePathTip"];
-        BtnBrowseJournalFolder.ToolTip = text["browseJournal"];
-        BtnBrowseBindingsFolder.ToolTip = text["browseBindings"];
-        BtnBrowseBindsProfile.ToolTip = text["browseProfile"];
-        System.Windows.Automation.AutomationProperties.SetName(BtnBrowseJournalFolder, text["browseJournal"]);
-        System.Windows.Automation.AutomationProperties.SetName(BtnBrowseBindingsFolder, text["browseBindings"]);
-        System.Windows.Automation.AutomationProperties.SetName(BtnBrowseBindsProfile, text["browseProfile"]);
-        System.Windows.Automation.AutomationProperties.SetName(BtnRestartWebServer, text["restart"]);
-        System.Windows.Automation.AutomationProperties.SetName(BtnOpenWebConfig, text["openBrowser"]);
-        System.Windows.Automation.AutomationProperties.SetName(BtnCopyWebUrl, text["copyUrl"]);
-        System.Windows.Automation.AutomationProperties.SetName(BtnDisconnectWebClients, text["webDisconnectAll"]);
-        BtnCopyWebSessionCode.ToolTip = text["copySessionCode"];
-        System.Windows.Automation.AutomationProperties.SetName(BtnTestAlertVoice, text["testVoice"]);
-        System.Windows.Automation.AutomationProperties.SetName(BtnPickCustomColor, text["pickColor"]);
-        System.Windows.Automation.AutomationProperties.SetName(TxtUnhandledSearch, text["unhandledSearch"]);
-        RefreshUnhandledMessagesUi();
-        if (ChkEnableSpanshSystemData.Content is TextBlock spanshLabel)
-            spanshLabel.Text = text["enableSpanshData"];
-        ChkEnableSpanshSystemData.ToolTip = text["spanshDataTooltip"];
         UpdateSpanshUi(_spanshSystemDataService.State);
         if (TxtStatusBarLeft.Text == _readyStatusText)
         {
@@ -246,7 +246,6 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(BtnExitHeader, text["exit"]);
         BtnToggleFullscreen.ToolTip = text[_isFullscreen ? "windowed" : "fullscreen"];
         System.Windows.Automation.AutomationProperties.SetName(BtnToggleFullscreen, text["fullscreenName"]);
-        UpdateThemePresetOptions();
         if (_notifyIcon?.ContextMenuStrip is { } menu)
         {
             _notifyIcon.Text = text["trayActive"];
@@ -255,32 +254,63 @@ public partial class MainWindow
             menu.Items[2].Text = text["trayReload"];
             menu.Items[4].Text = text["exit"];
         }
+        if (_settingsView is { } sv)
+            ApplySettingsViewLabels(sv);
+    }
+
+    private void ApplySettingsViewLabels(SettingsView sv)
+    {
+        var text = SettingsTranslations.ForLanguage(_uiLanguage);
+        ApplyLanguageSettingsLabels(sv);
+        ApplyTextTree(sv, text);
+        sv.TxtConfigPathsTitle.Text = text["pathsTitle"];
+        sv.TxtBindsProfileLabel.Text = text["profileShort"];
+        sv.TxtConfigSelectedBindsFile.ToolTip = text["profilePathTip"];
+        sv.BtnBrowseJournalFolder.ToolTip = text["browseJournal"];
+        sv.BtnBrowseBindingsFolder.ToolTip = text["browseBindings"];
+        sv.BtnBrowseBindsProfile.ToolTip = text["browseProfile"];
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnBrowseJournalFolder, text["browseJournal"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnBrowseBindingsFolder, text["browseBindings"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnBrowseBindsProfile, text["browseProfile"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnRestartWebServer, text["restart"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnOpenWebConfig, text["openBrowser"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnCopyWebUrl, text["copyUrl"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnDisconnectWebClients, text["webDisconnectAll"]);
+        sv.BtnCopyWebSessionCode.ToolTip = text["copySessionCode"];
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnTestAlertVoice, text["testVoice"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.BtnPickCustomColor, text["pickColor"]);
+        System.Windows.Automation.AutomationProperties.SetName(sv.TxtUnhandledSearch, text["unhandledSearch"]);
+        RefreshUnhandledMessagesUi();
+        if (sv.ChkEnableSpanshSystemData.Content is TextBlock spanshLabel)
+            spanshLabel.Text = text["enableSpanshData"];
+        sv.ChkEnableSpanshSystemData.ToolTip = text["spanshDataTooltip"];
+        UpdateThemePresetOptions();
         UpdateBindingsProfileInfo();
         UpdateSpeechQueueUi();
         if (_installedVoiceNames is not null)
-            ApplySpeechVoiceOptions(CmbAlertVoice.SelectedValue as string ?? "");
+            ApplySpeechVoiceOptions(sv.CmbAlertVoice.SelectedValue as string ?? "");
         else
-            TxtAlertVoiceStatus.Text = text["searchingVoices"];
+            sv.TxtAlertVoiceStatus.Text = text["searchingVoices"];
     }
 
     private void ApplyOperationsLabels()
     {
         var text = OperationsTranslations.ForLanguage(_uiLanguage);
         var materialText = MaterialTranslations.ForLanguage(_uiLanguage);
-        TxtMarketSearch.ToolTip = text["marketSearch"];
-        TxtProfileSearch.ToolTip = text["profileSearch"];
-        CmbMarketCategory.ToolTip = materialText["categoryFilter"];
-        CmbProfileCategory.ToolTip = materialText["categoryFilter"];
-        System.Windows.Automation.AutomationProperties.SetName(TxtMarketSearch, text["marketSearch"]);
-        System.Windows.Automation.AutomationProperties.SetName(TxtProfileSearch, text["profileSearch"]);
-        System.Windows.Automation.AutomationProperties.SetName(CmbMarketCategory, materialText["categoryFilter"]);
-        System.Windows.Automation.AutomationProperties.SetName(CmbProfileCategory, materialText["categoryFilter"]);
+        ViewInventory.TxtMarketSearch.ToolTip = text["marketSearch"];
+        ViewActivity.TxtProfileSearch.ToolTip = text["profileSearch"];
+        ViewInventory.CmbMarketCategory.ToolTip = materialText["categoryFilter"];
+        ViewActivity.CmbProfileCategory.ToolTip = materialText["categoryFilter"];
+        System.Windows.Automation.AutomationProperties.SetName(ViewInventory.TxtMarketSearch, text["marketSearch"]);
+        System.Windows.Automation.AutomationProperties.SetName(ViewActivity.TxtProfileSearch, text["profileSearch"]);
+        System.Windows.Automation.AutomationProperties.SetName(ViewInventory.CmbMarketCategory, materialText["categoryFilter"]);
+        System.Windows.Automation.AutomationProperties.SetName(ViewActivity.CmbProfileCategory, materialText["categoryFilter"]);
         ApplyTextTree(ViewOperations, text, uppercaseTitles: true);
         ApplyTextTree(ViewInventory, text, uppercaseTitles: true);
         ApplyTextTree(ViewActivity, text, uppercaseTitles: true);
         RefreshMicrophoneAvailabilityUi();
         ApplyTextTree(OperationsCombatSection, text, uppercaseTitles: true);
-        LblExplorationBodies.Text = text["explorationTitle"].ToUpper(UiCulture);
+        ViewNavigation.LblExplorationBodies.Text = text["explorationTitle"].ToUpper(UiCulture);
         void SetColumn(System.Windows.Controls.DataGrid grid, int index, OperationsValue kind)
         {
             ((DataGridTextColumn)grid.Columns[index]).Binding = new WpfBinding
@@ -296,21 +326,21 @@ public partial class MainWindow
                 StringFormat = credits ? "{0:N0} CR" : "{0:N0}"
             };
         }
-        SetColumn(GridCargo, 2, OperationsValue.CargoState);
+        SetColumn(ViewInventory.GridCargo, 2, OperationsValue.CargoState);
         SetColumn(GridMissions, 0, OperationsValue.MissionName);
         SetColumn(GridMissions, 4, OperationsValue.MissionExpiry);
         SetColumn(GridMissions, 5, OperationsValue.MissionRemaining);
         SetColumn(GridPassengers, 0, OperationsValue.PassengerType);
         SetColumn(GridPassengers, 1, OperationsValue.PassengerCount);
         SetColumn(GridPassengers, 4, OperationsValue.PassengerExpiry);
-        SetColumn(GridMarket, 9, OperationsValue.MarketFlags);
-        SetNumberColumn(GridMarket, 2, nameof(MarketCommodityItem.BuyPrice), true);
-        SetNumberColumn(GridMarket, 3, nameof(MarketCommodityItem.SellPrice), true);
-        SetNumberColumn(GridMarket, 4, nameof(MarketCommodityItem.MeanPrice), true);
-        SetNumberColumn(GridMarket, 5, nameof(MarketCommodityItem.Stock));
-        SetNumberColumn(GridMarket, 7, nameof(MarketCommodityItem.Demand));
-        SetNumberColumn(GridOutfitting, 2, nameof(OutfittingItem.BuyPrice), true);
-        SetNumberColumn(GridShipyard, 1, nameof(ShipyardItem.ShipPrice), true);
+        SetColumn(ViewInventory.GridMarket, 9, OperationsValue.MarketFlags);
+        SetNumberColumn(ViewInventory.GridMarket, 2, nameof(MarketCommodityItem.BuyPrice), true);
+        SetNumberColumn(ViewInventory.GridMarket, 3, nameof(MarketCommodityItem.SellPrice), true);
+        SetNumberColumn(ViewInventory.GridMarket, 4, nameof(MarketCommodityItem.MeanPrice), true);
+        SetNumberColumn(ViewInventory.GridMarket, 5, nameof(MarketCommodityItem.Stock));
+        SetNumberColumn(ViewInventory.GridMarket, 7, nameof(MarketCommodityItem.Demand));
+        SetNumberColumn(ViewInventory.GridOutfitting, 2, nameof(OutfittingItem.BuyPrice), true);
+        SetNumberColumn(ViewInventory.GridShipyard, 1, nameof(ShipyardItem.ShipPrice), true);
         UpdateOperationsStatus(_fileWatcher.State);
         UpdateExplorationUi(_fileWatcher.State);
         UpdateProfileUi(_fileWatcher.State);
@@ -330,13 +360,13 @@ public partial class MainWindow
     private void UpdateProfileUi(ShipState state)
     {
         _lastProfileSource = state.CommanderProfile;
-        var selected = (GridCommanderProfile.SelectedItem as ProfileValueView)?.Item;
+        var selected = (ViewActivity.GridCommanderProfile.SelectedItem as ProfileValueView)?.Item;
         var rows = state.CommanderProfile.Select(item => ProfileTranslations.Present(item, _uiLanguage)).ToList();
-        GridCommanderProfile.ItemsSource = rows;
-        UpdateFilterCategories(CmbProfileCategory, rows.Select(row => new FilterOption(CategoryKey(row.CategoryId), row.Category)));
+        ViewActivity.GridCommanderProfile.ItemsSource = rows;
+        UpdateFilterCategories(ViewActivity.CmbProfileCategory, rows.Select(row => new FilterOption(CategoryKey(row.CategoryId), row.Category)));
         ApplyTableFilters();
         if (selected is not null)
-            GridCommanderProfile.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Item, selected) ||
+            ViewActivity.GridCommanderProfile.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Item, selected) ||
                 (row.Item.CategoryKey == selected.CategoryKey && row.Item.Category == selected.Category && row.Item.Name == selected.Name));
     }
 
@@ -371,13 +401,13 @@ public partial class MainWindow
             string.Format(text["missionsCount"], state.ActiveMissions.Count);
         TxtPassengerStatus.Text = state.PassengerManifest.Count == 0 ? text["passengersEmpty"] :
             string.Format(text["passengersCount"], state.PassengerManifest.Count);
-        TxtBackpackStatus.Text = state.BackpackInventory.Count == 0 ? text["backpackWaiting"] :
+        ViewInventory.TxtBackpackStatus.Text = state.BackpackInventory.Count == 0 ? text["backpackWaiting"] :
             string.Format(text["backpackCount"], state.BackpackInventory.Count);
-        TxtProfileStatus.Text = state.CommanderProfile.Count == 0 ? text["profileWaiting"] :
+        ViewActivity.TxtProfileStatus.Text = state.CommanderProfile.Count == 0 ? text["profileWaiting"] :
             string.Format(text["profileCount"], state.CommanderProfile.Count);
-        TxtMarketStatus.Text = OperationsTranslations.Snapshot(state.Market.Timestamp, state.Market.StationName, state.Market.StarSystem, "marketUnavailable", _uiLanguage);
-        TxtOutfittingStatus.Text = OperationsTranslations.Snapshot(state.Outfitting.Timestamp, state.Outfitting.StationName, state.Outfitting.StarSystem, "outfittingUnavailable", _uiLanguage);
-        TxtShipyardStatus.Text = OperationsTranslations.Snapshot(state.Shipyard.Timestamp, state.Shipyard.StationName, state.Shipyard.StarSystem, "shipyardUnavailable", _uiLanguage);
+        ViewInventory.TxtMarketStatus.Text = OperationsTranslations.Snapshot(state.Market.Timestamp, state.Market.StationName, state.Market.StarSystem, "marketUnavailable", _uiLanguage);
+        ViewInventory.TxtOutfittingStatus.Text = OperationsTranslations.Snapshot(state.Outfitting.Timestamp, state.Outfitting.StationName, state.Outfitting.StarSystem, "outfittingUnavailable", _uiLanguage);
+        ViewInventory.TxtShipyardStatus.Text = OperationsTranslations.Snapshot(state.Shipyard.Timestamp, state.Shipyard.StationName, state.Shipyard.StarSystem, "shipyardUnavailable", _uiLanguage);
         TxtColonisationStatus.Text = OperationsTranslations.Construction(state.Colonisation, _uiLanguage);
         string progress = state.Colonisation.ConstructionProgress.HasValue
             ? $"{(state.Colonisation.ConstructionProgress.Value * 100).ToString("0.#", UiCulture)}%"
@@ -389,22 +419,22 @@ public partial class MainWindow
     {
         _lastExplorationBodiesSource = state.ExplorationBodies;
         var text = ExplorationTranslations.ForLanguage(_uiLanguage);
-        var selected = (GridExplorationBodies.SelectedItem as ExplorationBodyView)?.Body;
+        var selected = (ViewNavigation.GridExplorationBodies.SelectedItem as ExplorationBodyView)?.Body;
         var rows = state.ExplorationBodies.Select(body => ExplorationTranslations.Present(body, _uiLanguage)).ToList();
-        GridExplorationBodies.ItemsSource = rows;
+        ViewNavigation.GridExplorationBodies.ItemsSource = rows;
         if (selected is not null)
-            GridExplorationBodies.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Body, selected) ||
+            ViewNavigation.GridExplorationBodies.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Body, selected) ||
                 (!string.IsNullOrEmpty(selected.Id) && row.Body.Id == selected.Id));
-        TxtExplorationBodiesStatus.Text = rows.Count == 0 ? text["empty"] :
+        ViewNavigation.TxtExplorationBodiesStatus.Text = rows.Count == 0 ? text["empty"] :
             string.Format(text["bodyCount"], rows.Count, state.ExplorationBodies[0].SystemName);
-        if (SystemMapSection is not null && SystemMapControl is not null)
+        if (ViewNavigation.SystemMapSection is not null && ViewNavigation.SystemMapControl is not null)
         {
-            SystemMapSection.Visibility = state.ExplorationBodies.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ViewNavigation.SystemMapSection.Visibility = state.ExplorationBodies.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (state.ExplorationBodies.Count > 0)
-                SystemMapControl.UpdateMap(state.ExplorationBodies, state.CurrentSystem);
+                ViewNavigation.SystemMapControl.UpdateMap(state.ExplorationBodies, state.CurrentSystem);
         }
-        TxtExplorationEventsStatus.Text = GridExplorationEvents.Items.Count == 0 ? text["milestonesEmpty"] :
-            string.Format(text["milestonesCount"], GridExplorationEvents.Items.Count);
+        ViewActivity.TxtExplorationEventsStatus.Text = ViewActivity.GridExplorationEvents.Items.Count == 0 ? text["milestonesEmpty"] :
+            string.Format(text["milestonesCount"], ViewActivity.GridExplorationEvents.Items.Count);
         UpdateExplorationProgressAndTracker(state);
     }
 
@@ -436,8 +466,8 @@ public partial class MainWindow
                     state.UnsoldExobiologyCredits));
             }
 
-            TxtExplorationPortfolio.Text = string.Join("  ·  ", summaryParts);
-            TxtExplorationPortfolio.Visibility = summaryParts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ViewNavigation.TxtExplorationPortfolio.Text = string.Join("  ·  ", summaryParts);
+            ViewNavigation.TxtExplorationPortfolio.Visibility = summaryParts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (state.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } exo)
@@ -446,29 +476,29 @@ public partial class MainWindow
                 ? (exo.CurrentDistanceMeters / exo.RequiredDistanceMeters) * 100.0
                 : 0;
             double pct = double.IsFinite(rawPct) ? Math.Clamp(rawPct, 0, 100) : 0;
-            TxtExobiologyTrackerTitle.Text = string.Format(
+            ViewNavigation.TxtExobiologyTrackerTitle.Text = string.Format(
                 culture,
                 text["exoTrackerTitle"],
                 string.IsNullOrWhiteSpace(exo.Species) ? text["organicSpeciesFallback"] : exo.Species,
                 exo.SamplesCollected);
-            TxtExobiologyTrackerDistance.Text = exo.CanSampleNext
+            ViewNavigation.TxtExobiologyTrackerDistance.Text = exo.CanSampleNext
                 ? string.Format(culture, text["exoTrackerReady"], exo.CurrentDistanceMeters, exo.RequiredDistanceMeters)
                 : string.Format(culture, text["exoTrackerDistance"], exo.CurrentDistanceMeters, exo.RequiredDistanceMeters);
-            BarExobiologyDistance.Value = pct;
-            ExoRadarControl?.UpdateRadar(exo);
-            ExobiologyTrackerCard.Visibility = Visibility.Visible;
+            ViewNavigation.BarExobiologyDistance.Value = pct;
+            ViewNavigation.ExoRadarControl?.UpdateRadar(exo);
+            ViewNavigation.ExobiologyTrackerCard.Visibility = Visibility.Visible;
         }
         else
         {
-            ExoRadarControl?.UpdateRadar(null);
-            ExobiologyTrackerCard.Visibility = Visibility.Collapsed;
+            ViewNavigation.ExoRadarControl?.UpdateRadar(null);
+            ViewNavigation.ExobiologyTrackerCard.Visibility = Visibility.Collapsed;
         }
     }
 
     private void UpdateMaterialsStatus(ShipState state)
     {
         var text = MaterialTranslations.ForLanguage(_uiLanguage);
-        TxtMaterialsStatus.Text = !state.HasMaterialsTelemetry
+        ViewInventory.TxtMaterialsStatus.Text = !state.HasMaterialsTelemetry
             ? text["waiting"]
             : state.MaterialsInventory.Count == 0
                 ? text["empty"]
@@ -485,19 +515,21 @@ public partial class MainWindow
 
     private void UpdateBindingsProfileInfo()
     {
+        if (_settingsView is not { } sv)
+            return;
         if (_displayedBindsFile is not null &&
-            !string.Equals(TxtConfigSelectedBindsFile.Text, _displayedBindsFile, StringComparison.Ordinal))
+            !string.Equals(sv.TxtConfigSelectedBindsFile.Text, _displayedBindsFile, StringComparison.Ordinal))
             return;
 
         _displayedBindsFile = _bindingsService.UsingDefaultBindings
             ? DeckTranslations.ForLanguage(_uiLanguage)["defaultFile"]
             : _bindingsService.ActiveBindsFilePath;
-        TxtConfigSelectedBindsFile.Text = _displayedBindsFile;
+        sv.TxtConfigSelectedBindsFile.Text = _displayedBindsFile;
     }
 
-    private void CmbUiLanguage_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbUiLanguage_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || CmbUiLanguage.SelectedValue is not string language ||
+        if (_suppressEvents || _configService is null || _settingsView is not { } sv || sv.CmbUiLanguage.SelectedValue is not string language ||
             string.Equals(language, _uiLanguage, StringComparison.Ordinal))
             return;
 
@@ -509,7 +541,7 @@ public partial class MainWindow
         {
             bool prevSuppress = _suppressEvents;
             _suppressEvents = true;
-            try { CmbUiLanguage.SelectedValue = _uiLanguage; }
+            try { sv.CmbUiLanguage.SelectedValue = _uiLanguage; }
             finally { _suppressEvents = prevSuppress; }
             SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["languageSaveError"], ex.Message)}");
             return;
@@ -541,11 +573,15 @@ public partial class MainWindow
         UpdateSurfaceNavigationUi(_fileWatcher.State);
         RefreshCockpitRadioUi(_cockpitRadio.GetStatus());
         UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
-        BuildSectionNavigation(7, preserveSelection: true);
-        BuildAlertSettingsGrid();
-        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+        if (ViewConfigHost.Visibility == Visibility.Visible && _settingsView is { } sv)
+        {
+            BuildSectionNavigation(7, preserveSelection: true);
+            BuildAlertSettingsGrid();
+            ApplyDesktopFontScale(_desktopFontScale, sv.AlertSettingsGrid);
+        }
         UpdateDashboardUi(_fileWatcher.State);
         RefreshAlertsUi();
     }
 
 }
+

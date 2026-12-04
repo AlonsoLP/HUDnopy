@@ -39,18 +39,22 @@ public partial class MainWindow
 {
     private void RefreshWebServerUi()
     {
+        BtnOpenWebHeader.IsEnabled = _webServer.IsRunning;
+        BtnOpenWebHeader.Visibility = _configService.Current.AutoStartWebServer ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_settingsView is not { } sv)
+            return;
+
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         string[] urls = _webServer.IsRunning ? _webServer.GetAccessUrls().ToArray() : Array.Empty<string>();
-        LstWebUrls.ItemsSource = urls;
-        LstWebUrls.Visibility = urls.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        sv.LstWebUrls.ItemsSource = urls;
+        sv.LstWebUrls.Visibility = urls.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateWebUrlListHeight(urls.Length);
 
-        BtnOpenWebHeader.IsEnabled = _webServer.IsRunning;
         RefreshWebCertificateTrustUi();
-        BtnOpenWebHeader.Visibility = _configService.Current.AutoStartWebServer ? Visibility.Visible : Visibility.Collapsed;
-        WebServerOptionsPanel.Visibility = _configService.Current.AutoStartWebServer ? Visibility.Visible : Visibility.Collapsed;
-        BtnOpenWebConfig.IsEnabled = _webServer.IsRunning;
-        BtnCopyWebUrl.IsEnabled = _webServer.IsRunning;
+        sv.WebServerOptionsPanel.Visibility = _configService.Current.AutoStartWebServer ? Visibility.Visible : Visibility.Collapsed;
+        sv.BtnOpenWebConfig.IsEnabled = _webServer.IsRunning;
+        sv.BtnCopyWebUrl.IsEnabled = _webServer.IsRunning;
 
         var connectedClients = _webServer.GetConnectedClients();
         bool hasError = !_webServer.IsRunning &&
@@ -59,40 +63,40 @@ public partial class MainWindow
 
         if (_webServer.IsRunning)
         {
-            TxtWebServerStatus.Text = text["webStatusActive"];
-            TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
-            WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudOkBrush");
-            WebStatusPill.ToolTip = null;
+            sv.TxtWebServerStatus.Text = text["webStatusActive"];
+            sv.TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
+            sv.WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudOkBrush");
+            sv.WebStatusPill.ToolTip = null;
         }
         else if (hasError)
         {
-            TxtWebServerStatus.Text = text["webStatusError"];
-            TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudDangerBrush");
-            WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudDangerBrush");
-            WebStatusPill.ToolTip = string.Format(text["webError"], _webServer.StatusMessage);
+            sv.TxtWebServerStatus.Text = text["webStatusError"];
+            sv.TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudDangerBrush");
+            sv.WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudDangerBrush");
+            sv.WebStatusPill.ToolTip = string.Format(text["webError"], _webServer.StatusMessage);
         }
         else
         {
-            TxtWebServerStatus.Text = text["webStatusStopped"];
-            TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
-            WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
-            WebStatusPill.ToolTip = null;
+            sv.TxtWebServerStatus.Text = text["webStatusStopped"];
+            sv.TxtWebServerStatus.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            sv.WebStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+            sv.WebStatusPill.ToolTip = null;
         }
 
         var blockedIps = _webServer.GetBlockedIps();
-        if (LblExpWebClients is not null)
+        if (sv.LblExpWebClients is not null)
         {
-            LblExpWebClients.Text = blockedIps.Count > 0
+            sv.LblExpWebClients.Text = blockedIps.Count > 0
                 ? $"{text["webGroupClients"]} ({connectedClients.Count} · {string.Format(text["webBlockedIpsTitle"], blockedIps.Count)})"
                 : $"{text["webGroupClients"]} ({connectedClients.Count})";
         }
-        if (BtnDisconnectWebClients is not null)
-            BtnDisconnectWebClients.Visibility = _webServer.IsRunning && connectedClients.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (TxtWebNoClients is not null)
-            TxtWebNoClients.Visibility = connectedClients.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (WebClientsListPanel is not null)
+        if (sv.BtnDisconnectWebClients is not null)
+            sv.BtnDisconnectWebClients.Visibility = _webServer.IsRunning && connectedClients.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.TxtWebNoClients is not null)
+            sv.TxtWebNoClients.Visibility = connectedClients.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.WebClientsListPanel is not null)
         {
-            WebClientsListPanel.Children.Clear();
+            sv.WebClientsListPanel.Children.Clear();
             var buttonStyle = TryFindResource("HudButtonStyle") as Style;
             foreach (var client in connectedClients)
             {
@@ -163,21 +167,21 @@ public partial class MainWindow
                 dock.Children.Add(infoStack);
 
                 rowBorder.Child = dock;
-                WebClientsListPanel.Children.Add(rowBorder);
+                sv.WebClientsListPanel.Children.Add(rowBorder);
             }
-            if (ExpWebClients?.IsExpanded == true)
-                ScheduleDesktopFontScale(WebClientsListPanel);
+            if (sv.ExpWebClients?.IsExpanded == true)
+                ScheduleDesktopFontScale(sv.WebClientsListPanel);
         }
 
-        if (WebBlockedIpsSection is not null && WebBlockedIpsPanel is not null)
+        if (sv.WebBlockedIpsSection is not null && sv.WebBlockedIpsPanel is not null)
         {
-            WebBlockedIpsSection.Visibility = blockedIps.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (TxtWebBlockedIpsTitle is not null)
-                TxtWebBlockedIpsTitle.Text = string.Format(text["webBlockedIpsTitle"], blockedIps.Count);
-            if (BtnUnblockAllWebIps is not null)
-                BtnUnblockAllWebIps.Visibility = blockedIps.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            sv.WebBlockedIpsSection.Visibility = blockedIps.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (sv.TxtWebBlockedIpsTitle is not null)
+                sv.TxtWebBlockedIpsTitle.Text = string.Format(text["webBlockedIpsTitle"], blockedIps.Count);
+            if (sv.BtnUnblockAllWebIps is not null)
+                sv.BtnUnblockAllWebIps.Visibility = blockedIps.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
 
-            WebBlockedIpsPanel.Children.Clear();
+            sv.WebBlockedIpsPanel.Children.Clear();
             var buttonStyle = TryFindResource("HudButtonStyle") as Style;
             foreach (string ip in blockedIps)
             {
@@ -203,43 +207,43 @@ public partial class MainWindow
                     FontWeight = FontWeights.SemiBold,
                     VerticalAlignment = VerticalAlignment.Center
                 });
-                WebBlockedIpsPanel.Children.Add(row);
+                sv.WebBlockedIpsPanel.Children.Add(row);
             }
-            if (ExpWebClients?.IsExpanded == true && blockedIps.Count > 0)
-                ScheduleDesktopFontScale(WebBlockedIpsSection);
+            if (sv.ExpWebClients?.IsExpanded == true && blockedIps.Count > 0)
+                ScheduleDesktopFontScale(sv.WebBlockedIpsSection);
         }
 
         bool hasCode = _webServer.SessionCode is not null;
-        BtnCopyWebSessionCode.Content = _webServer.SessionCode is string code ? string.Format(text["webSessionCode"], code) : "";
-        if (WebSessionCodeRow is not null)
-            WebSessionCodeRow.Visibility = hasCode ? Visibility.Visible : Visibility.Collapsed;
+        sv.BtnCopyWebSessionCode.Content = _webServer.SessionCode is string code ? string.Format(text["webSessionCode"], code) : "";
+        if (sv.WebSessionCodeRow is not null)
+            sv.WebSessionCodeRow.Visibility = hasCode ? Visibility.Visible : Visibility.Collapsed;
 
         bool isLocalMode = string.Equals(_configService.Current.WebAccessMode, "local", StringComparison.Ordinal);
 
-        if (TxtWebLocalOnlyHint is not null)
-            TxtWebLocalOnlyHint.Visibility = isLocalMode ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.TxtWebLocalOnlyHint is not null)
+            sv.TxtWebLocalOnlyHint.Visibility = isLocalMode ? Visibility.Visible : Visibility.Collapsed;
 
-        TxtWebCertificateFingerprint.Text = _webServer.CertificateFingerprint is string fingerprint
+        sv.TxtWebCertificateFingerprint.Text = _webServer.CertificateFingerprint is string fingerprint
             ? string.Format(text["webFingerprint"], fingerprint) : "";
-        TxtWebCertificateFingerprint.Visibility = _webServer.CertificateFingerprint is null ? Visibility.Collapsed : Visibility.Visible;
-        if (BtnExportWebCertificate is not null)
+        sv.TxtWebCertificateFingerprint.Visibility = _webServer.CertificateFingerprint is null ? Visibility.Collapsed : Visibility.Visible;
+        if (sv.BtnExportWebCertificate is not null)
         {
-            BtnExportWebCertificate.Visibility = isLocalMode ? Visibility.Collapsed : Visibility.Visible;
-            BtnExportWebCertificate.IsEnabled = _webServer.CertificateFingerprint is not null;
+            sv.BtnExportWebCertificate.Visibility = isLocalMode ? Visibility.Collapsed : Visibility.Visible;
+            sv.BtnExportWebCertificate.IsEnabled = _webServer.CertificateFingerprint is not null;
         }
-        if (ConfigAccessSection is not null)
-            ConfigAccessSection.Visibility = isLocalMode ? Visibility.Collapsed : Visibility.Visible;
+        if (sv.ConfigAccessSection is not null)
+            sv.ConfigAccessSection.Visibility = isLocalMode ? Visibility.Collapsed : Visibility.Visible;
 
         // Live summaries in the 3 collapsible accordion headers
-        if (LblExpWebConnect is not null)
+        if (sv.LblExpWebConnect is not null)
         {
             string connectTitle = text[isLocalMode ? "webGroupConnectLocal" : "webGroupConnect"];
             string preferredUrl = urls.FirstOrDefault(static u => !IsLoopbackUrl(u)) ?? urls.FirstOrDefault() ?? "";
-            LblExpWebConnect.Text = string.IsNullOrEmpty(preferredUrl)
+            sv.LblExpWebConnect.Text = string.IsNullOrEmpty(preferredUrl)
                 ? connectTitle
                 : $"{connectTitle} ({preferredUrl})";
         }
-        if (LblExpWebNetwork is not null)
+        if (sv.LblExpWebNetwork is not null)
         {
             string modeKey = _configService.Current.WebAccessMode switch
             {
@@ -248,12 +252,12 @@ public partial class MainWindow
                 "vpn" => "webModeVpn",
                 _ => "webModeLocal"
             };
-            LblExpWebNetwork.Text = $"{text["webGroupNetwork"]} (:{_configService.Current.WebServerPort} · {text[modeKey]})";
+            sv.LblExpWebNetwork.Text = $"{text["webGroupNetwork"]} (:{_configService.Current.WebServerPort} · {text[modeKey]})";
         }
-        if (LblExpWebSecurity is not null)
+        if (sv.LblExpWebSecurity is not null)
         {
             string certState = _webServer.IsCertificateTrusted ? text["webCertTrusted"] : text["webCertSelfSigned"];
-            LblExpWebSecurity.Text = $"{text["webGroupSecurity"]} ({certState})";
+            sv.LblExpWebSecurity.Text = $"{text["webGroupSecurity"]} ({certState})";
         }
 
         UpdatePendingPortIndicator();
@@ -262,21 +266,23 @@ public partial class MainWindow
 
     private void UpdatePendingPortIndicator()
     {
-        if (BtnApplyWebPort is null || TxtConfigPort is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.BtnApplyWebPort is null || sv.TxtConfigPort is null)
             return;
 
         bool changed = _webServer.IsRunning &&
-                       int.TryParse(TxtConfigPort.Text.Trim(), out int editedPort) &&
+                       int.TryParse(sv.TxtConfigPort.Text.Trim(), out int editedPort) &&
                        editedPort >= 1024 && editedPort <= 65535 &&
                        editedPort != _webServer.CurrentPort;
-        BtnApplyWebPort.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
+        sv.BtnApplyWebPort.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void LstWebUrls_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void LstWebUrls_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_webServer is null)
             return;
-        if (LstWebUrls.SelectedItem is string selectedUrl)
+        if (sv.LstWebUrls.SelectedItem is string selectedUrl)
             UpdateWebQrCode(new[] { selectedUrl });
     }
 
@@ -287,25 +293,26 @@ public partial class MainWindow
 
     private void UpdateWebQrCode(string[] urls)
     {
-        if (ImgWebQrCode is null || WebQrContainer is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.ImgWebQrCode is null || sv.WebQrContainer is null)
             return;
 
         bool isLocalMode = string.Equals(_configService.Current.WebAccessMode, "local", StringComparison.Ordinal);
         if (isLocalMode || !_webServer.IsRunning || urls.Length == 0)
         {
-            ImgWebQrCode.Source = null;
-            WebQrContainer.Visibility = Visibility.Collapsed;
+            sv.ImgWebQrCode.Source = null;
+            sv.WebQrContainer.Visibility = Visibility.Collapsed;
             return;
         }
 
         // Only generate a QR code for reachable LAN/VPN URLs (never for localhost/loopback)
-        string? preferred = LstWebUrls.SelectedItem as string
+        string? preferred = sv.LstWebUrls.SelectedItem as string
             ?? urls.FirstOrDefault(static u => !IsLoopbackUrl(u));
 
         if (string.IsNullOrWhiteSpace(preferred) || IsLoopbackUrl(preferred))
         {
-            ImgWebQrCode.Source = null;
-            WebQrContainer.Visibility = Visibility.Collapsed;
+            sv.ImgWebQrCode.Source = null;
+            sv.WebQrContainer.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -329,46 +336,53 @@ public partial class MainWindow
         var qrFg = new SolidColorBrush(accentColor);
         qrFg.Freeze();
 
-        ImgWebQrCode.Source = HUDnopy.UI.WpfQrCodeRenderer.CreateQrImage(qrPayload, qrFg, qrBg);
-        WebQrContainer.Visibility = ImgWebQrCode.Source is not null ? Visibility.Visible : Visibility.Collapsed;
+        sv.ImgWebQrCode.Source = HUDnopy.UI.WpfQrCodeRenderer.CreateQrImage(qrPayload, qrFg, qrBg);
+        sv.WebQrContainer.Visibility = sv.ImgWebQrCode.Source is not null ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void CmbWebAccessMode_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    internal async void CmbWebAccessMode_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         await RunUiAsync("Web Access Mode", async () =>
         {
+            if (_settingsView is not { } sv) return;
             UpdateVpnOptionsVisibility();
-            if (!_suppressEvents && !_applyingWebSettings && CmbWebAccessMode.SelectedValue is string)
+            if (!_suppressEvents && !_applyingWebSettings && sv.CmbWebAccessMode.SelectedValue is string)
                 await ApplyWebSettingsAsync(useEditedPort: false);
         });
 
-    private async void CmbWebVpnInterface_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    internal async void CmbWebVpnInterface_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         await RunUiAsync("Web VPN Interface", async () =>
         {
+            if (_settingsView is not { } sv) return;
             if (!_suppressEvents && !_refreshingVpnInterfaces && !_applyingWebSettings &&
-                CmbWebAccessMode.SelectedValue as string == "vpn" && CmbWebVpnInterface.SelectedValue is string)
+                sv.CmbWebAccessMode.SelectedValue as string == "vpn" && sv.CmbWebVpnInterface.SelectedValue is string)
                 await ApplyWebSettingsAsync(useEditedPort: false);
         });
 
     private void UpdateVpnOptionsVisibility()
     {
-        if (WebVpnPanel is not null && CmbWebAccessMode is not null)
-            WebVpnPanel.Visibility = CmbWebAccessMode.SelectedValue as string == "vpn" ? Visibility.Visible : Visibility.Collapsed;
+        if (_settingsView is not { } sv) return;
+        if (sv.WebVpnPanel is not null && sv.CmbWebAccessMode is not null)
+            sv.WebVpnPanel.Visibility = sv.CmbWebAccessMode.SelectedValue as string == "vpn" ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void BtnRefreshVpnInterfaces_Click(object sender, RoutedEventArgs e) =>
-        RefreshVpnInterfaces(CmbWebVpnInterface.SelectedValue as string);
+    internal void BtnRefreshVpnInterfaces_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is { } sv)
+            RefreshVpnInterfaces(sv.CmbWebVpnInterface.SelectedValue as string);
+    }
 
     private void RefreshVpnInterfaces(string? selectedId)
     {
+        if (_settingsView is not { } sv) return;
         _refreshingVpnInterfaces = true;
         try
         {
-            CmbWebVpnInterface.ItemsSource = WebServerService.GetNetworkInterfaces();
-            CmbWebVpnInterface.SelectedValue = selectedId;
+            sv.CmbWebVpnInterface.ItemsSource = WebServerService.GetNetworkInterfaces();
+            sv.CmbWebVpnInterface.SelectedValue = selectedId;
         }
         catch (System.Net.NetworkInformation.NetworkInformationException ex)
         {
-            CmbWebVpnInterface.ItemsSource = null;
+            sv.CmbWebVpnInterface.ItemsSource = null;
             AppDiagnosticsLogger.Warn("WebHUD.VPN", $"Failed to enumerate VPN interfaces: {ex.Message}");
             SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webError"], ex.Message)}");
         }
@@ -380,32 +394,34 @@ public partial class MainWindow
 
     private void UpdateWebUrlListHeight(int urlCount)
     {
-        LstWebUrls.Height = urlCount == 0 ? 0 : double.NaN;
+        if (_settingsView is not { } sv) return;
+        sv.LstWebUrls.Height = urlCount == 0 ? 0 : double.NaN;
     }
 
-    private async void ChkEnableWebServer_Click(object sender, RoutedEventArgs e) =>
+    internal async void ChkEnableWebServer_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Toggle Web HUD Server", async () =>
         {
-            if (ChkEnableWebServer is null || !ChkEnableWebServer.IsEnabled)
+            if (_settingsView is not { } sv) return;
+            if (sv.ChkEnableWebServer is null || !sv.ChkEnableWebServer.IsEnabled)
                 return;
-            ChkEnableWebServer.IsEnabled = false;
+            sv.ChkEnableWebServer.IsEnabled = false;
             try
             {
                 try
                 {
-                    _configService.SetWebServerEnabled(ChkEnableWebServer.IsChecked == true);
+                    _configService.SetWebServerEnabled(sv.ChkEnableWebServer.IsChecked == true);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
                 {
-                    ChkEnableWebServer.IsChecked = _configService.Current.AutoStartWebServer;
+                    sv.ChkEnableWebServer.IsChecked = _configService.Current.AutoStartWebServer;
                     SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webSaveError"], ex.Message)}");
                     return;
                 }
 
                 if (_configService.Current.AutoStartWebServer)
                 {
-                    string? mode = CmbWebAccessMode.SelectedValue as string;
-                    string vpnId = CmbWebVpnInterface.SelectedValue as string ?? "";
+                    string? mode = sv.CmbWebAccessMode.SelectedValue as string;
+                    string vpnId = sv.CmbWebVpnInterface.SelectedValue as string ?? "";
                     if (mode != _configService.Current.WebAccessMode ||
                         (mode == "vpn" && (vpnId.Length == 0 || vpnId != _configService.Current.WebVpnInterfaceId)))
                         await ApplyWebSettingsAsync(useEditedPort: false);
@@ -421,27 +437,29 @@ public partial class MainWindow
             }
             finally
             {
-                if (ChkEnableWebServer is not null)
-                    ChkEnableWebServer.IsEnabled = true;
+                if (sv.ChkEnableWebServer is not null)
+                    sv.ChkEnableWebServer.IsEnabled = true;
             }
         });
 
 
-    private void ChkEnableEddnUpload_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableEddnUpload_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents)
             return;
-        _configService.Current.EnableEddnUpload = ChkEnableEddnUpload.IsChecked == true;
+        _configService.Current.EnableEddnUpload = sv.ChkEnableEddnUpload.IsChecked == true;
         _configService.Save();
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
     }
 
-    private void ChkEnableEdsmSync_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableEdsmSync_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents)
             return;
-        _configService.Current.EnableEdsmSync = ChkEnableEdsmSync.IsChecked == true;
+        _configService.Current.EnableEdsmSync = sv.ChkEnableEdsmSync.IsChecked == true;
         _configService.Save();
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
@@ -449,11 +467,12 @@ public partial class MainWindow
             _ = _communitySync.FetchEdsmDiscoveryAndFactionsAsync(_fileWatcher.State.CurrentSystem);
     }
 
-    private void ChkEnableInaraSync_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableInaraSync_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents)
             return;
-        _configService.Current.EnableInaraSync = ChkEnableInaraSync.IsChecked == true;
+        _configService.Current.EnableInaraSync = sv.ChkEnableInaraSync.IsChecked == true;
         _configService.Save();
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
@@ -461,38 +480,41 @@ public partial class MainWindow
 
     private void UpdateCommunitySyncVisibility()
     {
-        bool eddn = ChkEnableEddnUpload?.IsChecked == true;
-        bool edsm = ChkEnableEdsmSync?.IsChecked == true;
-        bool inara = ChkEnableInaraSync?.IsChecked == true;
+        if (_settingsView is not { } sv) return;
+        bool eddn = sv.ChkEnableEddnUpload?.IsChecked == true;
+        bool edsm = sv.ChkEnableEdsmSync?.IsChecked == true;
+        bool inara = sv.ChkEnableInaraSync?.IsChecked == true;
 
-        if (EdsmOptionsPanel is not null)
-            EdsmOptionsPanel.Visibility = edsm ? Visibility.Visible : Visibility.Collapsed;
-        if (InaraOptionsPanel is not null)
-            InaraOptionsPanel.Visibility = inara ? Visibility.Visible : Visibility.Collapsed;
-        if (CommunitySyncActionsPanel is not null)
-            CommunitySyncActionsPanel.Visibility = (eddn || edsm || inara) ? Visibility.Visible : Visibility.Collapsed;
-        if (BtnSaveCommunitySync is not null)
-            BtnSaveCommunitySync.Visibility = (edsm || inara) ? Visibility.Visible : Visibility.Collapsed;
-        if (BtnTestCommunitySync is not null)
-            BtnTestCommunitySync.Visibility = (edsm || inara) ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.EdsmOptionsPanel is not null)
+            sv.EdsmOptionsPanel.Visibility = edsm ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.InaraOptionsPanel is not null)
+            sv.InaraOptionsPanel.Visibility = inara ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.CommunitySyncActionsPanel is not null)
+            sv.CommunitySyncActionsPanel.Visibility = (eddn || edsm || inara) ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.BtnSaveCommunitySync is not null)
+            sv.BtnSaveCommunitySync.Visibility = (edsm || inara) ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.BtnTestCommunitySync is not null)
+            sv.BtnTestCommunitySync.Visibility = (edsm || inara) ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void BtnSaveCommunitySync_Click(object sender, RoutedEventArgs e)
+    internal void BtnSaveCommunitySync_Click(object sender, RoutedEventArgs e)
     {
-        _configService.Current.EdsmCommanderName = TxtEdsmCommander.Text.Trim();
-        _configService.Current.EdsmApiKey = TxtEdsmApiKey.Text.Trim();
-        _configService.Current.InaraCommanderName = TxtInaraCommander.Text.Trim();
-        _configService.Current.InaraApiKey = TxtInaraApiKey.Text.Trim();
+        if (_settingsView is not { } sv) return;
+        _configService.Current.EdsmCommanderName = sv.TxtEdsmCommander.Text.Trim();
+        _configService.Current.EdsmApiKey = sv.TxtEdsmApiKey.Text.Trim();
+        _configService.Current.InaraCommanderName = sv.TxtInaraCommander.Text.Trim();
+        _configService.Current.InaraApiKey = sv.TxtInaraApiKey.Text.Trim();
         _configService.Save();
         RefreshCommunitySyncStatus();
         SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["communitySyncSaved"]}");
     }
 
-    private async void BtnTestCommunitySync_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnTestCommunitySync_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Community Sync Test", async () =>
         {
-            if (BtnTestCommunitySync is { IsEnabled: false }) return;
-            if (BtnTestCommunitySync is not null) BtnTestCommunitySync.IsEnabled = false;
+            if (_settingsView is not { } sv) return;
+            if (sv.BtnTestCommunitySync is { IsEnabled: false }) return;
+            if (sv.BtnTestCommunitySync is not null) sv.BtnTestCommunitySync.IsEnabled = false;
             try
             {
                 BtnSaveCommunitySync_Click(sender, e);
@@ -501,7 +523,7 @@ public partial class MainWindow
             }
             finally
             {
-                if (BtnTestCommunitySync is not null) BtnTestCommunitySync.IsEnabled = true;
+                if (sv.BtnTestCommunitySync is not null) sv.BtnTestCommunitySync.IsEnabled = true;
             }
         });
 
@@ -514,48 +536,52 @@ public partial class MainWindow
     // Frontier Companion API (cAPI — OAuth 2.0 + PKCE)
     // =========================================================================
 
-    private void ChkEnableFrontierCapi_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableFrontierCapi_Click(object sender, RoutedEventArgs e)
     {
         SaveFrontierCapiConfig();
         RefreshFrontierCapiUi();
     }
 
-    private void TxtFrontierCallbackPort_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    internal void TxtFrontierCallbackPort_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
-        if (_frontierCapi is null || TxtFrontierRedirectUri is null)
+        if (_settingsView is not { } sv) return;
+        if (_frontierCapi is null || sv.TxtFrontierRedirectUri is null)
             return;
-        TxtFrontierRedirectUri.Text = FrontierCapiService.PublicRedirectUri;
+        sv.TxtFrontierRedirectUri.Text = FrontierCapiService.PublicRedirectUri;
     }
 
     private void SaveFrontierCapiConfig()
     {
-        _configService.Current.EnableFrontierCapi = ChkEnableFrontierCapi.IsChecked == true;
-        _configService.Current.FrontierCapiClientId = (TxtFrontierClientId.Text ?? "").Trim();
-        if (int.TryParse((TxtFrontierCallbackPort.Text ?? "").Trim(), out int port) && port is >= 1024 and <= 65535)
+        if (_settingsView is not { } sv) return;
+        _configService.Current.EnableFrontierCapi = sv.ChkEnableFrontierCapi.IsChecked == true;
+        _configService.Current.FrontierCapiClientId = (sv.TxtFrontierClientId.Text ?? "").Trim();
+        if (int.TryParse((sv.TxtFrontierCallbackPort.Text ?? "").Trim(), out int port) && port is >= 1024 and <= 65535)
             _configService.Current.FrontierCapiCallbackPort = port;
         _configService.Save();
     }
 
     private void RefreshFrontierCapiUi()
     {
-        if (FrontierCapiOptionsPanel is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.FrontierCapiOptionsPanel is null)
             return;
 
-        bool enabled = ChkEnableFrontierCapi.IsChecked == true;
-        FrontierCapiOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
-        TxtFrontierRedirectUri.Text = FrontierCapiService.PublicRedirectUri;
+        bool enabled = sv.ChkEnableFrontierCapi.IsChecked == true;
+        sv.FrontierCapiOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        sv.TxtFrontierRedirectUri.Text = FrontierCapiService.PublicRedirectUri;
 
         bool connected = _frontierCapi.IsConnected;
-        BtnFrontierSyncNow.IsEnabled = connected;
-        BtnFrontierDisconnect.IsEnabled = connected;
+        sv.BtnFrontierSyncNow.IsEnabled = connected;
+        sv.BtnFrontierDisconnect.IsEnabled = connected;
         RefreshServiceHealthUi();
     }
 
-    private async void BtnFrontierAuthorize_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFrontierAuthorize_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Frontier cAPI Authorize", async () =>
         {
+            if (_settingsView is not { } sv) return;
             SaveFrontierCapiConfig();
-            BtnFrontierAuthorize.IsEnabled = false;
+            sv.BtnFrontierAuthorize.IsEnabled = false;
             try
             {
                 var (ok, msg) = await _frontierCapi.AuthorizeAsync();
@@ -570,15 +596,16 @@ public partial class MainWindow
             }
             finally
             {
-                BtnFrontierAuthorize.IsEnabled = true;
+                sv.BtnFrontierAuthorize.IsEnabled = true;
             }
         });
 
-    private async void BtnFrontierSyncNow_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFrontierSyncNow_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Frontier cAPI Sync", async () =>
         {
+            if (_settingsView is not { } sv) return;
             SaveFrontierCapiConfig();
-            BtnFrontierSyncNow.IsEnabled = false;
+            sv.BtnFrontierSyncNow.IsEnabled = false;
             try
             {
                 var (ok, summary) = await _frontierCapi.SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked);
@@ -587,11 +614,11 @@ public partial class MainWindow
             }
             finally
             {
-                BtnFrontierSyncNow.IsEnabled = _frontierCapi.IsConnected;
+                sv.BtnFrontierSyncNow.IsEnabled = _frontierCapi.IsConnected;
             }
         });
 
-    private void BtnFrontierDisconnect_Click(object sender, RoutedEventArgs e)
+    internal void BtnFrontierDisconnect_Click(object sender, RoutedEventArgs e)
     {
         _frontierCapi.Disconnect();
         RefreshFrontierCapiUi();
@@ -602,17 +629,17 @@ public partial class MainWindow
 
     private void UpdateFrontierCapiDataUi(ShipState s)
     {
-        if (CarrierCargoCard is not null && GridCarrierCargo is not null)
+        if (ViewNavigation.CarrierCargoCard is not null && ViewNavigation.GridCarrierCargo is not null)
         {
             var unifiedCarrier = UnifiedDataMerger.BuildUnifiedCarrierInventory(s.CarrierCargo, s.CarrierMarketOrders);
-            CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ViewNavigation.CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (unifiedCarrier.Count > 0)
             {
                 string sig = string.Join('|', unifiedCarrier.Select(static r => $"{r.Commodity}:{r.StockDisplay}:{r.OrderType}:{r.MarketSummary}"));
                 if (!string.Equals(sig, _lastCarrierCargoSignature, StringComparison.Ordinal))
                 {
                     _lastCarrierCargoSignature = sig;
-                    GridCarrierCargo.ItemsSource = unifiedCarrier;
+                    ViewNavigation.GridCarrierCargo.ItemsSource = unifiedCarrier;
                 }
             }
             else
@@ -621,28 +648,28 @@ public partial class MainWindow
             }
         }
 
-        if (CarrierServicesCard is not null && TxtCarrierServices is not null)
+        if (ViewNavigation.CarrierServicesCard is not null && ViewNavigation.TxtCarrierServices is not null)
         {
             bool hasServices = s.CarrierServices.Count > 0;
-            CarrierServicesCard.Visibility = hasServices ? Visibility.Visible : Visibility.Collapsed;
+            ViewNavigation.CarrierServicesCard.Visibility = hasServices ? Visibility.Visible : Visibility.Collapsed;
             if (hasServices)
-                TxtCarrierServices.Text = string.Join(" · ", s.CarrierServices);
+                ViewNavigation.TxtCarrierServices.Text = string.Join(" · ", s.CarrierServices);
         }
 
-        if (StoredShipsCard is not null && GridStoredShips is not null)
+        if (ViewInventory.StoredShipsCard is not null && ViewInventory.GridStoredShips is not null)
         {
             bool hasShips = s.StoredShips.Count > 0;
-            StoredShipsCard.Visibility = hasShips ? Visibility.Visible : Visibility.Collapsed;
-            if (hasShips && !ReferenceEquals(GridStoredShips.ItemsSource, s.StoredShips))
-                GridStoredShips.ItemsSource = s.StoredShips;
+            ViewInventory.StoredShipsCard.Visibility = hasShips ? Visibility.Visible : Visibility.Collapsed;
+            if (hasShips && !ReferenceEquals(ViewInventory.GridStoredShips.ItemsSource, s.StoredShips))
+                ViewInventory.GridStoredShips.ItemsSource = s.StoredShips;
         }
 
-        if (StoredModulesCard is not null && GridStoredModules is not null)
+        if (ViewInventory.StoredModulesCard is not null && ViewInventory.GridStoredModules is not null)
         {
             bool hasModules = s.StoredModules.Count > 0;
-            StoredModulesCard.Visibility = hasModules ? Visibility.Visible : Visibility.Collapsed;
-            if (hasModules && !ReferenceEquals(GridStoredModules.ItemsSource, s.StoredModules))
-                GridStoredModules.ItemsSource = s.StoredModules;
+            ViewInventory.StoredModulesCard.Visibility = hasModules ? Visibility.Visible : Visibility.Collapsed;
+            if (hasModules && !ReferenceEquals(ViewInventory.GridStoredModules.ItemsSource, s.StoredModules))
+                ViewInventory.GridStoredModules.ItemsSource = s.StoredModules;
         }
 
         if (CommunityGoalsCard is not null && GridCommunityGoals is not null)
@@ -653,16 +680,16 @@ public partial class MainWindow
                 GridCommunityGoals.ItemsSource = s.CommunityGoals;
         }
 
-        if (BtnOpenInaraSystem is not null)
-            BtnOpenInaraSystem.Visibility = _configService.Current.EnableInaraSync ? Visibility.Visible : Visibility.Collapsed;
-        if (ArdentMarketCard is not null)
-            ArdentMarketCard.Visibility = _configService.Current.EnableArdentMarketApi ? Visibility.Visible : Visibility.Collapsed;
-        if (GalpediaCard is not null)
-            GalpediaCard.Visibility = _configService.Current.EnableGalpedia ? Visibility.Visible : Visibility.Collapsed;
-        if (BtnFetchNearestDssa is not null)
-            BtnFetchNearestDssa.Visibility = _configService.Current.EnableEdastroDssa ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewNavigation.BtnOpenInaraSystem is not null)
+            ViewNavigation.BtnOpenInaraSystem.Visibility = _configService.Current.EnableInaraSync ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewInventory.ArdentMarketCard is not null)
+            ViewInventory.ArdentMarketCard.Visibility = _configService.Current.EnableArdentMarketApi ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewNavigation.GalpediaCard is not null)
+            ViewNavigation.GalpediaCard.Visibility = _configService.Current.EnableGalpedia ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewNavigation.BtnFetchNearestDssa is not null)
+            ViewNavigation.BtnFetchNearestDssa.Visibility = _configService.Current.EnableEdastroDssa ? Visibility.Visible : Visibility.Collapsed;
 
-        if (InaraProfileCard is not null && TxtInaraProfileSummary is not null)
+        if (ViewActivity.InaraProfileCard is not null && ViewActivity.TxtInaraProfileSummary is not null)
         {
             if (_configService.Current.EnableInaraSync && s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
             {
@@ -671,23 +698,23 @@ public partial class MainWindow
                     parts.Add(string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})");
                 if (!string.IsNullOrWhiteSpace(ip.PreferredAllegiance))
                     parts.Add(ip.PreferredAllegiance);
-                TxtInaraProfileSummary.Text = string.Join("  ·  ", parts);
-                InaraProfileCard.Visibility = Visibility.Visible;
+                ViewActivity.TxtInaraProfileSummary.Text = string.Join("  ·  ", parts);
+                ViewActivity.InaraProfileCard.Visibility = Visibility.Visible;
             }
             else
             {
-                InaraProfileCard.Visibility = Visibility.Collapsed;
+                ViewActivity.InaraProfileCard.Visibility = Visibility.Collapsed;
             }
         }
 
-        if (BtnRefreshEliteBgs is not null)
+        if (ViewNavigation.BtnRefreshEliteBgs is not null)
         {
             bool showBgs = _configService.Current.EnableEliteBgsWatchlist || s.WatchedBgsFactions.Count > 0;
-            BtnRefreshEliteBgs.Visibility = showBgs ? Visibility.Visible : Visibility.Collapsed;
+            ViewNavigation.BtnRefreshEliteBgs.Visibility = showBgs ? Visibility.Visible : Visibility.Collapsed;
         }
-        if (TxtEliteBgsWatchlistStatus is not null)
+        if (ViewNavigation.TxtEliteBgsWatchlistStatus is not null)
         {
-            TxtEliteBgsWatchlistStatus.Visibility = !string.IsNullOrWhiteSpace(TxtEliteBgsWatchlistStatus.Text)
+            ViewNavigation.TxtEliteBgsWatchlistStatus.Visibility = !string.IsNullOrWhiteSpace(ViewNavigation.TxtEliteBgsWatchlistStatus.Text)
                 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
@@ -698,17 +725,18 @@ public partial class MainWindow
 
     private void SyncIntegrationsUiFromConfig()
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents)
             return;
         _suppressEvents = true;
         try
         {
             var cfg = _configService.Current;
-            if (ChkEnableSpanshSystemData is not null) ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
-            if (ChkEnableEddnUpload is not null) ChkEnableEddnUpload.IsChecked = cfg.EnableEddnUpload;
-            if (ChkEnableEdsmSync is not null) ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
-            if (ChkEnableInaraSync is not null) ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
-            if (ChkEnableFrontierCapi is not null) ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
+            if (sv.ChkEnableSpanshSystemData is not null) sv.ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
+            if (sv.ChkEnableEddnUpload is not null) sv.ChkEnableEddnUpload.IsChecked = cfg.EnableEddnUpload;
+            if (sv.ChkEnableEdsmSync is not null) sv.ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
+            if (sv.ChkEnableInaraSync is not null) sv.ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
+            if (sv.ChkEnableFrontierCapi is not null) sv.ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
             UpdateCommunitySyncVisibility();
             RefreshFrontierCapiUi();
             LoadV3IntegrationsConfigToUi(cfg);
@@ -721,18 +749,19 @@ public partial class MainWindow
 
     private void LoadV3IntegrationsConfigToUi(AppConfig cfg)
     {
-        if (ChkEdsmAnnounceFirstDiscovery is not null) ChkEdsmAnnounceFirstDiscovery.IsChecked = cfg.EdsmAnnounceFirstDiscovery;
-        if (ChkEnableEliteBgsWatchlist is not null) ChkEnableEliteBgsWatchlist.IsChecked = cfg.EnableEliteBgsWatchlist;
-        if (TxtEliteBgsFactions is not null) TxtEliteBgsFactions.Text = cfg.EliteBgsWatchedFactions ?? "";
-        if (ChkEnableArdentMarketApi is not null) ChkEnableArdentMarketApi.IsChecked = cfg.EnableArdentMarketApi;
-        if (ChkEnableGalpedia is not null) ChkEnableGalpedia.IsChecked = cfg.EnableGalpedia;
-        if (ChkEnableEdastroDssa is not null) ChkEnableEdastroDssa.IsChecked = cfg.EnableEdastroDssa;
-        if (ChkEnableCanonnUpload is not null) ChkEnableCanonnUpload.IsChecked = cfg.EnableCanonnUpload;
-        if (ChkEnableDiscord is not null) ChkEnableDiscord.IsChecked = cfg.EnableDiscord;
-        if (TxtDiscordWebhookUrl is not null) TxtDiscordWebhookUrl.Text = cfg.DiscordWebhookUrl ?? "";
-        if (ChkDiscordWebhookElw is not null) ChkDiscordWebhookElw.IsChecked = cfg.DiscordWebhookOnElw;
-        if (ChkDiscordWebhookCarrier is not null) ChkDiscordWebhookCarrier.IsChecked = cfg.DiscordWebhookOnCarrierJump;
-        if (ChkDiscordWebhookBgs is not null) ChkDiscordWebhookBgs.IsChecked = cfg.DiscordWebhookOnBgsAlert;
+        if (_settingsView is not { } sv) return;
+        if (sv.ChkEdsmAnnounceFirstDiscovery is not null) sv.ChkEdsmAnnounceFirstDiscovery.IsChecked = cfg.EdsmAnnounceFirstDiscovery;
+        if (sv.ChkEnableEliteBgsWatchlist is not null) sv.ChkEnableEliteBgsWatchlist.IsChecked = cfg.EnableEliteBgsWatchlist;
+        if (sv.TxtEliteBgsFactions is not null) sv.TxtEliteBgsFactions.Text = cfg.EliteBgsWatchedFactions ?? "";
+        if (sv.ChkEnableArdentMarketApi is not null) sv.ChkEnableArdentMarketApi.IsChecked = cfg.EnableArdentMarketApi;
+        if (sv.ChkEnableGalpedia is not null) sv.ChkEnableGalpedia.IsChecked = cfg.EnableGalpedia;
+        if (sv.ChkEnableEdastroDssa is not null) sv.ChkEnableEdastroDssa.IsChecked = cfg.EnableEdastroDssa;
+        if (sv.ChkEnableCanonnUpload is not null) sv.ChkEnableCanonnUpload.IsChecked = cfg.EnableCanonnUpload;
+        if (sv.ChkEnableDiscord is not null) sv.ChkEnableDiscord.IsChecked = cfg.EnableDiscord;
+        if (sv.TxtDiscordWebhookUrl is not null) sv.TxtDiscordWebhookUrl.Text = cfg.DiscordWebhookUrl ?? "";
+        if (sv.ChkDiscordWebhookElw is not null) sv.ChkDiscordWebhookElw.IsChecked = cfg.DiscordWebhookOnElw;
+        if (sv.ChkDiscordWebhookCarrier is not null) sv.ChkDiscordWebhookCarrier.IsChecked = cfg.DiscordWebhookOnCarrierJump;
+        if (sv.ChkDiscordWebhookBgs is not null) sv.ChkDiscordWebhookBgs.IsChecked = cfg.DiscordWebhookOnBgsAlert;
 
         UpdateV3IntegrationsVisibility();
         RefreshV3IntegrationsStatus();
@@ -740,25 +769,29 @@ public partial class MainWindow
 
     private void UpdateV3IntegrationsVisibility()
     {
-        if (EliteBgsOptionsPanel is not null)
-            EliteBgsOptionsPanel.Visibility = ChkEnableEliteBgsWatchlist?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (DiscordOptionsPanel is not null)
-            DiscordOptionsPanel.Visibility = ChkEnableDiscord?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (BtnRefreshEliteBgs is not null)
-            BtnRefreshEliteBgs.Visibility = ChkEnableEliteBgsWatchlist?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        bool bgsEnabled = _settingsView is { } svBgs
+            ? svBgs.ChkEnableEliteBgsWatchlist.IsChecked == true
+            : _configService.Current.EnableEliteBgsWatchlist;
+        if (ViewNavigation.BtnRefreshEliteBgs is not null)
+            ViewNavigation.BtnRefreshEliteBgs.Visibility = bgsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        if (_settingsView is not { } sv)
+            return;
+        sv.EliteBgsOptionsPanel.Visibility = bgsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        sv.DiscordOptionsPanel.Visibility = sv.ChkEnableDiscord.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RefreshV3IntegrationsStatus()
     {
-        if (TxtEliteBgsWatchlistStatus is not null)
-            TxtEliteBgsWatchlistStatus.Text = _eliteBgsWatchlist.LastStatus;
+        if (ViewNavigation.TxtEliteBgsWatchlistStatus is not null)
+            ViewNavigation.TxtEliteBgsWatchlistStatus.Text = _eliteBgsWatchlist.LastStatus;
         RefreshServiceHealthUi();
     }
 
-    private void ChkEdsmAnnounceFirstDiscovery_Click(object sender, RoutedEventArgs e)
+    internal void ChkEdsmAnnounceFirstDiscovery_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EdsmAnnounceFirstDiscovery = ChkEdsmAnnounceFirstDiscovery.IsChecked == true;
+        _configService.Current.EdsmAnnounceFirstDiscovery = sv.ChkEdsmAnnounceFirstDiscovery.IsChecked == true;
         _configService.Save();
     }
 
@@ -822,7 +855,7 @@ public partial class MainWindow
         }
     }
 
-    private async void BtnFetchInaraProfile_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFetchInaraProfile_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Inara Profile", async () =>
         {
             var btn = sender as System.Windows.Controls.Control;
@@ -842,7 +875,7 @@ public partial class MainWindow
             }
         });
 
-    private async void BtnFetchInaraCgs_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFetchInaraCgs_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Inara CGs", async () =>
         {
             var btn = sender as System.Windows.Controls.Control;
@@ -859,7 +892,7 @@ public partial class MainWindow
             }
         });
 
-    private void BtnOpenInaraCommanderProfile_Click(object sender, RoutedEventArgs e)
+    internal void BtnOpenInaraCommanderProfile_Click(object sender, RoutedEventArgs e)
     {
         string rawUrl = _fileWatcher.State.InaraProfile?.InaraUrl ?? "";
         string url = CommunitySyncService.SanitizeInaraProfileUrl(rawUrl, _fileWatcher.State.CommanderName);
@@ -878,7 +911,7 @@ public partial class MainWindow
         }
     }
 
-    private void BtnOpenInaraSystem_Click(object sender, RoutedEventArgs e)
+    internal void BtnOpenInaraSystem_Click(object sender, RoutedEventArgs e)
     {
         string sys = _fileWatcher.State.CurrentSystem;
         if (string.IsNullOrWhiteSpace(sys) || sys == "---")
@@ -898,10 +931,11 @@ public partial class MainWindow
         }
     }
 
-    private void ChkEnableEliteBgsWatchlist_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableEliteBgsWatchlist_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableEliteBgsWatchlist = ChkEnableEliteBgsWatchlist.IsChecked == true;
+        _configService.Current.EnableEliteBgsWatchlist = sv.ChkEnableEliteBgsWatchlist.IsChecked == true;
         _configService.Save();
         UpdateV3IntegrationsVisibility();
         if (_configService.Current.EnableEliteBgsWatchlist)
@@ -911,15 +945,16 @@ public partial class MainWindow
         }
     }
 
-    private async void BtnSaveEliteBgs_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSaveEliteBgs_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EliteBGS Save", async () =>
         {
+            if (_settingsView is not { } sv) return;
             var btn = sender as System.Windows.Controls.Control;
             if (btn is { IsEnabled: false }) return;
             if (btn is not null) btn.IsEnabled = false;
             try
             {
-                _configService.Current.EliteBgsWatchedFactions = (TxtEliteBgsFactions.Text ?? "").Trim();
+                _configService.Current.EliteBgsWatchedFactions = (sv.TxtEliteBgsFactions.Text ?? "").Trim();
                 _configService.Save();
                 var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
                 RefreshV3IntegrationsStatus();
@@ -931,11 +966,11 @@ public partial class MainWindow
             }
         });
 
-    private async void BtnRefreshEliteBgs_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnRefreshEliteBgs_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EliteBGS Refresh", async () =>
         {
-            if (BtnRefreshEliteBgs is { IsEnabled: false }) return;
-            if (BtnRefreshEliteBgs is not null) BtnRefreshEliteBgs.IsEnabled = false;
+            if (ViewNavigation.BtnRefreshEliteBgs is { IsEnabled: false }) return;
+            if (ViewNavigation.BtnRefreshEliteBgs is not null) ViewNavigation.BtnRefreshEliteBgs.IsEnabled = false;
             try
             {
                 var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
@@ -944,36 +979,37 @@ public partial class MainWindow
             }
             finally
             {
-                if (BtnRefreshEliteBgs is not null) BtnRefreshEliteBgs.IsEnabled = true;
+                if (ViewNavigation.BtnRefreshEliteBgs is not null) ViewNavigation.BtnRefreshEliteBgs.IsEnabled = true;
             }
         });
 
     private void UpdateEliteBgsWatchlistUi(IReadOnlyList<EliteBgsFactionWatchItem> items)
     {
-        if (GridSystemFactions is not null)
-            GridSystemFactions.ItemsSource = UnifiedDataMerger.BuildUnifiedFactions(_fileWatcher.State, items, includeRemoteWatchlist: true);
-        if (BtnRefreshEliteBgs is not null)
-            BtnRefreshEliteBgs.Visibility = (_configService.Current.EnableEliteBgsWatchlist || items.Count > 0)
+        if (ViewNavigation.GridSystemFactions is not null)
+            ViewNavigation.GridSystemFactions.ItemsSource = UnifiedDataMerger.BuildUnifiedFactions(_fileWatcher.State, items, includeRemoteWatchlist: true);
+        if (ViewNavigation.BtnRefreshEliteBgs is not null)
+            ViewNavigation.BtnRefreshEliteBgs.Visibility = (_configService.Current.EnableEliteBgsWatchlist || items.Count > 0)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         RefreshV3IntegrationsStatus();
     }
 
-    private void ChkEnableArdentMarketApi_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableArdentMarketApi_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableArdentMarketApi = ChkEnableArdentMarketApi.IsChecked == true;
+        _configService.Current.EnableArdentMarketApi = sv.ChkEnableArdentMarketApi.IsChecked == true;
         _configService.Save();
     }
 
-    private void ChkEnableGalpedia_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableGalpedia_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
-        bool enabled = ChkEnableGalpedia.IsChecked == true;
+        if (_suppressEvents || _settingsView is not { } sv) return;
+        bool enabled = sv.ChkEnableGalpedia.IsChecked == true;
         _configService.Current.EnableGalpedia = enabled;
         _configService.Save();
-        if (GalpediaCard is not null)
-            GalpediaCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewNavigation.GalpediaCard is not null)
+            ViewNavigation.GalpediaCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (enabled && _fileWatcher.State.Docked && !string.IsNullOrWhiteSpace(_fileWatcher.State.StationName))
             _galpedia.RequestAutoLookup(_fileWatcher.State.StationName, _uiLanguage);
         RefreshGalpediaUi();
@@ -983,111 +1019,114 @@ public partial class MainWindow
     private long _ardentMarketSeq;
     private long _spanshDeepSearchSeq;
 
-    private async void BtnSearchArdentMarket_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSearchArdentMarket_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Ardent Market", async () =>
         {
             long seq = Interlocked.Increment(ref _ardentMarketSeq);
-            string commodity = (TxtArdentCommodity?.Text ?? "").Trim();
-            string mode = (CmbArdentMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "sell";
-            if (TxtArdentMarketStatus is not null)
-                TxtArdentMarketStatus.Text = "Ardent Insight...";
+            string commodity = (ViewInventory.TxtArdentCommodity?.Text ?? "").Trim();
+            string mode = (ViewInventory.CmbArdentMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "sell";
+            if (ViewInventory.TxtArdentMarketStatus is not null)
+                ViewInventory.TxtArdentMarketStatus.Text = "Ardent Insight...";
 
             var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, mode);
             if (seq != Volatile.Read(ref _ardentMarketSeq))
                 return;
-            if (TxtArdentMarketStatus is not null)
-                TxtArdentMarketStatus.Text = msg;
-            if (GridArdentMarket is not null)
+            if (ViewInventory.TxtArdentMarketStatus is not null)
+                ViewInventory.TxtArdentMarketStatus.Text = msg;
+            if (ViewInventory.GridArdentMarket is not null)
             {
-                GridArdentMarket.ItemsSource = ok && offers.Count > 0 ? offers : null;
-                GridArdentMarket.Visibility = ok && offers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                ViewInventory.GridArdentMarket.ItemsSource = ok && offers.Count > 0 ? offers : null;
+                ViewInventory.GridArdentMarket.Visibility = ok && offers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             }
         });
 
-    private void ChkEnableEdastroDssa_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableEdastroDssa_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableEdastroDssa = ChkEnableEdastroDssa.IsChecked == true;
+        _configService.Current.EnableEdastroDssa = sv.ChkEnableEdastroDssa.IsChecked == true;
         _configService.Save();
     }
 
-    private void ChkEnableCanonnUpload_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableCanonnUpload_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableCanonnUpload = ChkEnableCanonnUpload.IsChecked == true;
+        _configService.Current.EnableCanonnUpload = sv.ChkEnableCanonnUpload.IsChecked == true;
         _configService.Save();
     }
 
-    private async void BtnSearchSpanshBodies_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSearchSpanshBodies_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Bodies", async () =>
         {
             long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
-            string query = (TxtSpanshBodyQuery?.Text ?? "").Trim();
+            string query = (ViewNavigation.TxtSpanshBodyQuery?.Text ?? "").Trim();
             var st = _fileWatcher.State;
-            if (TxtSpanshDeepSearchStatus is not null)
-                TxtSpanshDeepSearchStatus.Text = "Spansh Bodies...";
+            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = "Spansh Bodies...";
             var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos);
             if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
                 return;
-            if (TxtSpanshDeepSearchStatus is not null)
-                TxtSpanshDeepSearchStatus.Text = msg;
-            if (GridSpanshBodiesSearch is not null)
+            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+            if (ViewNavigation.GridSpanshBodiesSearch is not null)
             {
-                GridSpanshBodiesSearch.ItemsSource = ok && results.Count > 0 ? results : null;
-                GridSpanshBodiesSearch.Visibility = ok && results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                ViewNavigation.GridSpanshBodiesSearch.ItemsSource = ok && results.Count > 0 ? results : null;
+                ViewNavigation.GridSpanshBodiesSearch.Visibility = ok && results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             }
         });
 
     private sealed record SupportCarrierRow(string Callsign, string Name, string SystemName, string DistanceDisplay, string Details, string Source);
 
-    private async void BtnSearchSpanshCarriers_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSearchSpanshCarriers_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Carriers", async () =>
         {
             long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
-            string service = (CmbSpanshCarrierService?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Vista Genomics";
+            string service = (ViewNavigation.CmbSpanshCarrierService?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Vista Genomics";
             var st = _fileWatcher.State;
-            if (TxtSpanshDeepSearchStatus is not null)
-                TxtSpanshDeepSearchStatus.Text = "Spansh Fleet Carriers...";
+            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = "Spansh Fleet Carriers...";
             var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos);
             if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
                 return;
-            if (TxtSpanshDeepSearchStatus is not null)
-                TxtSpanshDeepSearchStatus.Text = msg;
-            if (GridSupportCarriers is not null)
+            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+            if (ViewNavigation.GridSupportCarriers is not null)
             {
                 var rows = ok && results.Count > 0
                     ? results.Select(static r => new SupportCarrierRow(r.Callsign, "—", r.SystemName, r.DistanceDisplay, r.ServicesSummary, "Spansh")).ToList()
                     : null;
-                GridSupportCarriers.ItemsSource = rows;
-                GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+                ViewNavigation.GridSupportCarriers.ItemsSource = rows;
+                ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
             }
         });
 
-    private async void BtnFetchNearestDssa_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFetchNearestDssa_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EDAstro DSSA", async () =>
         {
             long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
-            if (TxtSpanshDeepSearchStatus is not null)
-                TxtSpanshDeepSearchStatus.Text = "EDAstro DSSA...";
+            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = "EDAstro DSSA...";
             var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync();
             if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
                 return;
-            if (TxtSpanshDeepSearchStatus is not null)
-                TxtSpanshDeepSearchStatus.Text = msg;
-            if (GridSupportCarriers is not null)
+            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+            if (ViewNavigation.GridSupportCarriers is not null)
             {
                 var rows = ok && carriers.Count > 0
                     ? carriers.Select(static c => new SupportCarrierRow(c.Callsign, c.Name, c.SystemName, c.DistanceDisplay, c.Region, "DSSA")).ToList()
                     : null;
-                GridSupportCarriers.ItemsSource = rows;
-                GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+                ViewNavigation.GridSupportCarriers.ItemsSource = rows;
+                ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
             }
         });
 
-    private void ChkEnableDiscord_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableDiscord_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableDiscord = ChkEnableDiscord.IsChecked == true;
+        _configService.Current.EnableDiscord = sv.ChkEnableDiscord.IsChecked == true;
         _configService.Save();
         UpdateV3IntegrationsVisibility();
         if (_configService.Current.EnableDiscord)
@@ -1096,23 +1135,25 @@ public partial class MainWindow
             _discord.DisconnectIpc();
     }
 
-    private void ChkDiscordWebhookEvents_Click(object sender, RoutedEventArgs e)
+    internal void ChkDiscordWebhookEvents_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.DiscordWebhookOnElw = ChkDiscordWebhookElw.IsChecked == true;
-        _configService.Current.DiscordWebhookOnCarrierJump = ChkDiscordWebhookCarrier.IsChecked == true;
-        _configService.Current.DiscordWebhookOnBgsAlert = ChkDiscordWebhookBgs.IsChecked == true;
+        _configService.Current.DiscordWebhookOnElw = sv.ChkDiscordWebhookElw.IsChecked == true;
+        _configService.Current.DiscordWebhookOnCarrierJump = sv.ChkDiscordWebhookCarrier.IsChecked == true;
+        _configService.Current.DiscordWebhookOnBgsAlert = sv.ChkDiscordWebhookBgs.IsChecked == true;
         _configService.Save();
     }
 
-    private void BtnSaveDiscordWebhook_Click(object sender, RoutedEventArgs e)
+    internal void BtnSaveDiscordWebhook_Click(object sender, RoutedEventArgs e)
     {
-        _configService.Current.DiscordWebhookUrl = (TxtDiscordWebhookUrl.Text ?? "").Trim();
+        if (_settingsView is not { } sv) return;
+        _configService.Current.DiscordWebhookUrl = (sv.TxtDiscordWebhookUrl.Text ?? "").Trim();
         _configService.Save();
         SetStatusBarMessage("✓ Discord Webhook URL saved.");
     }
 
-    private async void BtnTestDiscordWebhook_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnTestDiscordWebhook_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Discord Webhook Test", async () =>
         {
             var btn = sender as System.Windows.Controls.Control;
@@ -1135,16 +1176,16 @@ public partial class MainWindow
 
     private void ApplyEdsmDiscoveryIntel(EdsmSystemDiscoveryIntel intel)
     {
-        if (TxtEdsmDiscoveryBadge is null)
+        if (ViewNavigation.TxtEdsmDiscoveryBadge is null)
             return;
         if (!string.Equals(intel.SystemName, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase))
             return;
 
-        TxtEdsmDiscoveryBadge.Text = intel.DiscoveryBadge;
-        TxtEdsmDiscoveryBadge.SetResourceReference(
+        ViewNavigation.TxtEdsmDiscoveryBadge.Text = intel.DiscoveryBadge;
+        ViewNavigation.TxtEdsmDiscoveryBadge.SetResourceReference(
             TextBlock.ForegroundProperty,
             intel.IsKnownInEdsm ? "HudSecondaryBrush" : "HudOkBrush");
-        TxtEdsmDiscoveryBadge.Visibility = Visibility.Visible;
+        ViewNavigation.TxtEdsmDiscoveryBadge.Visibility = Visibility.Visible;
 
         if (!intel.IsKnownInEdsm && _configService.Current.EdsmAnnounceFirstDiscovery)
         {
@@ -1492,22 +1533,23 @@ public partial class MainWindow
 
     private void RefreshWebCertificateTrustUi()
     {
-        if (BtnTrustWebCertificate is null || _webServer is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.BtnTrustWebCertificate is null || _webServer is null)
             return;
 
         if (!_webServer.IsRunning)
         {
-            BtnTrustWebCertificate.IsEnabled = false;
-            BtnTrustWebCertificate.Content = "🔒 Trust HTTPS Cert (PWA)";
+            sv.BtnTrustWebCertificate.IsEnabled = false;
+            sv.BtnTrustWebCertificate.Content = "🔒 Trust HTTPS Cert (PWA)";
             return;
         }
 
-        BtnTrustWebCertificate.IsEnabled = true;
+        sv.BtnTrustWebCertificate.IsEnabled = true;
         bool trusted = _webServer.IsCertificateTrusted;
-        BtnTrustWebCertificate.Content = trusted ? "🔓 Remove Trusted HTTPS Cert" : "🔒 Trust HTTPS Cert (PWA)";
+        sv.BtnTrustWebCertificate.Content = trusted ? "🔓 Remove Trusted HTTPS Cert" : "🔒 Trust HTTPS Cert (PWA)";
     }
 
-    private async void BtnTrustWebCertificate_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnTrustWebCertificate_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Trust HTTPS Certificate", () =>
         {
             bool ok = _webServer.IsCertificateTrusted
@@ -1519,3 +1561,5 @@ public partial class MainWindow
         });
 
 }
+
+

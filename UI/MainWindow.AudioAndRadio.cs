@@ -28,33 +28,33 @@ public partial class MainWindow
     /// </summary>
     private void RefreshCockpitRadioStationsUi()
     {
-        if (CmbRadioStation is null || _cockpitRadio is null)
+        if (ViewActivity.CmbRadioStation is null || _cockpitRadio is null)
             return;
 
-        if (RadioSpectrumVisualizer is not null)
-            RadioSpectrumVisualizer.LiveBandsProvider = _cockpitRadio.GetSpectrumBands;
-        if (AiAudioVisualizer is not null)
-            AiAudioVisualizer.LiveBandsProvider = _alertSpeechService.GetVoiceSpectrumBands;
+        if (ViewActivity.RadioSpectrumVisualizer is not null)
+            ViewActivity.RadioSpectrumVisualizer.LiveBandsProvider = _cockpitRadio.GetSpectrumBands;
+        if (ViewActivity.AiAudioVisualizer is not null)
+            ViewActivity.AiAudioVisualizer.LiveBandsProvider = _alertSpeechService.GetVoiceSpectrumBands;
 
         bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
         try
         {
-            CmbRadioStation.Items.Clear();
+            ViewActivity.CmbRadioStation.Items.Clear();
             foreach (var st in _cockpitRadio.GetAllStations())
-                CmbRadioStation.Items.Add(new ComboBoxItem { Content = $"{_cockpitRadio.GetFrequencyMhz(st.Id)} MHz · {st.Name}", Tag = st.Id });
-            CmbRadioStation.SelectedValue = _configService.Current.RadioLastStationId;
-            if (CmbRadioStation.SelectedIndex < 0 && CmbRadioStation.Items.Count > 0)
-                CmbRadioStation.SelectedIndex = 0;
+                ViewActivity.CmbRadioStation.Items.Add(new ComboBoxItem { Content = $"{_cockpitRadio.GetFrequencyMhz(st.Id)} MHz · {st.Name}", Tag = st.Id });
+            ViewActivity.CmbRadioStation.SelectedValue = _configService.Current.RadioLastStationId;
+            if (ViewActivity.CmbRadioStation.SelectedIndex < 0 && ViewActivity.CmbRadioStation.Items.Count > 0)
+                ViewActivity.CmbRadioStation.SelectedIndex = 0;
 
-            if (CmbRadioDspMode is not null)
-                CmbRadioDspMode.SelectedValue = CockpitRadioService.NormalizeDspMode(_configService.Current.RadioDspMode);
-            if (CmbRadioSleepTimer is not null && CmbRadioSleepTimer.SelectedIndex < 0)
-                CmbRadioSleepTimer.SelectedIndex = 0;
-            if (ChkRadioAutoDuck is not null) ChkRadioAutoDuck.IsChecked = _configService.Current.RadioAutoDuckEnabled;
-            if (ChkRadioSquelch is not null) ChkRadioSquelch.IsChecked = _configService.Current.RadioSquelchEnabled;
-            if (ChkRadioCombatDuck is not null) ChkRadioCombatDuck.IsChecked = _configService.Current.RadioCombatDuckEnabled;
-            if (ChkRadioWitchspaceStatic is not null) ChkRadioWitchspaceStatic.IsChecked = _configService.Current.RadioWitchspaceStaticEnabled;
+            if (ViewActivity.CmbRadioDspMode is not null)
+                ViewActivity.CmbRadioDspMode.SelectedValue = CockpitRadioService.NormalizeDspMode(_configService.Current.RadioDspMode);
+            if (ViewActivity.CmbRadioSleepTimer is not null && ViewActivity.CmbRadioSleepTimer.SelectedIndex < 0)
+                ViewActivity.CmbRadioSleepTimer.SelectedIndex = 0;
+            if (ViewActivity.ChkRadioAutoDuck is not null) ViewActivity.ChkRadioAutoDuck.IsChecked = _configService.Current.RadioAutoDuckEnabled;
+            if (ViewActivity.ChkRadioSquelch is not null) ViewActivity.ChkRadioSquelch.IsChecked = _configService.Current.RadioSquelchEnabled;
+            if (ViewActivity.ChkRadioCombatDuck is not null) ViewActivity.ChkRadioCombatDuck.IsChecked = _configService.Current.RadioCombatDuckEnabled;
+            if (ViewActivity.ChkRadioWitchspaceStatic is not null) ViewActivity.ChkRadioWitchspaceStatic.IsChecked = _configService.Current.RadioWitchspaceStaticEnabled;
         }
         finally
         {
@@ -77,49 +77,46 @@ public partial class MainWindow
         _suppressEvents = true;
         try
         {
-            if (TxtAudioMixerTitle is not null) TxtAudioMixerTitle.Text = fl["audioMixerTitle"];
-            if (TxtMixerMaster is not null) TxtMixerMaster.Text = fl["audioMaster"];
-            if (TxtMixerRadio is not null) TxtMixerRadio.Text = fl["audioRadio"];
-            if (TxtMixerVoice is not null) TxtMixerVoice.Text = fl["audioVoice"];
-            if (TxtMixerAlerts is not null) TxtMixerAlerts.Text = fl["audioAlerts"];
-            if (TxtVoiceDspLabel is not null) TxtVoiceDspLabel.Text = fl["audioVoiceDspLabel"];
-            if (CbiVoiceDspNatural is not null) CbiVoiceDspNatural.Content = fl["audioVoiceDspNatural"];
-            if (CbiVoiceDspCovas is not null) CbiVoiceDspCovas.Content = fl["audioVoiceDspCovas"];
-            if (CbiVoiceDspEva is not null) CbiVoiceDspEva.Content = fl["audioVoiceDspEva"];
-            if (ChkAudioRogerBeep is not null)
-            {
-                ChkAudioRogerBeep.Content = fl["audioRogerBeep"];
-                ChkAudioRogerBeep.IsChecked = cfg.AudioRogerBeepEnabled;
-            }
-            if (ChkAudioDeckClick is not null)
-            {
-                ChkAudioDeckClick.Content = fl["audioDeckClick"];
-                ChkAudioDeckClick.IsChecked = cfg.AudioDeckClickEnabled;
-            }
-            if (TxtAudioRoutingTitle is not null) TxtAudioRoutingTitle.Text = fl["audioRoutingTitle"];
-            if (TxtRouteRadioLabel is not null) TxtRouteRadioLabel.Text = fl["audioRadio"];
-            if (TxtRouteVoiceLabel is not null) TxtRouteVoiceLabel.Text = fl["audioVoice"];
-            if (TxtRouteAlertsLabel is not null) TxtRouteAlertsLabel.Text = fl["audioAlerts"];
+            ApplySliderMuteState(ViewActivity.SldRadioVolume, ViewActivity.BtnStepRadioMinus, ViewActivity.BtnStepRadioPlus, ViewActivity.TxtRadioVolumeVal, ViewActivity.BtnMuteRadioPanel, cfg.RadioVolumePercent, cfg.AudioRadioMuted);
 
-            ApplySliderMuteState(SldMixerMaster, BtnStepMasterMinus, BtnStepMasterPlus, TxtMixerMasterVal, BtnMuteMaster, cfg.AudioMasterVolumePercent, cfg.AudioMasterMuted);
-            ApplySliderMuteState(SldMixerRadio, BtnStepMixerRadioMinus, BtnStepMixerRadioPlus, TxtMixerRadioVal, BtnMuteRadio, cfg.RadioVolumePercent, cfg.AudioRadioMuted);
-            ApplySliderMuteState(SldRadioVolume, BtnStepRadioMinus, BtnStepRadioPlus, TxtRadioVolumeVal, BtnMuteRadioPanel, cfg.RadioVolumePercent, cfg.AudioRadioMuted);
-            ApplySliderMuteState(SldMixerVoice, BtnStepVoiceMinus, BtnStepVoicePlus, TxtMixerVoiceVal, BtnMuteVoice, cfg.AudioVoiceVolumePercent, cfg.AudioVoiceMuted);
-            ApplySliderMuteState(SldMixerAlerts, BtnStepAlertsMinus, BtnStepAlertsPlus, TxtMixerAlertsVal, BtnMuteAlerts, cfg.AlertSoundVolumePercent, cfg.AudioAlertsMuted);
-            ApplySliderMuteState(SldAlertSoundVolume, BtnStepAlertVolMinus, BtnStepAlertVolPlus, TxtAlertSoundVolume, BtnMuteAlertSoundVolume, cfg.AlertSoundVolumePercent, cfg.AudioAlertsMuted);
+            if (_settingsView is not { } sv)
+                return;
 
-            if (CmbVoiceDspMode is not null)
-                CmbVoiceDspMode.SelectedValue = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode);
+            sv.TxtAudioMixerTitle.Text = fl["audioMixerTitle"];
+            sv.TxtMixerMaster.Text = fl["audioMaster"];
+            sv.TxtMixerRadio.Text = fl["audioRadio"];
+            sv.TxtMixerVoice.Text = fl["audioVoice"];
+            sv.TxtMixerAlerts.Text = fl["audioAlerts"];
+            sv.TxtVoiceDspLabel.Text = fl["audioVoiceDspLabel"];
+            sv.CbiVoiceDspNatural.Content = fl["audioVoiceDspNatural"];
+            sv.CbiVoiceDspCovas.Content = fl["audioVoiceDspCovas"];
+            sv.CbiVoiceDspEva.Content = fl["audioVoiceDspEva"];
+            sv.ChkAudioRogerBeep.Content = fl["audioRogerBeep"];
+            sv.ChkAudioRogerBeep.IsChecked = cfg.AudioRogerBeepEnabled;
+            sv.ChkAudioDeckClick.Content = fl["audioDeckClick"];
+            sv.ChkAudioDeckClick.IsChecked = cfg.AudioDeckClickEnabled;
+            sv.TxtAudioRoutingTitle.Text = fl["audioRoutingTitle"];
+            sv.TxtRouteRadioLabel.Text = fl["audioRadio"];
+            sv.TxtRouteVoiceLabel.Text = fl["audioVoice"];
+            sv.TxtRouteAlertsLabel.Text = fl["audioAlerts"];
 
-            if (CmbAudioDeviceRadio is not null && CmbAudioDeviceRadio.ItemsSource is null)
+            ApplySliderMuteState(sv.SldMixerMaster, sv.BtnStepMasterMinus, sv.BtnStepMasterPlus, sv.TxtMixerMasterVal, sv.BtnMuteMaster, cfg.AudioMasterVolumePercent, cfg.AudioMasterMuted);
+            ApplySliderMuteState(sv.SldMixerRadio, sv.BtnStepMixerRadioMinus, sv.BtnStepMixerRadioPlus, sv.TxtMixerRadioVal, sv.BtnMuteRadio, cfg.RadioVolumePercent, cfg.AudioRadioMuted);
+            ApplySliderMuteState(sv.SldMixerVoice, sv.BtnStepVoiceMinus, sv.BtnStepVoicePlus, sv.TxtMixerVoiceVal, sv.BtnMuteVoice, cfg.AudioVoiceVolumePercent, cfg.AudioVoiceMuted);
+            ApplySliderMuteState(sv.SldMixerAlerts, sv.BtnStepAlertsMinus, sv.BtnStepAlertsPlus, sv.TxtMixerAlertsVal, sv.BtnMuteAlerts, cfg.AlertSoundVolumePercent, cfg.AudioAlertsMuted);
+            ApplySliderMuteState(sv.SldAlertSoundVolume, sv.BtnStepAlertVolMinus, sv.BtnStepAlertVolPlus, sv.TxtAlertSoundVolume, sv.BtnMuteAlertSoundVolume, cfg.AlertSoundVolumePercent, cfg.AudioAlertsMuted);
+
+            sv.CmbVoiceDspMode.SelectedValue = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode);
+
+            if (sv.CmbAudioDeviceRadio.ItemsSource is null)
             {
                 var devices = AudioPlaybackHelper.GetOutputDevices(fl["audioDeviceDefault"]);
-                CmbAudioDeviceRadio.ItemsSource = devices;
-                CmbAudioDeviceVoice.ItemsSource = devices;
-                CmbAudioDeviceAlerts.ItemsSource = devices;
-                CmbAudioDeviceRadio.SelectedValue = cfg.AudioRadioOutputDeviceId ?? "";
-                CmbAudioDeviceVoice.SelectedValue = cfg.AudioVoiceOutputDeviceId ?? "";
-                CmbAudioDeviceAlerts.SelectedValue = cfg.AudioAlertsOutputDeviceId ?? "";
+                sv.CmbAudioDeviceRadio.ItemsSource = devices;
+                sv.CmbAudioDeviceVoice.ItemsSource = devices;
+                sv.CmbAudioDeviceAlerts.ItemsSource = devices;
+                sv.CmbAudioDeviceRadio.SelectedValue = cfg.AudioRadioOutputDeviceId ?? "";
+                sv.CmbAudioDeviceVoice.SelectedValue = cfg.AudioVoiceOutputDeviceId ?? "";
+                sv.CmbAudioDeviceAlerts.SelectedValue = cfg.AudioAlertsOutputDeviceId ?? "";
             }
         }
         finally
@@ -168,31 +165,32 @@ public partial class MainWindow
         }
     }
 
-    private void SldAudioMixer_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldAudioMixer_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_suppressEvents || _configService is null || sender is not FrameworkElement el || el.Tag is not string channel)
             return;
 
         var cfg = _configService.Current;
+        var sv = _settingsView;
         int val = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
         switch (channel)
         {
             case "master":
                 if (cfg.AudioMasterMuted) return;
                 cfg.AudioMasterVolumePercent = val;
-                if (TxtMixerMasterVal is not null) TxtMixerMasterVal.Text = $"{val} %";
+                if (sv is not null) sv.TxtMixerMasterVal.Text = $"{val} %";
                 _cockpitRadio?.RefreshMixerGain();
                 break;
             case "radio":
                 if (cfg.AudioRadioMuted) return;
-                if (TxtMixerRadioVal is not null) TxtMixerRadioVal.Text = $"{val} %";
-                if (TxtRadioVolumeVal is not null) TxtRadioVolumeVal.Text = $"{val} %";
+                if (sv is not null) sv.TxtMixerRadioVal.Text = $"{val} %";
+                if (ViewActivity.TxtRadioVolumeVal is not null) ViewActivity.TxtRadioVolumeVal.Text = $"{val} %";
                 _cockpitRadio?.SetVolumePercent(val);
                 break;
             case "voice":
                 if (cfg.AudioVoiceMuted) return;
                 cfg.AudioVoiceVolumePercent = val;
-                if (TxtMixerVoiceVal is not null) TxtMixerVoiceVal.Text = $"{val} %";
+                if (sv is not null) sv.TxtMixerVoiceVal.Text = $"{val} %";
                 break;
             case "alerts":
                 if (cfg.AudioAlertsMuted) return;
@@ -201,9 +199,12 @@ public partial class MainWindow
                 _suppressEvents = true;
                 try
                 {
-                    if (TxtMixerAlertsVal is not null) TxtMixerAlertsVal.Text = $"{val} %";
-                    if (SldAlertSoundVolume is not null) SldAlertSoundVolume.Value = val;
-                    if (TxtAlertSoundVolume is not null) TxtAlertSoundVolume.Text = $"{val} %";
+                    if (sv is not null)
+                    {
+                        sv.TxtMixerAlertsVal.Text = $"{val} %";
+                        sv.SldAlertSoundVolume.Value = val;
+                        sv.TxtAlertSoundVolume.Text = $"{val} %";
+                    }
                 }
                 finally
                 {
@@ -218,7 +219,7 @@ public partial class MainWindow
         _radioVolumeSaveTimer.Start();
     }
 
-    private void BtnMuteAudioChannel_Click(object sender, RoutedEventArgs e)
+    internal void BtnMuteAudioChannel_Click(object sender, RoutedEventArgs e)
     {
         if (_configService is null || sender is not FrameworkElement el || el.Tag is not string channel)
             return;
@@ -236,26 +237,26 @@ public partial class MainWindow
         _ = _webServer.BroadcastStateAsync();
     }
 
-    private void CmbVoiceDspMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbVoiceDspMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || CmbVoiceDspMode?.SelectedValue is not string mode)
+        if (_suppressEvents || _configService is null || _settingsView is not { } sv || sv.CmbVoiceDspMode.SelectedValue is not string mode)
             return;
         _configService.Current.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(mode);
         _configService.Save();
         _ = _webServer.BroadcastStateAsync();
     }
 
-    private void ChkAudioSfxOptions_Click(object sender, RoutedEventArgs e)
+    internal void ChkAudioSfxOptions_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _configService is null)
+        if (_suppressEvents || _configService is null || _settingsView is not { } sv)
             return;
-        if (ChkAudioRogerBeep is not null) _configService.Current.AudioRogerBeepEnabled = ChkAudioRogerBeep.IsChecked == true;
-        if (ChkAudioDeckClick is not null) _configService.Current.AudioDeckClickEnabled = ChkAudioDeckClick.IsChecked == true;
+        _configService.Current.AudioRogerBeepEnabled = sv.ChkAudioRogerBeep.IsChecked == true;
+        _configService.Current.AudioDeckClickEnabled = sv.ChkAudioDeckClick.IsChecked == true;
         _configService.Save();
         _ = _webServer.BroadcastStateAsync();
     }
 
-    private void CmbAudioDevice_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAudioDevice_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressEvents || _configService is null || sender is not System.Windows.Controls.ComboBox cmb || cmb.Tag is not string channel)
             return;
@@ -271,10 +272,10 @@ public partial class MainWindow
 
     private void RefreshCockpitRadioPresetsUi()
     {
-        if (RadioPresetsPanel is null || _cockpitRadio is null)
+        if (ViewActivity.RadioPresetsPanel is null || _cockpitRadio is null)
             return;
 
-        RadioPresetsPanel.Children.Clear();
+        ViewActivity.RadioPresetsPanel.Children.Clear();
         var presets = _cockpitRadio.GetPresetStations();
         string curId = _cockpitRadio.GetStatus().StationId;
         for (int i = 0; i < presets.Count; i++)
@@ -298,33 +299,33 @@ public partial class MainWindow
                 btn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "HudAccentBrush");
             }
             btn.Click += BtnRadioPreset_Click;
-            RadioPresetsPanel.Children.Add(btn);
+            ViewActivity.RadioPresetsPanel.Children.Add(btn);
         }
     }
 
     private void RefreshCockpitRadioUi(RadioStatusSnapshot status)
     {
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
-        if (TxtRadioTitle is not null) TxtRadioTitle.Text = $"📻 {fl["radioTitle"]}";
-        if (TxtRadioFreq is not null) TxtRadioFreq.Text = $"{status.FrequencyMhz} MHz";
-        if (TxtRadioDspLabel is not null) TxtRadioDspLabel.Text = fl["radioDspLabel"];
-        if (CbiRadioDspHifi is not null) CbiRadioDspHifi.Content = fl["radioDspHifi"];
-        if (CbiRadioDspCockpit is not null) CbiRadioDspCockpit.Content = fl["radioDspCockpit"];
-        if (CbiRadioDspComms is not null) CbiRadioDspComms.Content = fl["radioDspComms"];
-        if (TxtRadioSleepLabel is not null) TxtRadioSleepLabel.Text = fl["radioSleepLabel"];
-        if (CbiRadioSleepOff is not null) CbiRadioSleepOff.Content = fl["radioSleepOff"];
-        if (ChkRadioSquelch is not null) ChkRadioSquelch.Content = fl["radioSquelch"];
-        if (ChkRadioCombatDuck is not null) ChkRadioCombatDuck.Content = fl["radioCombatDuck"];
-        if (ChkRadioWitchspaceStatic is not null) ChkRadioWitchspaceStatic.Content = fl["radioWitchspaceStatic"];
-        if (BtnRadioPrev is not null) BtnRadioPrev.ToolTip = fl["radioPrevTooltip"];
-        if (BtnRadioNext is not null) BtnRadioNext.ToolTip = fl["radioNextTooltip"];
-        if (BtnRadioFavorite is not null)
+        if (ViewActivity.TxtRadioTitle is not null) ViewActivity.TxtRadioTitle.Text = $"📻 {fl["radioTitle"]}";
+        if (ViewActivity.TxtRadioFreq is not null) ViewActivity.TxtRadioFreq.Text = $"{status.FrequencyMhz} MHz";
+        if (ViewActivity.TxtRadioDspLabel is not null) ViewActivity.TxtRadioDspLabel.Text = fl["radioDspLabel"];
+        if (ViewActivity.CbiRadioDspHifi is not null) ViewActivity.CbiRadioDspHifi.Content = fl["radioDspHifi"];
+        if (ViewActivity.CbiRadioDspCockpit is not null) ViewActivity.CbiRadioDspCockpit.Content = fl["radioDspCockpit"];
+        if (ViewActivity.CbiRadioDspComms is not null) ViewActivity.CbiRadioDspComms.Content = fl["radioDspComms"];
+        if (ViewActivity.TxtRadioSleepLabel is not null) ViewActivity.TxtRadioSleepLabel.Text = fl["radioSleepLabel"];
+        if (ViewActivity.CbiRadioSleepOff is not null) ViewActivity.CbiRadioSleepOff.Content = fl["radioSleepOff"];
+        if (ViewActivity.ChkRadioSquelch is not null) ViewActivity.ChkRadioSquelch.Content = fl["radioSquelch"];
+        if (ViewActivity.ChkRadioCombatDuck is not null) ViewActivity.ChkRadioCombatDuck.Content = fl["radioCombatDuck"];
+        if (ViewActivity.ChkRadioWitchspaceStatic is not null) ViewActivity.ChkRadioWitchspaceStatic.Content = fl["radioWitchspaceStatic"];
+        if (ViewActivity.BtnRadioPrev is not null) ViewActivity.BtnRadioPrev.ToolTip = fl["radioPrevTooltip"];
+        if (ViewActivity.BtnRadioNext is not null) ViewActivity.BtnRadioNext.ToolTip = fl["radioNextTooltip"];
+        if (ViewActivity.BtnRadioFavorite is not null)
         {
-            BtnRadioFavorite.Content = status.IsFavorite ? "★" : "☆";
-            BtnRadioFavorite.ToolTip = fl["radioFavoriteTooltip"];
+            ViewActivity.BtnRadioFavorite.Content = status.IsFavorite ? "★" : "☆";
+            ViewActivity.BtnRadioFavorite.ToolTip = fl["radioFavoriteTooltip"];
         }
 
-        if (TxtRadioSignalBadge is not null)
+        if (ViewActivity.TxtRadioSignalBadge is not null)
         {
             string sigTxt = status.SignalState switch
             {
@@ -334,7 +335,7 @@ public partial class MainWindow
                 "error" => $"▲ {fl["radioSignalError"]}",
                 _ => $"● {fl["radioSignalStandby"]}"
             };
-            TxtRadioSignalBadge.Text = sigTxt;
+            ViewActivity.TxtRadioSignalBadge.Text = sigTxt;
             string brushKey = status.SignalState switch
             {
                 "locked" => "HudOkBrush",
@@ -342,46 +343,47 @@ public partial class MainWindow
                 "error" => "HudDangerBrush",
                 _ => "HudMutedBrush"
             };
-            TxtRadioSignalBadge.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
-            RadioSignalBadgeBorder?.SetResourceReference(Border.BorderBrushProperty, brushKey);
+            ViewActivity.TxtRadioSignalBadge.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+            ViewActivity.RadioSignalBadgeBorder?.SetResourceReference(Border.BorderBrushProperty, brushKey);
         }
 
-        if (TxtRadioNowPlaying is not null)
+        if (ViewActivity.TxtRadioNowPlaying is not null)
         {
-            TxtRadioNowPlaying.Text = !string.IsNullOrWhiteSpace(status.NowPlaying)
+            ViewActivity.TxtRadioNowPlaying.Text = !string.IsNullOrWhiteSpace(status.NowPlaying)
                 ? $"♪ {status.NowPlaying}"
                 : (status.IsPlaying ? $"♪ {status.StationName} · {fl["radioNowPlayingNone"]}" : $"♪ {fl["radioNowPlayingNone"]}");
         }
 
-        if (BtnRadioPlayStop is not null)
-            BtnRadioPlayStop.Content = status.IsPlaying ? "■ Stop" : "▶ Play";
+        if (ViewActivity.BtnRadioPlayStop is not null)
+            ViewActivity.BtnRadioPlayStop.Content = status.IsPlaying ? "■ Stop" : "▶ Play";
 
         string sleepSuffix = status.SleepTimerRemainingMinutes > 0 ? $" · ⏱ {status.SleepTimerRemainingMinutes} min" : "";
-        if (TxtRadioStatus is not null)
-            TxtRadioStatus.Text = (status.IsDucked ? $"{status.StatusMessage} (Ducked)" : status.StatusMessage) + sleepSuffix;
+        if (ViewActivity.TxtRadioStatus is not null)
+            ViewActivity.TxtRadioStatus.Text = (status.IsDucked ? $"{status.StatusMessage} (Ducked)" : status.StatusMessage) + sleepSuffix;
 
-        if (CmbRadioStation is not null && !string.IsNullOrWhiteSpace(status.StationId))
+        if (ViewActivity.CmbRadioStation is not null && !string.IsNullOrWhiteSpace(status.StationId))
         {
             bool prev = _suppressEvents;
             _suppressEvents = true;
-            try { CmbRadioStation.SelectedValue = status.StationId; }
+            try { ViewActivity.CmbRadioStation.SelectedValue = status.StationId; }
             finally { _suppressEvents = prev; }
         }
-        if (CmbRadioSleepTimer is not null && status.SleepTimerRemainingMinutes == 0 && CmbRadioSleepTimer.SelectedIndex != 0)
+        if (ViewActivity.CmbRadioSleepTimer is not null && status.SleepTimerRemainingMinutes == 0 && ViewActivity.CmbRadioSleepTimer.SelectedIndex != 0)
         {
             bool prev = _suppressEvents;
             _suppressEvents = true;
-            try { CmbRadioSleepTimer.SelectedIndex = 0; }
+            try { ViewActivity.CmbRadioSleepTimer.SelectedIndex = 0; }
             finally { _suppressEvents = prev; }
         }
-        if (SldRadioVolume is not null)
+        if (ViewActivity.SldRadioVolume is not null)
         {
             bool prev = _suppressEvents;
             _suppressEvents = true;
             try
             {
-                ApplySliderMuteState(SldRadioVolume, BtnStepRadioMinus, BtnStepRadioPlus, TxtRadioVolumeVal, BtnMuteRadioPanel, status.VolumePercent, _configService.Current.AudioRadioMuted);
-                ApplySliderMuteState(SldMixerRadio, BtnStepMixerRadioMinus, BtnStepMixerRadioPlus, TxtMixerRadioVal, BtnMuteRadio, status.VolumePercent, _configService.Current.AudioRadioMuted);
+                ApplySliderMuteState(ViewActivity.SldRadioVolume, ViewActivity.BtnStepRadioMinus, ViewActivity.BtnStepRadioPlus, ViewActivity.TxtRadioVolumeVal, ViewActivity.BtnMuteRadioPanel, status.VolumePercent, _configService.Current.AudioRadioMuted);
+                var sv = _settingsView;
+                ApplySliderMuteState(sv?.SldMixerRadio, sv?.BtnStepMixerRadioMinus, sv?.BtnStepMixerRadioPlus, sv?.TxtMixerRadioVal, sv?.BtnMuteRadio, status.VolumePercent, _configService.Current.AudioRadioMuted);
             }
             finally
             {
@@ -390,7 +392,7 @@ public partial class MainWindow
         }
 
         RefreshCockpitRadioPresetsUi();
-        RadioSpectrumVisualizer?.SetState(
+        ViewActivity.RadioSpectrumVisualizer?.SetState(
             status.IsPlaying,
             status.IsDucked,
             status.IsPlaying ? (status.IsDucked ? fl["vizDucked"] : fl["vizOnAir"]) : fl["vizStandby"],
@@ -402,7 +404,7 @@ public partial class MainWindow
     {
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
         bool micActive = _isRecordingAiVoice || _aiHandsFreeActive;
-        AiAudioVisualizer?.SetState(
+        ViewActivity.AiAudioVisualizer?.SetState(
             isSpeaking || micActive,
             isDucked: false,
             beaconLabel: isSpeaking ? fl["vizCovasTx"] : (micActive ? fl["vizListening"] : fl["vizStandby"]),
@@ -425,9 +427,9 @@ public partial class MainWindow
         DashVitalsGauge?.Update(hullPct, s.ShieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl);
         FlightVitalsGauge?.Update(hullPct, s.ShieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl);
         FlightAnnunciatorPanel?.Update(s, fl, _uiLanguage);
-        RouteFlightStrip?.Update(s.NavRoute, fl);
+        ViewNavigation.RouteFlightStrip?.Update(s.NavRoute, fl);
 
-        if (BgsInfluenceBar is not null)
+        if (ViewNavigation.BgsInfluenceBar is not null)
         {
             var facs = (s.SystemFactions ?? new List<SystemFactionItem>())
                 .Where(static f => f.InfluencePercent > 0)
@@ -435,7 +437,7 @@ public partial class MainWindow
                 .Take(6)
                 .Select(static f => (f.Name, f.InfluencePercent, (System.Windows.Media.Color?)null))
                 .ToList();
-            BgsInfluenceBar.Update(facs, totalOverride: 100.0);
+            ViewNavigation.BgsInfluenceBar.Update(facs, totalOverride: 100.0);
         }
 
         if (MiningRefinedBar is not null)
@@ -469,7 +471,7 @@ public partial class MainWindow
             }
         }
 
-        if (CargoHoldBar is not null)
+        if (ViewInventory.CargoHoldBar is not null)
         {
             var cargoSegs = (s.CargoInventory ?? new List<CargoItem>())
                 .Where(static c => c.Count > 0)
@@ -477,14 +479,14 @@ public partial class MainWindow
                 .Take(6)
                 .Select(static c => (string.IsNullOrWhiteSpace(c.DisplayName) ? c.Name : c.DisplayName, (double)c.Count, (System.Windows.Media.Color?)null))
                 .ToList();
-            CargoHoldBar.Update(cargoSegs, totalOverride: s.CargoCapacity > 0 ? s.CargoCapacity : (double?)null);
+            ViewInventory.CargoHoldBar.Update(cargoSegs, totalOverride: s.CargoCapacity > 0 ? s.CargoCapacity : (double?)null);
         }
     }
 
-    private async void CmbRadioStation_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    internal async void CmbRadioStation_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         await RunUiAsync("Cockpit Radio Station", async () =>
         {
-            if (_suppressEvents || _cockpitRadio is null || CmbRadioStation?.SelectedValue is not string stationId)
+            if (_suppressEvents || _cockpitRadio is null || ViewActivity.CmbRadioStation?.SelectedValue is not string stationId)
                 return;
             _configService.Current.RadioLastStationId = stationId;
             _configService.Save();
@@ -495,7 +497,7 @@ public partial class MainWindow
             }
         });
 
-    private async void BtnRadioPlayStop_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnRadioPlayStop_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Cockpit Radio Play/Stop", async () =>
         {
             if (_cockpitRadio is null)
@@ -506,19 +508,19 @@ public partial class MainWindow
             }
             else
             {
-                string? stationId = CmbRadioStation?.SelectedValue as string;
+                string? stationId = ViewActivity.CmbRadioStation?.SelectedValue as string;
                 await _cockpitRadio.PlayAsync(stationId);
             }
             await _webServer.BroadcastStateAsync();
         });
 
-    private void SldRadioVolume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldRadioVolume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_suppressEvents || _cockpitRadio is null || _configService.Current.AudioRadioMuted)
             return;
         int vol = (int)Math.Round(e.NewValue);
-        if (TxtRadioVolumeVal is not null) TxtRadioVolumeVal.Text = $"{vol} %";
-        if (TxtMixerRadioVal is not null) TxtMixerRadioVal.Text = $"{vol} %";
+        if (ViewActivity.TxtRadioVolumeVal is not null) ViewActivity.TxtRadioVolumeVal.Text = $"{vol} %";
+        if (_settingsView is { } sv) sv.TxtMixerRadioVal.Text = $"{vol} %";
         _cockpitRadio.SetVolumePercent(vol);
 
         // Persist the volume once the slider settles (debounced) instead of writing config.json on every tick.
@@ -535,29 +537,29 @@ public partial class MainWindow
         _configService.Save();
     }
 
-    private void ChkRadioAutoDuck_Click(object sender, RoutedEventArgs e)
+    internal void ChkRadioAutoDuck_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || ChkRadioAutoDuck is null)
+        if (_suppressEvents || _configService is null || ViewActivity.ChkRadioAutoDuck is null)
             return;
-        _configService.Current.RadioAutoDuckEnabled = ChkRadioAutoDuck.IsChecked == true;
+        _configService.Current.RadioAutoDuckEnabled = ViewActivity.ChkRadioAutoDuck.IsChecked == true;
         _configService.Save();
         _cockpitRadio?.RefreshDuckingState();
         _ = _webServer.BroadcastStateAsync();
     }
 
-    private void ChkRadioOptions_Click(object sender, RoutedEventArgs e)
+    internal void ChkRadioOptions_Click(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents || _configService is null)
             return;
-        if (ChkRadioSquelch is not null) _configService.Current.RadioSquelchEnabled = ChkRadioSquelch.IsChecked == true;
-        if (ChkRadioCombatDuck is not null) _configService.Current.RadioCombatDuckEnabled = ChkRadioCombatDuck.IsChecked == true;
-        if (ChkRadioWitchspaceStatic is not null) _configService.Current.RadioWitchspaceStaticEnabled = ChkRadioWitchspaceStatic.IsChecked == true;
+        if (ViewActivity.ChkRadioSquelch is not null) _configService.Current.RadioSquelchEnabled = ViewActivity.ChkRadioSquelch.IsChecked == true;
+        if (ViewActivity.ChkRadioCombatDuck is not null) _configService.Current.RadioCombatDuckEnabled = ViewActivity.ChkRadioCombatDuck.IsChecked == true;
+        if (ViewActivity.ChkRadioWitchspaceStatic is not null) _configService.Current.RadioWitchspaceStaticEnabled = ViewActivity.ChkRadioWitchspaceStatic.IsChecked == true;
         _configService.Save();
         _cockpitRadio?.RefreshDuckingState();
         _ = _webServer.BroadcastStateAsync();
     }
 
-    private async void BtnRadioPrev_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnRadioPrev_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Cockpit Radio Prev", async () =>
         {
             if (_cockpitRadio is null) return;
@@ -565,7 +567,7 @@ public partial class MainWindow
             await _webServer.BroadcastStateAsync();
         });
 
-    private async void BtnRadioNext_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnRadioNext_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Cockpit Radio Next", async () =>
         {
             if (_cockpitRadio is null) return;
@@ -573,11 +575,11 @@ public partial class MainWindow
             await _webServer.BroadcastStateAsync();
         });
 
-    private async void BtnRadioFavorite_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnRadioFavorite_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Cockpit Radio Favorite", async () =>
         {
             if (_cockpitRadio is null) return;
-            string? stationId = CmbRadioStation?.SelectedValue as string;
+            string? stationId = ViewActivity.CmbRadioStation?.SelectedValue as string;
             _cockpitRadio.ToggleFavorite(stationId);
             await _webServer.BroadcastStateAsync();
         });
@@ -591,19 +593,20 @@ public partial class MainWindow
             await _webServer.BroadcastStateAsync();
         });
 
-    private void CmbRadioDspMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbRadioDspMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _cockpitRadio is null || CmbRadioDspMode?.SelectedValue is not string mode)
+        if (_suppressEvents || _cockpitRadio is null || ViewActivity.CmbRadioDspMode?.SelectedValue is not string mode)
             return;
         _cockpitRadio.SetDspMode(mode);
         _ = _webServer.BroadcastStateAsync();
     }
 
-    private void CmbRadioSleepTimer_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbRadioSleepTimer_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _cockpitRadio is null || CmbRadioSleepTimer?.SelectedValue is not string raw || !int.TryParse(raw, out int mins))
+        if (_suppressEvents || _cockpitRadio is null || ViewActivity.CmbRadioSleepTimer?.SelectedValue is not string raw || !int.TryParse(raw, out int mins))
             return;
         _cockpitRadio.SetSleepTimerMinutes(mins);
         _ = _webServer.BroadcastStateAsync();
     }
 }
+

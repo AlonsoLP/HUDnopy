@@ -18,6 +18,7 @@ using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.UI;
+using HUDnopy.UI.Controls;
 
 namespace HUDnopy;
 
@@ -237,7 +238,7 @@ public partial class MainWindow
             string rawJson = unhandledItem.RawJson;
             contextActions.Add(("📋 JSON", () => CopyQuickDetailValue(rawJson)));
         }
-        if (ReferenceEquals(grid, GridJournal) || ReferenceEquals(grid, GridExplorationEvents) || ReferenceEquals(grid, GridSurfaceEvents))
+        if (DetailGrid.GetKind(grid) == DetailGridKind.JournalEvent)
         {
             string spoken = string.Join(". ", fields
                 .Where(f => !string.IsNullOrWhiteSpace(f.Value) && f.Value != "—")
@@ -521,7 +522,7 @@ public partial class MainWindow
             return;
 
         _currentRowDetailGrid.SelectedIndex = nextIndex;
-        if (!ReferenceEquals(_currentRowDetailGrid, GridExplorationBodies))
+        if (DetailGrid.GetKind(_currentRowDetailGrid) != DetailGridKind.ExplorationBodies)
             _currentRowDetailGrid.ScrollIntoView(nextItem);
         ShowDataGridRowDetailOverlay(_currentRowDetailGrid, nextItem, nextIndex);
     }
@@ -549,9 +550,9 @@ public partial class MainWindow
             return "galnet";
         if (item is UnhandledGameMessageItem)
             return "diagnostic";
-        if (ReferenceEquals(grid, GridGalnetArticles))
+        if (grid is not null && DetailGrid.GetKind(grid) == DetailGridKind.GalnetArticles)
             return "galnet";
-        if (ReferenceEquals(grid, GridDiagnosticIssues) || ReferenceEquals(grid, GridUnhandledEvents))
+        if (grid is not null && DetailGrid.GetKind(grid) == DetailGridKind.Diagnostic)
             return "diagnostic";
         return "generic";
     }
@@ -681,7 +682,7 @@ public partial class MainWindow
         if (NavActivity is not null)
             NavActivity.IsChecked = true;
         BuildSectionNavigation(5, preserveSelection: false);
-        TxtAiPrompt?.Focus();
+        ViewActivity.TxtAiPrompt?.Focus();
     }
 
     private void RenderRowDetailContextActions(IReadOnlyList<(string Label, Action OnClick)>? actions)
@@ -1216,8 +1217,9 @@ public partial class MainWindow
             return;
         string commodity = _currentRowDetailArdentCommodity;
         CloseRowDetailOverlay();
-        if (TxtArdentCommodity is not null)
-            TxtArdentCommodity.Text = commodity;
+        if (ViewInventory.TxtArdentCommodity is not null)
+            ViewInventory.TxtArdentCommodity.Text = commodity;
         BtnSearchArdentMarket_Click(sender, e);
     }
 }
+

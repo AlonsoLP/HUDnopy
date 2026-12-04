@@ -81,9 +81,12 @@ HUDnopy/
 │       ├── Telemetry/               # Pure in-memory TelemetryStateEngine + EliteFileWatcherService I/O shell partials
 │       ├── WebServer/               # Modular WebServerService partials (Security, Endpoints, Snapshot)
 │       └── *.cs                     # Alerts/Sync facades, Audio (NAudio 3.3), Piper TTS, Diagnostics, cAPI, Spansh, Web Server & Core Ports
+├── MainWindow.xaml(.cs)             # Slim Desktop WPF shell (hosts Dashboard, Cockpit, Operations, Deck, StatusBar & Overlays)
 ├── UI/
-│   ├── Controls/                    # Reusable WPF controls, attached localization properties, and strict InputConstraint behavior
+│   ├── Controls/                    # Reusable WPF controls, DetailGrid attached semantics, attached localization & InputConstraint
 │   ├── Converters/                  # WPF DataGrid IValueConverter adapters backed by Core localization catalogs
+│   ├── Themes/                      # Shared WPF style dictionaries (SettingsStyles.xaml)
+│   ├── Views/                       # Modular IHudView UserControls (lazy SettingsView + eager Navigation, Inventory, Activity views)
 │   └── MainWindow.*.cs & Wpf*.cs    # Modular MainWindow partials + Desktop theme/QR/screen-capture adapters
 ├── HUDnopy.Tests/                   # Zero-dependency CI runner + domain Suites/*.cs modules (48 suites, --filter, JUnit XML)
 ├── Web/                             # Modular ES-Module HTTPS Web HUD & PWA (index.html, styles.css, app.js, js/*.js, manifest.json, sw.js, icon.svg)

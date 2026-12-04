@@ -247,20 +247,42 @@ internal static partial class Program
         }
     }
 
+    private static IEnumerable<(string RelativeName, string Content)> LoadWpfXamlFiles()
+    {
+        string repoRoot = FindRepoRoot();
+        yield return ("MainWindow.xaml", File.ReadAllText(Path.Combine(repoRoot, "MainWindow.xaml"), Encoding.UTF8));
+
+        string viewsDir = Path.Combine(repoRoot, "UI", "Views");
+        if (Directory.Exists(viewsDir))
+        {
+            foreach (string path in Directory.GetFiles(viewsDir, "*.xaml").OrderBy(p => p, StringComparer.Ordinal))
+                yield return ($"UI/Views/{Path.GetFileName(path)}", File.ReadAllText(path, Encoding.UTF8));
+        }
+
+        string themesDir = Path.Combine(repoRoot, "UI", "Themes");
+        if (Directory.Exists(themesDir))
+        {
+            foreach (string path in Directory.GetFiles(themesDir, "*.xaml").OrderBy(p => p, StringComparer.Ordinal))
+                yield return ($"UI/Themes/{Path.GetFileName(path)}", File.ReadAllText(path, Encoding.UTF8));
+        }
+    }
+
     private static void TestWpfXamlContracts()
     {
         string repoRoot = FindRepoRoot();
-        string xamlPath = Path.Combine(repoRoot, "MainWindow.xaml");
         string locCsPath = Path.Combine(repoRoot, "UI", "MainWindow.Localization.cs");
         string enJsonPath = Path.Combine(GetLanguagesDirectory(), "en-GB.json");
 
-        string xamlText = File.ReadAllText(xamlPath, Encoding.UTF8);
+        var xamlFiles = LoadWpfXamlFiles().ToList();
         string locCsText = File.ReadAllText(locCsPath, Encoding.UTF8);
-        var xdoc = XDocument.Parse(xamlText);
+        var xdocs = xamlFiles.Select(f => (f.RelativeName, Doc: XDocument.Parse(f.Content))).ToList();
 
         // 1. Never allow IsEditable="True" on custom-templated WPF ComboBox controls (AGENTS.md rule #5)
-        Assert(!Regex.IsMatch(xamlText, @"IsEditable\s*=\s*""True""", RegexOptions.IgnoreCase),
-            "MainWindow.xaml must never set IsEditable=\"True\" on custom-templated ComboBox controls.");
+        foreach (var (relName, content) in xamlFiles)
+        {
+            Assert(!Regex.IsMatch(content, @"IsEditable\s*=\s*""True""", RegexOptions.IgnoreCase),
+                $"{relName} must never set IsEditable=\"True\" on custom-templated ComboBox controls.");
+        }
 
         // 2. Collect all valid localization keys from en-GB.json
         var allUiKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -276,44 +298,62 @@ internal static partial class Program
             }
         }
 
-        // 3. Every local:UiText.Key="..." in MainWindow.xaml must exist in en-GB.json
-        foreach (Match m in Regex.Matches(xamlText, @"local:UiText\.Key=""([^""]+)"""))
+        // 3. Every local:UiText.Key="..." across MainWindow and extracted views must exist in en-GB.json
+        foreach (var (relName, content) in xamlFiles)
         {
-            string key = m.Groups[1].Value;
-            Assert(allUiKeys.Contains(key), $"MainWindow.xaml references missing UiText key: '{key}'.");
+            foreach (Match m in Regex.Matches(content, @"local:UiText\.Key=""([^""]+)"""))
+            {
+                string key = m.Groups[1].Value;
+                Assert(allUiKeys.Contains(key), $"{relName} references missing UiText key: '{key}'.");
+            }
         }
 
-        // 4. Every DataGrid registered in InitializeTableHeaderKeys() must have local:TableHeader.Key on every column
+        // 4. Every DataGrid registered in InitializeTableHeaderKeys() or view GetTables() must have local:TableHeader.Key on every column
         //    (except intentional fixed "#" / "ID" columns) and every key must exist in TableHeaderTranslations.
         var tableHeaders = TableHeaderTranslations.ForLanguage("en-GB");
         Match initBlock = Regex.Match(locCsText, @"DataGrid\[\]\s*tables\s*=\s*\{(?<body>[^}]+)\}", RegexOptions.Singleline);
         Assert(initBlock.Success, "Could not locate InitializeTableHeaderKeys() tables array in MainWindow.Localization.cs.");
 
-        var registeredGrids = Regex.Matches(initBlock.Groups["body"].Value, @"\b(Grid[A-Za-z0-9_]+)\b")
-            .Select(static m => m.Groups[1].Value)
+        var gridSources = new List<string> { initBlock.Groups["body"].Value };
+        string viewsDir = Path.Combine(repoRoot, "UI", "Views");
+        if (Directory.Exists(viewsDir))
+        {
+            foreach (string viewCs in Directory.GetFiles(viewsDir, "*.xaml.cs"))
+            {
+                Match viewTables = Regex.Match(File.ReadAllText(viewCs, Encoding.UTF8), @"GetTables\(\)\s*=>\s*\[(?<body>[^\]]+)\]");
+                if (viewTables.Success)
+                    gridSources.Add(viewTables.Groups["body"].Value);
+            }
+        }
+
+        var registeredGrids = gridSources
+            .SelectMany(src => Regex.Matches(src, @"\b(Grid[A-Za-z0-9_]+)\b").Select(static m => m.Groups[1].Value))
             .Distinct(StringComparer.Ordinal)
             .ToHashSet(StringComparer.Ordinal);
         Assert(registeredGrids.Count >= 20, $"Expected >= 20 localized DataGrids, found {registeredGrids.Count}.");
 
         XNamespace xNs = "http://schemas.microsoft.com/winfx/2006/xaml";
         XNamespace localNs = "clr-namespace:HUDnopy";
-        foreach (var dg in xdoc.Descendants().Where(static e => e.Name.LocalName == "DataGrid"))
+        foreach (var (_, xdoc) in xdocs)
         {
-            string? name = dg.Attribute(xNs + "Name")?.Value;
-            if (string.IsNullOrWhiteSpace(name) || !registeredGrids.Contains(name))
-                continue;
-
-            foreach (var col in dg.Descendants().Where(static e => e.Name.LocalName.EndsWith("Column", StringComparison.Ordinal)))
+            foreach (var dg in xdoc.Descendants().Where(static e => e.Name.LocalName == "DataGrid"))
             {
-                string? header = col.Attribute("Header")?.Value;
-                if (header is "#" or "ID" || string.IsNullOrWhiteSpace(header))
+                string? name = dg.Attribute(xNs + "Name")?.Value;
+                if (string.IsNullOrWhiteSpace(name) || !registeredGrids.Contains(name))
                     continue;
 
-                string? key = col.Attribute(localNs + "TableHeader.Key")?.Value;
-                Assert(!string.IsNullOrWhiteSpace(key),
-                    $"DataGrid '{name}' column '{header}' is missing local:TableHeader.Key (would crash InitializeTableHeaderKeys).");
-                Assert(tableHeaders.ContainsKey(key!),
-                    $"DataGrid '{name}' column '{header}' references unknown TableHeader key '{key}'.");
+                foreach (var col in dg.Descendants().Where(static e => e.Name.LocalName.EndsWith("Column", StringComparison.Ordinal)))
+                {
+                    string? header = col.Attribute("Header")?.Value;
+                    if (header is "#" or "ID" || string.IsNullOrWhiteSpace(header))
+                        continue;
+
+                    string? key = col.Attribute(localNs + "TableHeader.Key")?.Value;
+                    Assert(!string.IsNullOrWhiteSpace(key),
+                        $"DataGrid '{name}' column '{header}' is missing local:TableHeader.Key (would crash InitializeTableHeaderKeys).");
+                    Assert(tableHeaders.ContainsKey(key!),
+                        $"DataGrid '{name}' column '{header}' references unknown TableHeader key '{key}'.");
+                }
             }
         }
     }
@@ -521,9 +561,14 @@ internal static partial class Program
                iss.Contains("web-certificate.dat", StringComparison.Ordinal),
             "installer/HUDnopy.iss must clean transient runtime files in [UninstallDelete].");
 
-        string mainXaml = File.ReadAllText(Path.Combine(repoRoot, "MainWindow.xaml"));
-        Assert(!mainXaml.Contains("{StaticResource HudSecondaryBrush}", StringComparison.Ordinal),
-            "MainWindow.xaml must use DynamicResource for HudSecondaryBrush.");
+        var wpfXamlFiles = LoadWpfXamlFiles().ToList();
+        Assert(wpfXamlFiles.First(f => f.RelativeName == "MainWindow.xaml").Content.Contains("x:Name=\"ViewConfigHost\"", StringComparison.Ordinal),
+            "MainWindow.xaml must host lazy-loaded SettingsView via ViewConfigHost.");
+        foreach (var (relName, content) in wpfXamlFiles)
+        {
+            Assert(!content.Contains("{StaticResource HudSecondaryBrush}", StringComparison.Ordinal),
+                $"{relName} must use DynamicResource for HudSecondaryBrush.");
+        }
 
         string detailCs = File.ReadAllText(Path.Combine(repoRoot, "UI", "MainWindow.DetailInspector.cs"));
         Assert(detailCs.Contains("GetParentSafe(", StringComparison.Ordinal) &&

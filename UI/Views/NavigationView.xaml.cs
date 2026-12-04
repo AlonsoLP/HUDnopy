@@ -1,0 +1,87 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        UI/Views/NavigationView.xaml.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Eager-loaded Navigation HUD view enclosing current system, route,
+//              exploration, surface nav/exobiology, Fleet Carrier, and Spansh.
+// -----------------------------------------------------------------------------
+
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace HUDnopy.UI.Views;
+
+/// <summary>
+/// Eager-loaded WPF view encapsulating all system, route, exploration, surface, and carrier sections.
+/// </summary>
+public partial class NavigationView : System.Windows.Controls.UserControl, IHudView
+{
+    private MainWindow? _host;
+
+    /// <summary>Initializes the Navigation view.</summary>
+    public NavigationView()
+    {
+        InitializeComponent();
+    }
+
+    internal void AttachHost(MainWindow host) => _host = host;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<(string Key, FrameworkElement Element)> GetSections() =>
+    [
+        ("current-system", NavigationSystemSection),
+        ("route", NavigationRouteSection),
+        ("exploration", NavigationBodiesSection),
+        ("surface-nav", NavigationSurfaceSection),
+        ("carrier", NavigationCarrierSection),
+        ("spansh-services", NavigationSpanshServicesSection)
+    ];
+
+    /// <inheritdoc/>
+    public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
+    [
+        GridNavRoute, GridExplorationBodies, GridSurfaceBookmarks, GridSurfaceEvents,
+        GridSystemFactions, GridCarrierMaterials, GridSpanshServices, GridSpanshRoute,
+        GridCarrierCargo, GridSpanshBodiesSearch, GridSupportCarriers
+    ];
+
+    /// <inheritdoc/>
+    public void ApplyControlWidths(double scale)
+    {
+        TxtTargetLat.Width = TxtTargetLon.Width = 90 * scale;
+        TxtBookmarkLabel.Width = 210 * scale;
+    }
+
+    private void ResponsiveSplit_SizeChanged(object sender, SizeChangedEventArgs e) => _host?.ResponsiveSplit_SizeChanged(sender, e);
+    private void NavigationActionsGrid_SizeChanged(object sender, SizeChangedEventArgs e) => _host?.NavigationActionsGrid_SizeChanged(sender, e);
+    private void BtnAction_Click(object sender, RoutedEventArgs e) => _host?.BtnAction_Click(sender, e);
+    private void BtnOpenInaraSystem_Click(object sender, RoutedEventArgs e) => _host?.BtnOpenInaraSystem_Click(sender, e);
+    private void BtnFetchEdsmIntel_Click(object sender, RoutedEventArgs e) => _host?.BtnFetchEdsmIntel_Click(sender, e);
+    private void BtnSaveSystemNote_Click(object sender, RoutedEventArgs e) => _host?.BtnSaveSystemNote_Click(sender, e);
+    private void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e) => _host?.BtnSpeakGalpedia_Click(sender, e);
+    private void BtnOpenGalpediaWiki_Click(object sender, RoutedEventArgs e) => _host?.BtnOpenGalpediaWiki_Click(sender, e);
+    private void BtnOpenGalpediaInara_Click(object sender, RoutedEventArgs e) => _host?.BtnOpenGalpediaInara_Click(sender, e);
+    private void BtnSearchGalpedia_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchGalpedia_Click(sender, e);
+    private void TxtGalpediaSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) => _host?.TxtGalpediaSearch_KeyDown(sender, e);
+    private void BtnRefreshEliteBgs_Click(object sender, RoutedEventArgs e) => _host?.BtnRefreshEliteBgs_Click(sender, e);
+    private void TxtCarrierRouteLy_TextChanged(object sender, TextChangedEventArgs e) => _host?.TxtCarrierRouteLy_TextChanged(sender, e);
+    private void BtnPlotSpanshRoute_Click(object sender, RoutedEventArgs e) => _host?.BtnPlotSpanshRoute_Click(sender, e);
+    private void BtnImportSpanshCsv_Click(object sender, RoutedEventArgs e) => _host?.BtnImportSpanshCsv_Click(sender, e);
+    private void GridSpanshRoute_MouseDoubleClick(object sender, MouseButtonEventArgs e) => _host?.GridSpanshRoute_MouseDoubleClick(sender, e);
+    private void BtnToggleSystemMap_Click(object sender, RoutedEventArgs e) => _host?.BtnToggleSystemMap_Click(sender, e);
+    private void SurfaceTarget_TextChanged(object sender, TextChangedEventArgs e) => _host?.SurfaceTarget_TextChanged(sender, e);
+    private void BtnTargetLastExoSample_Click(object sender, RoutedEventArgs e) => _host?.BtnTargetLastExoSample_Click(sender, e);
+    private void BtnSaveSurfaceBookmark_Click(object sender, RoutedEventArgs e) => _host?.BtnSaveSurfaceBookmark_Click(sender, e);
+    private void BtnNavigateBookmark_Click(object sender, RoutedEventArgs e) => _host?.BtnNavigateBookmark_Click(sender, e);
+    private void BtnDeleteSurfaceBookmark_Click(object sender, RoutedEventArgs e) => _host?.BtnDeleteSurfaceBookmark_Click(sender, e);
+    private void BtnSearchSpanshService_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshService_Click(sender, e);
+    private void BtnSearchSpanshItem_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshItem_Click(sender, e);
+    private void GridSpanshServices_MouseDoubleClick(object sender, MouseButtonEventArgs e) => _host?.GridSpanshServices_MouseDoubleClick(sender, e);
+    private void BtnSearchSpanshBodies_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshBodies_Click(sender, e);
+    private void BtnSearchSpanshCarriers_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshCarriers_Click(sender, e);
+    private void BtnFetchNearestDssa_Click(object sender, RoutedEventArgs e) => _host?.BtnFetchNearestDssa_Click(sender, e);
+}

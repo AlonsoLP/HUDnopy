@@ -1,0 +1,682 @@
+<UserControl x:Class="HUDnopy.UI.Views.NavigationView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:local="clr-namespace:HUDnopy"
+             xmlns:controls="clr-namespace:HUDnopy.UI.Controls"
+             mc:Ignorable="d">
+    <ScrollViewer x:Name="NavigationScrollViewer" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+        <Border x:Name="NavigationSystemSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
+            <Grid Tag="460" SizeChanged="ResponsiveSplit_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <StackPanel Grid.Row="0" Grid.Column="0">
+                    <TextBlock Text="TELEMETRÍA ASTROGRÁFICA Y ORBITAL" local:UiText.Key="navigationTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,12" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,12,10">
+                            <TextBlock Text="SISTEMA ESTELAR ACTUAL" local:UiText.Key="starSystem" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
+                            <TextBlock x:Name="TxtNavSystem" Text="---" Foreground="{DynamicResource HudAccentBrush}" FontSize="18" FontWeight="Black" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,12,10">
+                            <TextBlock Text="SEGURIDAD DEL SISTEMA" local:UiText.Key="security" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
+                            <TextBlock x:Name="TxtNavSecurity" Text="---" FontSize="13" FontWeight="SemiBold" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,0,0,10">
+                            <TextBlock Text="ECONOMÍA PRINCIPAL" local:UiText.Key="economy" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
+                            <TextBlock x:Name="TxtNavEconomy" Text="---" FontSize="13" FontWeight="SemiBold" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="LEALTAD / SUPERPOTENCIA" local:UiText.Key="allegiance" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
+                            <TextBlock x:Name="TxtNavAllegiance" Text="---" FontSize="13" FontWeight="SemiBold" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,0,12,0">
+                            <TextBlock Text="CUERPO CELESTE / ESTACIÓN" local:UiText.Key="bodyStation" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
+                            <TextBlock x:Name="TxtNavBody" Text="---" FontSize="13" FontWeight="SemiBold" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="2">
+                            <TextBlock Text="TELEMETRÍA DE SUPERFICIE" local:UiText.Key="surface" Foreground="{StaticResource HudMutedBrush}" FontSize="10" />
+                            <TextBlock x:Name="TxtNavSurface" Text="Sin telemetría de superficie activa" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,2,0,0" />
+                        </StackPanel>
+                    </Grid>
+                    <UniformGrid x:Name="NavigationActionsGrid" Columns="4" Margin="0,12,0,0" SizeChanged="NavigationActionsGrid_SizeChanged">
+                        <Button MinHeight="42" Content="🌌 Mapa Galáctico" local:UiText.Key="galaxyMap" Style="{StaticResource HudButtonStyle}" Margin="3,0,3,6" Click="BtnAction_Click" Tag="GalaxyMapOpen" />
+                        <Button MinHeight="42" Content="🪐 Mapa del Sistema" local:UiText.Key="systemMap" Style="{StaticResource HudButtonStyle}" Margin="3,0,3,6" Click="BtnAction_Click" Tag="SystemMapOpen" />
+                        <Button MinHeight="42" Content="📡 Escáner FSS" local:UiText.Key="fss" Style="{StaticResource HudButtonStyle}" Margin="3,0,3,6" Click="BtnAction_Click" Tag="ExplorationFSSEnter" />
+                        <Button MinHeight="42" Content="🧭 Siguiente Sistema" local:UiText.Key="nextSystem" Style="{StaticResource HudButtonStyle}" Margin="3,0,3,6" Click="BtnAction_Click" Tag="TargetNextRouteSystem" />
+                    </UniformGrid>
+                    <!-- Cuaderno de Bitácora: Nota por Sistema + Inteligencia EDSM -->
+                    <Border x:Name="SystemNoteCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                    <Button x:Name="BtnOpenInaraSystem" Content="🌐" ToolTip="Inara" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,0" Click="BtnOpenInaraSystem_Click" />
+                                    <Button x:Name="BtnFetchEdsmIntel" Content="🛰" local:UiText.TooltipKey="edsmIntelBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,0" Click="BtnFetchEdsmIntel_Click" />
+                                    <Button x:Name="BtnSaveSystemNote" Content="💾" local:UiText.TooltipKey="saveNote" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Click="BtnSaveSystemNote_Click" />
+                                </StackPanel>
+                                <TextBlock Text="CUADERNO DE BITÁCORA (NOTA DEL SISTEMA ACTUAL)" local:UiText.Key="systemNoteTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock x:Name="TxtEdsmDiscoveryBadge" Foreground="{DynamicResource HudOkBrush}" FontSize="11.5" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="Collapsed" />
+                            <TextBlock x:Name="TxtEdsmSystemIntel" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
+                            <TextBox x:Name="TxtSystemNote" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="8,6" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48" />
+                        </StackPanel>
+                    </Border>
+                    <!-- Galpedia: Historia y Lore de la Estación -->
+                    <Border x:Name="GalpediaCard" Visibility="Collapsed" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                    <Button x:Name="BtnSpeakGalpedia" Content="🔊" local:UiText.TooltipKey="galpediaSpeakTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,6,0" Click="BtnSpeakGalpedia_Click" />
+                                    <Button x:Name="BtnOpenGalpediaWiki" Content="📖" local:UiText.TooltipKey="galpediaWikiTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,6,0" Visibility="Collapsed" Click="BtnOpenGalpediaWiki_Click" />
+                                    <Button x:Name="BtnOpenGalpediaInara" Content="🌐" local:UiText.TooltipKey="galpediaInaraTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Click="BtnOpenGalpediaInara_Click" />
+                                </StackPanel>
+                                <TextBlock Text="GALPEDIA — HISTORIA DE LA ESTACIÓN" local:UiText.Key="galpediaTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <Button x:Name="BtnSearchGalpedia" DockPanel.Dock="Right" Content="🔍 Consultar" local:UiText.Key="galpediaSearchBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="6,0,0,0" Click="BtnSearchGalpedia_Click" />
+                                <TextBox x:Name="TxtGalpediaSearch" MinHeight="38" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="8,6" VerticalContentAlignment="Center" KeyDown="TxtGalpediaSearch_KeyDown" />
+                            </DockPanel>
+                            <TextBlock x:Name="TxtGalpediaHeading" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="Collapsed" />
+                            <TextBlock x:Name="TxtGalpediaSummary" Foreground="{StaticResource HudTextBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="18" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel Grid.Row="0" Grid.Column="2">
+                    <!-- Facciones del Sistema (BGS + EliteBGS + EDSM) y Powerplay 2.0 -->
+                    <Border x:Name="SystemFactionsCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button x:Name="BtnRefreshEliteBgs" DockPanel.Dock="Right" Content="🔄" ToolTip="Actualizar BGS" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="8,0,0,0" Visibility="Collapsed" Click="BtnRefreshEliteBgs_Click" />
+                                <TextBlock Text="FACCIONES DEL SISTEMA (BGS) Y POWERPLAY" local:UiText.Key="bgsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock x:Name="TxtPowerplaySummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4" />
+                            <TextBlock x:Name="TxtBgsTickInfo" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" />
+                            <TextBlock x:Name="TxtEliteBgsWatchlistStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
+                            <controls:SegmentedBarControl x:Name="BgsInfluenceBar" Margin="0,0,0,8" Visibility="Collapsed" />
+                            <DataGrid x:Name="GridSystemFactions" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="360"
+                                      Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Facción" local:TableHeader.Key="faction" Binding="{Binding DisplayName}" Width="2*" MinWidth="140" />
+                                    <DataGridTextColumn Header="Influencia" local:TableHeader.Key="influence" Binding="{Binding InfluenceDisplay}" Width="95" MinWidth="80" />
+                                    <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding FactionState}" Width="120" MinWidth="95" />
+                                    <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="130" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Gobierno" local:TableHeader.Key="government" Binding="{Binding Government}" Width="110" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Reputación" local:TableHeader.Key="reputation" Binding="{Binding ReputationDisplay}" Width="85" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Activos" local:TableHeader.Key="activeStates" Binding="{Binding ActiveStates}" Width="*" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Pendientes" local:TableHeader.Key="pendingStates" Binding="{Binding PendingStates}" Width="*" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding DataSource}" Width="110" Visibility="Collapsed" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="SpanshSection" Visibility="Collapsed" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="TxtSpanshTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
+                            <TextBlock x:Name="TxtSpanshStatus" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
+                            <TextBlock x:Name="TxtSpanshSummary" Foreground="{StaticResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0" />
+                            <TextBlock x:Name="TxtSpanshUpdated" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            <TextBlock x:Name="TxtSpanshSourceNote" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,10" />
+                            <TextBlock x:Name="TxtSpanshStationsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" Margin="0,6,0,5" />
+                            <TextBlock x:Name="TxtSpanshStationsEmpty" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" />
+                            <DataGrid x:Name="GridSpanshStations" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="240"
+                                      Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
+                                      Visibility="Collapsed">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Estación" Binding="{Binding DisplayName}" Width="2*" MinWidth="130" />
+                                    <DataGridTextColumn Header="Tipo" Binding="{Binding Type}" Width="*" MinWidth="100" />
+                                    <DataGridTextColumn Header="Cuerpo" Binding="{Binding BodyName}" Width="2*" MinWidth="100" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Distancia (LS)" Binding="{Binding ArrivalDistance}" Width="*" MinWidth="100" />
+                                    <DataGridTextColumn Header="Facción" Binding="{Binding ControllingFaction}" Width="2*" MinWidth="100" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Economía" local:TableHeader.Key="economy" Binding="{Binding Economy}" Width="*" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Servicios" local:TableHeader.Key="details" Binding="{Binding Services}" Width="2*" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding DataSource}" Width="100" Visibility="Collapsed" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Border x:Name="NavigationCarrierSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
+            <Border.Resources>
+                <DataTemplate x:Key="CarrierCardRow">
+                    <TextBlock Margin="0,3,0,0" TextWrapping="Wrap"><Run Text="{Binding Label}" Foreground="{StaticResource HudMutedBrush}" /><Run Text=": " /><Run Text="{Binding Value}" Foreground="{StaticResource HudTextBrush}" FontWeight="SemiBold" /></TextBlock>
+                </DataTemplate>
+                <Style x:Key="CarrierCard" TargetType="Border">
+                    <Setter Property="Margin" Value="0,0,0,10" />
+                    <Setter Property="Padding" Value="10" />
+                    <Setter Property="Background" Value="{StaticResource HudPanelAltBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource HudBorderBrush}" />
+                    <Setter Property="BorderThickness" Value="1" />
+                </Style>
+            </Border.Resources>
+            <StackPanel>
+                <TextBlock x:Name="TxtCarrierTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <TextBlock x:Name="TxtCarrierStatus" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <StackPanel x:Name="CarrierCards" Visibility="Collapsed">
+                    <Border Style="{StaticResource CarrierCard}">
+                        <StackPanel x:Name="CarrierMetricsGrid">
+                            <StackPanel Margin="0,0,0,12">
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TxtCarrierSpaceTitle" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="TxtCarrierSpaceValue" Grid.Column="1" TextAlignment="Right" TextWrapping="Wrap" FontWeight="Bold" />
+                                </Grid>
+                                <ProgressBar x:Name="CarrierSpaceProgress" Height="12" Minimum="0" Maximum="100" Foreground="{DynamicResource HudAccentBrush}" Background="#05070A" BorderBrush="#33FFFFFF" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,0,12">
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TxtCarrierFinanceTitle" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="TxtCarrierFinanceValue" Grid.Column="1" TextAlignment="Right" TextWrapping="Wrap" FontWeight="Bold" />
+                                </Grid>
+                                <ProgressBar x:Name="CarrierFinanceProgress" Height="12" Minimum="0" Maximum="100" Foreground="{DynamicResource HudAccentBrush}" Background="#05070A" BorderBrush="#33FFFFFF" />
+                            </StackPanel>
+                            <StackPanel>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TxtCarrierFuelTitle" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="TxtCarrierFuelValue" Grid.Column="1" TextAlignment="Right" TextWrapping="Wrap" FontWeight="Bold" />
+                                </Grid>
+                                <ProgressBar x:Name="CarrierFuelProgress" Height="12" Minimum="0" Maximum="100" Foreground="{DynamicResource HudSecondaryBrush}" Background="#05070A" BorderBrush="#33FFFFFF" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="CarrierJumpCard" Style="{StaticResource CarrierCard}" HorizontalAlignment="Left" MinWidth="250">
+                        <StackPanel>
+                            <TextBlock x:Name="TxtCarrierJumpTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtCarrierJumpCountdown" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="14" Margin="0,4,0,4" />
+                            <ItemsControl x:Name="CarrierJumpRows" ItemTemplate="{StaticResource CarrierCardRow}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <DataGrid x:Name="GridCarrier" AutoGenerateColumns="False" IsReadOnly="True"
+                          Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Binding="{Binding Label}" Width="2*" MinWidth="120" />
+                        <DataGridTextColumn Binding="{Binding Value}" Width="3*" MinWidth="120" />
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <!-- Calculadora de Tritio del Portanaves (#41) -->
+                <Border x:Name="CarrierTritiumCard" Style="{StaticResource CarrierCard}" Margin="0,12,0,10">
+                    <StackPanel>
+                        <TextBlock Text="CALCULADORA DE TRITIO PARA RUTAS DE PORTANAVES" local:UiText.Key="tritiumCalcTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                        <WrapPanel Margin="0,0,0,6">
+                            <TextBlock Text="Distancia total (AL):" local:UiText.Key="tritiumDistanceLabel" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,4" />
+                            <TextBox x:Name="TxtCarrierRouteLy" Width="110" Text="2500" MaxLength="6" local:InputConstraint.Mode="Int" local:InputConstraint.Min="1" local:InputConstraint.Max="100000" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="6,4" Margin="0,0,12,4" TextChanged="TxtCarrierRouteLy_TextChanged" />
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtCarrierTritiumResult" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="TxtCarrierUpkeepRunway" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Mercado de Bartender del Portanaves (FCMaterials.json) (#40) -->
+                <Border x:Name="CarrierMaterialsCard" Style="{StaticResource CarrierCard}" Margin="0,4,0,0">
+                    <StackPanel>
+                        <TextBlock Text="MERCADO DE BARTENDER DEL PORTANAVES (FCMaterials.json)" local:UiText.Key="fcMaterialsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                        <TextBlock x:Name="TxtCarrierMaterialsStatus" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <DataGrid x:Name="GridCarrierMaterials" AutoGenerateColumns="False" IsReadOnly="True"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Material" local:TableHeader.Key="material" Binding="{Binding DisplayName}" Width="*" MinWidth="150" />
+                                <DataGridTextColumn Header="Precio" local:TableHeader.Key="price" Binding="{Binding PriceDisplay}" Width="120" MinWidth="100" />
+                                <DataGridTextColumn Header="Stock" local:TableHeader.Key="stock" Binding="{Binding Stock}" Width="90" MinWidth="80" />
+                                <DataGridTextColumn Header="Demanda" local:TableHeader.Key="demand" Binding="{Binding Demand}" Width="90" MinWidth="80" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Carga y Mercado unificados del Portanaves (Journal + Frontier cAPI) -->
+                <Border x:Name="CarrierCargoCard" Style="{StaticResource CarrierCard}" Visibility="Collapsed" Margin="0,10,0,0">
+                    <StackPanel>
+                        <TextBlock Text="BODEGA Y MERCADO DEL PORTANAVES (Frontier cAPI)" local:UiText.Key="carrierCargoTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridCarrierCargo" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="300"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding Commodity}" Width="*" MinWidth="140" />
+                                <DataGridTextColumn Header="Stock" local:TableHeader.Key="stock" Binding="{Binding StockDisplay}" Width="90" MinWidth="80" />
+                                <DataGridTextColumn Header="Mercado" local:TableHeader.Key="price" Binding="{Binding MarketSummary}" Width="*" MinWidth="150" />
+                                <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding OrderType}" Width="80" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding OrderQuantityDisplay}" Width="90" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Sistema de origen" local:TableHeader.Key="originSystem" Binding="{Binding OriginSystem}" Width="160" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding DataSource}" Width="120" Visibility="Collapsed" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Servicios activos del Portanaves (Frontier cAPI /fleetcarrier) -->
+                <Border x:Name="CarrierServicesCard" Style="{StaticResource CarrierCard}" Visibility="Collapsed" Margin="0,10,0,0">
+                    <StackPanel>
+                        <TextBlock Text="SERVICIOS ACTIVOS DEL PORTANAVES (Frontier cAPI)" local:UiText.Key="carrierServicesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" />
+                        <TextBlock x:Name="TxtCarrierServices" Foreground="{StaticResource HudTextBrush}" FontSize="12" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+        <Border x:Name="NavigationRouteSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                    <TextBlock Text="RUTA DE NAVEGACIÓN ACTIVA (NavRoute.json)" local:UiText.Key="routeTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
+                    <TextBlock x:Name="TxtRouteSummary" Text="0 saltos" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" HorizontalAlignment="Right" />
+                </DockPanel>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,0,0,8">
+                    <controls:RouteFlightStripControl x:Name="RouteFlightStrip" Visibility="Collapsed" />
+                </ScrollViewer>
+                <DataGrid x:Name="GridNavRoute"
+                          MaxHeight="340"
+                          AutoGenerateColumns="False"
+                          IsReadOnly="True"
+                          Background="#090C10"
+                          Foreground="{StaticResource HudTextBrush}"
+                          BorderBrush="#22FFFFFF"
+                          GridLinesVisibility="Horizontal"
+                          HorizontalGridLinesBrush="#18FFFFFF"
+                          HeadersVisibility="Column">
+                    <DataGrid.Resources>
+                        <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                            <Setter Property="Background" Value="#0E131A" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCurrentSystem}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource HudAccentDimBrush}" />
+                                </DataTrigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource HudAccentDimBrush}" />
+                                    <Setter Property="Foreground" Value="{StaticResource HudTextBrush}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource HudAccentBrush}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                        <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+                            <Setter Property="Background" Value="Transparent" />
+                            <Style.Triggers>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource HudAccentDimBrush}" />
+                                    <Setter Property="Foreground" Value="{StaticResource HudTextBrush}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
+                            <Setter Property="Background" Value="#161D28" />
+                            <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
+                            <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
+                            <Setter Property="FontWeight" Value="Bold" />
+                            <Setter Property="Padding" Value="10,8" />
+                        </Style>
+                        <Style x:Key="RouteCenteredHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                        </Style>
+                        <Style x:Key="RouteCenteredCellStyle" TargetType="TextBlock">
+                            <Setter Property="TextAlignment" Value="Center" />
+                        </Style>
+                        <Style x:Key="RouteFuelIndicatorStyle" TargetType="TextBlock" BasedOn="{StaticResource RouteCenteredCellStyle}">
+                            <Setter Property="FontSize" Value="16" />
+                            <Setter Property="FontWeight" Value="Bold" />
+                            <Setter Property="Foreground" Value="{DynamicResource HudDangerBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsFuelStar}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource HudOkBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGrid.Resources>
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="44" MinWidth="44" ElementStyle="{StaticResource RouteCenteredCellStyle}" HeaderStyle="{StaticResource RouteCenteredHeaderStyle}" />
+                        <DataGridTextColumn Header="SISTEMA ESTELAR" local:TableHeader.Key="starSystem" Binding="{Binding StarSystem}" Width="*" MinWidth="130" />
+                        <DataGridTextColumn Header="CLASE" local:TableHeader.Key="starClass" Binding="{Binding StarClass}" Width="75" MinWidth="70" ElementStyle="{StaticResource RouteCenteredCellStyle}" HeaderStyle="{StaticResource RouteCenteredHeaderStyle}" />
+                        <DataGridTemplateColumn Header="REPOSTABLE" local:TableHeader.Key="scoopable" Width="115" MinWidth="100" HeaderStyle="{StaticResource RouteCenteredHeaderStyle}">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding FuelStarIndicator}" Style="{StaticResource RouteFuelIndicatorStyle}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="SALTO (AL)" local:TableHeader.Key="jumpDistance" Binding="{Binding StepDistanceLy, StringFormat='{}{0:0.0} AL'}" Width="105" MinWidth="95" />
+                        <DataGridTextColumn Header="TOTAL (AL)" local:TableHeader.Key="totalDistance" Binding="{Binding DistanceFromStartLy, StringFormat='{}{0:0.0} AL'}" Width="90" MinWidth="90" Visibility="Collapsed" />
+                    </DataGrid.Columns>
+                </DataGrid>
+                <Border x:Name="SpanshRouteCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,14,0,0">
+                    <StackPanel>
+                        <TextBlock Text="ASISTENTE DE RUTAS SPANSH (NEUTRONES / RICHES / EXOMASTERY / PORTANAVES)" local:UiText.Key="spanshRouteTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,8" />
+                        <WrapPanel Margin="0,0,0,8">
+                            <ComboBox x:Name="CmbSpanshRouteMode" Width="180" SelectedValuePath="Tag" SelectedIndex="0" Margin="0,0,8,6">
+                                <ComboBoxItem Content="⚡ Neutrones" Tag="neutron" />
+                                <ComboBoxItem Content="💎 Road to Riches" Tag="riches" />
+                                <ComboBoxItem Content="🌿 Exomastery" Tag="exomastery" />
+                                <ComboBoxItem Content="🚢 Portanaves" Tag="carrier" />
+                                <ComboBoxItem Content="🧪 Ammonia Worlds" Tag="ammonia" />
+                                <ComboBoxItem Content="📸 Tourist" Tag="tourist" />
+                                <ComboBoxItem Content="🌌 Galaxy Plotter" Tag="galaxy" />
+                            </ComboBox>
+                            <TextBlock Text="Destino:" local:UiText.Key="spanshRouteDest" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                            <TextBox x:Name="TxtSpanshRouteDest" Width="180" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" />
+                            <TextBlock Text="AL:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,6" />
+                            <TextBox x:Name="TxtSpanshRouteRange" Width="56" Text="50" MaxLength="6" local:InputConstraint.Mode="UDecimal" local:InputConstraint.Min="5" local:InputConstraint.Max="500" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" />
+                            <Button x:Name="BtnPlotSpanshRoute" Content="🧭 Calcular ruta" local:UiText.Key="spanshPlotRoute" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnPlotSpanshRoute_Click" />
+                            <Button x:Name="BtnImportSpanshCsv" Content="📂" local:UiText.TooltipKey="spanshImportCsv" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,8,6" Click="BtnImportSpanshCsv_Click" />
+                            <CheckBox x:Name="ChkSpanshAutoCopy" Content="Auto-copiar siguiente salto" local:UiText.Key="spanshAutoCopy" IsChecked="True" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,0,6" />
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtSpanshRouteStatus" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridSpanshRoute" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
+                                  MouseDoubleClick="GridSpanshRoute_MouseDoubleClick">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="44" />
+                                <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusDisplay}" Width="65" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="2*" MinWidth="150" />
+                                <DataGridTextColumn Header="Distancia" local:TableHeader.Key="distance" Binding="{Binding DistanceDisplay}" Width="105" />
+                                <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Details}" Width="2*" MinWidth="150" Visibility="Collapsed" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="NavigationBodiesSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                    <TextBlock x:Name="LblExplorationBodies" Text="CUERPOS DE INTERÉS EXPLORATORIO" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
+                    <TextBlock x:Name="TxtExplorationBodiesStatus" Text="Los cuerpos destacados aparecerán al escanearlos." Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
+                    <TextBlock x:Name="TxtExplorationPortfolio" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed" />
+                    <Border x:Name="ExobiologyTrackerCard" Visibility="Collapsed" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="1" Padding="10" Margin="0,8,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock x:Name="TxtExobiologyTrackerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="TxtExobiologyTrackerDistance" DockPanel.Dock="Right" Foreground="{StaticResource HudTextBrush}" FontWeight="Bold" Margin="10,0,0,0" />
+                                </DockPanel>
+                                <ProgressBar x:Name="BarExobiologyDistance" Height="10" Minimum="0" Maximum="100" Foreground="{DynamicResource HudOkBrush}" Background="#05070A" BorderBrush="#33FFFFFF" />
+                            </StackPanel>
+                            <controls:ExobiologyRadarControl x:Name="ExoRadarControl" Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                    <StackPanel x:Name="SystemMapSection" Margin="0,10,0,0" Visibility="Collapsed">
+                        <Button x:Name="BtnToggleSystemMap" Content="🗺 2D SYSTEM MAP  ▴" Style="{StaticResource HudButtonStyle}" HorizontalAlignment="Left" MinHeight="38" Padding="12,6" Margin="0,0,0,6" FontWeight="Bold" FontSize="12" Click="BtnToggleSystemMap_Click" />
+                        <controls:SystemMap2DControl x:Name="SystemMapControl" />
+                    </StackPanel>
+                </StackPanel>
+                <DataGrid x:Name="GridExplorationBodies" controls:DetailGrid.Kind="ExplorationBodies"
+                          AutoGenerateColumns="False"
+                          IsReadOnly="True"
+                          Background="#090C10"
+                          Foreground="{StaticResource HudTextBrush}"
+                          RowBackground="#0E131A"
+                          AlternatingRowBackground="#131922"
+                          BorderBrush="#22FFFFFF"
+                          HeadersVisibility="Column">
+                    <DataGrid.Resources>
+                        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
+                            <Setter Property="Background" Value="#161D28" />
+                            <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
+                            <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
+                            <Setter Property="FontWeight" Value="Bold" />
+                            <Setter Property="Padding" Value="10,8" />
+                        </Style>
+                    </DataGrid.Resources>
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Cuerpo" local:TableHeader.Key="body" Binding="{Binding Body.HierarchyName}" Width="2*" MinWidth="160" />
+                        <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding Body.BodyType}" Width="1.5*" MinWidth="140" />
+                        <DataGridTextColumn Header="Radio" local:TableHeader.Key="radius" Binding="{Binding Radius}" Width="100" MinWidth="100" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Gravedad superficial" local:TableHeader.Key="surfaceGravity" Binding="{Binding Gravity}" Width="130" MinWidth="130" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Temperatura superficial" local:TableHeader.Key="surfaceTemperature" Binding="{Binding Temperature}" Width="140" MinWidth="140" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Atmósfera" local:TableHeader.Key="atmosphere" Binding="{Binding Body.AtmosphereDisplay}" Width="160" MinWidth="160" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Materiales" local:TableHeader.Key="materials" Binding="{Binding Materials}" Width="220" MinWidth="220" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Composición" local:TableHeader.Key="composition" Binding="{Binding Composition}" Width="180" MinWidth="180" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Composición atmosférica" local:TableHeader.Key="atmosphereComposition" Binding="{Binding AtmosphereComposition}" Width="220" MinWidth="220" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Datos orbitales" local:TableHeader.Key="orbitalData" Binding="{Binding Orbital}" Width="320" MinWidth="320" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Anillos" local:TableHeader.Key="rings" Binding="{Binding Body.RingsDisplay}" Width="180" MinWidth="180" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Interés registrado" local:TableHeader.Key="interest" Binding="{Binding Interest}" Width="2*" MinWidth="140" />
+                        <DataGridTextColumn Header="Géneros biológicos" local:TableHeader.Key="biologicalGenera" Binding="{Binding Body.GenusesDisplay}" Width="180" MinWidth="180" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Especies analizadas" local:TableHeader.Key="analysedSpecies" Binding="{Binding Body.AnalysedSpeciesDisplay}" Width="180" MinWidth="180" Visibility="Collapsed" />
+                        <DataGridTemplateColumn Header="Descubierto" local:TableHeader.Key="discovered" Width="100" MinWidth="100" Visibility="Collapsed">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Body.DiscoveryIndicator}"
+                                               HorizontalAlignment="Center"
+                                               FontWeight="Bold"
+                                               ToolTip="{Binding Discovery}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{DynamicResource HudMutedBrush}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Body.WasDiscovered}" Value="True">
+                                                        <Setter Property="Foreground" Value="{DynamicResource HudOkBrush}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Body.WasDiscovered}" Value="False">
+                                                        <Setter Property="Foreground" Value="{DynamicResource HudDangerBrush}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="Cartografiado" local:TableHeader.Key="mapped" Width="115" MinWidth="115" Visibility="Collapsed">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Body.MappingIndicator}"
+                                               HorizontalAlignment="Center"
+                                               FontWeight="Bold"
+                                               ToolTip="{Binding Mapping}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{DynamicResource HudMutedBrush}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Body.WasMapped}" Value="True">
+                                                        <Setter Property="Foreground" Value="{DynamicResource HudOkBrush}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Body.WasMapped}" Value="False">
+                                                        <Setter Property="Foreground" Value="{DynamicResource HudDangerBrush}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Est. venta" local:TableHeader.Key="estimatedSale" Binding="{Binding Estimate}" Width="130" MinWidth="115" />
+                        <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding Body.DataSource}" Width="115" MinWidth="95" Visibility="Collapsed" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Border>
+
+        <Border x:Name="NavigationSurfaceSection" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
+            <StackPanel>
+                <TextBlock Text="NAVEGACIÓN DE SUPERFICIE, BRÚJULA Y MARCADORES" local:UiText.Key="surfaceNavTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
+                <TextBlock x:Name="TxtSurfaceLiveCoords" Text="Sin telemetría de superficie activa." Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                <Grid Tag="460" SizeChanged="ResponsiveSplit_SizeChanged">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Grid.Column="0">
+                        <Border Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,0,0,10">
+                            <DockPanel LastChildFill="True">
+                                <controls:SurfaceHsiCompassControl x:Name="SurfaceHsiCompass" DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                <StackPanel>
+                                    <TextBlock Text="NAVEGADOR DE COORDENADAS (LAT / LON)" local:UiText.Key="surfaceCompassTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,6" />
+                                    <WrapPanel Margin="0,0,0,6">
+                                        <TextBlock Text="LAT:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                        <TextBox x:Name="TxtTargetLat" Width="90" MaxLength="10" local:InputConstraint.Mode="Decimal" local:InputConstraint.Min="-90" local:InputConstraint.Max="90" local:InputConstraint.AllowEmpty="True" Margin="0,0,12,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="SurfaceTarget_TextChanged" />
+                                        <TextBlock Text="LON:" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                        <TextBox x:Name="TxtTargetLon" Width="90" MaxLength="11" local:InputConstraint.Mode="Decimal" local:InputConstraint.Min="-180" local:InputConstraint.Max="180" local:InputConstraint.AllowEmpty="True" Margin="0,0,12,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="SurfaceTarget_TextChanged" />
+                                        <Button x:Name="BtnTargetLastExoSample" Content="🎯" local:UiText.TooltipKey="targetLastExo" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,0,6" Click="BtnTargetLastExoSample_Click" />
+                                    </WrapPanel>
+                                    <TextBlock x:Name="TxtSurfaceCompassTape" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" Visibility="Collapsed" />
+                                    <TextBlock x:Name="TxtSurfaceGuidance" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
+                        <TextBlock Text="MARCADORES DE SUPERFICIE" local:UiText.Key="surfaceBookmarksTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,6" />
+                        <WrapPanel Margin="0,0,0,8">
+                            <TextBox x:Name="TxtBookmarkLabel" Width="210" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
+                            <Button x:Name="BtnSaveSurfaceBookmark" Content="📍" local:UiText.TooltipKey="saveBookmark" Style="{StaticResource HudButtonStyle}" Margin="0,0,6,6" MinWidth="38" Padding="8,4" Click="BtnSaveSurfaceBookmark_Click" />
+                            <Button x:Name="BtnNavigateBookmark" Content="🧭" local:UiText.TooltipKey="navigateBookmark" Style="{StaticResource HudButtonStyle}" Margin="0,0,6,6" MinWidth="38" Padding="8,4" Click="BtnNavigateBookmark_Click" />
+                            <Button x:Name="BtnDeleteSurfaceBookmark" Content="🗑" local:UiText.TooltipKey="deleteBookmark" Style="{StaticResource HudButtonStyle}" Margin="0,0,0,6" MinWidth="38" Padding="8,4" Click="BtnDeleteSurfaceBookmark_Click" />
+                        </WrapPanel>
+                        <DataGrid x:Name="GridSurfaceBookmarks" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="240"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="120" MinWidth="100" />
+                                <DataGridTextColumn Header="Cuerpo" local:TableHeader.Key="body" Binding="{Binding BodyName}" Width="120" MinWidth="100" />
+                                <DataGridTextColumn Header="Etiqueta" local:TableHeader.Key="label" Binding="{Binding Label}" Width="*" MinWidth="120" />
+                                <DataGridTextColumn Header="Coordenadas" local:TableHeader.Key="coordinates" Binding="{Binding CoordinatesDisplay}" Width="140" MinWidth="120" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="0" Grid.Column="2">
+                        <TextBlock Text="ASENTAMIENTOS, ATERRIZAJES Y DESPEGUES" local:UiText.Key="surfaceEventsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridSurfaceEvents" controls:DetailGrid.Kind="JournalEvent" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="400"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Hora" local:TableHeader.Key="time" Binding="{Binding Timestamp}" Width="90" MinWidth="75" />
+                                <DataGridTextColumn Header="Evento" local:TableHeader.Key="event" Binding="{Binding EventType}" Width="140" MinWidth="110" />
+                                <DataGridTextColumn Header="Cuerpo" local:TableHeader.Key="body" Binding="{Binding BodyName}" Width="*" MinWidth="110" />
+                                <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Details}" Width="*" MinWidth="120" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Coordenadas" local:TableHeader.Key="coordinates" Binding="{Binding CoordinatesDisplay}" Width="135" MinWidth="115" Visibility="Collapsed" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+        <Border x:Name="NavigationSpanshServicesSection" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">
+            <StackPanel>
+                <Border x:Name="SpanshServicesCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                    <StackPanel>
+                        <TextBlock Text="BUSCADOR DE SERVICIOS CERCANOS (SPANSH)" local:UiText.Key="spanshServicesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                        <WrapPanel Margin="0,0,0,8">
+                            <Button Content="🔄 Material Trader" Tag="material_trader" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="🧬 Tech Broker" Tag="tech_broker" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="⚖ Interstellar Factors" Tag="interstellar_factors" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="⛽ Tritio" Tag="tritium" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnSearchSpanshService_Click" />
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,8">
+                            <ComboBox x:Name="CmbSpanshItemType" Width="105" SelectedIndex="0" Margin="0,0,6,6">
+                                <ComboBoxItem Content="Módulo" local:UiText.Key="spanshTypeModule" Tag="module" />
+                                <ComboBoxItem Content="Nave" local:UiText.Key="spanshTypeShip" Tag="ship" />
+                            </ComboBox>
+                            <TextBox x:Name="TxtSpanshItemQuery" Width="210" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" ToolTip="Ej: 5A Frame Shift Drive (SCO) o Anaconda" />
+                            <CheckBox x:Name="ChkSpanshLyrDiscount" Content="Li Yong-Rui (-15%)" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,8,6" />
+                            <Button x:Name="BtnSearchSpanshItem" Content="🔍 Buscar" local:UiText.Key="spanshSearchItem" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnSearchSpanshItem_Click" />
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtSpanshServicesStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridSpanshServices" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}"
+                                  MouseDoubleClick="GridSpanshServices_MouseDoubleClick">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="2*" MinWidth="130" />
+                                <DataGridTextColumn Header="Estación" local:TableHeader.Key="station" Binding="{Binding StationName}" Width="2*" MinWidth="140" />
+                                <DataGridTextColumn Header="Distancia" local:TableHeader.Key="distance" Binding="{Binding DistanceDisplay}" Width="105" MinWidth="85" />
+                                <DataGridTextColumn Header="Pad" local:TableHeader.Key="landingPad" Binding="{Binding LandingPad}" Width="60" MinWidth="55" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Detail}" Width="2*" MinWidth="130" Visibility="Collapsed" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Buscador avanzado de Cuerpos, Fleet Carriers (Spansh) y DSSA (EDAstro) -->
+                <Border x:Name="SpanshAdvancedSearchCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                    <StackPanel>
+                        <TextBlock Text="EXPLORACIÓN PROFUNDA: CUERPOS, PORTANAVES (SPANSH) Y DSSA (EDASTRO)" local:UiText.Key="spanshDeepSearchTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,8" />
+                        <WrapPanel Margin="0,0,0,8">
+                            <TextBox x:Name="TxtSpanshBodyQuery" Width="180" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Ej: Selenium, Polonium, Antimony" />
+                            <Button x:Name="BtnSearchSpanshBodies" Content="🪐 Buscar Cuerpos (Material)" local:UiText.Key="spanshSearchBodiesBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,10,6" Click="BtnSearchSpanshBodies_Click" />
+                            <ComboBox x:Name="CmbSpanshCarrierService" Width="155" SelectedIndex="0" Margin="0,0,6,6">
+                                <ComboBoxItem Content="Vista Genomics" Tag="Vista Genomics" />
+                                <ComboBoxItem Content="Universal Cartographics" Tag="Universal Cartographics" />
+                                <ComboBoxItem Content="Repair" Tag="Repair" />
+                                <ComboBoxItem Content="Refuel" Tag="Refuel" />
+                                <ComboBoxItem Content="Shipyard" Tag="Shipyard" />
+                            </ComboBox>
+                            <Button x:Name="BtnSearchSpanshCarriers" Content="🚢 Buscar Carriers" local:UiText.Key="spanshSearchCarriersBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,10,6" Click="BtnSearchSpanshCarriers_Click" />
+                            <Button x:Name="BtnFetchNearestDssa" Content="🛰 DSSA Cercanos (EDAstro)" local:UiText.Key="edastroDssaBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnFetchNearestDssa_Click" />
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtSpanshDeepSearchStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridSpanshBodiesSearch" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed" MaxHeight="220" Margin="0,0,0,8"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="2*" MinWidth="130" />
+                                <DataGridTextColumn Header="Cuerpo" local:TableHeader.Key="body" Binding="{Binding BodyName}" Width="2*" MinWidth="130" />
+                                <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding SubType}" Width="*" MinWidth="110" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Distancia" local:TableHeader.Key="distance" Binding="{Binding DistanceDisplay}" Width="105" />
+                                <DataGridTextColumn Header="G" local:TableHeader.Key="surfaceGravity" Binding="{Binding GravityDisplay}" Width="65" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Materiales" local:TableHeader.Key="materials" Binding="{Binding MaterialsSummary}" Width="2*" MinWidth="140" Visibility="Collapsed" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <DataGrid x:Name="GridSupportCarriers" AutoGenerateColumns="False" IsReadOnly="True" Visibility="Collapsed" MaxHeight="240"
+                                  Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Callsign" local:TableHeader.Key="callsign" Binding="{Binding Callsign}" Width="100" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Nombre" local:TableHeader.Key="shipName" Binding="{Binding Name}" Width="2*" MinWidth="130" />
+                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="2*" MinWidth="130" />
+                                <DataGridTextColumn Header="Distancia" local:TableHeader.Key="distance" Binding="{Binding DistanceDisplay}" Width="105" />
+                                <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Details}" Width="2*" MinWidth="150" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding Source}" Width="85" Visibility="Collapsed" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

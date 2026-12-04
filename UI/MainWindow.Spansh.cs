@@ -44,7 +44,7 @@ public partial class MainWindow
     private long _colonisationSeq;
     private long _galnetRefreshSeq;
 
-    private async void BtnSearchSpanshService_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSearchSpanshService_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Services", async () =>
         {
             if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string serviceKey)
@@ -52,7 +52,7 @@ public partial class MainWindow
 
             long seq = Interlocked.Increment(ref _spanshServicesSeq);
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
-            TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
+            ViewNavigation.TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
             var state = _fileWatcher.State;
             var (success, results, message) = await _spanshSystemDataService.SearchNearestServicesAsync(
                 serviceKey,
@@ -63,84 +63,84 @@ public partial class MainWindow
 
             if (success && results.Count > 0)
             {
-                GridSpanshServices.ItemsSource = results;
-                GridSpanshServices.Visibility = Visibility.Visible;
-                TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
+                ViewNavigation.GridSpanshServices.ItemsSource = results;
+                ViewNavigation.GridSpanshServices.Visibility = Visibility.Visible;
+                ViewNavigation.TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
             }
             else
             {
-                GridSpanshServices.ItemsSource = null;
-                GridSpanshServices.Visibility = Visibility.Collapsed;
-                TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
+                ViewNavigation.GridSpanshServices.ItemsSource = null;
+                ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
+                ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
             }
         });
 
-    private void GridSpanshServices_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    internal void GridSpanshServices_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (GridSpanshServices.SelectedItem is not SpanshServiceStationItem item || string.IsNullOrWhiteSpace(item.SystemName))
+        if (ViewNavigation.GridSpanshServices.SelectedItem is not SpanshServiceStationItem item || string.IsNullOrWhiteSpace(item.SystemName))
             return;
         CopySystemToClipboard(item.SystemName);
     }
 
-    private async void BtnRefreshGalnet_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnRefreshGalnet_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("GalNet Refresh", async () =>
         {
             long seq = Interlocked.Increment(ref _galnetRefreshSeq);
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-            TxtGalnetStatus.Text = ops["galnetLoading"];
+            ViewActivity.TxtGalnetStatus.Text = ops["galnetLoading"];
             var (success, msg) = await _galnetService.RefreshAsync(_uiLanguage);
             if (seq != Volatile.Read(ref _galnetRefreshSeq))
                 return;
             if (success)
                 RefreshGalnetUi();
             else if (!string.IsNullOrWhiteSpace(msg))
-                TxtGalnetStatus.Text = msg;
+                ViewActivity.TxtGalnetStatus.Text = msg;
         });
 
     private void RefreshGalnetUi()
     {
-        if (GridGalnetArticles is null || TxtGalnetStatus is null)
+        if (ViewActivity.GridGalnetArticles is null || ViewActivity.TxtGalnetStatus is null)
             return;
 
         var articles = _galnetService.Articles;
-        GridGalnetArticles.ItemsSource = articles;
-        TxtGalnetStatus.Text = string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["galnetCount"], articles.Count);
-        if (articles.Count > 0 && GridGalnetArticles.SelectedItem is null)
-            GridGalnetArticles.SelectedIndex = 0;
+        ViewActivity.GridGalnetArticles.ItemsSource = articles;
+        ViewActivity.TxtGalnetStatus.Text = string.Format(OperationsTranslations.ForLanguage(_uiLanguage)["galnetCount"], articles.Count);
+        if (articles.Count > 0 && ViewActivity.GridGalnetArticles.SelectedItem is null)
+            ViewActivity.GridGalnetArticles.SelectedIndex = 0;
     }
 
-    private void GridGalnetArticles_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void GridGalnetArticles_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (TxtGalnetBody is null)
+        if (ViewActivity.TxtGalnetBody is null)
             return;
-        TxtGalnetBody.Text = GridGalnetArticles.SelectedItem is GalnetArticle article
+        ViewActivity.TxtGalnetBody.Text = ViewActivity.GridGalnetArticles.SelectedItem is GalnetArticle article
             ? $"{article.Title}\n({article.DateDisplay})\n\n{article.Body}"
             : "";
     }
 
-    private void BtnSpeakGalnet_Click(object sender, RoutedEventArgs e)
+    internal void BtnSpeakGalnet_Click(object sender, RoutedEventArgs e)
     {
-        if (GridGalnetArticles.SelectedItem is GalnetArticle article)
+        if (ViewActivity.GridGalnetArticles.SelectedItem is GalnetArticle article)
             _alertSpeechService.SpeakCustomText($"{article.Title}. {article.Body}");
     }
 
-    private void BtnStopGalnetSpeech_Click(object sender, RoutedEventArgs e)
+    internal void BtnStopGalnetSpeech_Click(object sender, RoutedEventArgs e)
     {
         _alertSpeechService.StopSpeaking();
     }
 
-    private async void BtnSearchSpanshItem_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSearchSpanshItem_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Item Search", async () =>
         {
-            string query = TxtSpanshItemQuery.Text.Trim();
+            string query = ViewNavigation.TxtSpanshItemQuery.Text.Trim();
             if (string.IsNullOrWhiteSpace(query))
                 return;
 
             long seq = Interlocked.Increment(ref _spanshServicesSeq);
-            bool isShip = (CmbSpanshItemType.SelectedItem as ComboBoxItem)?.Tag as string == "ship";
-            bool lyr = ChkSpanshLyrDiscount.IsChecked == true;
+            bool isShip = (ViewNavigation.CmbSpanshItemType.SelectedItem as ComboBoxItem)?.Tag as string == "ship";
+            bool lyr = ViewNavigation.ChkSpanshLyrDiscount.IsChecked == true;
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
-            TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
+            ViewNavigation.TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
 
             var state = _fileWatcher.State;
             var (success, results, message) = await _spanshSystemDataService.SearchShipOrModuleAsync(
@@ -150,26 +150,26 @@ public partial class MainWindow
 
             if (success && results.Count > 0)
             {
-                GridSpanshServices.ItemsSource = results;
-                GridSpanshServices.Visibility = Visibility.Visible;
-                TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
+                ViewNavigation.GridSpanshServices.ItemsSource = results;
+                ViewNavigation.GridSpanshServices.Visibility = Visibility.Visible;
+                ViewNavigation.TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
             }
             else
             {
-                GridSpanshServices.ItemsSource = null;
-                GridSpanshServices.Visibility = Visibility.Collapsed;
-                TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
+                ViewNavigation.GridSpanshServices.ItemsSource = null;
+                ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
+                ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
             }
         });
 
-    private async void BtnPlotSpanshRoute_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnPlotSpanshRoute_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Route", async () =>
         {
             long seq = Interlocked.Increment(ref _spanshRouteSeq);
-            string mode = (CmbSpanshRouteMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "neutron";
-            string dest = TxtSpanshRouteDest.Text.Trim();
+            string mode = (ViewNavigation.CmbSpanshRouteMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "neutron";
+            string dest = ViewNavigation.TxtSpanshRouteDest.Text.Trim();
             double range = double.TryParse(
-                TxtSpanshRouteRange.Text.Trim().Replace(',', '.'),
+                ViewNavigation.TxtSpanshRouteRange.Text.Trim().Replace(',', '.'),
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture,
                 out double r) && r > 0 ? r : 50.0;
@@ -180,7 +180,7 @@ public partial class MainWindow
                 : Math.Max(0, state.Carrier?.Cargo ?? 0);
 
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
-            TxtSpanshRouteStatus.Text = flight["spanshRouteCalculating"];
+            ViewNavigation.TxtSpanshRouteStatus.Text = flight["spanshRouteCalculating"];
 
             var (success, waypoints, message) = await _spanshSystemDataService.PlotSpanshRouteAsync(
                 mode, state.CurrentSystem, dest, range, carrierUsed);
@@ -190,10 +190,10 @@ public partial class MainWindow
             if (success && waypoints.Count > 0)
                 ApplySpanshRouteWaypoints(waypoints);
             else
-                TxtSpanshRouteStatus.Text = message;
+                ViewNavigation.TxtSpanshRouteStatus.Text = message;
         });
 
-    private void BtnImportSpanshCsv_Click(object sender, RoutedEventArgs e)
+    internal void BtnImportSpanshCsv_Click(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -209,7 +209,7 @@ public partial class MainWindow
             if (waypoints.Count > 0)
                 ApplySpanshRouteWaypoints(waypoints);
             else
-                TxtSpanshRouteStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["spanshServicesEmpty"];
+                ViewNavigation.TxtSpanshRouteStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["spanshServicesEmpty"];
         }
         catch (Exception ex)
         {
@@ -223,9 +223,9 @@ public partial class MainWindow
         Interlocked.Increment(ref _spanshRouteSeq);
         _spanshRouteWaypoints = waypoints;
         _lastSpanshRouteAutoCopied = "";
-        GridSpanshRoute.ItemsSource = _spanshRouteWaypoints;
-        GridSpanshRoute.Visibility = Visibility.Visible;
-        TxtSpanshRouteStatus.Text = string.Format(
+        ViewNavigation.GridSpanshRoute.ItemsSource = _spanshRouteWaypoints;
+        ViewNavigation.GridSpanshRoute.Visibility = Visibility.Visible;
+        ViewNavigation.TxtSpanshRouteStatus.Text = string.Format(
             FlightTranslations.ForLanguage(_uiLanguage)["spanshRouteLoaded"],
             waypoints.Count);
         AdvanceSpanshRouteOnSystemChange(_fileWatcher.State);
@@ -262,12 +262,12 @@ public partial class MainWindow
         var next = _spanshRouteWaypoints.FirstOrDefault(static w => !w.Completed);
         if (changed)
         {
-            GridSpanshRoute.ItemsSource = null;
-            GridSpanshRoute.ItemsSource = _spanshRouteWaypoints;
+            ViewNavigation.GridSpanshRoute.ItemsSource = null;
+            ViewNavigation.GridSpanshRoute.ItemsSource = _spanshRouteWaypoints;
         }
 
         if (next is not null &&
-            ChkSpanshAutoCopy?.IsChecked == true &&
+            ViewNavigation.ChkSpanshAutoCopy?.IsChecked == true &&
             !string.Equals(_lastSpanshRouteAutoCopied, next.SystemName, StringComparison.OrdinalIgnoreCase))
         {
             _lastSpanshRouteAutoCopied = next.SystemName;
@@ -275,7 +275,7 @@ public partial class MainWindow
             {
                 System.Windows.Clipboard.SetText(next.SystemName);
                 string msg = string.Format(FlightTranslations.ForLanguage(_uiLanguage)["spanshRouteNextCopied"], next.SystemName);
-                TxtSpanshRouteStatus.Text = msg;
+                ViewNavigation.TxtSpanshRouteStatus.Text = msg;
                 SetStatusBarMessage(msg);
             }
             catch
@@ -285,20 +285,20 @@ public partial class MainWindow
         }
     }
 
-    private void GridSpanshRoute_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    internal void GridSpanshRoute_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (GridSpanshRoute.SelectedItem is not SpanshRouteWaypoint wp)
+        if (ViewNavigation.GridSpanshRoute.SelectedItem is not SpanshRouteWaypoint wp)
             return;
         CopySystemToClipboard(wp.SystemName);
     }
 
-    private async void BtnPlotSpanshTrade_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnPlotSpanshTrade_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Trade", async () =>
         {
             long seq = Interlocked.Increment(ref _spanshTradeSeq);
             var state = _fileWatcher.State;
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-            TxtSpanshTradeStatus.Text = ops["spanshTradeSearching"];
+            ViewInventory.TxtSpanshTradeStatus.Text = ops["spanshTradeSearching"];
 
             var (success, hops, message) = await _spanshSystemDataService.PlotTradeRouteAsync(
                 state.CurrentSystem,
@@ -312,21 +312,21 @@ public partial class MainWindow
 
             if (success && hops.Count > 0)
             {
-                GridSpanshTrade.ItemsSource = hops;
-                GridSpanshTrade.Visibility = Visibility.Visible;
-                TxtSpanshTradeStatus.Text = string.Format(ops["spanshTradeFound"], hops.Count);
+                ViewInventory.GridSpanshTrade.ItemsSource = hops;
+                ViewInventory.GridSpanshTrade.Visibility = Visibility.Visible;
+                ViewInventory.TxtSpanshTradeStatus.Text = string.Format(ops["spanshTradeFound"], hops.Count);
             }
             else
             {
-                GridSpanshTrade.ItemsSource = null;
-                GridSpanshTrade.Visibility = Visibility.Collapsed;
-                TxtSpanshTradeStatus.Text = success ? ops["spanshTradeEmpty"] : message;
+                ViewInventory.GridSpanshTrade.ItemsSource = null;
+                ViewInventory.GridSpanshTrade.Visibility = Visibility.Collapsed;
+                ViewInventory.TxtSpanshTradeStatus.Text = success ? ops["spanshTradeEmpty"] : message;
             }
         });
 
-    private void GridSpanshTrade_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    internal void GridSpanshTrade_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (GridSpanshTrade.SelectedItem is not SpanshTradeHopItem hop)
+        if (ViewInventory.GridSpanshTrade.SelectedItem is not SpanshTradeHopItem hop)
             return;
         CopySystemToClipboard(hop.ToSystem);
     }
@@ -436,16 +436,16 @@ public partial class MainWindow
     /// </summary>
     private void ExecuteSpanshRouteFromAi(string mode, string destination)
     {
-        if (CmbSpanshRouteMode is null || TxtSpanshRouteDest is null)
+        if (ViewNavigation.CmbSpanshRouteMode is null || ViewNavigation.TxtSpanshRouteDest is null)
             return;
-        var match = CmbSpanshRouteMode.Items
+        var match = ViewNavigation.CmbSpanshRouteMode.Items
             .OfType<ComboBoxItem>()
             .FirstOrDefault(i => string.Equals(i.Tag as string, mode, StringComparison.OrdinalIgnoreCase));
         if (match is not null)
-            CmbSpanshRouteMode.SelectedItem = match;
+            ViewNavigation.CmbSpanshRouteMode.SelectedItem = match;
         else
-            CmbSpanshRouteMode.SelectedValue = mode;
-        TxtSpanshRouteDest.Text = destination;
+            ViewNavigation.CmbSpanshRouteMode.SelectedValue = mode;
+        ViewNavigation.TxtSpanshRouteDest.Text = destination;
         BtnPlotSpanshRoute_Click(this, new RoutedEventArgs());
     }
 
@@ -461,7 +461,7 @@ public partial class MainWindow
 
     private void RefreshGalpediaUi()
     {
-        if (TxtGalpediaSummary is null || TxtGalpediaHeading is null)
+        if (ViewNavigation.TxtGalpediaSummary is null || ViewNavigation.TxtGalpediaHeading is null)
             return;
 
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
@@ -469,53 +469,53 @@ public partial class MainWindow
 
         if (_galpedia.IsLoading)
         {
-            string target = !string.IsNullOrWhiteSpace(TxtGalpediaSearch?.Text)
-                ? TxtGalpediaSearch.Text.Trim()
+            string target = !string.IsNullOrWhiteSpace(ViewNavigation.TxtGalpediaSearch?.Text)
+                ? ViewNavigation.TxtGalpediaSearch.Text.Trim()
                 : _fileWatcher.State.StationName;
-            TxtGalpediaHeading.Visibility = Visibility.Collapsed;
-            TxtGalpediaSummary.Text = string.Format(
+            ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Collapsed;
+            ViewNavigation.TxtGalpediaSummary.Text = string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,
                 fl["galpediaLoading"],
                 string.IsNullOrWhiteSpace(target) ? "..." : target);
-            if (BtnOpenGalpediaWiki is not null)
-                BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
+            if (ViewNavigation.BtnOpenGalpediaWiki is not null)
+                ViewNavigation.BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
             return;
         }
 
         if (entry is null || string.IsNullOrWhiteSpace(entry.StationName))
         {
-            TxtGalpediaHeading.Visibility = Visibility.Collapsed;
-            TxtGalpediaSummary.Text = fl["galpediaEmpty"];
-            if (BtnOpenGalpediaWiki is not null)
-                BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
+            ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Collapsed;
+            ViewNavigation.TxtGalpediaSummary.Text = fl["galpediaEmpty"];
+            if (ViewNavigation.BtnOpenGalpediaWiki is not null)
+                ViewNavigation.BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
             return;
         }
 
         if (!entry.Found)
         {
-            TxtGalpediaHeading.Visibility = Visibility.Collapsed;
-            TxtGalpediaSummary.Text = string.Format(
+            ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Collapsed;
+            ViewNavigation.TxtGalpediaSummary.Text = string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,
                 fl["galpediaNotFound"],
                 entry.StationName);
-            if (BtnOpenGalpediaWiki is not null)
-                BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
+            if (ViewNavigation.BtnOpenGalpediaWiki is not null)
+                ViewNavigation.BtnOpenGalpediaWiki.Visibility = Visibility.Collapsed;
             return;
         }
 
         string subtitlePart = string.IsNullOrWhiteSpace(entry.Subtitle) ? "" : $" · {entry.Subtitle}";
         string sourcePart = string.IsNullOrWhiteSpace(entry.Source) ? "" : $" [{entry.Source}]";
-        TxtGalpediaHeading.Text = $"{entry.Title}{subtitlePart}{sourcePart}";
-        TxtGalpediaHeading.Visibility = Visibility.Visible;
-        TxtGalpediaSummary.Text = entry.Summary;
-        if (BtnOpenGalpediaWiki is not null)
-            BtnOpenGalpediaWiki.Visibility = string.IsNullOrWhiteSpace(entry.ArticleUrl) ? Visibility.Collapsed : Visibility.Visible;
+        ViewNavigation.TxtGalpediaHeading.Text = $"{entry.Title}{subtitlePart}{sourcePart}";
+        ViewNavigation.TxtGalpediaHeading.Visibility = Visibility.Visible;
+        ViewNavigation.TxtGalpediaSummary.Text = entry.Summary;
+        if (ViewNavigation.BtnOpenGalpediaWiki is not null)
+            ViewNavigation.BtnOpenGalpediaWiki.Visibility = string.IsNullOrWhiteSpace(entry.ArticleUrl) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private async void BtnSearchGalpedia_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSearchGalpedia_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Galpedia Lookup", async () =>
         {
-            string query = TxtGalpediaSearch?.Text?.Trim() ?? "";
+            string query = ViewNavigation.TxtGalpediaSearch?.Text?.Trim() ?? "";
             if (string.IsNullOrWhiteSpace(query))
                 query = _fileWatcher.State.StationName;
             if (string.IsNullOrWhiteSpace(query))
@@ -527,7 +527,7 @@ public partial class MainWindow
             RefreshGalpediaUi();
         });
 
-    private void TxtGalpediaSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    internal void TxtGalpediaSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == System.Windows.Input.Key.Enter)
         {
@@ -536,7 +536,7 @@ public partial class MainWindow
         }
     }
 
-    private void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)
+    internal void BtnSpeakGalpedia_Click(object sender, RoutedEventArgs e)
     {
         var entry = _galpedia.CurrentEntry;
         if (entry is null || !entry.Found || string.IsNullOrWhiteSpace(entry.Summary))
@@ -547,7 +547,7 @@ public partial class MainWindow
         _alertSpeechService.SpeakCustomText(spoken);
     }
 
-    private void BtnOpenGalpediaWiki_Click(object sender, RoutedEventArgs e)
+    internal void BtnOpenGalpediaWiki_Click(object sender, RoutedEventArgs e)
     {
         string url = _galpedia.CurrentEntry?.ArticleUrl ?? "";
         if (!Uri.TryCreate(url, UriKind.Absolute, out var wikiUri) ||
@@ -563,11 +563,11 @@ public partial class MainWindow
         }
     }
 
-    private void BtnOpenGalpediaInara_Click(object sender, RoutedEventArgs e)
+    internal void BtnOpenGalpediaInara_Click(object sender, RoutedEventArgs e)
     {
         string station = !string.IsNullOrWhiteSpace(_galpedia.CurrentEntry?.StationName)
             ? _galpedia.CurrentEntry!.StationName
-            : (!string.IsNullOrWhiteSpace(TxtGalpediaSearch?.Text) ? TxtGalpediaSearch.Text.Trim() : _fileWatcher.State.StationName);
+            : (!string.IsNullOrWhiteSpace(ViewNavigation.TxtGalpediaSearch?.Text) ? ViewNavigation.TxtGalpediaSearch.Text.Trim() : _fileWatcher.State.StationName);
         string url = GalpediaService.BuildInaraStationUrl(station);
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex)
@@ -578,3 +578,4 @@ public partial class MainWindow
     }
 
 }
+

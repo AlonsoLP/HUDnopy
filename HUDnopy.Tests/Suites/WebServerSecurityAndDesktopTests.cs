@@ -551,6 +551,17 @@ internal static partial class Program
                 cfgSvc.Current.EnableDiscord = false;
                 using var services = new ApplicationServices(cfgSvc);
                 var win = new HUDnopy.MainWindow(services);
+                Assert(!win.IsSettingsViewLoaded, "SettingsView must remain lazy-loaded on MainWindow startup.");
+                foreach (int viewIdx in new[] { 0, 2, 4, 5 })
+                {
+                    if (viewIdx != 0)
+                        win.SelectViewForSmokeTest(viewIdx);
+                    win.Measure(new System.Windows.Size(1280, 720));
+                    win.Arrange(new System.Windows.Rect(0, 0, 1280, 720));
+                    win.UpdateLayout();
+                }
+                win.OpenSettingsViewForSmokeTest();
+                Assert(win.IsSettingsViewLoaded, "SettingsView must load on demand when Settings is opened.");
                 win.Measure(new System.Windows.Size(1280, 720));
                 win.Arrange(new System.Windows.Rect(0, 0, 1280, 720));
                 win.UpdateLayout();

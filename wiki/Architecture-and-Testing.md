@@ -45,7 +45,7 @@ HUDnopy/
 │   ├── MainWindow.AiCopilot.cs          # WhatsApp chat bubbles, Level 3 popup, Whisper STT, PTT/VAD recorder & hotkeys
 │   ├── MainWindow.AudioAndRadio.cs      # Audio mixer sliders/DSP, Cockpit Radio controls, sleep timer & avionics gauges
 │   ├── MainWindow.DeckEditor.cs         # 4-accordion Deck Editor, macros & atomic 2 MB JSON export/import
-│   ├── MainWindow.DetailInspector.cs    # Universal Touch Detail Inspector (GetParentSafe), Ask COVAS inline, swipe/Ardent
+│   ├── MainWindow.DetailInspector.cs    # Universal Touch Detail Inspector (GetParentSafe + DetailGrid.Kind), Ask COVAS inline, swipe/Ardent
 │   ├── MainWindow.Integrations.cs       # Community APIs, TLS cert trust UI, Connected Devices/IP Blocklist & startup sync
 │   ├── MainWindow.Localization.cs       # Recursive LogicalTree UI & DataGrid header/formatter translation binder
 │   ├── MainWindow.Operations.cs         # Surface compass, theme pickers, diagnostics & Support ZIP
@@ -53,7 +53,9 @@ HUDnopy/
 │   ├── MainWindow.SettingsAndAlerts.cs  # Alert accordions/thresholds (400 ms debounce), Piper controls, header modules & zoom
 │   ├── MainWindow.Spansh.cs             # Spansh plotters, CSV import (10 MB / 10k rows), trade, mining, GalNet & Galpedia
 │   ├── MainWindow.Telemetry.cs          # Telemetry tables, Tritium calc, safe CSV export (CWE-1236) & EDSY/Coriolis
-│   └── Controls/                        # SystemMap2DControl, ExobiologyRadarControl, AvionicsVisualControls, InputConstraint, SectionNavigationPanel, TableHeader, UiText
+│   ├── Controls/                        # SystemMap2DControl, ExobiologyRadarControl, AvionicsVisualControls, DetailGrid, InputConstraint, SectionNavigationPanel, TableHeader, UiText
+│   ├── Themes/                          # Shared WPF styles (SettingsStyles.xaml)
+│   └── Views/                           # IHudView modular views: lazy-loaded SettingsView (ViewConfigHost) + eager NavigationView, InventoryView, ActivityView
 ├── HUDnopy.Core/                        # Headless .NET 10 class library (0 WPF/WinForms/System.Drawing dependencies)
 │   ├── HUDnopy.Core.csproj              # AspNetCore.App, NAudio 3.3, System.Speech, ProtectedData + embedded resources
 │   ├── Audio/                           # Default alert sound library metadata (alert-sound-library.json)

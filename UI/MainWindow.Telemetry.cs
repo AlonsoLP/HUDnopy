@@ -48,29 +48,29 @@ public partial class MainWindow
     private void UpdateSpanshUi(SpanshSystemDataState state)
     {
         var unifiedStations = UnifiedDataMerger.BuildUnifiedStations(_fileWatcher.State, state.Snapshot);
-        SpanshSection.Visibility = _configService.Current.EnableSpanshSystemData || unifiedStations.Count > 0
+        ViewNavigation.SpanshSection.Visibility = _configService.Current.EnableSpanshSystemData || unifiedStations.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
         SpanshSystemDisplay display = SpanshTranslations.Present(state, _uiLanguage);
-        TxtSpanshTitle.Text = display.Title;
-        TxtSpanshStatus.Text = display.Status;
-        TxtSpanshSummary.Text = display.Summary;
-        TxtSpanshUpdated.Text = display.Updated;
-        TxtSpanshUpdated.Visibility = string.IsNullOrEmpty(display.Updated) ? Visibility.Collapsed : Visibility.Visible;
-        TxtSpanshSourceNote.Text = display.SourceNote;
-        TxtSpanshStationsTitle.Text = display.StationsTitle;
-        TxtSpanshStationsEmpty.Text = display.EmptyStations;
-        TxtSpanshStationsEmpty.Visibility = unifiedStations.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        GridSpanshStations.Columns[0].Header = display.StationHeader;
-        GridSpanshStations.Columns[1].Header = display.TypeHeader;
-        GridSpanshStations.Columns[2].Header = display.StationBodyHeader;
-        GridSpanshStations.Columns[3].Header = display.ArrivalHeader;
-        GridSpanshStations.Columns[4].Header = display.FactionHeader;
+        ViewNavigation.TxtSpanshTitle.Text = display.Title;
+        ViewNavigation.TxtSpanshStatus.Text = display.Status;
+        ViewNavigation.TxtSpanshSummary.Text = display.Summary;
+        ViewNavigation.TxtSpanshUpdated.Text = display.Updated;
+        ViewNavigation.TxtSpanshUpdated.Visibility = string.IsNullOrEmpty(display.Updated) ? Visibility.Collapsed : Visibility.Visible;
+        ViewNavigation.TxtSpanshSourceNote.Text = display.SourceNote;
+        ViewNavigation.TxtSpanshStationsTitle.Text = display.StationsTitle;
+        ViewNavigation.TxtSpanshStationsEmpty.Text = display.EmptyStations;
+        ViewNavigation.TxtSpanshStationsEmpty.Visibility = unifiedStations.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.GridSpanshStations.Columns[0].Header = display.StationHeader;
+        ViewNavigation.GridSpanshStations.Columns[1].Header = display.TypeHeader;
+        ViewNavigation.GridSpanshStations.Columns[2].Header = display.StationBodyHeader;
+        ViewNavigation.GridSpanshStations.Columns[3].Header = display.ArrivalHeader;
+        ViewNavigation.GridSpanshStations.Columns[4].Header = display.FactionHeader;
         var tableHeaders = TableHeaderTranslations.ForLanguage(_uiLanguage);
-        GridSpanshStations.Columns[5].Header = tableHeaders["economy"];
-        GridSpanshStations.Columns[6].Header = tableHeaders["details"];
-        GridSpanshStations.Columns[7].Header = tableHeaders["source"];
-        GridSpanshStations.ItemsSource = unifiedStations;
-        GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.GridSpanshStations.Columns[5].Header = tableHeaders["economy"];
+        ViewNavigation.GridSpanshStations.Columns[6].Header = tableHeaders["details"];
+        ViewNavigation.GridSpanshStations.Columns[7].Header = tableHeaders["source"];
+        ViewNavigation.GridSpanshStations.ItemsSource = unifiedStations;
+        ViewNavigation.GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshServiceHealthUi();
     }
 
@@ -78,10 +78,10 @@ public partial class MainWindow
     {
         _lastCarrierState = (state.Carrier, _uiLanguage);
         var display = CarrierTranslations.Present(state.Carrier, _uiLanguage);
-        TxtCarrierTitle.Text = display.Title;
-        TxtCarrierStatus.Text = display.Status;
-        TxtCarrierStatus.Visibility = display.HasCarrier ? Visibility.Collapsed : Visibility.Visible;
-        TxtCarrierJumpTitle.Text = display.JumpTitle;
+        ViewNavigation.TxtCarrierTitle.Text = display.Title;
+        ViewNavigation.TxtCarrierStatus.Text = display.Status;
+        ViewNavigation.TxtCarrierStatus.Visibility = display.HasCarrier ? Visibility.Collapsed : Visibility.Visible;
+        ViewNavigation.TxtCarrierJumpTitle.Text = display.JumpTitle;
         void SetMetric(CarrierMetric metric, TextBlock title, TextBlock value, System.Windows.Controls.ProgressBar progress)
         {
             title.Text = metric.Title;
@@ -94,24 +94,24 @@ public partial class MainWindow
                 ? Math.Clamp(pct, 0, 100)
                 : 0;
         }
-        SetMetric(display.Space, TxtCarrierSpaceTitle, TxtCarrierSpaceValue, CarrierSpaceProgress);
-        SetMetric(display.Finance, TxtCarrierFinanceTitle, TxtCarrierFinanceValue, CarrierFinanceProgress);
-        SetMetric(display.Fuel, TxtCarrierFuelTitle, TxtCarrierFuelValue, CarrierFuelProgress);
-        CarrierJumpRows.ItemsSource = display.Jump;
-        CarrierCards.Visibility = display.HasCarrier ? Visibility.Visible : Visibility.Collapsed;
-        CarrierJumpCard.Visibility = display.HasJump ? Visibility.Visible : Visibility.Collapsed;
-        GridCarrier.Columns[0].Header = display.FieldHeader;
-        GridCarrier.Columns[1].Header = display.ValueHeader;
-        if (GridCarrier.ItemsSource is not IReadOnlyList<CarrierRow> currentRows || !currentRows.SequenceEqual(display.Rows))
-            GridCarrier.ItemsSource = display.Rows;
-        GridCarrier.Visibility = display.Rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SetMetric(display.Space, ViewNavigation.TxtCarrierSpaceTitle, ViewNavigation.TxtCarrierSpaceValue, ViewNavigation.CarrierSpaceProgress);
+        SetMetric(display.Finance, ViewNavigation.TxtCarrierFinanceTitle, ViewNavigation.TxtCarrierFinanceValue, ViewNavigation.CarrierFinanceProgress);
+        SetMetric(display.Fuel, ViewNavigation.TxtCarrierFuelTitle, ViewNavigation.TxtCarrierFuelValue, ViewNavigation.CarrierFuelProgress);
+        ViewNavigation.CarrierJumpRows.ItemsSource = display.Jump;
+        ViewNavigation.CarrierCards.Visibility = display.HasCarrier ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.CarrierJumpCard.Visibility = display.HasJump ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.GridCarrier.Columns[0].Header = display.FieldHeader;
+        ViewNavigation.GridCarrier.Columns[1].Header = display.ValueHeader;
+        if (ViewNavigation.GridCarrier.ItemsSource is not IReadOnlyList<CarrierRow> currentRows || !currentRows.SequenceEqual(display.Rows))
+            ViewNavigation.GridCarrier.ItemsSource = display.Rows;
+        ViewNavigation.GridCarrier.Visibility = display.Rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void ChkEnableSpanshSystemData_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableSpanshSystemData_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents)
+        if (_suppressEvents || _settingsView is not { } sv)
             return;
-        _configService.Current.EnableSpanshSystemData = ChkEnableSpanshSystemData.IsChecked == true;
+        _configService.Current.EnableSpanshSystemData = sv.ChkEnableSpanshSystemData.IsChecked == true;
         _configService.Save();
     }
 
@@ -165,14 +165,14 @@ public partial class MainWindow
         RenderCockpitSystemCards(s);
 
         // Navigation
-        TxtNavSystem.Text = s.CurrentSystem;
-        TxtNavSecurity.Text = s.SecurityLevel;
-        TxtNavEconomy.Text = s.Economy;
-        TxtNavAllegiance.Text = s.AllegianceIsFallback ? flight["independent"] : s.Allegiance;
-        TxtNavBody.Text = !string.IsNullOrEmpty(s.StationName)
+        ViewNavigation.TxtNavSystem.Text = s.CurrentSystem;
+        ViewNavigation.TxtNavSecurity.Text = s.SecurityLevel;
+        ViewNavigation.TxtNavEconomy.Text = s.Economy;
+        ViewNavigation.TxtNavAllegiance.Text = s.AllegianceIsFallback ? flight["independent"] : s.Allegiance;
+        ViewNavigation.TxtNavBody.Text = !string.IsNullOrEmpty(s.StationName)
             ? $"{s.StationName} ({flight["docked"]})"
             : string.IsNullOrEmpty(s.BodyName) ? "---" : s.BodyName;
-        TxtNavSurface.Text = s.HasLatLong
+        ViewNavigation.TxtNavSurface.Text = s.HasLatLong
             ? $"LAT: {s.Latitude.ToString("0.0000", culture)}°  |  LON: {s.Longitude.ToString("0.0000", culture)}°\nALT: {s.Altitude.ToString("0.0", culture)} m  |  {flight["heading"]}: {s.Heading.ToString("0", culture)}°"
             : flight["noSurface"];
         TxtOnFootStatus.Text = FlightTranslations.OnFootStatus(s, _uiLanguage);
@@ -195,7 +195,7 @@ public partial class MainWindow
             else if (s.JumpsToNextFuelStar is int nextFuel && nextFuel > 1)
                 routeSummary += "  ·  " + string.Format(culture, flight["routeNextFuelStar"], nextFuel);
         }
-        TxtRouteSummary.Text = routeSummary;
+        ViewNavigation.TxtRouteSummary.Text = routeSummary;
 
         UpdateCopilotTacticalUi(s, flight, culture);
         UpdateShipModulesAndVehiclesUi(s, flight, culture);
@@ -282,7 +282,7 @@ public partial class MainWindow
 
     private void UpdateMaterialTraderSummary(ShipState s)
     {
-        if (TxtMaterialTraderSummary is null)
+        if (ViewInventory.TxtMaterialTraderSummary is null)
             return;
 
         if (ReferenceEquals(_lastTraderMaterialsSource, s.MaterialsInventory) &&
@@ -309,13 +309,13 @@ public partial class MainWindow
             parts.Add(string.Format(text["wishlistSummary"], wishlist.Count, met));
         }
 
-        TxtMaterialTraderSummary.Text = string.Join("  ·  ", parts);
-        TxtMaterialTraderSummary.Visibility = parts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ViewInventory.TxtMaterialTraderSummary.Text = string.Join("  ·  ", parts);
+        ViewInventory.TxtMaterialTraderSummary.Visibility = parts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void BtnToggleWishlist_Click(object sender, RoutedEventArgs e)
+    internal void BtnToggleWishlist_Click(object sender, RoutedEventArgs e)
     {
-        if (GridMaterials.SelectedItem is not MaterialItem selected)
+        if (ViewInventory.GridMaterials.SelectedItem is not MaterialItem selected)
             return;
 
         lock (ConfigService.StateSyncRoot)
@@ -327,7 +327,7 @@ public partial class MainWindow
             }
             else
             {
-                int target = int.TryParse(TxtWishlistTarget.Text.Trim(), out int parsed) && parsed > 0
+                int target = int.TryParse(ViewInventory.TxtWishlistTarget.Text.Trim(), out int parsed) && parsed > 0
                     ? Math.Min(parsed, selected.MaxCapacity)
                     : Math.Min(50, selected.MaxCapacity);
                 wishlist[selected.Id] = target;
@@ -341,26 +341,26 @@ public partial class MainWindow
     private void UpdateCarrierAdvancedUi(ShipState s)
     {
         UpdateCarrierTritiumCalc(s);
-        if (TxtCarrierMaterialsStatus is null || GridCarrierMaterials is null)
+        if (ViewNavigation.TxtCarrierMaterialsStatus is null || ViewNavigation.GridCarrierMaterials is null)
             return;
 
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
         if (s.CarrierMaterials.Count == 0)
         {
-            TxtCarrierMaterialsStatus.Text = flight["fcMaterialsWaiting"];
+            ViewNavigation.TxtCarrierMaterialsStatus.Text = flight["fcMaterialsWaiting"];
         }
         else
         {
             string station = string.IsNullOrWhiteSpace(s.CarrierMaterialsStation) ? "Portanaves" : s.CarrierMaterialsStation;
-            TxtCarrierMaterialsStatus.Text = string.Format(culture, flight["fcMaterialsCount"], station, s.CarrierMaterials.Count);
+            ViewNavigation.TxtCarrierMaterialsStatus.Text = string.Format(culture, flight["fcMaterialsCount"], station, s.CarrierMaterials.Count);
         }
 
-        if (!ReferenceEquals(GridCarrierMaterials.ItemsSource, s.CarrierMaterials))
-            GridCarrierMaterials.ItemsSource = s.CarrierMaterials;
+        if (!ReferenceEquals(ViewNavigation.GridCarrierMaterials.ItemsSource, s.CarrierMaterials))
+            ViewNavigation.GridCarrierMaterials.ItemsSource = s.CarrierMaterials;
     }
 
-    private void TxtCarrierRouteLy_TextChanged(object sender, TextChangedEventArgs e)
+    internal void TxtCarrierRouteLy_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_fileWatcher is null)
             return;
@@ -371,14 +371,14 @@ public partial class MainWindow
 
     private void UpdateCarrierTritiumCalc(ShipState s)
     {
-        if (TxtCarrierTritiumResult is null || TxtCarrierRouteLy is null)
+        if (ViewNavigation.TxtCarrierTritiumResult is null || ViewNavigation.TxtCarrierRouteLy is null)
             return;
 
         long usedCapacity = s.Carrier?.Capacity is long cap && s.Carrier?.FreeSpace is long free
             ? Math.Max(0, cap - free)
             : Math.Max(0, s.Carrier?.Cargo ?? 0);
         long fuel = Math.Max(0, s.Carrier?.Fuel ?? 0);
-        string routeText = TxtCarrierRouteLy.Text.Trim();
+        string routeText = ViewNavigation.TxtCarrierRouteLy.Text.Trim();
         var key = (fuel, usedCapacity, routeText, _uiLanguage);
         if (_lastTritiumCalcKey == key)
             return;
@@ -392,7 +392,7 @@ public partial class MainWindow
                 System.Globalization.CultureInfo.InvariantCulture,
                 out double totalLy) || !double.IsFinite(totalLy) || totalLy <= 0)
         {
-            TxtCarrierTritiumResult.Text = flight["tritiumPrompt"];
+            ViewNavigation.TxtCarrierTritiumResult.Text = flight["tritiumPrompt"];
             return;
         }
 
@@ -423,7 +423,7 @@ public partial class MainWindow
             depotJumps++;
         }
 
-        TxtCarrierTritiumResult.Text = string.Format(
+        ViewNavigation.TxtCarrierTritiumResult.Text = string.Format(
             culture,
             flight["tritiumResult"],
             jumps,
@@ -438,29 +438,29 @@ public partial class MainWindow
     private void UpdateBgsAndSystemNoteUi(ShipState s)
     {
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
-        if (TxtPowerplaySummary is not null)
+        if (ViewNavigation.TxtPowerplaySummary is not null)
         {
-            TxtPowerplaySummary.Text = string.IsNullOrWhiteSpace(s.PowerplaySummary)
+            ViewNavigation.TxtPowerplaySummary.Text = string.IsNullOrWhiteSpace(s.PowerplaySummary)
                 ? flight["bgsNoPowerplay"]
                 : string.Format(flight["bgsPowerplay"], s.PowerplaySummary);
         }
 
-        if (GridSystemFactions is not null)
+        if (ViewNavigation.GridSystemFactions is not null)
         {
             var unifiedFactions = UnifiedDataMerger.BuildUnifiedFactions(s, s.WatchedBgsFactions, includeRemoteWatchlist: true);
             string sig = string.Join('|', unifiedFactions.Select(static f => $"{f.Name}:{f.InfluenceDisplay}:{f.FactionState}:{f.SystemName}:{f.DataSource}"));
             if (!string.Equals(sig, _lastFactionsSignature, StringComparison.Ordinal))
             {
                 _lastFactionsSignature = sig;
-                GridSystemFactions.ItemsSource = unifiedFactions;
+                ViewNavigation.GridSystemFactions.ItemsSource = unifiedFactions;
             }
         }
 
-        if (TxtSystemNote is not null &&
+        if (ViewNavigation.TxtSystemNote is not null &&
             !string.Equals(_lastSystemNoteLoaded, s.CurrentSystem, StringComparison.OrdinalIgnoreCase))
         {
             _lastSystemNoteLoaded = s.CurrentSystem;
-            TxtSystemNote.Text = s.CurrentSystemNote ?? "";
+            ViewNavigation.TxtSystemNote.Text = s.CurrentSystemNote ?? "";
         }
 
         if (!string.IsNullOrWhiteSpace(s.CurrentSystem) &&
@@ -480,13 +480,13 @@ public partial class MainWindow
         }
     }
 
-    private void BtnSaveSystemNote_Click(object sender, RoutedEventArgs e)
+    internal void BtnSaveSystemNote_Click(object sender, RoutedEventArgs e)
     {
         string sys = _fileWatcher.State.CurrentSystem;
         if (string.IsNullOrWhiteSpace(sys))
             return;
 
-        string note = TxtSystemNote.Text.Trim();
+        string note = ViewNavigation.TxtSystemNote.Text.Trim();
         lock (ConfigService.StateSyncRoot)
         {
             _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -502,7 +502,7 @@ public partial class MainWindow
         SetStatusBarMessage(string.Format(FlightTranslations.ForLanguage(_uiLanguage)["noteSaved"], sys));
     }
 
-    private async void BtnFetchEdsmIntel_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFetchEdsmIntel_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EDSM Intel", async () =>
         {
             string sys = _fileWatcher.State.CurrentSystem;
@@ -516,30 +516,30 @@ public partial class MainWindow
 
     private void ApplyEdsmSystemIntel(EdsmSystemIntel intel)
     {
-        if (TxtEdsmSystemIntel is null)
+        if (ViewNavigation.TxtEdsmSystemIntel is null)
             return;
         if (!string.Equals(intel.SystemName, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase))
             return;
 
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
-        TxtEdsmSystemIntel.Text = string.Format(
+        ViewNavigation.TxtEdsmSystemIntel.Text = string.Format(
             culture,
             flight["edsmIntelSummary"],
             intel.TrafficDay,
             intel.TrafficWeek,
             intel.DeathsDay,
             intel.DeathsWeek);
-        TxtEdsmSystemIntel.SetResourceReference(
+        ViewNavigation.TxtEdsmSystemIntel.SetResourceReference(
             TextBlock.ForegroundProperty,
             intel.DeathsDay > 0 ? "HudDangerBrush" : "HudSecondaryBrush");
-        TxtEdsmSystemIntel.Visibility = Visibility.Visible;
+        ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Visible;
 
         if (!string.IsNullOrWhiteSpace(intel.RemoteComment) &&
-            TxtSystemNote is not null &&
-            string.IsNullOrWhiteSpace(TxtSystemNote.Text))
+            ViewNavigation.TxtSystemNote is not null &&
+            string.IsNullOrWhiteSpace(ViewNavigation.TxtSystemNote.Text))
         {
-            TxtSystemNote.Text = intel.RemoteComment;
+            ViewNavigation.TxtSystemNote.Text = intel.RemoteComment;
             lock (ConfigService.StateSyncRoot)
             {
                 _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -579,7 +579,7 @@ public partial class MainWindow
 
     private void RefreshJournalHistoryList()
     {
-        if (CmbJournalHistoryFiles is null)
+        if (ViewActivity.CmbJournalHistoryFiles is null)
             return;
 
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
@@ -602,13 +602,13 @@ public partial class MainWindow
             }
         }
 
-        string current = CmbJournalHistoryFiles.SelectedValue as string ?? "";
+        string current = ViewActivity.CmbJournalHistoryFiles.SelectedValue as string ?? "";
         bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
         try
         {
-            CmbJournalHistoryFiles.ItemsSource = options;
-            CmbJournalHistoryFiles.SelectedValue = options.Any(o => o.Key == current) ? current : "";
+            ViewActivity.CmbJournalHistoryFiles.ItemsSource = options;
+            ViewActivity.CmbJournalHistoryFiles.SelectedValue = options.Any(o => o.Key == current) ? current : "";
         }
         finally
         {
@@ -616,17 +616,17 @@ public partial class MainWindow
         }
     }
 
-    private void BtnRefreshJournalHistory_Click(object sender, RoutedEventArgs e)
+    internal void BtnRefreshJournalHistory_Click(object sender, RoutedEventArgs e)
     {
         RefreshJournalHistoryList();
     }
 
-    private void CmbJournalHistoryFiles_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbJournalHistoryFiles_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _fileWatcher is null || CmbJournalHistoryFiles is null || GridJournal is null)
+        if (_suppressEvents || _fileWatcher is null || ViewActivity.CmbJournalHistoryFiles is null || ViewActivity.GridJournal is null)
             return;
 
-        string selectedPath = CmbJournalHistoryFiles.SelectedValue as string ?? "";
+        string selectedPath = ViewActivity.CmbJournalHistoryFiles.SelectedValue as string ?? "";
         if (string.IsNullOrWhiteSpace(selectedPath))
         {
             _viewingHistoricalJournal = false;
@@ -636,22 +636,22 @@ public partial class MainWindow
 
         _viewingHistoricalJournal = true;
         var entries = EliteFileWatcherService.LoadHistoricalJournal(selectedPath);
-        GridJournal.ItemsSource = entries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
+        ViewActivity.GridJournal.ItemsSource = entries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
     }
 
-    private void BtnExportJournalCsv_Click(object sender, RoutedEventArgs e)
+    internal void BtnExportJournalCsv_Click(object sender, RoutedEventArgs e)
     {
         ExportJournalCurrentView(asJson: false);
     }
 
-    private void BtnExportJournalJson_Click(object sender, RoutedEventArgs e)
+    internal void BtnExportJournalJson_Click(object sender, RoutedEventArgs e)
     {
         ExportJournalCurrentView(asJson: true);
     }
 
     private void ExportJournalCurrentView(bool asJson)
     {
-        var rows = (GridJournal.ItemsSource as IEnumerable<JournalEntryView>)?.ToList() ?? new List<JournalEntryView>();
+        var rows = (ViewActivity.GridJournal.ItemsSource as IEnumerable<JournalEntryView>)?.ToList() ?? new List<JournalEntryView>();
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
             FileName = $"HUDnopy_Journal_{DateTime.Now:yyyyMMdd_HHmmss}",
@@ -726,8 +726,8 @@ public partial class MainWindow
         if (TxtGalaxyStatusSummary is not null)
             TxtGalaxyStatusSummary.Text = string.Format(flight["galaxyServerStatus"], serverText, tickShort);
 
-        if (TxtBgsTickInfo is not null)
-            TxtBgsTickInfo.Text = tickFull;
+        if (ViewNavigation.TxtBgsTickInfo is not null)
+            ViewNavigation.TxtBgsTickInfo.Text = tickFull;
     }
 
     private async void BtnRefreshGalaxyStatus_Click(object sender, RoutedEventArgs e) =>
@@ -806,7 +806,7 @@ public partial class MainWindow
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
 
-        if (TxtCarrierUpkeepRunway is not null)
+        if (ViewNavigation.TxtCarrierUpkeepRunway is not null)
         {
             if (s.Carrier?.Balance is long bal && bal > 0)
             {
@@ -816,7 +816,7 @@ public partial class MainWindow
                 double weeksBase = bal / baseWeeklyUpkeep;
                 double weeksTypical = bal / typicalWeeklyUpkeep;
                 double monthsTypical = weeksTypical / 4.345;
-                TxtCarrierUpkeepRunway.Text = string.Format(
+                ViewNavigation.TxtCarrierUpkeepRunway.Text = string.Format(
                     culture,
                     flight["carrierUpkeepRunway"],
                     Math.Floor(weeksBase).ToString("N0", culture),
@@ -825,11 +825,11 @@ public partial class MainWindow
             }
             else
             {
-                TxtCarrierUpkeepRunway.Text = "";
+                ViewNavigation.TxtCarrierUpkeepRunway.Text = "";
             }
         }
 
-        if (TxtCarrierJumpCountdown is null)
+        if (ViewNavigation.TxtCarrierJumpCountdown is null)
             return;
 
         if (s.Carrier?.DepartureTime is DateTimeOffset dep)
@@ -843,8 +843,8 @@ public partial class MainWindow
             TimeSpan rem = dep - DateTimeOffset.UtcNow;
             if (rem > TimeSpan.Zero)
             {
-                TxtCarrierJumpCountdown.Text = $"⏱ T-{(int)rem.TotalMinutes:D2}:{rem.Seconds:D2}";
-                TxtCarrierJumpCountdown.Visibility = Visibility.Visible;
+                ViewNavigation.TxtCarrierJumpCountdown.Text = $"⏱ T-{(int)rem.TotalMinutes:D2}:{rem.Seconds:D2}";
+                ViewNavigation.TxtCarrierJumpCountdown.Visibility = Visibility.Visible;
 
                 int stage = rem.TotalMinutes <= 1.0 ? 3 : rem.TotalMinutes <= 3.3 ? 2 : rem.TotalMinutes <= 10.0 ? 1 : 0;
                 if (stage > _lastCarrierCountdownStage)
@@ -857,7 +857,7 @@ public partial class MainWindow
             }
         }
 
-        TxtCarrierJumpCountdown.Visibility = Visibility.Collapsed;
+        ViewNavigation.TxtCarrierJumpCountdown.Visibility = Visibility.Collapsed;
     }
 
     private ExpeditionStatsSnapshot? _lastExpeditionStats;
@@ -872,13 +872,13 @@ public partial class MainWindow
         RefreshDesktopDeckLiveStatesIfVisible(s);
     }
 
-    private async void BtnAnalyzeExpeditionHistory_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnAnalyzeExpeditionHistory_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Analyze Expedition History", async () =>
         {
-            if (BtnAnalyzeExpeditionHistory is null || TxtExpeditionSummary is null)
+            if (ViewActivity.BtnAnalyzeExpeditionHistory is null || ViewActivity.TxtExpeditionSummary is null)
                 return;
 
-            BtnAnalyzeExpeditionHistory.IsEnabled = false;
+            ViewActivity.BtnAnalyzeExpeditionHistory.IsEnabled = false;
             try
             {
                 string folder = _configService.Current.JournalFolderPath;
@@ -887,7 +887,7 @@ public partial class MainWindow
 
                 var ops = OperationsTranslations.ForLanguage(_uiLanguage);
                 var culture = UiCulture;
-                TxtExpeditionSummary.Text = string.Format(
+                ViewActivity.TxtExpeditionSummary.Text = string.Format(
                     culture,
                     ops["expeditionSummary"],
                     stats.JournalsScanned,
@@ -900,17 +900,17 @@ public partial class MainWindow
                     stats.OrganicsAnalysed,
                     stats.MissionsCompleted,
                     stats.TotalBountiesAndSalesCredits.ToString("N0", culture));
-                TxtExpeditionSummary.Visibility = Visibility.Visible;
-                if (BtnExportExpeditionMarkdown is not null)
-                    BtnExportExpeditionMarkdown.IsEnabled = stats.JournalsScanned > 0;
+                ViewActivity.TxtExpeditionSummary.Visibility = Visibility.Visible;
+                if (ViewActivity.BtnExportExpeditionMarkdown is not null)
+                    ViewActivity.BtnExportExpeditionMarkdown.IsEnabled = stats.JournalsScanned > 0;
             }
             finally
             {
-                BtnAnalyzeExpeditionHistory.IsEnabled = true;
+                ViewActivity.BtnAnalyzeExpeditionHistory.IsEnabled = true;
             }
         });
 
-    private void BtnExportExpeditionMarkdown_Click(object sender, RoutedEventArgs e)
+    internal void BtnExportExpeditionMarkdown_Click(object sender, RoutedEventArgs e)
     {
         if (_lastExpeditionStats is null)
             return;
@@ -979,3 +979,4 @@ public partial class MainWindow
     }
 
 }
+

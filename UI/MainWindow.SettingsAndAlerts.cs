@@ -50,28 +50,29 @@ public partial class MainWindow
 
     private void ApplyAlertToolbarLocalization(IReadOnlyDictionary<string, string> text)
     {
-        if (LblCargoFullThreshold is not null) LblCargoFullThreshold.Text = text["cargoFullThreshold"];
-        if (LblFsdHealthThreshold is not null) LblFsdHealthThreshold.Text = text["fsdHealthThreshold"];
-        if (LblHighGravityThreshold is not null) LblHighGravityThreshold.Text = text["highGravityThreshold"];
-        if (LblAlertToastDuration is not null) LblAlertToastDuration.Text = text["toastDurationTitle"];
-        if (ChkSuppressInfoAlertsInCombat is not null) ChkSuppressInfoAlertsInCombat.Content = text["suppressInfoCombat"];
+        if (_settingsView is not { } sv) return;
+        if (sv.LblCargoFullThreshold is not null) sv.LblCargoFullThreshold.Text = text["cargoFullThreshold"];
+        if (sv.LblFsdHealthThreshold is not null) sv.LblFsdHealthThreshold.Text = text["fsdHealthThreshold"];
+        if (sv.LblHighGravityThreshold is not null) sv.LblHighGravityThreshold.Text = text["highGravityThreshold"];
+        if (sv.LblAlertToastDuration is not null) sv.LblAlertToastDuration.Text = text["toastDurationTitle"];
+        if (sv.ChkSuppressInfoAlertsInCombat is not null) sv.ChkSuppressInfoAlertsInCombat.Content = text["suppressInfoCombat"];
         if (BtnDismissAlertBanner is not null)
         {
             BtnDismissAlertBanner.ToolTip = text["dismissBannerTip"];
             System.Windows.Automation.AutomationProperties.SetName(BtnDismissAlertBanner, text["dismissBannerTip"]);
         }
 
-        if (LblAlertPreset is not null) LblAlertPreset.Text = text["presetLabel"];
-        if (BtnApplyAlertPreset is not null) BtnApplyAlertPreset.Content = text["applyPreset"];
-        if (TxtAlertSearch is not null) TxtAlertSearch.ToolTip = text["searchPlaceholder"];
+        if (sv.LblAlertPreset is not null) sv.LblAlertPreset.Text = text["presetLabel"];
+        if (sv.BtnApplyAlertPreset is not null) sv.BtnApplyAlertPreset.Content = text["applyPreset"];
+        if (sv.TxtAlertSearch is not null) sv.TxtAlertSearch.ToolTip = text["searchPlaceholder"];
 
         bool prevSuppress = _suppressEvents;
         _suppressEvents = true;
         try
         {
-            if (CmbAlertPreset is not null)
+            if (sv.CmbAlertPreset is not null)
             {
-                string selectedPreset = CmbAlertPreset.SelectedValue as string ?? "critical";
+                string selectedPreset = sv.CmbAlertPreset.SelectedValue as string ?? "critical";
                 var presets = new FilterOption[]
                 {
                     new("critical", text["presetCritical"]),
@@ -82,9 +83,9 @@ public partial class MainWindow
                     new("all", text["presetAll"]),
                     new("visual", text["presetVisualOnly"])
                 };
-                CmbAlertPreset.ItemsSource = presets;
-                CmbAlertPreset.SelectedValue = selectedPreset;
-                SizeComboBoxToLongestItem(CmbAlertPreset, presets.Select(p => p.Label));
+                sv.CmbAlertPreset.ItemsSource = presets;
+                sv.CmbAlertPreset.SelectedValue = selectedPreset;
+                SizeComboBoxToLongestItem(sv.CmbAlertPreset, presets.Select(p => p.Label));
             }
         }
         finally
@@ -95,6 +96,7 @@ public partial class MainWindow
 
     private void BuildAlertSettingsGrid()
     {
+        if (_settingsView is not { } sv) return;
         var text = AlertControlTranslations.ForLanguage(_uiLanguage);
         ApplyAlertToolbarLocalization(text);
         _alertVisualRowControls.Clear();
@@ -111,7 +113,7 @@ public partial class MainWindow
             .Select(profile => new AlertSoundProfileOption(profile.Id, SoundProfileTranslations.Name(profile.Id, profile.Name, _uiLanguage)))
             .ToList();
 
-        AlertSettingsGrid.Children.Clear();
+        sv.AlertSettingsGrid.Children.Clear();
 
         var allDefinitions = AlertDefinitions.ForLanguage(_uiLanguage);
         var categories = new (string Key, HashSet<string> Ids)[]
@@ -152,7 +154,7 @@ public partial class MainWindow
 
         if (orderedGroups.Count == 0)
         {
-            AlertSettingsGrid.Children.Add(new TextBlock
+            sv.AlertSettingsGrid.Children.Add(new TextBlock
             {
                 Text = "🔍 —",
                 Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
@@ -451,7 +453,7 @@ public partial class MainWindow
                 };
                 catBorder.SetResourceReference(Border.BackgroundProperty, "HudPanelAltBrush");
                 catBorder.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
-                AlertSettingsGrid.Children.Add(catBorder);
+                sv.AlertSettingsGrid.Children.Add(catBorder);
             }
         }
         finally
@@ -459,7 +461,7 @@ public partial class MainWindow
             _restoringSettingsAccordion = prevRestoring;
         }
 
-        ScheduleDesktopFontScale(AlertSettingsGrid);
+        ScheduleDesktopFontScale(sv.AlertSettingsGrid);
     }
 
     private int CountActiveAlerts(IEnumerable<string> alertIds) =>
@@ -512,7 +514,8 @@ public partial class MainWindow
             }
             _configService.Save();
             BuildAlertSettingsGrid();
-            ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+            if (_settingsView is { } sv)
+                ApplyDesktopFontScale(_desktopFontScale, sv.AlertSettingsGrid);
         };
         return checkBox;
     }
@@ -667,7 +670,8 @@ public partial class MainWindow
 
     private void RefreshSoundDirectories()
     {
-        LstSoundDirectories.ItemsSource = _configService.Current.AlertSoundDirectories.ToArray();
+        if (_settingsView is not { } sv) return;
+        sv.LstSoundDirectories.ItemsSource = _configService.Current.AlertSoundDirectories.ToArray();
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         var messages = new List<string>();
         if (_alertSoundService.MigratedProfileCount > 0)
@@ -680,7 +684,7 @@ public partial class MainWindow
             SetStatusBarMessage(joined);
     }
 
-    private void BtnAddSoundDirectory_Click(object sender, RoutedEventArgs e)
+    internal void BtnAddSoundDirectory_Click(object sender, RoutedEventArgs e)
     {
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         using var dialog = new Forms.FolderBrowserDialog { Description = text["soundDirBrowse"] };
@@ -695,9 +699,10 @@ public partial class MainWindow
         SaveSoundDirectories(_configService.Current.AlertSoundDirectories.Append(directory));
     }
 
-    private void BtnRemoveSoundDirectory_Click(object sender, RoutedEventArgs e)
+    internal void BtnRemoveSoundDirectory_Click(object sender, RoutedEventArgs e)
     {
-        if (LstSoundDirectories.SelectedItem is not string directory)
+        if (_settingsView is not { } sv) return;
+        if (sv.LstSoundDirectories.SelectedItem is not string directory)
         {
             string msg = SettingsTranslations.ForLanguage(_uiLanguage)["soundDirSelect"];
             SetStatusBarMessage($"⚠ {msg}");
@@ -722,27 +727,33 @@ public partial class MainWindow
         }
     }
 
-    private void BtnRefreshSoundDirectories_Click(object sender, RoutedEventArgs e) => ReloadSoundDirectories();
+    internal void BtnRefreshSoundDirectories_Click(object sender, RoutedEventArgs e) => ReloadSoundDirectories();
 
     private void ReloadSoundDirectories()
     {
         _alertSoundService.ReloadProfiles();
         RefreshSoundDirectories();
         BuildAlertSettingsGrid();
-        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+        if (_settingsView is { } sv)
+            ApplyDesktopFontScale(_desktopFontScale, sv.AlertSettingsGrid);
     }
 
     private async Task LoadAlertSpeechVoicesAsync(string selectedVoice)
     {
-        CmbAlertVoice.IsEnabled = false;
-        TxtAlertVoiceStatus.Text = SettingsTranslations.ForLanguage(_uiLanguage)["searchingVoices"];
+        if (_settingsView is { } svPre)
+        {
+            svPre.CmbAlertVoice.IsEnabled = false;
+            svPre.TxtAlertVoiceStatus.Text = SettingsTranslations.ForLanguage(_uiLanguage)["searchingVoices"];
+        }
         _installedVoiceNames = await Task.Run(_alertSpeechService.GetInstalledVoiceNames);
         ApplySpeechVoiceOptions(selectedVoice);
     }
 
     private void ApplySpeechVoiceOptions(string selectedVoice)
     {
-        var installedVoices = _installedVoiceNames ?? throw new InvalidOperationException("Speech voices not initialized.");
+        if (_installedVoiceNames is null || _settingsView is not { } sv)
+            return;
+        var installedVoices = _installedVoiceNames;
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         bool wasSuppressed = _suppressEvents;
         _suppressEvents = true;
@@ -754,13 +765,13 @@ public partial class MainWindow
 
         try
         {
-            CmbAlertVoice.ItemsSource = voiceOptions;
-            CmbAlertVoice.SelectedValue = installedVoices.Contains(selectedVoice, StringComparer.OrdinalIgnoreCase)
+            sv.CmbAlertVoice.ItemsSource = voiceOptions;
+            sv.CmbAlertVoice.SelectedValue = installedVoices.Contains(selectedVoice, StringComparer.OrdinalIgnoreCase)
                 ? selectedVoice
                 : "";
-            CmbAlertVoice.IsEnabled = installedVoices.Count > 0;
-            SizeComboBoxToLongestItem(CmbAlertVoice, voiceOptions.Select(option => option.DisplayName));
-            TxtAlertVoiceStatus.Text = installedVoices.Count == 0
+            sv.CmbAlertVoice.IsEnabled = installedVoices.Count > 0;
+            SizeComboBoxToLongestItem(sv.CmbAlertVoice, voiceOptions.Select(option => option.DisplayName));
+            sv.TxtAlertVoiceStatus.Text = installedVoices.Count == 0
                 ? text["noVoices"]
                 : string.Format(text["voicesAvailable"], installedVoices.Count);
         }
@@ -770,19 +781,21 @@ public partial class MainWindow
         }
     }
 
-    private void CmbAlertVoice_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAlertVoice_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || CmbAlertVoice.SelectedValue is not string voiceName)
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || sv.CmbAlertVoice.SelectedValue is not string voiceName)
             return;
 
         _configService.Current.SpeechVoiceName = voiceName;
         _configService.Save();
     }
 
-    private void BtnTestAlertVoice_Click(object sender, RoutedEventArgs e)
+    internal void BtnTestAlertVoice_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         bool isPiper = string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase);
-        if (isPiper || CmbAlertVoice.IsEnabled)
+        if (isPiper || sv.CmbAlertVoice.IsEnabled)
         {
             _alertSpeechService.SpeakTest();
             SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["voiceTestRequested"]);
@@ -822,9 +835,10 @@ public partial class MainWindow
             ShowAlertToast(previewNotification);
     }
 
-    private void BtnApplyAlertPreset_Click(object sender, RoutedEventArgs e)
+    internal void BtnApplyAlertPreset_Click(object sender, RoutedEventArgs e)
     {
-        if (CmbAlertPreset?.SelectedValue is not string preset)
+        if (_settingsView is not { } sv) return;
+        if (sv.CmbAlertPreset?.SelectedValue is not string preset)
             return;
 
         var criticalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -909,36 +923,39 @@ public partial class MainWindow
 
         _configService.Save();
         BuildAlertSettingsGrid();
-        ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+        ApplyDesktopFontScale(_desktopFontScale, sv.AlertSettingsGrid);
     }
 
-    private void TxtAlertSearch_TextChanged(object sender, TextChangedEventArgs e)
+    internal void TxtAlertSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_suppressEvents || TxtAlertSearch is null)
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || sv.TxtAlertSearch is null)
             return;
-        _alertSearchText = TxtAlertSearch.Text ?? string.Empty;
-        if (BtnClearAlertSearch is not null)
-            BtnClearAlertSearch.Visibility = string.IsNullOrEmpty(_alertSearchText) ? Visibility.Collapsed : Visibility.Visible;
+        _alertSearchText = sv.TxtAlertSearch.Text ?? string.Empty;
+        if (sv.BtnClearAlertSearch is not null)
+            sv.BtnClearAlertSearch.Visibility = string.IsNullOrEmpty(_alertSearchText) ? Visibility.Collapsed : Visibility.Visible;
         DebounceSearch(() =>
         {
             BuildAlertSettingsGrid();
-            ApplyDesktopFontScale(_desktopFontScale, AlertSettingsGrid);
+            ApplyDesktopFontScale(_desktopFontScale, sv.AlertSettingsGrid);
         });
     }
 
-    private void BtnClearAlertSearch_Click(object sender, RoutedEventArgs e)
+    internal void BtnClearAlertSearch_Click(object sender, RoutedEventArgs e)
     {
-        if (TxtAlertSearch is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtAlertSearch is null)
             return;
-        TxtAlertSearch.Text = string.Empty;
-        TxtAlertSearch.Focus();
+        sv.TxtAlertSearch.Text = string.Empty;
+        sv.TxtAlertSearch.Focus();
     }
 
-    private void ChkSuppressInfoAlertsInCombat_Click(object sender, RoutedEventArgs e)
+    internal void ChkSuppressInfoAlertsInCombat_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || ChkSuppressInfoAlertsInCombat is null)
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.ChkSuppressInfoAlertsInCombat is null)
             return;
-        _configService.Current.SuppressInfoAlertsInCombat = ChkSuppressInfoAlertsInCombat.IsChecked == true;
+        _configService.Current.SuppressInfoAlertsInCombat = sv.ChkSuppressInfoAlertsInCombat.IsChecked == true;
         _configService.Save();
     }
 
@@ -956,24 +973,26 @@ public partial class MainWindow
         _alertService.DismissActiveAlert(_alertBannerTopId);
     }
 
-    private void SldHighGravityThreshold_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldHighGravityThreshold_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (TxtHighGravityThresholdVal is null || SldHighGravityThreshold is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtHighGravityThresholdVal is null || sv.SldHighGravityThreshold is null)
             return;
-        double grav = Math.Round(Math.Clamp(SldHighGravityThreshold.Value, 0.5, 5.0), 1);
-        TxtHighGravityThresholdVal.Text = $"{grav:F1} G";
+        double grav = Math.Round(Math.Clamp(sv.SldHighGravityThreshold.Value, 0.5, 5.0), 1);
+        sv.TxtHighGravityThresholdVal.Text = $"{grav:F1} G";
         if (_suppressEvents || _configService is null)
             return;
         _configService.Current.HighGravityThresholdG = grav;
         _configService.Save();
     }
 
-    private void SldAlertToastDuration_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldAlertToastDuration_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (TxtAlertToastDurationVal is null || SldAlertToastDuration is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtAlertToastDurationVal is null || sv.SldAlertToastDuration is null)
             return;
-        int sec = Math.Clamp((int)Math.Round(SldAlertToastDuration.Value), 3, 15);
-        TxtAlertToastDurationVal.Text = $"{sec} s";
+        int sec = Math.Clamp((int)Math.Round(sv.SldAlertToastDuration.Value), 3, 15);
+        sv.TxtAlertToastDurationVal.Text = $"{sec} s";
         if (_suppressEvents || _configService is null)
             return;
         _configService.Current.AlertToastDurationSeconds = sec;
@@ -991,11 +1010,12 @@ public partial class MainWindow
 
     private void PreviewAlertVoice_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (sender is not System.Windows.Controls.Button { Tag: AlertDefinition definition })
             return;
 
         bool isPiper = string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase);
-        if (!isPiper && !CmbAlertVoice.IsEnabled)
+        if (!isPiper && !sv.CmbAlertVoice.IsEnabled)
         {
             SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["voicesUnavailable"]}");
             return;
@@ -1005,13 +1025,14 @@ public partial class MainWindow
         SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["voiceTestRequested"]);
     }
 
-    private void SldAlertSoundVolume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldAlertSoundVolume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (TxtAlertSoundVolume is null || _configService is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtAlertSoundVolume is null || _configService is null)
             return;
 
-        int volume = (int)SldAlertSoundVolume.Value;
-        TxtAlertSoundVolume.Text = $"{volume} %";
+        int volume = (int)sv.SldAlertSoundVolume.Value;
+        sv.TxtAlertSoundVolume.Text = $"{volume} %";
         if (_suppressEvents || _configService.Current.AudioAlertsMuted)
             return;
 
@@ -1020,8 +1041,8 @@ public partial class MainWindow
         _suppressEvents = true;
         try
         {
-            if (SldMixerAlerts is not null) SldMixerAlerts.Value = volume;
-            if (TxtMixerAlertsVal is not null) TxtMixerAlertsVal.Text = $"{volume} %";
+            if (sv.SldMixerAlerts is not null) sv.SldMixerAlerts.Value = volume;
+            if (sv.TxtMixerAlertsVal is not null) sv.TxtMixerAlertsVal.Text = $"{volume} %";
         }
         finally
         {
@@ -1033,13 +1054,14 @@ public partial class MainWindow
             : string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["volumeChanged"], volume));
     }
 
-    private void SldSpeechRate_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldSpeechRate_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (TxtSpeechRate is null || SldSpeechRate is null || _configService is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtSpeechRate is null || sv.SldSpeechRate is null || _configService is null)
             return;
 
-        int rate = (int)SldSpeechRate.Value;
-        TxtSpeechRate.Text = rate.ToString("+0;-0;0");
+        int rate = (int)sv.SldSpeechRate.Value;
+        sv.TxtSpeechRate.Text = rate.ToString("+0;-0;0");
         if (_suppressEvents)
             return;
 
@@ -1054,8 +1076,8 @@ public partial class MainWindow
             _suppressEvents = true;
             try
             {
-                SldSpeechRate.Value = previous;
-                TxtSpeechRate.Text = previous.ToString("+0;-0;0");
+                sv.SldSpeechRate.Value = previous;
+                sv.TxtSpeechRate.Text = previous.ToString("+0;-0;0");
             }
             finally
             {
@@ -1068,41 +1090,44 @@ public partial class MainWindow
 
     private void UpdateSpeechQueueUi()
     {
-        if (CmbSpeechQueueMode is null || SpeechExpirationPanel is null || TxtSpeechExpiration is null || SldSpeechExpiration is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.CmbSpeechQueueMode is null || sv.SpeechExpirationPanel is null || sv.TxtSpeechExpiration is null || sv.SldSpeechExpiration is null)
             return;
 
-        string mode = CmbSpeechQueueMode.SelectedValue as string ?? _configService.Current.SpeechQueueMode;
-        SpeechExpirationPanel.Visibility = string.Equals(mode, "tactical", StringComparison.Ordinal)
+        string mode = sv.CmbSpeechQueueMode.SelectedValue as string ?? _configService.Current.SpeechQueueMode;
+        sv.SpeechExpirationPanel.Visibility = string.Equals(mode, "tactical", StringComparison.Ordinal)
             ? Visibility.Visible
             : Visibility.Collapsed;
-        if (SpeechExpirationPanel.Visibility == Visibility.Visible)
-            ScheduleDesktopFontScale(SpeechExpirationPanel);
+        if (sv.SpeechExpirationPanel.Visibility == Visibility.Visible)
+            ScheduleDesktopFontScale(sv.SpeechExpirationPanel);
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
-        TxtSpeechExpiration.Text = string.Format(text["voiceSecondsFormat"], (int)SldSpeechExpiration.Value);
-        SizeComboBoxToLongestItem(CmbSpeechQueueMode,
-            CmbSpeechQueueMode.Items.OfType<System.Windows.Controls.ComboBoxItem>().Select(item => item.Content as string ?? ""));
+        sv.TxtSpeechExpiration.Text = string.Format(text["voiceSecondsFormat"], (int)sv.SldSpeechExpiration.Value);
+        SizeComboBoxToLongestItem(sv.CmbSpeechQueueMode,
+            sv.CmbSpeechQueueMode.Items.OfType<System.Windows.Controls.ComboBoxItem>().Select(item => item.Content as string ?? ""));
     }
 
-    private void CmbSpeechQueueMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbSpeechQueueMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (CmbSpeechQueueMode is null || _configService is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.CmbSpeechQueueMode is null || _configService is null)
             return;
 
         UpdateSpeechQueueUi();
-        if (_suppressEvents || CmbSpeechQueueMode.SelectedValue is not string mode)
+        if (_suppressEvents || sv.CmbSpeechQueueMode.SelectedValue is not string mode)
             return;
 
         _configService.Current.SpeechQueueMode = mode;
         _configService.Save();
     }
 
-    private void SldSpeechExpiration_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldSpeechExpiration_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (TxtSpeechExpiration is null || SldSpeechExpiration is null || _configService is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtSpeechExpiration is null || sv.SldSpeechExpiration is null || _configService is null)
             return;
 
-        int seconds = (int)SldSpeechExpiration.Value;
-        TxtSpeechExpiration.Text = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["voiceSecondsFormat"], seconds);
+        int seconds = (int)sv.SldSpeechExpiration.Value;
+        sv.TxtSpeechExpiration.Text = string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["voiceSecondsFormat"], seconds);
         if (_suppressEvents)
             return;
 
@@ -1230,13 +1255,14 @@ public partial class MainWindow
         _alertToastId = null;
     }
 
-    private void ChkStartMinimizedToTray_Click(object sender, RoutedEventArgs e)
+    internal void ChkStartMinimizedToTray_Click(object sender, RoutedEventArgs e)
     {
-        _configService.Current.StartMinimizedToTray = ChkStartMinimizedToTray.IsChecked == true;
+        if (_settingsView is not { } sv) return;
+        _configService.Current.StartMinimizedToTray = sv.ChkStartMinimizedToTray.IsChecked == true;
         _configService.Save();
     }
 
-    private void ResponsiveGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    internal void ResponsiveGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (sender is UniformGrid grid && e.NewSize.Width > 0 && double.IsFinite(e.NewSize.Width) &&
             double.TryParse(grid.Tag?.ToString(), out double minimum) && minimum > 0)
@@ -1246,13 +1272,13 @@ public partial class MainWindow
         }
     }
 
-    private void ResponsiveSplit_SizeChanged(object sender, SizeChangedEventArgs e)
+    internal void ResponsiveSplit_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (sender is Grid grid)
             UpdateResponsiveSplit(grid);
     }
 
-    private void BtnStepSlider_Click(object sender, RoutedEventArgs e)
+    internal void BtnStepSlider_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not System.Windows.Controls.Button { Tag: string tag })
             return;
@@ -1263,7 +1289,7 @@ public partial class MainWindow
             slider.Value = Math.Clamp(slider.Value + delta, slider.Minimum, slider.Maximum);
     }
 
-    private void BtnStepNumberBox_Click(object sender, RoutedEventArgs e)
+    internal void BtnStepNumberBox_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not System.Windows.Controls.Button { Tag: string tag })
             return;
@@ -1345,16 +1371,16 @@ public partial class MainWindow
         }
     }
 
-    private void NavigationActionsGrid_SizeChanged(object sender, SizeChangedEventArgs e) =>
+    internal void NavigationActionsGrid_SizeChanged(object sender, SizeChangedEventArgs e) =>
         UpdateNavigationActionsColumns();
 
     private void UpdateNavigationActionsColumns()
     {
-        if (NavigationActionsGrid is null || NavigationActionsGrid.ActualWidth <= 0)
+        if (ViewNavigation.NavigationActionsGrid is null || ViewNavigation.NavigationActionsGrid.ActualWidth <= 0)
             return;
 
         double requiredWidth = 0;
-        foreach (var button in NavigationActionsGrid.Children.OfType<System.Windows.Controls.Button>())
+        foreach (var button in ViewNavigation.NavigationActionsGrid.Children.OfType<System.Windows.Controls.Button>())
         {
             var label = new TextBlock
             {
@@ -1369,8 +1395,8 @@ public partial class MainWindow
             requiredWidth = Math.Max(requiredWidth, label.DesiredSize.Width + button.Padding.Left + button.Padding.Right +
                 button.BorderThickness.Left + button.BorderThickness.Right + button.Margin.Left + button.Margin.Right);
         }
-        double width = NavigationActionsGrid.ActualWidth;
-        NavigationActionsGrid.Columns = width >= requiredWidth * 4 ? 4 : width >= requiredWidth * 2 ? 2 : 1;
+        double width = ViewNavigation.NavigationActionsGrid.ActualWidth;
+        ViewNavigation.NavigationActionsGrid.Columns = width >= requiredWidth * 4 ? 4 : width >= requiredWidth * 2 ? 2 : 1;
     }
 
     private void RefreshHeaderModules(ShipState state)
@@ -1405,17 +1431,18 @@ public partial class MainWindow
 
     private void RefreshHeaderOptions()
     {
+        if (_settingsView is not { } sv) return;
         var dashboard = DashboardTranslations.ForLanguage(_uiLanguage);
         var allModules = HeaderTelemetry.Present(_fileWatcher.State, _configService.Current, _uiLanguage);
         int enabledCount = allModules.Count(m => m.Enabled);
-        LblHeaderModules.Text = $"{dashboard["headerModules"]} ({enabledCount}/{allModules.Count})";
+        sv.LblHeaderModules.Text = $"{dashboard["headerModules"]} ({enabledCount}/{allModules.Count})";
 
-        if (BtnHeaderPresetEssential is not null) BtnHeaderPresetEssential.Content = dashboard["headerPresetEssential"];
-        if (BtnHeaderPresetAll is not null) BtnHeaderPresetAll.Content = dashboard["headerPresetAll"];
-        if (BtnHeaderPresetNone is not null) BtnHeaderPresetNone.Content = dashboard["headerPresetNone"];
+        if (sv.BtnHeaderPresetEssential is not null) sv.BtnHeaderPresetEssential.Content = dashboard["headerPresetEssential"];
+        if (sv.BtnHeaderPresetAll is not null) sv.BtnHeaderPresetAll.Content = dashboard["headerPresetAll"];
+        if (sv.BtnHeaderPresetNone is not null) sv.BtnHeaderPresetNone.Content = dashboard["headerPresetNone"];
 
-        var chipStyle = ExpHeaderModules.TryFindResource("HeaderModuleChipStyle") as Style;
-        HeaderModuleOptions.Children.Clear();
+        var chipStyle = sv.ExpHeaderModules.TryFindResource("HeaderModuleChipStyle") as Style;
+        sv.HeaderModuleOptions.Children.Clear();
         foreach (var module in allModules)
         {
             string icon = HeaderModuleIcons.TryGetValue(module.Id, out string? glyph) ? $"{glyph} " : "";
@@ -1430,20 +1457,21 @@ public partial class MainWindow
                 Tag = module.Id,
                 IsChecked = module.Enabled,
                 ToolTip = module.Label,
-                MaxWidth = Math.Max(140, HeaderModuleOptions.ActualWidth - 8)
+                MaxWidth = Math.Max(140, sv.HeaderModuleOptions.ActualWidth - 8)
             };
             chip.Click += HeaderModule_Click;
-            HeaderModuleOptions.Children.Add(chip);
+            sv.HeaderModuleOptions.Children.Add(chip);
         }
 
-        if (ExpHeaderModules.IsExpanded)
-            ScheduleDesktopFontScale(HeaderModuleOptions);
+        if (sv.ExpHeaderModules.IsExpanded)
+            ScheduleDesktopFontScale(sv.HeaderModuleOptions);
 
         RefreshSettingsExpanderSummaries();
     }
 
     private void RefreshSettingsExpanderSummaries()
     {
+        if (_settingsView is not { } sv) return;
         if (_configService is null)
             return;
 
@@ -1452,29 +1480,29 @@ public partial class MainWindow
         string on = t["statusOn"];
         string off = t["statusOff"];
 
-        if (LblExpIntFrontier is not null)
-            LblExpIntFrontier.Text = $"{t["extGroupFrontierTitle"]} ({(cfg.EnableFrontierCapi ? on : off)})";
-        if (LblExpIntEdsm is not null)
-            LblExpIntEdsm.Text = $"EDSM ({(cfg.EnableEdsmSync ? on : off)})";
-        if (LblExpIntInara is not null)
-            LblExpIntInara.Text = $"Inara ({(cfg.EnableInaraSync ? on : off)})";
-        if (LblExpIntCommunity is not null)
+        if (sv.LblExpIntFrontier is not null)
+            sv.LblExpIntFrontier.Text = $"{t["extGroupFrontierTitle"]} ({(cfg.EnableFrontierCapi ? on : off)})";
+        if (sv.LblExpIntEdsm is not null)
+            sv.LblExpIntEdsm.Text = $"EDSM ({(cfg.EnableEdsmSync ? on : off)})";
+        if (sv.LblExpIntInara is not null)
+            sv.LblExpIntInara.Text = $"Inara ({(cfg.EnableInaraSync ? on : off)})";
+        if (sv.LblExpIntCommunity is not null)
         {
             int count = (cfg.EnableEddnUpload ? 1 : 0) + (cfg.EnableCanonnUpload ? 1 : 0);
-            LblExpIntCommunity.Text = $"{t["extGroupCommunityTitle"]} ({count}/2)";
+            sv.LblExpIntCommunity.Text = $"{t["extGroupCommunityTitle"]} ({count}/2)";
         }
-        if (LblExpIntSpansh is not null)
+        if (sv.LblExpIntSpansh is not null)
         {
             int count = (cfg.EnableSpanshSystemData ? 1 : 0) + (cfg.EnableEdastroDssa ? 1 : 0) +
                         (cfg.EnableArdentMarketApi ? 1 : 0) + (cfg.EnableGalpedia ? 1 : 0);
-            LblExpIntSpansh.Text = $"{t["extGroupSpanshTitle"]} ({count}/4)";
+            sv.LblExpIntSpansh.Text = $"{t["extGroupSpanshTitle"]} ({count}/4)";
         }
-        if (LblExpIntBgs is not null)
-            LblExpIntBgs.Text = $"{t["extGroupBgsTitle"]} ({(cfg.EnableEliteBgsWatchlist ? on : off)})";
-        if (LblExpIntDiscord is not null)
-            LblExpIntDiscord.Text = $"Discord ({(cfg.EnableDiscord ? on : off)})";
+        if (sv.LblExpIntBgs is not null)
+            sv.LblExpIntBgs.Text = $"{t["extGroupBgsTitle"]} ({(cfg.EnableEliteBgsWatchlist ? on : off)})";
+        if (sv.LblExpIntDiscord is not null)
+            sv.LblExpIntDiscord.Text = $"Discord ({(cfg.EnableDiscord ? on : off)})";
 
-        if (LblExpAiProvider is not null)
+        if (sv.LblExpAiProvider is not null)
         {
             string prov = cfg.AiActiveProvider switch
             {
@@ -1482,53 +1510,55 @@ public partial class MainWindow
                 "openai" => "OpenAI",
                 _ => "Ollama"
             };
-            LblExpAiProvider.Text = $"{t["aiGroupProvider"]} ({prov})";
+            sv.LblExpAiProvider.Text = $"{t["aiGroupProvider"]} ({prov})";
         }
         UpdateAiStatusBadge();
-        if (LblExpAiBehavior is not null)
+        if (sv.LblExpAiBehavior is not null)
         {
             int count = (cfg.AiSpeakReplies ? 1 : 0) + (cfg.AiAllowActions ? 1 : 0) +
                         (cfg.AiDynamicEvents ? 1 : 0) + (cfg.AiSystemArrivalBriefing ? 1 : 0);
-            LblExpAiBehavior.Text = $"{t["aiGroupBehavior"]} ({count}/4)";
+            sv.LblExpAiBehavior.Text = $"{t["aiGroupBehavior"]} ({count}/4)";
         }
-        if (LblExpAiTactical is not null)
+        if (sv.LblExpAiTactical is not null)
         {
             int count = (cfg.AiTacticalHighGravity ? 1 : 0) + (cfg.AiTacticalValuableSignals ? 1 : 0) +
                         (cfg.AiTacticalMiningProspector ? 1 : 0) + (cfg.AiTacticalRadioChatter ? 1 : 0) +
                         (cfg.AiVoiceMacrosEnabled ? 1 : 0);
-            LblExpAiTactical.Text = $"{t["aiGroupTactical"]} ({count}/5)";
+            sv.LblExpAiTactical.Text = $"{t["aiGroupTactical"]} ({count}/5)";
         }
-        if (LblExpAiSpeechInput is not null)
+        if (sv.LblExpAiSpeechInput is not null)
         {
             string stt = string.Equals(cfg.AiSttEngine, "whisper_local", StringComparison.OrdinalIgnoreCase) ? "Whisper" : "Auto";
-            LblExpAiSpeechInput.Text = $"{t["aiGroupSpeechInput"]} ({stt})";
+            sv.LblExpAiSpeechInput.Text = $"{t["aiGroupSpeechInput"]} ({stt})";
         }
-        if (LblExpVoiceEngine is not null)
+        if (sv.LblExpVoiceEngine is not null)
         {
             string eng = string.Equals(cfg.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase) ? "Piper" : "SAPI";
-            LblExpVoiceEngine.Text = $"{t["voiceGroupEngine"]} ({eng})";
+            sv.LblExpVoiceEngine.Text = $"{t["voiceGroupEngine"]} ({eng})";
         }
-        if (LblExpVoiceSounds is not null)
-            LblExpVoiceSounds.Text = $"{t["voiceGroupSounds"]} ({cfg.AlertSoundVolumePercent}%)";
+        if (sv.LblExpVoiceSounds is not null)
+            sv.LblExpVoiceSounds.Text = $"{t["voiceGroupSounds"]} ({cfg.AlertSoundVolumePercent}%)";
         RefreshDeckEditorAccordionSummaries();
         RefreshDiagSystemSummary();
     }
 
-    private void HeaderModuleOptions_SizeChanged(object sender, SizeChangedEventArgs e)
+    internal void HeaderModuleOptions_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        foreach (var chip in HeaderModuleOptions.Children.OfType<System.Windows.Controls.Primitives.ToggleButton>())
+        if (_settingsView is not { } sv) return;
+        foreach (var chip in sv.HeaderModuleOptions.Children.OfType<System.Windows.Controls.Primitives.ToggleButton>())
             chip.MaxWidth = Math.Max(140, e.NewSize.Width - chip.Margin.Left - chip.Margin.Right);
     }
 
     private void HeaderModule_Click(object sender, RoutedEventArgs e)
     {
-        SaveHeaderModulesSelection(HeaderModuleOptions.Children
+        if (_settingsView is not { } sv) return;
+        SaveHeaderModulesSelection(sv.HeaderModuleOptions.Children
             .OfType<System.Windows.Controls.Primitives.ToggleButton>()
             .Where(chip => chip.IsChecked == true)
             .Select(chip => (string)chip.Tag));
     }
 
-    private void BtnHeaderPreset_Click(object sender, RoutedEventArgs e)
+    internal void BtnHeaderPreset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not System.Windows.Controls.Button { Tag: string preset })
             return;
@@ -1557,17 +1587,18 @@ public partial class MainWindow
     }
 
 
-    private async void PathsConfig_LostFocus(object sender, RoutedEventArgs e) =>
+    internal async void PathsConfig_LostFocus(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Paths Config Save", async () =>
         {
+            if (_settingsView is not { } sv) return;
             if (_suppressEvents || _configService is null)
                 return;
 
-            string journalFolder = TxtConfigJournalPath.Text.Trim();
-            string bindingsFolder = TxtConfigBindingsPath.Text.Trim();
-            string selectedBindsFile = string.Equals(TxtConfigSelectedBindsFile.Text, _displayedBindsFile, StringComparison.Ordinal)
+            string journalFolder = sv.TxtConfigJournalPath.Text.Trim();
+            string bindingsFolder = sv.TxtConfigBindingsPath.Text.Trim();
+            string selectedBindsFile = string.Equals(sv.TxtConfigSelectedBindsFile.Text, _displayedBindsFile, StringComparison.Ordinal)
                 ? _configService.Current.SelectedBindsFile
-                : TxtConfigSelectedBindsFile.Text.Trim();
+                : sv.TxtConfigSelectedBindsFile.Text.Trim();
             bool journalChanged = !string.Equals(_configService.Current.JournalFolderPath, journalFolder, StringComparison.OrdinalIgnoreCase);
             bool bindingsChanged =
                 !string.Equals(_configService.Current.BindingsFolderPath, bindingsFolder, StringComparison.OrdinalIgnoreCase) ||
@@ -1589,21 +1620,23 @@ public partial class MainWindow
             SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["pathsSaved"]}");
         });
 
-    private void ChkFocusGameWindow_Click(object sender, RoutedEventArgs e)
+    internal void ChkFocusGameWindow_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null)
             return;
 
-        _configService.Current.FocusGameWindowOnInput = ChkFocusGameWindow.IsChecked == true;
+        _configService.Current.FocusGameWindowOnInput = sv.ChkFocusGameWindow.IsChecked == true;
         _configService.Save();
     }
 
-    private void TxtProcessExitGraceSeconds_TextChanged(object sender, TextChangedEventArgs e)
+    internal void TxtProcessExitGraceSeconds_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || TxtProcessExitGraceSeconds is null)
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.TxtProcessExitGraceSeconds is null)
             return;
 
-        if (!int.TryParse(TxtProcessExitGraceSeconds.Text.Trim(), out int exitGraceSeconds) ||
+        if (!int.TryParse(sv.TxtProcessExitGraceSeconds.Text.Trim(), out int exitGraceSeconds) ||
             exitGraceSeconds < 1 || exitGraceSeconds > 300 ||
             _configService.Current.GameProcessExitGraceSeconds == exitGraceSeconds)
             return;
@@ -1617,20 +1650,21 @@ public partial class MainWindow
     private int _pendingMissionWarningHours, _pendingMissionCriticalHours;
     private int _pendingCargoFullThreshold, _pendingFsdHealthThreshold;
 
-    private void AlertThreshold_TextChanged(object sender, TextChangedEventArgs e) =>
+    internal void AlertThreshold_TextChanged(object sender, TextChangedEventArgs e) =>
         RunUi("Alert Threshold Save", () =>
         {
+            if (_settingsView is not { } sv) return;
             if (_suppressEvents || _configService is null ||
-                TxtFuelLowThreshold is null || TxtFuelCriticalThreshold is null ||
-                TxtHullCriticalThreshold is null || TxtMissionExpiryWarningHours is null ||
-                TxtMissionExpiryCriticalHours is null)
+                sv.TxtFuelLowThreshold is null || sv.TxtFuelCriticalThreshold is null ||
+                sv.TxtHullCriticalThreshold is null || sv.TxtMissionExpiryWarningHours is null ||
+                sv.TxtMissionExpiryCriticalHours is null)
                 return;
 
-            if (!int.TryParse(TxtFuelLowThreshold.Text.Trim(), out int lowThreshold) ||
-                !int.TryParse(TxtFuelCriticalThreshold.Text.Trim(), out int criticalThreshold) ||
-                !int.TryParse(TxtHullCriticalThreshold.Text.Trim(), out int hullCriticalThreshold) ||
-                !int.TryParse(TxtMissionExpiryWarningHours.Text.Trim(), out int missionWarningHours) ||
-                !int.TryParse(TxtMissionExpiryCriticalHours.Text.Trim(), out int missionCriticalHours) ||
+            if (!int.TryParse(sv.TxtFuelLowThreshold.Text.Trim(), out int lowThreshold) ||
+                !int.TryParse(sv.TxtFuelCriticalThreshold.Text.Trim(), out int criticalThreshold) ||
+                !int.TryParse(sv.TxtHullCriticalThreshold.Text.Trim(), out int hullCriticalThreshold) ||
+                !int.TryParse(sv.TxtMissionExpiryWarningHours.Text.Trim(), out int missionWarningHours) ||
+                !int.TryParse(sv.TxtMissionExpiryCriticalHours.Text.Trim(), out int missionCriticalHours) ||
                 lowThreshold is < 2 or > 100 ||
                 criticalThreshold < 1 ||
                 criticalThreshold >= lowThreshold ||
@@ -1640,10 +1674,10 @@ public partial class MainWindow
                 missionCriticalHours >= missionWarningHours)
                 return;
 
-            int cargoFullThreshold = TxtCargoFullThreshold is not null && int.TryParse(TxtCargoFullThreshold.Text.Trim(), out int parsedCargo)
+            int cargoFullThreshold = sv.TxtCargoFullThreshold is not null && int.TryParse(sv.TxtCargoFullThreshold.Text.Trim(), out int parsedCargo)
                 ? parsedCargo
                 : _configService.Current.CargoFullThresholdPercent;
-            int fsdHealthThreshold = TxtFsdHealthThreshold is not null && int.TryParse(TxtFsdHealthThreshold.Text.Trim(), out int parsedFsd)
+            int fsdHealthThreshold = sv.TxtFsdHealthThreshold is not null && int.TryParse(sv.TxtFsdHealthThreshold.Text.Trim(), out int parsedFsd)
                 ? parsedFsd
                 : _configService.Current.FsdHealthThresholdPercent;
             if (cargoFullThreshold is < 50 or > 100 || fsdHealthThreshold is < 20 or > 95)
@@ -1700,9 +1734,9 @@ public partial class MainWindow
 
     private bool _isPiperBusy;
 
-    private void MaterialFilter_Changed(object sender, EventArgs e)
+    internal void MaterialFilter_Changed(object sender, EventArgs e)
     {
-        if (ReferenceEquals(sender, TxtMaterialSearch))
+        if (ReferenceEquals(sender, ViewInventory.TxtMaterialSearch))
             DebounceSearch(ApplyMaterialFilters);
         else
             ApplyMaterialFilters();
@@ -1713,11 +1747,12 @@ public partial class MainWindow
     // Piper Neural TTS (Free local voices with automatic download)
     // =========================================================================
 
-    private async void CmbSpeechEngine_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    internal async void CmbSpeechEngine_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         await RunUiAsync("Speech Engine Change", async () =>
         {
+            if (_settingsView is not { } sv) return;
             if (_suppressEvents || _configService is null) return;
-            if (CmbSpeechEngine.SelectedValue is string engine)
+            if (sv.CmbSpeechEngine.SelectedValue is string engine)
             {
                 _configService.Current.SpeechEngine = engine;
                 _configService.Save();
@@ -1744,10 +1779,11 @@ public partial class MainWindow
             }
         });
 
-    private void CmbPiperVoice_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbPiperVoice_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        if (CmbPiperVoice.SelectedValue is string voiceId)
+        if (sv.CmbPiperVoice.SelectedValue is string voiceId)
         {
             _configService.Current.PiperVoiceId = voiceId;
             _configService.Save();
@@ -1756,20 +1792,21 @@ public partial class MainWindow
 
     private void RefreshPiperVoicesUi()
     {
-        if (PiperVoicePanel is null || CmbPiperVoice is null || _piperTts is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.PiperVoicePanel is null || sv.CmbPiperVoice is null || _piperTts is null)
             return;
 
         bool isPiper = string.Equals(
-            CmbSpeechEngine?.SelectedValue as string ?? _configService.Current.SpeechEngine,
+            sv.CmbSpeechEngine?.SelectedValue as string ?? _configService.Current.SpeechEngine,
             "piper",
             StringComparison.OrdinalIgnoreCase);
-        PiperVoicePanel.Visibility = isPiper ? Visibility.Visible : Visibility.Collapsed;
-        if (SapiVoiceRow is not null)
-            SapiVoiceRow.Visibility = isPiper ? Visibility.Collapsed : Visibility.Visible;
+        sv.PiperVoicePanel.Visibility = isPiper ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.SapiVoiceRow is not null)
+            sv.SapiVoiceRow.Visibility = isPiper ? Visibility.Collapsed : Visibility.Visible;
         if (isPiper)
-            ScheduleDesktopFontScale(PiperVoicePanel);
-        else if (SapiVoiceRow is not null)
-            ScheduleDesktopFontScale(SapiVoiceRow);
+            ScheduleDesktopFontScale(sv.PiperVoicePanel);
+        else if (sv.SapiVoiceRow is not null)
+            ScheduleDesktopFontScale(sv.SapiVoiceRow);
 
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         var options = new List<FilterOption> { new("auto", text["piperVoiceAuto"]) };
@@ -1786,8 +1823,8 @@ public partial class MainWindow
         _suppressEvents = true;
         try
         {
-            CmbPiperVoice.ItemsSource = options;
-            CmbPiperVoice.SelectedValue = options.Any(o => o.Key == selected) ? selected : "auto";
+            sv.CmbPiperVoice.ItemsSource = options;
+            sv.CmbPiperVoice.SelectedValue = options.Any(o => o.Key == selected) ? selected : "auto";
         }
         finally
         {
@@ -1795,16 +1832,17 @@ public partial class MainWindow
         }
     }
 
-    private async void BtnDownloadPiperVoice_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnDownloadPiperVoice_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Download Piper Voice", async () =>
         {
+            if (_settingsView is not { } sv) return;
             if (_isPiperBusy) return;
             _isPiperBusy = true;
             SetPiperButtonsEnabled(false);
             try
             {
                 var progress = new Progress<string>(SetStatusBarMessage);
-                string voiceId = CmbPiperVoice.SelectedValue as string ?? "auto";
+                string voiceId = sv.CmbPiperVoice.SelectedValue as string ?? "auto";
                 var (_, msg) = await _piperTts.DownloadVoiceAsync(voiceId, _uiLanguage, progress);
                 RefreshPiperVoicesUi();
                 SetStatusBarMessage(msg);
@@ -1816,7 +1854,7 @@ public partial class MainWindow
             }
         });
 
-    private async void BtnDownloadPiperPack_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnDownloadPiperPack_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Download Piper Voice Pack", async () =>
         {
             if (_isPiperBusy) return;
@@ -1836,11 +1874,12 @@ public partial class MainWindow
             }
         });
 
-    private async void BtnTestPiperVoice_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnTestPiperVoice_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Test Piper Voice", async () =>
         {
+            if (_settingsView is not { } sv) return;
             if (_isPiperBusy) return;
-            string voiceId = CmbPiperVoice.SelectedValue as string ?? _configService.Current.PiperVoiceId;
+            string voiceId = sv.CmbPiperVoice.SelectedValue as string ?? _configService.Current.PiperVoiceId;
             var resolved = _piperTts.ResolveVoice(voiceId, _uiLanguage);
             if (!_piperTts.IsEngineInstalled())
             {
@@ -1859,8 +1898,8 @@ public partial class MainWindow
 
             try
             {
-                int currentRate = SldSpeechRate is not null
-                    ? Math.Clamp((int)SldSpeechRate.Value, -5, 5)
+                int currentRate = sv.SldSpeechRate is not null
+                    ? Math.Clamp((int)sv.SldSpeechRate.Value, -5, 5)
                     : Math.Clamp(_configService.Current.SpeechRate, -5, 5);
                 string sample = AlertControlTranslations.ForLanguage(_uiLanguage)["speechTest"];
                 byte[]? wav = await _piperTts.TrySynthesizeWavAsync(
@@ -1933,10 +1972,13 @@ public partial class MainWindow
 
     private void SetPiperButtonsEnabled(bool enabled)
     {
-        BtnDownloadPiperVoice.IsEnabled = enabled;
-        BtnDownloadPiperPack.IsEnabled = enabled;
-        BtnTestPiperVoice.IsEnabled = enabled;
-        CmbSpeechEngine.IsEnabled = enabled;
-        CmbPiperVoice.IsEnabled = enabled;
+        if (_settingsView is not { } sv) return;
+        sv.BtnDownloadPiperVoice.IsEnabled = enabled;
+        sv.BtnDownloadPiperPack.IsEnabled = enabled;
+        sv.BtnTestPiperVoice.IsEnabled = enabled;
+        sv.CmbSpeechEngine.IsEnabled = enabled;
+        sv.CmbPiperVoice.IsEnabled = enabled;
     }
 }
+
+

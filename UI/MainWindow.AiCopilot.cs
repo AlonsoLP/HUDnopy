@@ -41,18 +41,20 @@ public partial class MainWindow
     // AI Copilot (COVAS) — Configuration and Chat (Phase 1)
     // =========================================================================
 
-    private void ChkEnableAiCopilot_Click(object sender, RoutedEventArgs e)
+    internal void ChkEnableAiCopilot_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableAiCopilot = ChkEnableAiCopilot.IsChecked == true;
+        _configService.Current.EnableAiCopilot = sv.ChkEnableAiCopilot.IsChecked == true;
         _configService.Save();
         UpdateAiConfigVisibility();
     }
 
-    private void CmbAiActiveProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAiActiveProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        if (CmbAiActiveProvider.SelectedValue is string provider)
+        if (sv.CmbAiActiveProvider.SelectedValue is string provider)
         {
             _configService.Current.AiActiveProvider = provider;
             _configService.Save();
@@ -60,10 +62,11 @@ public partial class MainWindow
         }
     }
 
-    private void CmbAiPersonality_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAiPersonality_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        if (CmbAiPersonality.SelectedValue is string personality)
+        if (sv.CmbAiPersonality.SelectedValue is string personality)
         {
             _configService.Current.AiPersonality = personality;
             _configService.Save();
@@ -71,43 +74,47 @@ public partial class MainWindow
         }
     }
 
-    private void CmbAiVerbosity_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAiVerbosity_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        if (CmbAiVerbosity.SelectedValue is string verbosity)
+        if (sv.CmbAiVerbosity.SelectedValue is string verbosity)
         {
             _configService.Current.AiVerbosity = verbosity;
             _configService.Save();
         }
     }
 
-    private void CmbAiThinkingMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAiThinkingMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        if (CmbAiThinkingMode.SelectedValue is string mode)
+        if (sv.CmbAiThinkingMode.SelectedValue is string mode)
         {
             _configService.Current.AiThinkingMode = mode;
             _configService.Save();
         }
     }
 
-    private void ChkAiRequireWakeWord_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiRequireWakeWord_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        _configService.Current.AiRequireWakeWord = ChkAiRequireWakeWord.IsChecked == true;
-        _configService.Current.AiWakeWord = string.IsNullOrWhiteSpace(TxtAiWakeWord?.Text) ? "COVAS" : TxtAiWakeWord.Text.Trim();
+        _configService.Current.AiRequireWakeWord = sv.ChkAiRequireWakeWord.IsChecked == true;
+        _configService.Current.AiWakeWord = string.IsNullOrWhiteSpace(sv.TxtAiWakeWord?.Text) ? "COVAS" : sv.TxtAiWakeWord.Text.Trim();
         _configService.Save();
         if (_webServer is not null)
             _ = _webServer.BroadcastStateAsync();
     }
 
-    private void ChkAiWakeWordFollowUp_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiWakeWordFollowUp_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || ChkAiWakeWordFollowUp is null) return;
-        bool enabled = ChkAiWakeWordFollowUp.IsChecked == true;
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.ChkAiWakeWordFollowUp is null) return;
+        bool enabled = sv.ChkAiWakeWordFollowUp.IsChecked == true;
         _configService.Current.AiWakeWordFollowUpEnabled = enabled;
-        if (AiWakeWordFollowUpPanel is not null)
-            AiWakeWordFollowUpPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.AiWakeWordFollowUpPanel is not null)
+            sv.AiWakeWordFollowUpPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (!enabled)
             _aiCopilot.ClearWakeWordFollowUpWindow();
         _configService.Save();
@@ -115,11 +122,12 @@ public partial class MainWindow
             _ = _webServer.BroadcastStateAsync();
     }
 
-    private void SldAiWakeWordFollowUpSeconds_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldAiWakeWordFollowUpSeconds_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
+        if (_settingsView is not { } sv) return;
         int secs = Math.Clamp((int)Math.Round(e.NewValue), 5, 60);
-        if (TxtAiWakeWordFollowUpValue is not null)
-            TxtAiWakeWordFollowUpValue.Text = $"{secs} s";
+        if (sv.TxtAiWakeWordFollowUpValue is not null)
+            sv.TxtAiWakeWordFollowUpValue.Text = $"{secs} s";
         if (_suppressEvents || _configService is null) return;
         _configService.Current.AiWakeWordFollowUpSeconds = secs;
         _configService.Save();
@@ -127,24 +135,26 @@ public partial class MainWindow
             _ = _webServer.BroadcastStateAsync();
     }
 
-    private void ChkAiPttAutoStop_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiPttAutoStop_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || ChkAiPttAutoStop is null) return;
-        _configService.Current.AiPttAutoStopOnSilence = ChkAiPttAutoStop.IsChecked == true;
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.ChkAiPttAutoStop is null) return;
+        _configService.Current.AiPttAutoStopOnSilence = sv.ChkAiPttAutoStop.IsChecked == true;
         _configService.Save();
     }
 
-    private void ChkAiAutoDisableWhenNoMic_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiAutoDisableWhenNoMic_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || ChkAiAutoDisableWhenNoMic is null) return;
-        _configService.Current.AiAutoDisableWhenNoMic = ChkAiAutoDisableWhenNoMic.IsChecked == true;
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.ChkAiAutoDisableWhenNoMic is null) return;
+        _configService.Current.AiAutoDisableWhenNoMic = sv.ChkAiAutoDisableWhenNoMic.IsChecked == true;
         _configService.Save();
         RefreshMicrophoneAvailabilityUi();
         if (_webServer is not null)
             _ = _webServer.BroadcastStateAsync();
     }
 
-    private void BtnClearAiMemory_Click(object sender, RoutedEventArgs e)
+    internal void BtnClearAiMemory_Click(object sender, RoutedEventArgs e)
     {
         lock (ConfigService.StateSyncRoot)
             _configService.Current.AiCommanderMemory?.Clear();
@@ -154,45 +164,49 @@ public partial class MainWindow
         SetStatusBarMessage($"✓ {clearedMsg}");
     }
 
-    private void ChkAiArrivalBriefing_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiArrivalBriefing_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        _configService.Current.AiSystemArrivalBriefing = ChkAiArrivalBriefing.IsChecked == true;
+        _configService.Current.AiSystemArrivalBriefing = sv.ChkAiArrivalBriefing.IsChecked == true;
         _configService.Save();
     }
 
-    private void ChkAiTacticalOption_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiTacticalOption_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
         var cfg = _configService.Current;
-        cfg.AiTacticalHighGravity = ChkAiTacticalHighGravity?.IsChecked == true;
-        cfg.AiTacticalValuableSignals = ChkAiTacticalValuableSignals?.IsChecked == true;
-        cfg.AiTacticalMiningProspector = ChkAiTacticalMiningProspector?.IsChecked == true;
-        cfg.AiTacticalRadioChatter = ChkAiTacticalRadioChatter?.IsChecked == true;
-        cfg.AiVoiceMacrosEnabled = ChkAiVoiceMacrosEnabled?.IsChecked == true;
+        cfg.AiTacticalHighGravity = sv.ChkAiTacticalHighGravity?.IsChecked == true;
+        cfg.AiTacticalValuableSignals = sv.ChkAiTacticalValuableSignals?.IsChecked == true;
+        cfg.AiTacticalMiningProspector = sv.ChkAiTacticalMiningProspector?.IsChecked == true;
+        cfg.AiTacticalRadioChatter = sv.ChkAiTacticalRadioChatter?.IsChecked == true;
+        cfg.AiVoiceMacrosEnabled = sv.ChkAiVoiceMacrosEnabled?.IsChecked == true;
         _configService.Save();
     }
 
     private void RefreshAiVoiceMacrosUi()
     {
-        if (LstAiVoiceMacros is null || _configService is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.LstAiVoiceMacros is null || _configService is null)
             return;
         List<VoiceMacroDefinition> macros;
         lock (ConfigService.StateSyncRoot)
         {
             macros = (_configService.Current.AiVoiceMacros ??= VoiceMacroDefinition.CreateDefaults()).ToList();
         }
-        LstAiVoiceMacros.ItemsSource = macros
+        sv.LstAiVoiceMacros.ItemsSource = macros
             .Select(static m => $"«{m.TriggerPhrase}» → {m.Steps}{(string.IsNullOrWhiteSpace(m.SpokenConfirmation) ? "" : $" ({m.SpokenConfirmation})")}")
             .ToList();
     }
 
-    private void BtnAddVoiceMacro_Click(object sender, RoutedEventArgs e)
+    internal void BtnAddVoiceMacro_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_configService is null) return;
-        string trigger = (TxtVoiceMacroTrigger?.Text ?? "").Trim();
-        string steps = (TxtVoiceMacroSteps?.Text ?? "").Trim();
-        string confirm = (TxtVoiceMacroConfirm?.Text ?? "").Trim();
+        string trigger = (sv.TxtVoiceMacroTrigger?.Text ?? "").Trim();
+        string steps = (sv.TxtVoiceMacroSteps?.Text ?? "").Trim();
+        string confirm = (sv.TxtVoiceMacroConfirm?.Text ?? "").Trim();
         if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(steps))
             return;
 
@@ -207,16 +221,17 @@ public partial class MainWindow
             });
         }
         _configService.Save();
-        if (TxtVoiceMacroTrigger is not null) TxtVoiceMacroTrigger.Clear();
-        if (TxtVoiceMacroSteps is not null) TxtVoiceMacroSteps.Clear();
-        if (TxtVoiceMacroConfirm is not null) TxtVoiceMacroConfirm.Clear();
+        if (sv.TxtVoiceMacroTrigger is not null) sv.TxtVoiceMacroTrigger.Clear();
+        if (sv.TxtVoiceMacroSteps is not null) sv.TxtVoiceMacroSteps.Clear();
+        if (sv.TxtVoiceMacroConfirm is not null) sv.TxtVoiceMacroConfirm.Clear();
         RefreshAiVoiceMacrosUi();
     }
 
-    private void BtnRemoveVoiceMacro_Click(object sender, RoutedEventArgs e)
+    internal void BtnRemoveVoiceMacro_Click(object sender, RoutedEventArgs e)
     {
-        if (_configService is null || LstAiVoiceMacros is null) return;
-        int idx = LstAiVoiceMacros.SelectedIndex;
+        if (_settingsView is not { } sv) return;
+        if (_configService is null || sv.LstAiVoiceMacros is null) return;
+        int idx = sv.LstAiVoiceMacros.SelectedIndex;
         bool removed = false;
         lock (ConfigService.StateSyncRoot)
         {
@@ -234,7 +249,7 @@ public partial class MainWindow
         RefreshAiVoiceMacrosUi();
     }
 
-    private void BtnResetVoiceMacros_Click(object sender, RoutedEventArgs e)
+    internal void BtnResetVoiceMacros_Click(object sender, RoutedEventArgs e)
     {
         if (_configService is null) return;
         lock (ConfigService.StateSyncRoot)
@@ -243,18 +258,20 @@ public partial class MainWindow
         RefreshAiVoiceMacrosUi();
     }
 
-    private void ChkAiGlobalPttHotkey_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiGlobalPttHotkey_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        _configService.Current.AiGlobalPttHotkeyEnabled = ChkAiGlobalPttHotkey.IsChecked == true;
+        _configService.Current.AiGlobalPttHotkeyEnabled = sv.ChkAiGlobalPttHotkey.IsChecked == true;
         _configService.Save();
         RegisterGlobalPttHotkey();
     }
 
-    private void CmbAiGlobalPttHotkey_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAiGlobalPttHotkey_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents || _configService is null) return;
-        if (CmbAiGlobalPttHotkey.SelectedValue is string key)
+        if (sv.CmbAiGlobalPttHotkey.SelectedValue is string key)
         {
             _configService.Current.AiGlobalPttHotkey = key;
             _configService.Save();
@@ -264,7 +281,8 @@ public partial class MainWindow
 
     private void RefreshAiMemoryPreview()
     {
-        if (TxtAiMemoryPreview is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtAiMemoryPreview is null)
             return;
         List<string>? mem;
         int totalCount;
@@ -276,51 +294,52 @@ public partial class MainWindow
         }
         if (mem is null || mem.Count == 0)
         {
-            TxtAiMemoryPreview.Text = "";
+            sv.TxtAiMemoryPreview.Text = "";
             return;
         }
-        TxtAiMemoryPreview.Text = $"🧠 ({totalCount}): " + string.Join(" · ", mem);
+        sv.TxtAiMemoryPreview.Text = $"🧠 ({totalCount}): " + string.Join(" · ", mem);
     }
 
-    private void ChkAiSpeakReplies_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiSpeakReplies_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.AiSpeakReplies = ChkAiSpeakReplies.IsChecked == true;
+        _configService.Current.AiSpeakReplies = sv.ChkAiSpeakReplies.IsChecked == true;
         _configService.Save();
     }
 
-    private void ChkAiAllowActions_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiAllowActions_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.AiAllowActions = ChkAiAllowActions.IsChecked == true;
+        _configService.Current.AiAllowActions = sv.ChkAiAllowActions.IsChecked == true;
         _configService.Save();
     }
 
-    private void ChkAiDynamicEvents_Click(object sender, RoutedEventArgs e)
+    internal void ChkAiDynamicEvents_Click(object sender, RoutedEventArgs e)
     {
+        if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.AiDynamicEvents = ChkAiDynamicEvents.IsChecked == true;
+        _configService.Current.AiDynamicEvents = sv.ChkAiDynamicEvents.IsChecked == true;
         _configService.Save();
     }
 
     private void UpdateAiConfigVisibility()
     {
-        bool enabled = ChkEnableAiCopilot?.IsChecked == true;
-        string provider = CmbAiActiveProvider?.SelectedValue as string ?? _configService?.Current.AiActiveProvider ?? "ollama";
+        if (_settingsView is not { } sv)
+            return;
 
-        if (AiCopilotOptionsPanel is not null)
-            AiCopilotOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
-        if (AiOllamaPanel is not null)
-            AiOllamaPanel.Visibility = enabled && provider == "ollama" ? Visibility.Visible : Visibility.Collapsed;
-        if (AiGeminiPanel is not null)
-            AiGeminiPanel.Visibility = enabled && provider == "gemini" ? Visibility.Visible : Visibility.Collapsed;
-        if (AiOpenAiPanel is not null)
-            AiOpenAiPanel.Visibility = enabled && provider == "openai" ? Visibility.Visible : Visibility.Collapsed;
-        string personality = CmbAiPersonality?.SelectedValue as string ?? _configService?.Current.AiPersonality ?? "covas";
-        if (AiCustomPersonalityPanel is not null)
-            AiCustomPersonalityPanel.Visibility = enabled && personality == "custom" ? Visibility.Visible : Visibility.Collapsed;
-        if (TxtAiProviderBadge is not null && _aiCopilot is not null)
-            TxtAiProviderBadge.Text = _aiCopilot.GetActiveProviderSummary();
+        bool enabled = sv.ChkEnableAiCopilot.IsChecked == true;
+        string provider = sv.CmbAiActiveProvider.SelectedValue as string ?? _configService?.Current.AiActiveProvider ?? "ollama";
+
+        sv.AiCopilotOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        sv.AiOllamaPanel.Visibility = enabled && provider == "ollama" ? Visibility.Visible : Visibility.Collapsed;
+        sv.AiGeminiPanel.Visibility = enabled && provider == "gemini" ? Visibility.Visible : Visibility.Collapsed;
+        sv.AiOpenAiPanel.Visibility = enabled && provider == "openai" ? Visibility.Visible : Visibility.Collapsed;
+        string personality = sv.CmbAiPersonality.SelectedValue as string ?? _configService?.Current.AiPersonality ?? "covas";
+        sv.AiCustomPersonalityPanel.Visibility = enabled && personality == "custom" ? Visibility.Visible : Visibility.Collapsed;
+        if (ViewActivity.TxtAiProviderBadge is not null && _aiCopilot is not null)
+            ViewActivity.TxtAiProviderBadge.Text = _aiCopilot.GetActiveProviderSummary();
         UpdateAiStatusBadge();
     }
 
@@ -329,21 +348,22 @@ public partial class MainWindow
     /// </summary>
     private void UpdateAiStatusBadge()
     {
-        if (TxtAiStatusBadge is null || AiStatusPill is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtAiStatusBadge is null || sv.AiStatusPill is null)
             return;
 
-        bool enabled = ChkEnableAiCopilot?.IsChecked == true;
+        bool enabled = sv.ChkEnableAiCopilot?.IsChecked == true;
         var t = SettingsTranslations.ForLanguage(_uiLanguage);
-        TxtAiStatusBadge.Text = (enabled ? t["statusOn"] : t["statusOff"]).ToUpper(UiCulture);
+        sv.TxtAiStatusBadge.Text = (enabled ? t["statusOn"] : t["statusOff"]).ToUpper(UiCulture);
         if (enabled)
         {
-            TxtAiStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
-            AiStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudOkBrush");
+            sv.TxtAiStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudOkBrush");
+            sv.AiStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudOkBrush");
         }
         else
         {
-            TxtAiStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
-            AiStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+            sv.TxtAiStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+            sv.AiStatusPill.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
         }
     }
 
@@ -359,31 +379,32 @@ public partial class MainWindow
 
     private void SaveAiFieldsToConfig()
     {
+        if (_settingsView is not { } sv) return;
         var cfg = _configService.Current;
-        cfg.EnableAiCopilot = ChkEnableAiCopilot.IsChecked == true;
-        cfg.AiActiveProvider = CmbAiActiveProvider.SelectedValue as string ?? "ollama";
-        cfg.AiPersonality = CmbAiPersonality.SelectedValue as string ?? "covas";
-        cfg.AiOllamaEndpoint = TxtAiOllamaEndpoint.Text.Trim();
-        cfg.AiOllamaModel = (CmbAiOllamaModel.SelectedItem as string ?? cfg.AiOllamaModel).Trim();
-        cfg.AiGeminiApiKey = TxtAiGeminiApiKey.Text.Trim();
-        cfg.AiGeminiModel = (CmbAiGeminiModel.SelectedItem as string ?? cfg.AiGeminiModel).Trim();
-        cfg.AiOpenAiEndpoint = TxtAiOpenAiEndpoint.Text.Trim();
-        cfg.AiOpenAiApiKey = TxtAiOpenAiApiKey.Text.Trim();
-        cfg.AiOpenAiModel = (CmbAiOpenAiModel.SelectedItem as string ?? cfg.AiOpenAiModel).Trim();
-        cfg.AiSpeakReplies = ChkAiSpeakReplies.IsChecked == true;
-        cfg.AiAllowActions = ChkAiAllowActions.IsChecked == true;
-        if (TxtAiDynamicCooldown is not null && int.TryParse(TxtAiDynamicCooldown.Text.Trim(), out int cooldown))
+        cfg.EnableAiCopilot = sv.ChkEnableAiCopilot.IsChecked == true;
+        cfg.AiActiveProvider = sv.CmbAiActiveProvider.SelectedValue as string ?? "ollama";
+        cfg.AiPersonality = sv.CmbAiPersonality.SelectedValue as string ?? "covas";
+        cfg.AiOllamaEndpoint = sv.TxtAiOllamaEndpoint.Text.Trim();
+        cfg.AiOllamaModel = (sv.CmbAiOllamaModel.SelectedItem as string ?? cfg.AiOllamaModel).Trim();
+        cfg.AiGeminiApiKey = sv.TxtAiGeminiApiKey.Text.Trim();
+        cfg.AiGeminiModel = (sv.CmbAiGeminiModel.SelectedItem as string ?? cfg.AiGeminiModel).Trim();
+        cfg.AiOpenAiEndpoint = sv.TxtAiOpenAiEndpoint.Text.Trim();
+        cfg.AiOpenAiApiKey = sv.TxtAiOpenAiApiKey.Text.Trim();
+        cfg.AiOpenAiModel = (sv.CmbAiOpenAiModel.SelectedItem as string ?? cfg.AiOpenAiModel).Trim();
+        cfg.AiSpeakReplies = sv.ChkAiSpeakReplies.IsChecked == true;
+        cfg.AiAllowActions = sv.ChkAiAllowActions.IsChecked == true;
+        if (sv.TxtAiDynamicCooldown is not null && int.TryParse(sv.TxtAiDynamicCooldown.Text.Trim(), out int cooldown))
         {
             cfg.AiDynamicEventCooldownSeconds = Math.Clamp(cooldown, 10, 300);
-            TxtAiDynamicCooldown.Text = cfg.AiDynamicEventCooldownSeconds.ToString();
+            sv.TxtAiDynamicCooldown.Text = cfg.AiDynamicEventCooldownSeconds.ToString();
         }
-        cfg.AiVerbosity = CmbAiVerbosity?.SelectedValue as string ?? "normal";
-        cfg.AiThinkingMode = CmbAiThinkingMode?.SelectedValue as string ?? "auto";
-        cfg.AiCustomPersonality = (TxtAiCustomPersonality?.Text ?? "").Trim();
-        cfg.AiRequireWakeWord = ChkAiRequireWakeWord?.IsChecked == true;
-        cfg.AiWakeWord = string.IsNullOrWhiteSpace(TxtAiWakeWord?.Text) ? "COVAS" : TxtAiWakeWord.Text.Trim();
-        if (ChkAiAutoDisableWhenNoMic is not null)
-            cfg.AiAutoDisableWhenNoMic = ChkAiAutoDisableWhenNoMic.IsChecked == true;
+        cfg.AiVerbosity = sv.CmbAiVerbosity?.SelectedValue as string ?? "normal";
+        cfg.AiThinkingMode = sv.CmbAiThinkingMode?.SelectedValue as string ?? "auto";
+        cfg.AiCustomPersonality = (sv.TxtAiCustomPersonality?.Text ?? "").Trim();
+        cfg.AiRequireWakeWord = sv.ChkAiRequireWakeWord?.IsChecked == true;
+        cfg.AiWakeWord = string.IsNullOrWhiteSpace(sv.TxtAiWakeWord?.Text) ? "COVAS" : sv.TxtAiWakeWord.Text.Trim();
+        if (sv.ChkAiAutoDisableWhenNoMic is not null)
+            cfg.AiAutoDisableWhenNoMic = sv.ChkAiAutoDisableWhenNoMic.IsChecked == true;
         _configService.Save();
         RefreshMicrophoneAvailabilityUi();
         UpdateAiConfigVisibility();
@@ -391,9 +412,10 @@ public partial class MainWindow
 
     private long _aiModelsFetchSeq;
 
-    private async void BtnFetchAiModels_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFetchAiModels_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Fetch AI Models", async () =>
         {
+            if (_settingsView is not { } sv) return;
             if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string provider)
                 return;
 
@@ -403,21 +425,21 @@ public partial class MainWindow
 
             string endpoint = provider switch
             {
-                "openai" => TxtAiOpenAiEndpoint.Text.Trim(),
-                "ollama" => TxtAiOllamaEndpoint.Text.Trim(),
+                "openai" => sv.TxtAiOpenAiEndpoint.Text.Trim(),
+                "ollama" => sv.TxtAiOllamaEndpoint.Text.Trim(),
                 _ => ""
             };
             string apiKey = provider switch
             {
-                "gemini" => TxtAiGeminiApiKey.Text.Trim(),
-                "openai" => TxtAiOpenAiApiKey.Text.Trim(),
+                "gemini" => sv.TxtAiGeminiApiKey.Text.Trim(),
+                "openai" => sv.TxtAiOpenAiApiKey.Text.Trim(),
                 _ => ""
             };
             var targetCombo = provider switch
             {
-                "gemini" => CmbAiGeminiModel,
-                "openai" => CmbAiOpenAiModel,
-                _ => CmbAiOllamaModel
+                "gemini" => sv.CmbAiGeminiModel,
+                "openai" => sv.CmbAiOpenAiModel,
+                _ => sv.CmbAiOllamaModel
             };
 
             var (success, models, message) = await _aiCopilot.FetchAvailableModelsAsync(provider, endpoint, apiKey);
@@ -441,18 +463,19 @@ public partial class MainWindow
             }
         });
 
-    private void AiField_AutoSave(object sender, RoutedEventArgs e)
+    internal void AiField_AutoSave(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents || _configService is null)
             return;
         SaveAiFieldsToConfig();
     }
 
-    private void AiDynamicCooldown_TextChanged(object sender, TextChangedEventArgs e)
+    internal void AiDynamicCooldown_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || TxtAiDynamicCooldown is null)
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.TxtAiDynamicCooldown is null)
             return;
-        if (!int.TryParse(TxtAiDynamicCooldown.Text.Trim(), out int cooldown) ||
+        if (!int.TryParse(sv.TxtAiDynamicCooldown.Text.Trim(), out int cooldown) ||
             cooldown < 10 || cooldown > 300 ||
             _configService.Current.AiDynamicEventCooldownSeconds == cooldown)
             return;
@@ -460,14 +483,15 @@ public partial class MainWindow
         _configService.Save();
     }
 
-    private async void BtnTestAiConfig_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnTestAiConfig_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Test AI Config", async () =>
         {
-            if (BtnTestAiConfig is not null)
+            if (_settingsView is not { } sv) return;
+            if (sv.BtnTestAiConfig is not null)
             {
-                if (!BtnTestAiConfig.IsEnabled)
+                if (!sv.BtnTestAiConfig.IsEnabled)
                     return;
-                BtnTestAiConfig.IsEnabled = false;
+                sv.BtnTestAiConfig.IsEnabled = false;
             }
             try
             {
@@ -479,39 +503,39 @@ public partial class MainWindow
             }
             finally
             {
-                if (BtnTestAiConfig is not null)
-                    BtnTestAiConfig.IsEnabled = true;
+                if (sv.BtnTestAiConfig is not null)
+                    sv.BtnTestAiConfig.IsEnabled = true;
             }
         });
 
-    private void TxtAiPrompt_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    internal void TxtAiPrompt_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
             if (_isAiBusy)
                 return;
-            ObserveBackgroundTask("COVAS Prompt", SendAiPromptAsync(TxtAiPrompt.Text));
+            ObserveBackgroundTask("COVAS Prompt", SendAiPromptAsync(ViewActivity.TxtAiPrompt.Text));
         }
     }
 
-    private void BtnAiVision_Click(object sender, RoutedEventArgs e)
+    internal void BtnAiVision_Click(object sender, RoutedEventArgs e)
     {
         if (_isAiBusy)
             return;
-        string prompt = TxtAiPrompt.Text.Trim();
-        TxtAiPrompt.Text = "";
+        string prompt = ViewActivity.TxtAiPrompt.Text.Trim();
+        ViewActivity.TxtAiPrompt.Text = "";
         ObserveBackgroundTask("COVAS Screen Vision", RunAiQuickActionAsync(
             string.IsNullOrWhiteSpace(prompt) ? "👁" : $"👁 {prompt}",
             GetCovasSpeakerLabel(),
             () => _aiCopilot.AskWithScreenVisionAsync(prompt)));
     }
 
-    private void BtnSendAiPrompt_Click(object sender, RoutedEventArgs e)
+    internal void BtnSendAiPrompt_Click(object sender, RoutedEventArgs e)
     {
         if (_isAiBusy)
             return;
-        ObserveBackgroundTask("COVAS Prompt", SendAiPromptAsync(TxtAiPrompt.Text));
+        ObserveBackgroundTask("COVAS Prompt", SendAiPromptAsync(ViewActivity.TxtAiPrompt.Text));
     }
 
     private async Task RunAiQuickActionAsync(string? userPromptLabel, string replySpeaker, Func<Task<(bool Success, string Reply)>> action)
@@ -547,7 +571,7 @@ public partial class MainWindow
         }
     }
 
-    private void BtnAiClearChat_Click(object sender, RoutedEventArgs e)
+    internal void BtnAiClearChat_Click(object sender, RoutedEventArgs e)
     {
         _aiCopilot.ClearHistory();
         _aiStreamLineOpen = false;
@@ -556,7 +580,7 @@ public partial class MainWindow
         _activeStreamBuffer.Clear();
         _pendingVoiceCmdrBubble = false;
         _aiChatExportLines.Clear();
-        AiChatMessagesPanel?.Children.Clear();
+        ViewActivity.AiChatMessagesPanel?.Children.Clear();
     }
 
     private async Task SendAiPromptAsync(string prompt)
@@ -567,7 +591,7 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(trimmed))
             return;
 
-        TxtAiPrompt.Clear();
+        ViewActivity.TxtAiPrompt.Clear();
         long turnGen = SetAiBusy(true);
         _aiStreamLineOpen = false;
         _aiStreamReceivedChunkThisTurn = false;
@@ -611,9 +635,9 @@ public partial class MainWindow
         if (busy)
             _aiTurnGeneration++;
         _isAiBusy = busy;
-        BtnSendAiPrompt.IsEnabled = !busy;
-        BtnAiVoiceInput.IsEnabled = !IsDesktopVoiceDisabledByNoMic && (!busy || _isRecordingAiVoice);
-        BtnAiVision.IsEnabled = !busy;
+        ViewActivity.BtnSendAiPrompt.IsEnabled = !busy;
+        ViewActivity.BtnAiVoiceInput.IsEnabled = !IsDesktopVoiceDisabledByNoMic && (!busy || _isRecordingAiVoice);
+        ViewActivity.BtnAiVision.IsEnabled = !busy;
         RefreshRowDetailCovasButtonState();
         return _aiTurnGeneration;
     }
@@ -750,7 +774,7 @@ public partial class MainWindow
     {
         bool hadMic = _hasDesktopMicrophone;
         _hasDesktopMicrophone = HasActiveWindowsMicrophone();
-        if (BtnAiVoiceInput is null || BtnAiHandsFree is null || _configService is null)
+        if (ViewActivity.BtnAiVoiceInput is null || ViewActivity.BtnAiHandsFree is null || _configService is null)
             return;
 
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
@@ -762,23 +786,23 @@ public partial class MainWindow
                 StopAiHandsFree();
             if (_isRecordingAiVoice)
                 CleanupAiVoiceRecorder();
-            BtnAiVoiceInput.IsEnabled = false;
-            BtnAiVoiceInput.ToolTip = ops["aiNoMicTooltip"];
-            BtnAiHandsFree.IsEnabled = false;
-            BtnAiHandsFree.ToolTip = ops["aiNoMicTooltip"];
+            ViewActivity.BtnAiVoiceInput.IsEnabled = false;
+            ViewActivity.BtnAiVoiceInput.ToolTip = ops["aiNoMicTooltip"];
+            ViewActivity.BtnAiHandsFree.IsEnabled = false;
+            ViewActivity.BtnAiHandsFree.ToolTip = ops["aiNoMicTooltip"];
             if (wasHandsFree || (notifyOnLoss && hadMic))
                 SetStatusBarMessage(ops["aiNoMicStatus"]);
         }
         else
         {
-            BtnAiVoiceInput.IsEnabled = !_isAiBusy || _isRecordingAiVoice;
-            BtnAiVoiceInput.ToolTip = ops["aiVoiceBtn"];
-            BtnAiHandsFree.IsEnabled = true;
-            BtnAiHandsFree.ToolTip = _aiHandsFreeActive ? ops["aiHandsFreeListening"] : ops["aiHandsFreeBtn"];
+            ViewActivity.BtnAiVoiceInput.IsEnabled = !_isAiBusy || _isRecordingAiVoice;
+            ViewActivity.BtnAiVoiceInput.ToolTip = ops["aiVoiceBtn"];
+            ViewActivity.BtnAiHandsFree.IsEnabled = true;
+            ViewActivity.BtnAiHandsFree.ToolTip = _aiHandsFreeActive ? ops["aiHandsFreeListening"] : ops["aiHandsFreeBtn"];
         }
     }
 
-    private async void BtnAiVoiceInput_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnAiVoiceInput_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("COVAS Voice Input", HandleAiVoiceInputAsync);
 
     private async Task HandleAiVoiceInputAsync()
@@ -788,7 +812,7 @@ public partial class MainWindow
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["aiNoMicStatus"]);
             return;
         }
-        if (!_isRecordingAiVoice && (!BtnAiVoiceInput.IsEnabled || _aiHandsFreeActive))
+        if (!_isRecordingAiVoice && (!ViewActivity.BtnAiVoiceInput.IsEnabled || _aiHandsFreeActive))
             return;
 
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
@@ -863,11 +887,11 @@ public partial class MainWindow
                 _isRecordingAiVoice = true;
                 _aiVoiceRecorder.StartRecording();
                 UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
-                BtnAiVoiceInput.Content = "⏹";
-                BtnAiVoiceInput.ToolTip = ops["aiVoiceStopBtn"];
-                System.Windows.Automation.AutomationProperties.SetName(BtnAiVoiceInput, ops["aiVoiceStopBtn"]);
-                BtnAiVoiceInput.SetResourceReference(BackgroundProperty, "HudDangerBrush");
-                BtnAiVoiceInput.SetResourceReference(ForegroundProperty, "HudBgBrush");
+                ViewActivity.BtnAiVoiceInput.Content = "⏹";
+                ViewActivity.BtnAiVoiceInput.ToolTip = ops["aiVoiceStopBtn"];
+                System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiVoiceInput, ops["aiVoiceStopBtn"]);
+                ViewActivity.BtnAiVoiceInput.SetResourceReference(BackgroundProperty, "HudDangerBrush");
+                ViewActivity.BtnAiVoiceInput.SetResourceReference(ForegroundProperty, "HudBgBrush");
                 SetStatusBarMessage(ops["aiVoiceListening"]);
             }
             catch (Exception ex)
@@ -1001,17 +1025,17 @@ public partial class MainWindow
 
     private void ResetAiVoiceInputButtonUi()
     {
-        if (BtnAiVoiceInput is null || _isExplicitExit || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        if (ViewActivity.BtnAiVoiceInput is null || _isExplicitExit || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
             return;
 
         void Apply()
         {
             string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiVoiceBtn"];
-            BtnAiVoiceInput.Content = "🎤";
-            BtnAiVoiceInput.ToolTip = tip;
-            System.Windows.Automation.AutomationProperties.SetName(BtnAiVoiceInput, tip);
-            BtnAiVoiceInput.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
-            BtnAiVoiceInput.SetResourceReference(ForegroundProperty, "HudTextBrush");
+            ViewActivity.BtnAiVoiceInput.Content = "🎤";
+            ViewActivity.BtnAiVoiceInput.ToolTip = tip;
+            System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiVoiceInput, tip);
+            ViewActivity.BtnAiVoiceInput.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
+            ViewActivity.BtnAiVoiceInput.SetResourceReference(ForegroundProperty, "HudTextBrush");
         }
 
         if (Dispatcher.CheckAccess())
@@ -1020,7 +1044,7 @@ public partial class MainWindow
             Dispatcher.BeginInvoke(Apply);
     }
 
-    private void BtnAiHandsFree_Click(object sender, RoutedEventArgs e)
+    internal void BtnAiHandsFree_Click(object sender, RoutedEventArgs e)
     {
         if (_aiHandsFreeActive)
         {
@@ -1044,11 +1068,11 @@ public partial class MainWindow
             }
             RefreshRowDetailCovasButtonState();
             UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
-            BtnAiHandsFree.Content = "🟢";
-            BtnAiHandsFree.ToolTip = ops["aiHandsFreeListening"];
-            System.Windows.Automation.AutomationProperties.SetName(BtnAiHandsFree, ops["aiHandsFreeListening"]);
-            BtnAiHandsFree.SetResourceReference(BackgroundProperty, "HudAccentBrush");
-            BtnAiHandsFree.SetResourceReference(ForegroundProperty, "HudBgBrush");
+            ViewActivity.BtnAiHandsFree.Content = "🟢";
+            ViewActivity.BtnAiHandsFree.ToolTip = ops["aiHandsFreeListening"];
+            System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, ops["aiHandsFreeListening"]);
+            ViewActivity.BtnAiHandsFree.SetResourceReference(BackgroundProperty, "HudAccentBrush");
+            ViewActivity.BtnAiHandsFree.SetResourceReference(ForegroundProperty, "HudBgBrush");
             SetStatusBarMessage(ops["aiHandsFreeStatusOn"]);
         }
         catch (Exception ex)
@@ -1132,14 +1156,14 @@ public partial class MainWindow
         }
         DisposeVadRecorder();
 
-        if (BtnAiHandsFree is not null)
+        if (ViewActivity.BtnAiHandsFree is not null)
         {
             string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeBtn"];
-            BtnAiHandsFree.Content = "🎙";
-            BtnAiHandsFree.ToolTip = tip;
-            System.Windows.Automation.AutomationProperties.SetName(BtnAiHandsFree, tip);
-            BtnAiHandsFree.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
-            BtnAiHandsFree.SetResourceReference(ForegroundProperty, "HudTextBrush");
+            ViewActivity.BtnAiHandsFree.Content = "🎙";
+            ViewActivity.BtnAiHandsFree.ToolTip = tip;
+            System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, tip);
+            ViewActivity.BtnAiHandsFree.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
+            ViewActivity.BtnAiHandsFree.SetResourceReference(ForegroundProperty, "HudTextBrush");
         }
     }
 
@@ -1287,12 +1311,12 @@ public partial class MainWindow
         {
             Dispatcher.BeginInvoke(() =>
             {
-                if (_aiHandsFreeActive && BtnAiHandsFree is not null)
+                if (_aiHandsFreeActive && ViewActivity.BtnAiHandsFree is not null)
                 {
                     string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeSpeaking"];
-                    BtnAiHandsFree.Content = "🗣";
-                    BtnAiHandsFree.ToolTip = tip;
-                    System.Windows.Automation.AutomationProperties.SetName(BtnAiHandsFree, tip);
+                    ViewActivity.BtnAiHandsFree.Content = "🗣";
+                    ViewActivity.BtnAiHandsFree.ToolTip = tip;
+                    System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, tip);
                 }
             });
         }
@@ -1300,12 +1324,12 @@ public partial class MainWindow
         {
             Dispatcher.BeginInvoke(() =>
             {
-                if (_aiHandsFreeActive && BtnAiHandsFree is not null)
+                if (_aiHandsFreeActive && ViewActivity.BtnAiHandsFree is not null)
                 {
                     string tip = OperationsTranslations.ForLanguage(_uiLanguage)["aiHandsFreeListening"];
-                    BtnAiHandsFree.Content = "🟢";
-                    BtnAiHandsFree.ToolTip = tip;
-                    System.Windows.Automation.AutomationProperties.SetName(BtnAiHandsFree, tip);
+                    ViewActivity.BtnAiHandsFree.Content = "🟢";
+                    ViewActivity.BtnAiHandsFree.ToolTip = tip;
+                    System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, tip);
                 }
             });
         }
@@ -1383,11 +1407,11 @@ public partial class MainWindow
             if (turnGen > 0 && _aiTurnGeneration == turnGen)
                 SetAiBusy(false);
             _aiHandsFreeProcessing = false;
-            if (_aiHandsFreeActive && BtnAiHandsFree is not null)
+            if (_aiHandsFreeActive && ViewActivity.BtnAiHandsFree is not null)
             {
-                BtnAiHandsFree.Content = "🟢";
-                BtnAiHandsFree.ToolTip = ops["aiHandsFreeListening"];
-                System.Windows.Automation.AutomationProperties.SetName(BtnAiHandsFree, ops["aiHandsFreeListening"]);
+                ViewActivity.BtnAiHandsFree.Content = "🟢";
+                ViewActivity.BtnAiHandsFree.ToolTip = ops["aiHandsFreeListening"];
+                System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, ops["aiHandsFreeListening"]);
             }
         }
     }
@@ -1526,15 +1550,15 @@ public partial class MainWindow
         DateTime ts,
         int? insertIndex = null)
     {
-        if (AiChatMessagesPanel is null)
+        if (ViewActivity.AiChatMessagesPanel is null)
             return null;
 
-        while (AiChatMessagesPanel.Children.Count >= MaxAiChatBubbles)
+        while (ViewActivity.AiChatMessagesPanel.Children.Count >= MaxAiChatBubbles)
         {
-            int removeIdx = ReferenceEquals(AiChatMessagesPanel.Children[0], _activeStreamBubble) ? 1 : 0;
-            if (removeIdx >= AiChatMessagesPanel.Children.Count)
+            int removeIdx = ReferenceEquals(ViewActivity.AiChatMessagesPanel.Children[0], _activeStreamBubble) ? 1 : 0;
+            if (removeIdx >= ViewActivity.AiChatMessagesPanel.Children.Count)
                 break;
-            AiChatMessagesPanel.Children.RemoveAt(removeIdx);
+            ViewActivity.AiChatMessagesPanel.Children.RemoveAt(removeIdx);
         }
 
         bool isUser = string.Equals(speaker, "CMDR", StringComparison.OrdinalIgnoreCase);
@@ -1610,18 +1634,18 @@ public partial class MainWindow
             }
         };
 
-        if (insertIndex is int idx && idx >= 0 && idx <= AiChatMessagesPanel.Children.Count)
-            AiChatMessagesPanel.Children.Insert(idx, bubble);
+        if (insertIndex is int idx && idx >= 0 && idx <= ViewActivity.AiChatMessagesPanel.Children.Count)
+            ViewActivity.AiChatMessagesPanel.Children.Insert(idx, bubble);
         else
-            AiChatMessagesPanel.Children.Add(bubble);
+            ViewActivity.AiChatMessagesPanel.Children.Add(bubble);
 
-        AiChatScrollViewer?.ScrollToEnd();
+        ViewActivity.AiChatScrollViewer?.ScrollToEnd();
         return (body, bubble);
     }
 
     private void AppendAiStreamChunk(string chunk)
     {
-        if (string.IsNullOrEmpty(chunk) || AiChatMessagesPanel is null)
+        if (string.IsNullOrEmpty(chunk) || ViewActivity.AiChatMessagesPanel is null)
             return;
         if (_pendingVoiceCmdrBubble)
         {
@@ -1643,7 +1667,7 @@ public partial class MainWindow
         _activeStreamBuffer.Append(chunk);
         if (_activeStreamTextBox is not null)
             _activeStreamTextBox.Text = _activeStreamBuffer.ToString();
-        AiChatScrollViewer?.ScrollToEnd();
+        ViewActivity.AiChatScrollViewer?.ScrollToEnd();
     }
 
     private void CloseAiStreamLine()
@@ -1661,7 +1685,7 @@ public partial class MainWindow
         _activeStreamBubble = null;
         _activeStreamTextBox = null;
         _activeStreamBuffer.Clear();
-        AiChatScrollViewer?.ScrollToEnd();
+        ViewActivity.AiChatScrollViewer?.ScrollToEnd();
     }
 
     private void FinishAiStreamOrAppend(string speaker, string fullReply)
@@ -1701,36 +1725,39 @@ public partial class MainWindow
         {
             var cfg = _configService.Current;
             LoadV3IntegrationsConfigToUi(cfg);
-            if (ChkEnableEdsmSync is not null) ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
-            if (ChkEnableInaraSync is not null) ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
-            if (ChkEnableEddnUpload is not null) ChkEnableEddnUpload.IsChecked = cfg.EnableEddnUpload;
-            if (ChkEnableFrontierCapi is not null) ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
-            if (ChkEnableSpanshSystemData is not null) ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
-            UpdateCommunitySyncVisibility();
-            RefreshCommunitySyncStatus();
-            RefreshFrontierCapiUi();
-            if (ChkAiRequireWakeWord is not null) ChkAiRequireWakeWord.IsChecked = cfg.AiRequireWakeWord;
-            if (TxtAiWakeWord is not null) TxtAiWakeWord.Text = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord;
-            if (ChkAiWakeWordFollowUp is not null) ChkAiWakeWordFollowUp.IsChecked = cfg.AiWakeWordFollowUpEnabled;
-            int fSecs = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
-            if (SldAiWakeWordFollowUpSeconds is not null) SldAiWakeWordFollowUpSeconds.Value = fSecs;
-            if (TxtAiWakeWordFollowUpValue is not null) TxtAiWakeWordFollowUpValue.Text = $"{fSecs} s";
-            if (AiWakeWordFollowUpPanel is not null) AiWakeWordFollowUpPanel.Visibility = cfg.AiWakeWordFollowUpEnabled ? Visibility.Visible : Visibility.Collapsed;
-            if (ChkAiPttAutoStop is not null) ChkAiPttAutoStop.IsChecked = cfg.AiPttAutoStopOnSilence;
-            if (ChkAiAutoDisableWhenNoMic is not null) ChkAiAutoDisableWhenNoMic.IsChecked = cfg.AiAutoDisableWhenNoMic;
-            if (ChkAiSpeakReplies is not null) ChkAiSpeakReplies.IsChecked = cfg.AiSpeakReplies;
-            if (CmbWhisperModel is not null) CmbWhisperModel.SelectedValue = cfg.WhisperModelId;
-            if (ChkAudioRogerBeep is not null) ChkAudioRogerBeep.IsChecked = cfg.AudioRogerBeepEnabled;
-            if (CmbVoiceDspMode is not null) CmbVoiceDspMode.SelectedValue = cfg.AudioVoiceDspMode;
-            if (TxtFuelLowThreshold is not null) TxtFuelLowThreshold.Text = cfg.FuelLowThresholdPercent.ToString();
-            if (TxtFuelCriticalThreshold is not null) TxtFuelCriticalThreshold.Text = cfg.FuelCriticalThresholdPercent.ToString();
-            if (TxtHullCriticalThreshold is not null) TxtHullCriticalThreshold.Text = cfg.HullCriticalThresholdPercent.ToString();
-            double clampedGrav = Math.Round(Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0), 1);
-            if (SldHighGravityThreshold is not null) SldHighGravityThreshold.Value = clampedGrav;
-            if (TxtHighGravityThresholdVal is not null) TxtHighGravityThresholdVal.Text = $"{clampedGrav:F1} G";
-            int clampedRate = Math.Clamp(cfg.SpeechRate, -5, 5);
-            if (SldSpeechRate is not null) SldSpeechRate.Value = clampedRate;
-            if (TxtSpeechRate is not null) TxtSpeechRate.Text = clampedRate.ToString("+0;-0;0");
+            if (_settingsView is { } sv)
+            {
+                sv.ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
+                sv.ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
+                sv.ChkEnableEddnUpload.IsChecked = cfg.EnableEddnUpload;
+                sv.ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
+                sv.ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
+                UpdateCommunitySyncVisibility();
+                RefreshCommunitySyncStatus();
+                RefreshFrontierCapiUi();
+                sv.ChkAiRequireWakeWord.IsChecked = cfg.AiRequireWakeWord;
+                sv.TxtAiWakeWord.Text = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord;
+                sv.ChkAiWakeWordFollowUp.IsChecked = cfg.AiWakeWordFollowUpEnabled;
+                int fSecs = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
+                sv.SldAiWakeWordFollowUpSeconds.Value = fSecs;
+                sv.TxtAiWakeWordFollowUpValue.Text = $"{fSecs} s";
+                sv.AiWakeWordFollowUpPanel.Visibility = cfg.AiWakeWordFollowUpEnabled ? Visibility.Visible : Visibility.Collapsed;
+                sv.ChkAiPttAutoStop.IsChecked = cfg.AiPttAutoStopOnSilence;
+                sv.ChkAiAutoDisableWhenNoMic.IsChecked = cfg.AiAutoDisableWhenNoMic;
+                sv.ChkAiSpeakReplies.IsChecked = cfg.AiSpeakReplies;
+                sv.CmbWhisperModel.SelectedValue = cfg.WhisperModelId;
+                sv.ChkAudioRogerBeep.IsChecked = cfg.AudioRogerBeepEnabled;
+                sv.CmbVoiceDspMode.SelectedValue = cfg.AudioVoiceDspMode;
+                sv.TxtFuelLowThreshold.Text = cfg.FuelLowThresholdPercent.ToString();
+                sv.TxtFuelCriticalThreshold.Text = cfg.FuelCriticalThresholdPercent.ToString();
+                sv.TxtHullCriticalThreshold.Text = cfg.HullCriticalThresholdPercent.ToString();
+                double clampedGrav = Math.Round(Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0), 1);
+                sv.SldHighGravityThreshold.Value = clampedGrav;
+                sv.TxtHighGravityThresholdVal.Text = $"{clampedGrav:F1} G";
+                int clampedRate = Math.Clamp(cfg.SpeechRate, -5, 5);
+                sv.SldSpeechRate.Value = clampedRate;
+                sv.TxtSpeechRate.Text = clampedRate.ToString("+0;-0;0");
+            }
             RefreshAudioMixerUi();
             RefreshMicrophoneAvailabilityUi();
             RefreshWhisperStatusUi();
@@ -1809,12 +1836,12 @@ public partial class MainWindow
 
     private void AppendProactiveAiChatLine(string speaker, string message)
     {
-        if (string.IsNullOrWhiteSpace(message) || AiChatMessagesPanel is null)
+        if (string.IsNullOrWhiteSpace(message) || ViewActivity.AiChatMessagesPanel is null)
             return;
 
         if (_aiStreamLineOpen && _activeStreamBubble is not null)
         {
-            int streamIdx = AiChatMessagesPanel.Children.IndexOf(_activeStreamBubble);
+            int streamIdx = ViewActivity.AiChatMessagesPanel.Children.IndexOf(_activeStreamBubble);
             DateTime ts = DateTime.Now;
             AddAiChatBubble(speaker, message.Trim(), ts, streamIdx >= 0 ? streamIdx : null);
             AppendAiChatExportLine($"[{ts:HH:mm:ss}] {speaker}: {message.Trim()}");
@@ -1826,7 +1853,7 @@ public partial class MainWindow
 
     private void AppendAiChatLine(string speaker, string message, DateTime? timestamp = null)
     {
-        if (string.IsNullOrWhiteSpace(message) || AiChatMessagesPanel is null)
+        if (string.IsNullOrWhiteSpace(message) || ViewActivity.AiChatMessagesPanel is null)
             return;
         if (_aiStreamLineOpen)
             CloseAiStreamLine();
@@ -1840,9 +1867,9 @@ public partial class MainWindow
     /// </summary>
     private void HandleAiSurfaceBookmarkSave(string label)
     {
-        if (TxtBookmarkLabel is null)
+        if (ViewNavigation.TxtBookmarkLabel is null)
             return;
-        TxtBookmarkLabel.Text = label;
+        ViewNavigation.TxtBookmarkLabel.Text = label;
         BtnSaveSurfaceBookmark_Click(this, new RoutedEventArgs());
     }
 
@@ -1854,10 +1881,10 @@ public partial class MainWindow
         if (target.StartsWith("COORDS:", StringComparison.OrdinalIgnoreCase))
         {
             string[] parts = target["COORDS:".Length..].Split('|', 2, StringSplitOptions.TrimEntries);
-            if (parts.Length == 2 && TxtTargetLat is not null && TxtTargetLon is not null)
+            if (parts.Length == 2 && ViewNavigation.TxtTargetLat is not null && ViewNavigation.TxtTargetLon is not null)
             {
-                TxtTargetLat.Text = parts[0];
-                TxtTargetLon.Text = parts[1];
+                ViewNavigation.TxtTargetLat.Text = parts[0];
+                ViewNavigation.TxtTargetLon.Text = parts[1];
                 UpdateSurfaceGuidance(_fileWatcher.State);
             }
             return;
@@ -1876,10 +1903,10 @@ public partial class MainWindow
             match = _configService.Current.SurfaceBookmarks?
                 .FirstOrDefault(b => b.Label.Contains(target, StringComparison.OrdinalIgnoreCase));
         }
-        if (match is not null && TxtTargetLat is not null && TxtTargetLon is not null)
+        if (match is not null && ViewNavigation.TxtTargetLat is not null && ViewNavigation.TxtTargetLon is not null)
         {
-            TxtTargetLat.Text = match.Latitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
-            TxtTargetLon.Text = match.Longitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+            ViewNavigation.TxtTargetLat.Text = match.Latitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+            ViewNavigation.TxtTargetLon.Text = match.Longitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
             UpdateSurfaceGuidance(_fileWatcher.State);
         }
     }
@@ -1889,11 +1916,11 @@ public partial class MainWindow
     /// </summary>
     private void HandleAiSpanshItemSearch(string query, bool lyrDiscount)
     {
-        if (TxtSpanshItemQuery is null)
+        if (ViewNavigation.TxtSpanshItemQuery is null)
             return;
-        TxtSpanshItemQuery.Text = query;
-        if (ChkSpanshLyrDiscount is not null)
-            ChkSpanshLyrDiscount.IsChecked = lyrDiscount;
+        ViewNavigation.TxtSpanshItemQuery.Text = query;
+        if (ViewNavigation.ChkSpanshLyrDiscount is not null)
+            ViewNavigation.ChkSpanshLyrDiscount.IsChecked = lyrDiscount;
         BtnSearchSpanshItem_Click(this, new RoutedEventArgs());
     }
 
@@ -2007,14 +2034,14 @@ public partial class MainWindow
 
     private void HandleAiTritiumCalc(double lightYears)
     {
-        if (TxtCarrierRouteLy is null || !double.IsFinite(lightYears) || lightYears <= 0)
+        if (ViewNavigation.TxtCarrierRouteLy is null || !double.IsFinite(lightYears) || lightYears <= 0)
             return;
         double clamped = Math.Min(lightYears, 100_000.0);
-        TxtCarrierRouteLy.Text = Math.Round(clamped).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        ViewNavigation.TxtCarrierRouteLy.Text = Math.Round(clamped).ToString(System.Globalization.CultureInfo.InvariantCulture);
         UpdateCarrierTritiumCalc(_fileWatcher.State);
     }
 
-    private void BtnCopyAiChat_Click(object sender, RoutedEventArgs e)
+    internal void BtnCopyAiChat_Click(object sender, RoutedEventArgs e)
     {
         if (_aiChatExportLines.Count == 0)
             return;
@@ -2029,7 +2056,7 @@ public partial class MainWindow
         }
     }
 
-    private void BtnExportAiChat_Click(object sender, RoutedEventArgs e)
+    internal void BtnExportAiChat_Click(object sender, RoutedEventArgs e)
     {
         if (_aiChatExportLines.Count == 0)
             return;
@@ -2172,9 +2199,10 @@ public partial class MainWindow
         return vk != 0 && (isFunctionKey || hasModifier) ? (mods, vk) : defaultBinding;
     }
 
-    private void CmbAiSttEngine_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbAiSttEngine_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || CmbAiSttEngine?.SelectedValue is not string engine)
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.CmbAiSttEngine?.SelectedValue is not string engine)
             return;
         _configService.Current.AiSttEngine = engine;
         _configService.Save();
@@ -2189,9 +2217,10 @@ public partial class MainWindow
         RefreshWhisperStatusUi();
     }
 
-    private void CmbWhisperModel_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void CmbWhisperModel_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _configService is null || CmbWhisperModel?.SelectedValue is not string modelId)
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.CmbWhisperModel?.SelectedValue is not string modelId)
             return;
         _configService.Current.WhisperModelId = modelId;
         _configService.Save();
@@ -2199,13 +2228,14 @@ public partial class MainWindow
         RefreshWhisperStatusUi();
     }
 
-    private async void BtnInstallWhisper_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnInstallWhisper_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Whisper Offline Install", async () =>
         {
-            if (BtnInstallWhisper is null)
+            if (_settingsView is not { } sv) return;
+            if (sv.BtnInstallWhisper is null)
                 return;
 
-            BtnInstallWhisper.IsEnabled = false;
+            sv.BtnInstallWhisper.IsEnabled = false;
             string modelId = _configService.Current.WhisperModelId;
             var progress = new Progress<string>(msg => SetStatusBarMessage($"🎤 Whisper: {msg}"));
             try
@@ -2215,17 +2245,20 @@ public partial class MainWindow
             }
             finally
             {
-                BtnInstallWhisper.IsEnabled = true;
+                sv.BtnInstallWhisper.IsEnabled = true;
             }
         });
 
     private void RefreshWhisperStatusUi()
     {
-        if (BtnInstallWhisper is null || _whisperStt is null)
+        if (_settingsView is not { } sv) return;
+        if (sv.BtnInstallWhisper is null || _whisperStt is null)
             return;
         string modelId = _configService.Current.WhisperModelId;
         bool ready = _whisperStt.IsEngineInstalled() && _whisperStt.IsModelInstalled(modelId);
-        BtnInstallWhisper.Content = ready ? $"✓ Whisper ({modelId})" : "⬇ Install Whisper";
+        sv.BtnInstallWhisper.Content = ready ? $"✓ Whisper ({modelId})" : "⬇ Install Whisper";
     }
 
 }
+
+

@@ -26,6 +26,7 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.Services.Integrations;
+using HUDnopy.UI.Views;
 using Forms = System.Windows.Forms;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
@@ -171,9 +172,49 @@ public partial class MainWindow : Window
 
     private sealed record FontSizeBaseline(double BaseSize, double? LineHeight);
 
+    private SettingsView? _settingsView;
+    internal bool IsSettingsViewLoaded => _settingsView is not null;
+    internal void OpenSettingsViewForSmokeTest() => SwitchView(7);
+    internal void SelectViewForSmokeTest(int index) => SwitchView(index);
+
+    private SettingsView EnsureSettingsViewLoaded()
+    {
+        if (_settingsView is { } existing)
+            return existing;
+
+        var sv = new SettingsView(this);
+        _settingsView = sv;
+        ViewConfigHost.Content = sv;
+        RegisterTableHeadersFor(sv.GetTables());
+
+        SyncConfigToSettingsView(sv);
+        ApplySettingsViewLabels(sv);
+        ApplyTableHeadersFor(sv.GetTables());
+        RefreshHeaderOptions();
+        RefreshWebServerUi();
+        RefreshSoundDirectories();
+        RefreshBindingsUi();
+        RefreshDiagnosticIssuesUi();
+        RefreshAudioMixerUi();
+        RefreshAiMemoryPreview();
+        sv.ApplyControlWidths(_desktopFontScale);
+        Dispatcher.BeginInvoke(
+            new Action(() =>
+            {
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                ApplyDesktopFontScale(_desktopFontScale, sv);
+            }),
+            System.Windows.Threading.DispatcherPriority.Loaded);
+        return sv;
+    }
+
     public MainWindow(ApplicationServices services)
     {
         InitializeComponent();
+        ViewNavigation.AttachHost(this);
+        ViewInventory.AttachHost(this);
+        ViewActivity.AttachHost(this);
         Title = $"{HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} // SHIP CONTROL SYSTEM";
         _readyStatusText = TxtStatusBarLeft.Text;
         _materialFilterControlsReady = true;
@@ -206,9 +247,8 @@ public partial class MainWindow : Window
         AddHandler(System.Windows.Controls.Expander.ExpandedEvent, new RoutedEventHandler(OnExpanderExpanded));
         AddHandler(System.Windows.Controls.Expander.CollapsedEvent, new RoutedEventHandler(OnExpanderCollapsed));
 
-        SldDesktopFontScale.ValueChanged += SldDesktopFontScale_ValueChanged;
-        if (SystemMapControl is not null)
-            SystemMapControl.BodySelected += OnSystemMapBodySelected;
+        if (ViewNavigation.SystemMapControl is not null)
+            ViewNavigation.SystemMapControl.BodySelected += OnSystemMapBodySelected;
         AddHandler(DataGridRow.MouseLeftButtonUpEvent, new System.Windows.Input.MouseButtonEventHandler(OnAnyDataGridRowTapped), handledEventsToo: true);
         InitializeTrayIcon();
         _alertSpeechService.SpeechFailed += message => BeginUiDispatch(() => SetStatusBarMessage($"⚠ {message}"));
@@ -609,191 +649,198 @@ public partial class MainWindow : Window
         var cfg = _configService.Current;
         try
         {
+            if (!LanguageCatalog.TryNormalize(cfg.InterfaceLanguage, out _uiLanguage))
+            {
+                SetStatusBarMessage($"⚠ {string.Format(
+                    SettingsTranslations.ForLanguage("en-GB")["invalidLanguage"],
+                    cfg.InterfaceLanguage)}");
+                _uiLanguage = "en-GB";
+            }
+            cfg.InterfaceLanguage = _uiLanguage;
 
-        if (!LanguageCatalog.TryNormalize(cfg.InterfaceLanguage, out _uiLanguage))
-        {
-            SetStatusBarMessage($"⚠ {string.Format(
-                SettingsTranslations.ForLanguage("en-GB")["invalidLanguage"],
-                cfg.InterfaceLanguage)}");
-            _uiLanguage = "en-GB";
-        }
-        cfg.InterfaceLanguage = _uiLanguage;
-        CmbUiLanguage.SelectedValue = _uiLanguage;
-        ApplyLanguageSettingsLabels();
+            int speechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
+            if (speechRate != cfg.SpeechRate)
+            {
+                var text = SettingsTranslations.ForLanguage(_uiLanguage);
+                string warning = string.Format(text["voiceRateInvalid"], cfg.SpeechRate, speechRate);
+                try
+                {
+                    _configService.SetSpeechRate(speechRate);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
+                {
+                    cfg.SpeechRate = speechRate;
+                    warning += " " + string.Format(text["voiceRateSaveError"], ex.Message);
+                }
+                SetStatusBarMessage($"⚠ {warning}");
+            }
+            cfg.SpeechQueueMode = cfg.SpeechQueueMode is "immediate" or "sequential" ? cfg.SpeechQueueMode : "tactical";
+            cfg.SpeechQueueExpirationSeconds = Math.Clamp(cfg.SpeechQueueExpirationSeconds, 2, 15);
 
-        TxtConfigPort.Text = cfg.WebServerPort.ToString();
-        ChkEnableWebServer.IsChecked = cfg.AutoStartWebServer;
-        CmbWebAccessMode.SelectedValue = cfg.WebAccessMode;
-        RefreshVpnInterfaces(cfg.WebVpnInterfaceId);
-        UpdateVpnOptionsVisibility();
-        ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
-        ChkEnableEddnUpload.IsChecked = cfg.EnableEddnUpload;
-        ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
-        TxtEdsmCommander.Text = cfg.EdsmCommanderName;
-        TxtEdsmApiKey.Text = cfg.EdsmApiKey;
-        ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
-        TxtInaraCommander.Text = cfg.InaraCommanderName;
-        TxtInaraApiKey.Text = cfg.InaraApiKey;
-        UpdateCommunitySyncVisibility();
-        RefreshCommunitySyncStatus();
-        ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
-        TxtFrontierClientId.Text = Guid.TryParse(cfg.FrontierCapiClientId?.Trim(), out _) ? cfg.FrontierCapiClientId.Trim() : "";
-        TxtFrontierCallbackPort.Text = Math.Clamp(cfg.FrontierCapiCallbackPort, 1024, 65535).ToString();
-        RefreshFrontierCapiUi();
-        LoadV3IntegrationsConfigToUi(cfg);
-        if (CmbEngineeringBlueprint is not null)
-        {
-            CmbEngineeringBlueprint.ItemsSource = EngineeringWishlistService.Catalog;
-            if (CmbEngineeringBlueprint.SelectedIndex < 0)
-                CmbEngineeringBlueprint.SelectedIndex = 0;
+            RefreshVpnInterfaces(cfg.WebVpnInterfaceId);
+            RefreshCommunitySyncStatus();
+            RefreshFrontierCapiUi();
+            if (ViewInventory.CmbEngineeringBlueprint is not null)
+            {
+                ViewInventory.CmbEngineeringBlueprint.ItemsSource = EngineeringWishlistService.Catalog;
+                if (ViewInventory.CmbEngineeringBlueprint.SelectedIndex < 0)
+                    ViewInventory.CmbEngineeringBlueprint.SelectedIndex = 0;
+            }
+            StartMicrophonePresenceMonitor();
+            RefreshMicrophoneAvailabilityUi();
+            ChkAutoContextDeck.IsChecked = cfg.AutoContextDeck;
+            if (ViewActivity.SldRadioVolume is not null) ViewActivity.SldRadioVolume.Value = Math.Clamp(cfg.RadioVolumePercent, 0, 100);
+            if (ViewActivity.ChkRadioAutoDuck is not null) ViewActivity.ChkRadioAutoDuck.IsChecked = cfg.RadioAutoDuckEnabled;
+            RefreshCockpitRadioStationsUi();
+            TxtMiningTargets.Text = cfg.MiningTargetMinerals;
+            TxtMiningMinPercent.Text = Math.Clamp(cfg.MiningMinPercent, 1, 100).ToString();
+            RefreshSurfaceBookmarksUi();
+            UpdateAiConfigVisibility();
+            UpdateCommunitySyncVisibility();
+            UpdateV3IntegrationsVisibility();
+            if (_settingsView is { } loadedSettings)
+                SyncConfigToSettingsView(loadedSettings);
         }
-        ChkEnableAiCopilot.IsChecked = cfg.EnableAiCopilot;
-        CmbAiActiveProvider.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiActiveProvider) ? "ollama" : cfg.AiActiveProvider;
-        CmbAiPersonality.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiPersonality) ? "covas" : cfg.AiPersonality;
-        TxtAiOllamaEndpoint.Text = cfg.AiOllamaEndpoint;
-        SetAiModelComboInitial(CmbAiOllamaModel, cfg.AiOllamaModel);
-        TxtAiGeminiApiKey.Text = cfg.AiGeminiApiKey;
-        SetAiModelComboInitial(CmbAiGeminiModel, cfg.AiGeminiModel);
-        TxtAiOpenAiEndpoint.Text = cfg.AiOpenAiEndpoint;
-        TxtAiOpenAiApiKey.Text = cfg.AiOpenAiApiKey;
-        SetAiModelComboInitial(CmbAiOpenAiModel, cfg.AiOpenAiModel);
-        ChkAiSpeakReplies.IsChecked = cfg.AiSpeakReplies;
-        ChkAiAllowActions.IsChecked = cfg.AiAllowActions;
-        ChkAiDynamicEvents.IsChecked = cfg.AiDynamicEvents;
-        CmbAiVerbosity.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiVerbosity) ? "normal" : cfg.AiVerbosity;
-        CmbAiThinkingMode.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiThinkingMode) ? "auto" : cfg.AiThinkingMode;
-        TxtAiCustomPersonality.Text = cfg.AiCustomPersonality ?? "";
-        ChkAiRequireWakeWord.IsChecked = cfg.AiRequireWakeWord;
-        TxtAiWakeWord.Text = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord;
-        int followUpSecs = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
-        if (ChkAiWakeWordFollowUp is not null)
-            ChkAiWakeWordFollowUp.IsChecked = cfg.AiWakeWordFollowUpEnabled;
-        if (SldAiWakeWordFollowUpSeconds is not null)
-            SldAiWakeWordFollowUpSeconds.Value = followUpSecs;
-        if (TxtAiWakeWordFollowUpValue is not null)
-            TxtAiWakeWordFollowUpValue.Text = $"{followUpSecs} s";
-        if (AiWakeWordFollowUpPanel is not null)
-            AiWakeWordFollowUpPanel.Visibility = cfg.AiWakeWordFollowUpEnabled ? Visibility.Visible : Visibility.Collapsed;
-        if (ChkAiPttAutoStop is not null)
-            ChkAiPttAutoStop.IsChecked = cfg.AiPttAutoStopOnSilence;
-        if (ChkAiAutoDisableWhenNoMic is not null)
-            ChkAiAutoDisableWhenNoMic.IsChecked = cfg.AiAutoDisableWhenNoMic;
-        StartMicrophonePresenceMonitor();
-        RefreshMicrophoneAvailabilityUi();
-        ChkAiArrivalBriefing.IsChecked = cfg.AiSystemArrivalBriefing;
-        ChkAiTacticalHighGravity.IsChecked = cfg.AiTacticalHighGravity;
-        ChkAiTacticalValuableSignals.IsChecked = cfg.AiTacticalValuableSignals;
-        ChkAiTacticalMiningProspector.IsChecked = cfg.AiTacticalMiningProspector;
-        ChkAiTacticalRadioChatter.IsChecked = cfg.AiTacticalRadioChatter;
-        ChkAiVoiceMacrosEnabled.IsChecked = cfg.AiVoiceMacrosEnabled;
-        RefreshAiVoiceMacrosUi();
-        ChkAiGlobalPttHotkey.IsChecked = cfg.AiGlobalPttHotkeyEnabled;
-        CmbAiGlobalPttHotkey.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiGlobalPttHotkey) ? "Ctrl+Alt+V" : cfg.AiGlobalPttHotkey;
-        RefreshAiMemoryPreview();
-        UpdateAiConfigVisibility();
-        CmbSpeechEngine.SelectedValue = string.IsNullOrWhiteSpace(cfg.SpeechEngine) ? "sapi" : cfg.SpeechEngine;
-        RefreshPiperVoicesUi();
-        TxtConfigJournalPath.Text = cfg.JournalFolderPath;
-        TxtConfigBindingsPath.Text = cfg.BindingsFolderPath;
-        TxtConfigSelectedBindsFile.Text = cfg.SelectedBindsFile;
-        ChkHideUnassignedBindings.IsChecked = cfg.HideUnassignedBindings;
-        ChkAutoContextDeck.IsChecked = cfg.AutoContextDeck;
-        ChkHideNavigationMenuText.IsChecked = cfg.HideNavigationMenuText;
-        ChkFocusGameWindow.IsChecked = cfg.FocusGameWindowOnInput;
-        ChkStartMinimizedToTray.IsChecked = cfg.StartMinimizedToTray;
-        CmbNavigationMenuPosition.SelectedValue = cfg.NavigationMenuPosition;
-        TxtProcessExitGraceSeconds.Text = cfg.GameProcessExitGraceSeconds.ToString();
-        TxtCustomAccentHex.Text = cfg.ThemeAccentHex;
-        TxtCustomSecondaryHex.Text = cfg.ThemeSecondaryHex;
-        if (TxtAboutVersion is not null)
-            TxtAboutVersion.Text = $"v{HttpClientHeaderDefaults.ProductVersion}";
-        if (TxtAboutAuthor is not null)
-            TxtAboutAuthor.Text = $"{HttpClientHeaderDefaults.Authors} ({HttpClientHeaderDefaults.Copyright})";
-        if (TxtAboutLicense is not null)
-            TxtAboutLicense.Text = HttpClientHeaderDefaults.License;
-        if (BtnAboutWeb is not null) BtnAboutWeb.Tag = HttpClientHeaderDefaults.WebsiteUrl;
-        if (BtnAboutGitHub is not null) BtnAboutGitHub.Tag = HttpClientHeaderDefaults.RepositoryUrl;
-        if (BtnAboutWiki is not null) BtnAboutWiki.Tag = HttpClientHeaderDefaults.WikiUrl;
-        if (BtnAboutReleases is not null) BtnAboutReleases.Tag = HttpClientHeaderDefaults.ReleasesUrl;
-        if (BtnAboutVersion is not null) BtnAboutVersion.Tag = HttpClientHeaderDefaults.ReleasesUrl;
-        if (BtnAboutIssues is not null) BtnAboutIssues.Tag = HttpClientHeaderDefaults.IssuesUrl;
-        if (ChkEnableAutoUpdateCheck is not null) ChkEnableAutoUpdateCheck.IsChecked = cfg.EnableAutoUpdateCheck;
-        if (ChkAboutVisualEffects is not null) ChkAboutVisualEffects.IsChecked = cfg.EnableUiVisualEffects;
-        RefreshAboutRuntimeInfo();
-        if (CmbAiSttEngine is not null) CmbAiSttEngine.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiSttEngine) ? "auto" : cfg.AiSttEngine;
-        if (CmbWhisperModel is not null) CmbWhisperModel.SelectedValue = string.IsNullOrWhiteSpace(cfg.WhisperModelId) ? "tiny" : cfg.WhisperModelId;
-        if (SldRadioVolume is not null) SldRadioVolume.Value = Math.Clamp(cfg.RadioVolumePercent, 0, 100);
-        if (ChkRadioAutoDuck is not null) ChkRadioAutoDuck.IsChecked = cfg.RadioAutoDuckEnabled;
-        RefreshWhisperStatusUi();
-        RefreshCockpitRadioStationsUi();
-        InitializeDeckEditorUi();
-        RefreshWebCertificateTrustUi();
-        TxtAiDynamicCooldown.Text = cfg.AiDynamicEventCooldownSeconds.ToString();
-        TxtFuelLowThreshold.Text = cfg.FuelLowThresholdPercent.ToString();
-        TxtFuelCriticalThreshold.Text = cfg.FuelCriticalThresholdPercent.ToString();
-        TxtHullCriticalThreshold.Text = cfg.HullCriticalThresholdPercent.ToString();
-        TxtMissionExpiryWarningHours.Text = cfg.MissionExpiryWarningHours.ToString();
-        TxtMissionExpiryCriticalHours.Text = cfg.MissionExpiryCriticalHours.ToString();
-        if (TxtCargoFullThreshold is not null) TxtCargoFullThreshold.Text = Math.Clamp(cfg.CargoFullThresholdPercent, 50, 100).ToString();
-        if (TxtFsdHealthThreshold is not null) TxtFsdHealthThreshold.Text = Math.Clamp(cfg.FsdHealthThresholdPercent, 20, 95).ToString();
-        if (SldHighGravityThreshold is not null)
+        finally
         {
+            _suppressEvents = prevSuppress;
+        }
+        ApplyNavigationMenuPosition(cfg.NavigationMenuPosition);
+        ApplyNavigationMenuTextVisibility(cfg.HideNavigationMenuText);
+        ApplyDesktopFontScale(Math.Clamp(cfg.DesktopFontScalePercent, 50, 200) / 100d);
+    }
+
+    private void SyncConfigToSettingsView(SettingsView sv)
+    {
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        var cfg = _configService.Current;
+        try
+        {
+            sv.CmbUiLanguage.SelectedValue = _uiLanguage;
+            ApplyLanguageSettingsLabels(sv);
+
+            sv.TxtConfigPort.Text = cfg.WebServerPort.ToString();
+            sv.ChkEnableWebServer.IsChecked = cfg.AutoStartWebServer;
+            sv.CmbWebAccessMode.SelectedValue = cfg.WebAccessMode;
+            RefreshVpnInterfaces(cfg.WebVpnInterfaceId);
+            UpdateVpnOptionsVisibility();
+            sv.ChkEnableSpanshSystemData.IsChecked = cfg.EnableSpanshSystemData;
+            sv.ChkEnableEddnUpload.IsChecked = cfg.EnableEddnUpload;
+            sv.ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
+            sv.TxtEdsmCommander.Text = cfg.EdsmCommanderName;
+            sv.TxtEdsmApiKey.Text = cfg.EdsmApiKey;
+            sv.ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
+            sv.TxtInaraCommander.Text = cfg.InaraCommanderName;
+            sv.TxtInaraApiKey.Text = cfg.InaraApiKey;
+            UpdateCommunitySyncVisibility();
+            sv.ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
+            sv.TxtFrontierClientId.Text = Guid.TryParse(cfg.FrontierCapiClientId?.Trim(), out _) ? cfg.FrontierCapiClientId.Trim() : "";
+            sv.TxtFrontierCallbackPort.Text = Math.Clamp(cfg.FrontierCapiCallbackPort, 1024, 65535).ToString();
+            RefreshFrontierCapiUi();
+            LoadV3IntegrationsConfigToUi(cfg);
+            sv.ChkEnableAiCopilot.IsChecked = cfg.EnableAiCopilot;
+            sv.CmbAiActiveProvider.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiActiveProvider) ? "ollama" : cfg.AiActiveProvider;
+            sv.CmbAiPersonality.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiPersonality) ? "covas" : cfg.AiPersonality;
+            sv.TxtAiOllamaEndpoint.Text = cfg.AiOllamaEndpoint;
+            SetAiModelComboInitial(sv.CmbAiOllamaModel, cfg.AiOllamaModel);
+            sv.TxtAiGeminiApiKey.Text = cfg.AiGeminiApiKey;
+            SetAiModelComboInitial(sv.CmbAiGeminiModel, cfg.AiGeminiModel);
+            sv.TxtAiOpenAiEndpoint.Text = cfg.AiOpenAiEndpoint;
+            sv.TxtAiOpenAiApiKey.Text = cfg.AiOpenAiApiKey;
+            SetAiModelComboInitial(sv.CmbAiOpenAiModel, cfg.AiOpenAiModel);
+            sv.ChkAiSpeakReplies.IsChecked = cfg.AiSpeakReplies;
+            sv.ChkAiAllowActions.IsChecked = cfg.AiAllowActions;
+            sv.ChkAiDynamicEvents.IsChecked = cfg.AiDynamicEvents;
+            sv.CmbAiVerbosity.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiVerbosity) ? "normal" : cfg.AiVerbosity;
+            sv.CmbAiThinkingMode.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiThinkingMode) ? "auto" : cfg.AiThinkingMode;
+            sv.TxtAiCustomPersonality.Text = cfg.AiCustomPersonality ?? "";
+            sv.ChkAiRequireWakeWord.IsChecked = cfg.AiRequireWakeWord;
+            sv.TxtAiWakeWord.Text = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord;
+            int followUpSecs = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60);
+            sv.ChkAiWakeWordFollowUp.IsChecked = cfg.AiWakeWordFollowUpEnabled;
+            sv.SldAiWakeWordFollowUpSeconds.Value = followUpSecs;
+            sv.TxtAiWakeWordFollowUpValue.Text = $"{followUpSecs} s";
+            sv.AiWakeWordFollowUpPanel.Visibility = cfg.AiWakeWordFollowUpEnabled ? Visibility.Visible : Visibility.Collapsed;
+            sv.ChkAiPttAutoStop.IsChecked = cfg.AiPttAutoStopOnSilence;
+            sv.ChkAiAutoDisableWhenNoMic.IsChecked = cfg.AiAutoDisableWhenNoMic;
+            sv.ChkAiArrivalBriefing.IsChecked = cfg.AiSystemArrivalBriefing;
+            sv.ChkAiTacticalHighGravity.IsChecked = cfg.AiTacticalHighGravity;
+            sv.ChkAiTacticalValuableSignals.IsChecked = cfg.AiTacticalValuableSignals;
+            sv.ChkAiTacticalMiningProspector.IsChecked = cfg.AiTacticalMiningProspector;
+            sv.ChkAiTacticalRadioChatter.IsChecked = cfg.AiTacticalRadioChatter;
+            sv.ChkAiVoiceMacrosEnabled.IsChecked = cfg.AiVoiceMacrosEnabled;
+            RefreshAiVoiceMacrosUi();
+            sv.ChkAiGlobalPttHotkey.IsChecked = cfg.AiGlobalPttHotkeyEnabled;
+            sv.CmbAiGlobalPttHotkey.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiGlobalPttHotkey) ? "Ctrl+Alt+V" : cfg.AiGlobalPttHotkey;
+            RefreshAiMemoryPreview();
+            UpdateAiConfigVisibility();
+            sv.CmbSpeechEngine.SelectedValue = string.IsNullOrWhiteSpace(cfg.SpeechEngine) ? "sapi" : cfg.SpeechEngine;
+            RefreshPiperVoicesUi();
+            sv.TxtConfigJournalPath.Text = cfg.JournalFolderPath;
+            sv.TxtConfigBindingsPath.Text = cfg.BindingsFolderPath;
+            sv.TxtConfigSelectedBindsFile.Text = cfg.SelectedBindsFile;
+            sv.ChkHideUnassignedBindings.IsChecked = cfg.HideUnassignedBindings;
+            sv.ChkHideNavigationMenuText.IsChecked = cfg.HideNavigationMenuText;
+            sv.ChkFocusGameWindow.IsChecked = cfg.FocusGameWindowOnInput;
+            sv.ChkStartMinimizedToTray.IsChecked = cfg.StartMinimizedToTray;
+            sv.CmbNavigationMenuPosition.SelectedValue = cfg.NavigationMenuPosition;
+            sv.TxtProcessExitGraceSeconds.Text = cfg.GameProcessExitGraceSeconds.ToString();
+            sv.TxtCustomAccentHex.Text = cfg.ThemeAccentHex;
+            sv.TxtCustomSecondaryHex.Text = cfg.ThemeSecondaryHex;
+            sv.TxtAboutVersion.Text = $"v{HttpClientHeaderDefaults.ProductVersion}";
+            sv.TxtAboutAuthor.Text = $"{HttpClientHeaderDefaults.Authors} ({HttpClientHeaderDefaults.Copyright})";
+            sv.TxtAboutLicense.Text = HttpClientHeaderDefaults.License;
+            sv.BtnAboutWeb.Tag = HttpClientHeaderDefaults.WebsiteUrl;
+            sv.BtnAboutGitHub.Tag = HttpClientHeaderDefaults.RepositoryUrl;
+            sv.BtnAboutWiki.Tag = HttpClientHeaderDefaults.WikiUrl;
+            sv.BtnAboutReleases.Tag = HttpClientHeaderDefaults.ReleasesUrl;
+            sv.BtnAboutVersion.Tag = HttpClientHeaderDefaults.ReleasesUrl;
+            sv.BtnAboutIssues.Tag = HttpClientHeaderDefaults.IssuesUrl;
+            sv.ChkEnableAutoUpdateCheck.IsChecked = cfg.EnableAutoUpdateCheck;
+            sv.ChkAboutVisualEffects.IsChecked = cfg.EnableUiVisualEffects;
+            RefreshAboutRuntimeInfo();
+            sv.CmbAiSttEngine.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiSttEngine) ? "auto" : cfg.AiSttEngine;
+            sv.CmbWhisperModel.SelectedValue = string.IsNullOrWhiteSpace(cfg.WhisperModelId) ? "tiny" : cfg.WhisperModelId;
+            RefreshWhisperStatusUi();
+            InitializeDeckEditorUi();
+            RefreshWebCertificateTrustUi();
+            sv.TxtAiDynamicCooldown.Text = cfg.AiDynamicEventCooldownSeconds.ToString();
+            sv.TxtFuelLowThreshold.Text = cfg.FuelLowThresholdPercent.ToString();
+            sv.TxtFuelCriticalThreshold.Text = cfg.FuelCriticalThresholdPercent.ToString();
+            sv.TxtHullCriticalThreshold.Text = cfg.HullCriticalThresholdPercent.ToString();
+            sv.TxtMissionExpiryWarningHours.Text = cfg.MissionExpiryWarningHours.ToString();
+            sv.TxtMissionExpiryCriticalHours.Text = cfg.MissionExpiryCriticalHours.ToString();
+            sv.TxtCargoFullThreshold.Text = Math.Clamp(cfg.CargoFullThresholdPercent, 50, 100).ToString();
+            sv.TxtFsdHealthThreshold.Text = Math.Clamp(cfg.FsdHealthThresholdPercent, 20, 95).ToString();
             double grav = Math.Round(Math.Clamp(cfg.HighGravityThresholdG, 0.5, 5.0), 1);
-            SldHighGravityThreshold.Value = grav;
-            if (TxtHighGravityThresholdVal is not null) TxtHighGravityThresholdVal.Text = $"{grav:F1} G";
-        }
-        if (SldAlertToastDuration is not null)
-        {
+            sv.SldHighGravityThreshold.Value = grav;
+            sv.TxtHighGravityThresholdVal.Text = $"{grav:F1} G";
             int toastSec = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15);
-            SldAlertToastDuration.Value = toastSec;
-            if (TxtAlertToastDurationVal is not null) TxtAlertToastDurationVal.Text = $"{toastSec} s";
-        }
-        if (ChkSuppressInfoAlertsInCombat is not null) ChkSuppressInfoAlertsInCombat.IsChecked = cfg.SuppressInfoAlertsInCombat;
-        SldAlertSoundVolume.Value = Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100);
-        int speechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
-        if (speechRate != cfg.SpeechRate)
-        {
-            var text = SettingsTranslations.ForLanguage(_uiLanguage);
-            string warning = string.Format(text["voiceRateInvalid"], cfg.SpeechRate, speechRate);
-            try
-            {
-                _configService.SetSpeechRate(speechRate);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
-            {
-                cfg.SpeechRate = speechRate;
-                warning += " " + string.Format(text["voiceRateSaveError"], ex.Message);
-            }
-            SetStatusBarMessage($"⚠ {warning}");
-        }
-        SldSpeechRate.Value = speechRate;
-        TxtSpeechRate.Text = speechRate.ToString("+0;-0;0");
-        string speechQueueMode = cfg.SpeechQueueMode is "immediate" or "sequential" ? cfg.SpeechQueueMode : "tactical";
-        cfg.SpeechQueueMode = speechQueueMode;
-        CmbSpeechQueueMode.SelectedValue = speechQueueMode;
-        int speechExpirationSeconds = Math.Clamp(cfg.SpeechQueueExpirationSeconds, 2, 15);
-        cfg.SpeechQueueExpirationSeconds = speechExpirationSeconds;
-        SldSpeechExpiration.Value = speechExpirationSeconds;
-        UpdateSpeechQueueUi();
-        ChkCaptureUnhandledEvents.IsChecked = cfg.CaptureUnhandledEvents;
-        ChkWriteUnhandledEventsFile.IsChecked = cfg.WriteUnhandledEventsToFile;
-        ChkGroupUnhandledEvents.IsChecked = cfg.GroupUnhandledEvents;
-        TxtMiningTargets.Text = cfg.MiningTargetMinerals;
-        TxtMiningMinPercent.Text = Math.Clamp(cfg.MiningMinPercent, 1, 100).ToString();
-        RefreshSurfaceBookmarksUi();
-        SldDesktopFontScale.Value = Math.Clamp(cfg.DesktopFontScalePercent, 50, 200);
-        BuildAlertSettingsGrid();
-
-        UpdateThemePresetOptions();
+            sv.SldAlertToastDuration.Value = toastSec;
+            sv.TxtAlertToastDurationVal.Text = $"{toastSec} s";
+            sv.ChkSuppressInfoAlertsInCombat.IsChecked = cfg.SuppressInfoAlertsInCombat;
+            sv.SldAlertSoundVolume.Value = Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100);
+            int speechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
+            sv.SldSpeechRate.Value = speechRate;
+            sv.TxtSpeechRate.Text = speechRate.ToString("+0;-0;0");
+            sv.CmbSpeechQueueMode.SelectedValue = cfg.SpeechQueueMode;
+            sv.SldSpeechExpiration.Value = Math.Clamp(cfg.SpeechQueueExpirationSeconds, 2, 15);
+            UpdateSpeechQueueUi();
+            sv.ChkCaptureUnhandledEvents.IsChecked = cfg.CaptureUnhandledEvents;
+            sv.ChkWriteUnhandledEventsFile.IsChecked = cfg.WriteUnhandledEventsToFile;
+            sv.ChkGroupUnhandledEvents.IsChecked = cfg.GroupUnhandledEvents;
+            int fontPct = Math.Clamp(cfg.DesktopFontScalePercent, 50, 200);
+            sv.SldDesktopFontScale.Value = fontPct;
+            sv.TxtDesktopFontScale.Text = $"{fontPct} %";
+            BuildAlertSettingsGrid();
+            UpdateThemePresetOptions();
         }
         finally
         {
             _suppressEvents = prevSuppress;
         }
         RestoreSettingsExpandedPanels();
-        ApplyNavigationMenuPosition(cfg.NavigationMenuPosition);
-        ApplyNavigationMenuTextVisibility(cfg.HideNavigationMenuText);
-        ApplyDesktopFontScale(SldDesktopFontScale.Value / 100);
     }
 
     private void ApplyNavigationLabels()
@@ -1008,25 +1055,9 @@ public partial class MainWindow : Window
 
     private FrameworkElement? FindSettingsOwnerSection(DependencyObject element, out HashSet<DependencyObject> ancestors)
     {
+        if (_settingsView is { } sv)
+            return sv.FindOwnerSection(element, out ancestors);
         ancestors = new HashSet<DependencyObject>();
-        if (ViewConfig is null)
-            return null;
-
-        FrameworkElement?[] sections =
-        [
-            ConfigInterfaceSection, ConfigPathsSection, ConfigWebSection, ConfigIntegrationsSection,
-            ConfigAiSection, ConfigVoiceSection, ConfigAlertsSection, ConfigDeckEditorSection,
-            ConfigDiagnosticsSection, ConfigAboutSection
-        ];
-
-        DependencyObject? cur = element;
-        while (cur is not null)
-        {
-            ancestors.Add(cur);
-            if (cur is FrameworkElement fe && sections.Contains(fe))
-                return fe;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
-        }
         return null;
     }
 
@@ -1115,31 +1146,27 @@ public partial class MainWindow : Window
                 : new Thickness(16 * newScale, 12 * newScale, 16 * newScale, 12 * newScale);
         }
 
-        TxtMaterialSearch.Width = 190 * newScale;
-        CmbMaterialCategory.Width = 180 * newScale;
-        CmbMaterialRarity.Width = 175 * newScale;
-        TxtMarketSearch.Width = TxtProfileSearch.Width = 190 * newScale;
-        CmbMarketCategory.Width = CmbProfileCategory.Width = 180 * newScale;
-        TxtCustomAccentHex.Width = TxtCustomSecondaryHex.Width = 105 * newScale;
-        TxtAiDynamicCooldown.Width = 56 * newScale;
-        TxtUnhandledSearch.Width = 220 * newScale;
-        TxtShipLockerSearch.Width = 210 * newScale;
-        TxtWishlistTarget.Width = 62 * newScale;
-        TxtTargetLat.Width = TxtTargetLon.Width = 90 * newScale;
-        TxtBookmarkLabel.Width = 210 * newScale;
+        ViewNavigation.ApplyControlWidths(newScale);
+        ViewInventory.ApplyControlWidths(newScale);
+        ViewActivity.ApplyControlWidths(newScale);
         TxtMiningTargets.Width = 280 * newScale;
         TxtMiningMinPercent.Width = 52 * newScale;
-        SizeComboBoxToLongestItem(CmbAlertVoice,
-            CmbAlertVoice.Items.OfType<SpeechVoiceOption>().Select(option => option.DisplayName));
-        SizeComboBoxToLongestItem(CmbSpeechQueueMode,
-            CmbSpeechQueueMode.Items.OfType<System.Windows.Controls.ComboBoxItem>().Select(item => item.Content as string ?? ""));
-        SizeComboBoxToLongestItem(CmbThemePresets,
-            CmbThemePresets.Items.OfType<ThemePresetOption>().Select(option => option.Name));
-        UpdateWebUrlListHeight(LstWebUrls.Items.Count);
+        _settingsView?.ApplyControlWidths(newScale);
 
         _desktopFontScale = newScale;
         UpdateAllResponsiveSplits(root);
         UpdateNavigationActionsColumns();
+    }
+
+    internal void ApplySettingsComboWidths(SettingsView sv)
+    {
+        SizeComboBoxToLongestItem(sv.CmbAlertVoice,
+            sv.CmbAlertVoice.Items.OfType<SpeechVoiceOption>().Select(option => option.DisplayName));
+        SizeComboBoxToLongestItem(sv.CmbSpeechQueueMode,
+            sv.CmbSpeechQueueMode.Items.OfType<System.Windows.Controls.ComboBoxItem>().Select(item => item.Content as string ?? ""));
+        SizeComboBoxToLongestItem(sv.CmbThemePresets,
+            sv.CmbThemePresets.Items.OfType<ThemePresetOption>().Select(option => option.Name));
+        UpdateWebUrlListHeight(sv.LstWebUrls.Items.Count);
     }
 
     private void ScaledTemplateText_Loaded(object sender, RoutedEventArgs e)
@@ -1177,26 +1204,38 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ChkHideNavigationMenuText_Click(object sender, RoutedEventArgs e) =>
+    internal async void ChkHideNavigationMenuText_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Nav Menu Text Toggle", async () =>
         {
-            if (_suppressEvents)
+            if (_suppressEvents || _settingsView is not { } sv)
                 return;
 
-            bool hideText = ChkHideNavigationMenuText.IsChecked == true;
+            bool hideText = sv.ChkHideNavigationMenuText.IsChecked == true;
             _configService.Current.HideNavigationMenuText = hideText;
             _configService.Save();
             ApplyNavigationMenuTextVisibility(hideText);
             await _webServer.BroadcastStateAsync();
         });
 
-    private void SldDesktopFontScale_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    internal void SldDesktopFontScale_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (TxtDesktopFontScale is null || SldDesktopFontScale is null)
+        if (_settingsView is not { } sv)
             return;
 
-        int percent = (int)SldDesktopFontScale.Value;
-        TxtDesktopFontScale.Text = $"{percent} %";
+        int percent = (int)sv.SldDesktopFontScale.Value;
+        sv.TxtDesktopFontScale.Text = $"{percent} %";
+        ApplyDesktopFontScalePercent(percent, fromSlider: true);
+    }
+
+    private void ApplyDesktopFontScalePercent(int percent, bool fromSlider)
+    {
+        percent = Math.Clamp(percent, 50, 200);
+        if (_settingsView is { } sv)
+        {
+            sv.TxtDesktopFontScale.Text = $"{percent} %";
+            if (!fromSlider)
+                sv.SldDesktopFontScale.Value = percent;
+        }
         _pendingFontScalePercent = percent;
 
         if (_suppressEvents)
@@ -1280,10 +1319,14 @@ public partial class MainWindow : Window
         _fontZoomWheelDelta %= 120;
         if (steps != 0)
         {
-            SldDesktopFontScale.Value = Math.Clamp(
-                SldDesktopFontScale.Value + steps * SldDesktopFontScale.TickFrequency,
-                SldDesktopFontScale.Minimum,
-                SldDesktopFontScale.Maximum);
+            int currentPercent = _settingsView is { } sv
+                ? (int)sv.SldDesktopFontScale.Value
+                : Math.Clamp(_configService.Current.DesktopFontScalePercent, 50, 200);
+            int nextPercent = Math.Clamp(currentPercent + steps * 5, 50, 200);
+            if (_settingsView is not null)
+                _settingsView.SldDesktopFontScale.Value = nextPercent;
+            else
+                ApplyDesktopFontScalePercent(nextPercent, fromSlider: false);
         }
     }
 
@@ -1292,10 +1335,10 @@ public partial class MainWindow : Window
             ? VisualTreeHelper.GetParent(node)
             : (node as FrameworkContentElement)?.Parent;
 
-    private async void CmbNavigationMenuPosition_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    internal async void CmbNavigationMenuPosition_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         await RunUiAsync("Nav Menu Position", async () =>
         {
-            if (_suppressEvents || CmbNavigationMenuPosition.SelectedValue is not string position)
+            if (_suppressEvents || _settingsView is not { } sv || sv.CmbNavigationMenuPosition.SelectedValue is not string position)
                 return;
 
             ApplyNavigationMenuPosition(position);
@@ -1343,19 +1386,19 @@ public partial class MainWindow : Window
 
         static (int, string, string, double, double, bool) RouteRowKey(RouteWaypoint row) =>
             (row.Index, row.StarSystem, row.StarClass, row.StepDistanceLy, row.DistanceFromStartLy, row.IsCurrentSystem);
-        if (GridNavRoute.ItemsSource is not IReadOnlyList<RouteWaypoint> currentRoute ||
+        if (ViewNavigation.GridNavRoute.ItemsSource is not IReadOnlyList<RouteWaypoint> currentRoute ||
             (!ReferenceEquals(currentRoute, s.NavRoute) &&
              !currentRoute.Select(RouteRowKey).SequenceEqual(s.NavRoute.Select(RouteRowKey))))
-            GridNavRoute.ItemsSource = s.NavRoute;
+            ViewNavigation.GridNavRoute.ItemsSource = s.NavRoute;
 
         // Bodega y Diario
-        if (!ReferenceEquals(GridCargo.ItemsSource, s.CargoInventory))
-            GridCargo.ItemsSource = s.CargoInventory;
+        if (!ReferenceEquals(ViewInventory.GridCargo.ItemsSource, s.CargoInventory))
+            ViewInventory.GridCargo.ItemsSource = s.CargoInventory;
 
         var targetMaterials = s.HasMaterialsTelemetry ? s.MaterialsInventory : null;
-        if (!ReferenceEquals(GridMaterials.ItemsSource, targetMaterials) && !GridMaterials.IsKeyboardFocusWithin)
+        if (!ReferenceEquals(ViewInventory.GridMaterials.ItemsSource, targetMaterials) && !ViewInventory.GridMaterials.IsKeyboardFocusWithin)
         {
-            GridMaterials.ItemsSource = targetMaterials;
+            ViewInventory.GridMaterials.ItemsSource = targetMaterials;
             ApplyMaterialFilters();
         }
         UpdateMaterialTraderSummary(s);
@@ -1398,12 +1441,12 @@ public partial class MainWindow : Window
 
         if (!ReferenceEquals(GridPassengers.ItemsSource, s.PassengerManifest))
             GridPassengers.ItemsSource = s.PassengerManifest;
-        if (!ReferenceEquals(GridMarket.ItemsSource, s.Market.Items))
+        if (!ReferenceEquals(ViewInventory.GridMarket.ItemsSource, s.Market.Items))
             UpdateMarketUi(s);
-        if (!ReferenceEquals(GridOutfitting.ItemsSource, s.Outfitting.Items))
-            GridOutfitting.ItemsSource = s.Outfitting.Items;
-        if (!ReferenceEquals(GridShipyard.ItemsSource, s.Shipyard.Items))
-            GridShipyard.ItemsSource = s.Shipyard.Items;
+        if (!ReferenceEquals(ViewInventory.GridOutfitting.ItemsSource, s.Outfitting.Items))
+            ViewInventory.GridOutfitting.ItemsSource = s.Outfitting.Items;
+        if (!ReferenceEquals(ViewInventory.GridShipyard.ItemsSource, s.Shipyard.Items))
+            ViewInventory.GridShipyard.ItemsSource = s.Shipyard.Items;
         if (!ReferenceEquals(_lastProfileSource, s.CommanderProfile))
             UpdateProfileUi(s);
         UpdateOperationsStatus(s);
@@ -1423,13 +1466,13 @@ public partial class MainWindow : Window
     private void UpdateJournalUi(ShipState s)
     {
         _lastRecentEventsSource = s.RecentEvents;
-        var journalSelected = (GridJournal.SelectedItem as JournalEntryView)?.Entry;
-        var explorationSelected = (GridExplorationEvents.SelectedItem as JournalEntryView)?.Entry;
+        var journalSelected = (ViewActivity.GridJournal.SelectedItem as JournalEntryView)?.Entry;
+        var explorationSelected = (ViewActivity.GridExplorationEvents.SelectedItem as JournalEntryView)?.Entry;
         var rows = s.RecentEvents.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
         if (!_viewingHistoricalJournal)
         {
-            GridJournal.ItemsSource = rows;
-            GridJournal.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Entry, journalSelected));
+            ViewActivity.GridJournal.ItemsSource = rows;
+            ViewActivity.GridJournal.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Entry, journalSelected));
         }
         string[] explorationEventTypes =
         {
@@ -1444,10 +1487,10 @@ public partial class MainWindow : Window
         var explorationRows = rows
             .Where(entry => explorationEventTypes.Contains(entry.EventType, StringComparer.Ordinal))
             .ToList();
-        GridExplorationEvents.ItemsSource = explorationRows;
-        GridExplorationEvents.SelectedItem = explorationRows.FirstOrDefault(row => ReferenceEquals(row.Entry, explorationSelected));
+        ViewActivity.GridExplorationEvents.ItemsSource = explorationRows;
+        ViewActivity.GridExplorationEvents.SelectedItem = explorationRows.FirstOrDefault(row => ReferenceEquals(row.Entry, explorationSelected));
         var explorationText = ExplorationTranslations.ForLanguage(_uiLanguage);
-        TxtExplorationEventsStatus.Text = explorationRows.Count == 0
+        ViewActivity.TxtExplorationEventsStatus.Text = explorationRows.Count == 0
             ? explorationText["milestonesEmpty"]
             : string.Format(explorationText["milestonesCount"], explorationRows.Count);
     }
@@ -1478,3 +1521,4 @@ public partial class MainWindow : Window
     }
 
 }
+
