@@ -25,7 +25,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using Forms = System.Windows.Forms;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;

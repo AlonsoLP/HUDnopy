@@ -621,6 +621,31 @@ internal static partial class Program
         Assert(string.Equals(HttpClientHeaderDefaults.ProductVersion, expectedDesktopVer, StringComparison.Ordinal),
             $"Version mismatch between HUDnopy.Core ('{HttpClientHeaderDefaults.ProductVersion}') and Desktop ('{expectedDesktopVer}').");
 
+        var desktopRefs = desktopAsm.GetReferencedAssemblies()
+            .Select(static a => a.Name ?? "")
+            .ToArray();
+        Assert(!desktopRefs.Any(r => string.Equals(r, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase)),
+            "Desktop HUDnopy shell must stay free of System.Windows.Forms assembly references.");
+
+        string spectrumJson = System.Text.Json.JsonSerializer.Serialize(
+            new SpectrumBroadcastDto("radio_spectrum", [10, 50, 100]),
+            CoreJsonContext.Default.SpectrumBroadcastDto);
+        Assert(string.Equals(spectrumJson, "{\"type\":\"radio_spectrum\",\"bands\":[10,50,100]}", StringComparison.Ordinal),
+            $"CoreJsonContext.SpectrumBroadcastDto serialization mismatch: {spectrumJson}");
+
+        using (var wavStream = new MemoryStream())
+        {
+            using (var wavWriter = new BinaryWriter(wavStream, System.Text.Encoding.UTF8, leaveOpen: true))
+                AudioPlaybackHelper.WritePcm16WavHeader(wavWriter, 16000, 320);
+            byte[] wavHeader = wavStream.ToArray();
+            Assert(wavHeader.Length == 44 &&
+                   wavHeader[0] == 'R' && wavHeader[1] == 'I' && wavHeader[2] == 'F' && wavHeader[3] == 'F' &&
+                   wavHeader[8] == 'W' && wavHeader[9] == 'A' && wavHeader[10] == 'V' && wavHeader[11] == 'E' &&
+                   BitConverter.ToInt32(wavHeader, 4) == 36 + 320 &&
+                   BitConverter.ToInt32(wavHeader, 40) == 320,
+                "AudioPlaybackHelper.WritePcm16WavHeader must produce a valid 44-byte RIFF/WAVE header.");
+        }
+
         // Verify Web HUD favicon is embedded directly in HUDnopy.Core without WPF Application.GetResourceStream
         using (var icoStream = coreAsm.GetManifestResourceStream("HUDnopy.HUDnopy.ico"))
         {

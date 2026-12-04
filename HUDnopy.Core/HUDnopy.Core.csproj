@@ -4,6 +4,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>HUDnopy</RootNamespace>
     <AssemblyName>HUDnopy.Core</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>HUDnopy headless core engine (telemetry, localization, alerts, audio/radio, integrations, AI copilot, and HTTPS Web server).</Description>
   </PropertyGroup>
 

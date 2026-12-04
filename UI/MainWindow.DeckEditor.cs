@@ -20,7 +20,6 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using Forms = System.Windows.Forms;
 
 namespace HUDnopy;
 
@@ -1101,13 +1100,13 @@ public partial class MainWindow
     internal async void BtnDeckExportJson_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Deck Export JSON", async () =>
         {
-            using var dlg = new Forms.SaveFileDialog
+            var dlg = new Microsoft.Win32.SaveFileDialog
             {
                 Title = "Export Control Deck Profile",
                 Filter = "JSON files (*.json)|*.json",
                 FileName = "hudnopy-deck-profile.json"
             };
-            if (dlg.ShowDialog() != Forms.DialogResult.OK) return;
+            if (dlg.ShowDialog(this) != true) return;
             var snapshot = DeckLayoutService.SnapshotDeckTabs(_configService.Current);
             if (snapshot.Count == 0)
                 snapshot = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
@@ -1129,12 +1128,12 @@ public partial class MainWindow
     internal async void BtnDeckImportJson_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Deck Import JSON", async () =>
         {
-            using var dlg = new Forms.OpenFileDialog
+            var dlg = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "Import Control Deck Profile",
                 Filter = "JSON files (*.json)|*.json"
             };
-            if (dlg.ShowDialog() != Forms.DialogResult.OK) return;
+            if (dlg.ShowDialog(this) != true) return;
             var fileInfo = new FileInfo(dlg.FileName);
             if (fileInfo.Length > 2 * 1024 * 1024)
             {

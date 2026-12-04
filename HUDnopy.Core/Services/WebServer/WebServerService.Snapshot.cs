@@ -745,7 +745,9 @@ public partial class WebServerService
                 int[] pct = new int[radioBands.Length];
                 for (int i = 0; i < radioBands.Length; i++)
                     pct[i] = Math.Clamp((int)Math.Round(radioBands[i] * 100f), 0, 100);
-                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new { type = "radio_spectrum", bands = pct });
+                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(
+                    new SpectrumBroadcastDto("radio_spectrum", pct),
+                    CoreJsonContext.Default.SpectrumBroadcastDto);
                 await Task.WhenAll(snapshot.Select(kv => SendBytesToClientAsync(kv.Key, kv.Value, bytes)));
             }
 
@@ -754,7 +756,9 @@ public partial class WebServerService
                 int[] pct = new int[aiBands.Length];
                 for (int i = 0; i < aiBands.Length; i++)
                     pct[i] = Math.Clamp((int)Math.Round(aiBands[i] * 100f), 0, 100);
-                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new { type = "ai_spectrum", bands = pct });
+                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(
+                    new SpectrumBroadcastDto("ai_spectrum", pct),
+                    CoreJsonContext.Default.SpectrumBroadcastDto);
                 await Task.WhenAll(snapshot.Select(kv => SendBytesToClientAsync(kv.Key, kv.Value, bytes)));
             }
         }

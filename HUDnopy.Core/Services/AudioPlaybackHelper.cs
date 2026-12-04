@@ -197,6 +197,28 @@ public static class AudioPlaybackHelper
         });
     }
 
+    /// <summary>
+    /// Writes a standard 44-byte little-endian PCM16 RIFF/WAVE header to <paramref name="writer"/>.
+    /// </summary>
+    internal static void WritePcm16WavHeader(BinaryWriter writer, int sampleRate, int dataSize, short channels = 1)
+    {
+        short blockAlign = checked((short)(channels * sizeof(short)));
+        int byteRate = checked(sampleRate * blockAlign);
+        writer.Write("RIFF"u8);
+        writer.Write(36 + dataSize);
+        writer.Write("WAVE"u8);
+        writer.Write("fmt "u8);
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write(channels);
+        writer.Write(sampleRate);
+        writer.Write(byteRate);
+        writer.Write(blockAlign);
+        writer.Write((short)16);
+        writer.Write("data"u8);
+        writer.Write(dataSize);
+    }
+
     private static byte[] SynthesizeDeckClickWav()
     {
         const int sr = 22050;
@@ -205,19 +227,7 @@ public static class AudioPlaybackHelper
         var buf = new byte[44 + dataSize];
         using var ms = new MemoryStream(buf, writable: true);
         using var w = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
-        w.Write("RIFF"u8);
-        w.Write(36 + dataSize);
-        w.Write("WAVE"u8);
-        w.Write("fmt "u8);
-        w.Write(16);
-        w.Write((short)1);
-        w.Write((short)1);
-        w.Write(sr);
-        w.Write(sr * sizeof(short));
-        w.Write((short)sizeof(short));
-        w.Write((short)16);
-        w.Write("data"u8);
-        w.Write(dataSize);
+        WritePcm16WavHeader(w, sr, dataSize);
 
         double phase = 0;
         for (int i = 0; i < samples; i++)

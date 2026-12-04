@@ -25,7 +25,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using Forms = System.Windows.Forms;
+using HUDnopy.UI.Controls;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
@@ -1202,14 +1202,14 @@ public partial class MainWindow
 
     private string? BrowseForFolder(string currentPath, string descriptionKey)
     {
-        using var dialog = new Forms.FolderBrowserDialog
+        var dialog = new Microsoft.Win32.OpenFolderDialog
         {
-            Description = SettingsTranslations.ForLanguage(_uiLanguage)[descriptionKey],
-            SelectedPath = Directory.Exists(currentPath)
+            Title = SettingsTranslations.ForLanguage(_uiLanguage)[descriptionKey],
+            InitialDirectory = Directory.Exists(currentPath)
                 ? currentPath
                 : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
         };
-        return dialog.ShowDialog() == Forms.DialogResult.OK ? dialog.SelectedPath : null;
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
     internal void BtnBrowseBindsProfile_Click(object sender, RoutedEventArgs e)
@@ -1221,7 +1221,7 @@ public partial class MainWindow
             ? Path.GetDirectoryName(selectedFile)!
             : Directory.Exists(bindsFolder) ? bindsFolder : "";
 
-        using var dialog = new Forms.OpenFileDialog
+        var dialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = SettingsTranslations.ForLanguage(_uiLanguage)["browseProfile"],
             Filter = "Elite Dangerous bindings (*.binds)|*.binds|All files (*.*)|*.*",
@@ -1230,7 +1230,7 @@ public partial class MainWindow
             InitialDirectory = initialDirectory,
             FileName = File.Exists(selectedFile) ? selectedFile : ""
         };
-        if (dialog.ShowDialog() != Forms.DialogResult.OK)
+        if (dialog.ShowDialog(this) != true)
             return;
 
         string? selectedDirectory = Path.GetDirectoryName(dialog.FileName);
@@ -1715,45 +1715,40 @@ public partial class MainWindow
     internal void BtnPickCustomColor_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv) return;
-        using var dialog = new Forms.ColorDialog
-        {
-            AnyColor = true,
-            FullOpen = true,
-            CustomColors = ConfigService.Presets
-                .Select(preset =>
-                {
-                    var mediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(preset.AccentHex);
-                    return mediaColor.R | (mediaColor.G << 8) | (mediaColor.B << 16);
-                })
-                .ToArray()
-        };
+        int[] customColors = ConfigService.Presets
+            .Select(preset =>
+            {
+                var mediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(preset.AccentHex);
+                return mediaColor.R | (mediaColor.G << 8) | (mediaColor.B << 16);
+            })
+            .ToArray();
 
         string currentHex = sv.TxtCustomAccentHex.Text.Trim();
         if (!currentHex.StartsWith('#'))
             currentHex = "#" + currentHex;
+
+        System.Windows.Media.Color initialMediaColor;
         try
         {
-            var currentMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(currentHex);
-            dialog.Color = System.Drawing.Color.FromArgb(currentMediaColor.R, currentMediaColor.G, currentMediaColor.B);
+            initialMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(currentHex);
         }
         catch
         {
             string fallbackHex = ConfigService.NormalizeHex6(_configService.Current.ThemeAccentHex) ?? "#FF7100";
             try
             {
-                var fallbackMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(fallbackHex);
-                dialog.Color = System.Drawing.Color.FromArgb(fallbackMediaColor.R, fallbackMediaColor.G, fallbackMediaColor.B);
+                initialMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(fallbackHex);
             }
             catch
             {
-                dialog.Color = System.Drawing.Color.FromArgb(255, 113, 0);
+                initialMediaColor = System.Windows.Media.Color.FromRgb(255, 113, 0);
             }
         }
 
-        if (dialog.ShowDialog() != Forms.DialogResult.OK)
+        if (!NativeColorDialog.TryPickColor(this, initialMediaColor, customColors, out var chosenColor))
             return;
 
-        string selectedHex = $"#{dialog.Color.R:X2}{dialog.Color.G:X2}{dialog.Color.B:X2}";
+        string selectedHex = $"#{chosenColor.R:X2}{chosenColor.G:X2}{chosenColor.B:X2}";
         sv.TxtCustomAccentHex.Text = selectedHex;
         ApplyCustomAccentHex(selectedHex);
     }
@@ -1761,26 +1756,21 @@ public partial class MainWindow
     internal void BtnPickSecondaryColor_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv) return;
-        using var dialog = new Forms.ColorDialog
-        {
-            AnyColor = true,
-            FullOpen = true
-        };
         string currentHex = sv.TxtCustomSecondaryHex.Text.Trim();
         if (!currentHex.StartsWith('#'))
             currentHex = "#" + currentHex;
+        System.Windows.Media.Color initialMediaColor = System.Windows.Media.Color.FromRgb(255, 179, 0);
         try
         {
-            var c = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(currentHex);
-            dialog.Color = System.Drawing.Color.FromArgb(c.R, c.G, c.B);
+            initialMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(currentHex);
         }
         catch
         {
         }
-        if (dialog.ShowDialog() != Forms.DialogResult.OK)
+        if (!NativeColorDialog.TryPickColor(this, initialMediaColor, null, out var chosenColor))
             return;
 
-        string selectedHex = $"#{dialog.Color.R:X2}{dialog.Color.G:X2}{dialog.Color.B:X2}";
+        string selectedHex = $"#{chosenColor.R:X2}{chosenColor.G:X2}{chosenColor.B:X2}";
         sv.TxtCustomSecondaryHex.Text = selectedHex;
         ApplyCustomAccentHex(sv.TxtCustomAccentHex.Text, selectedHex);
     }

@@ -15,6 +15,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.ServerSentEvents;
 using System.Speech.Recognition;
 using System.Text;
 using System.Text.Json;
@@ -587,39 +588,47 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             {
                 var full = new StringBuilder();
                 using var stream = await finalResp.Content.ReadAsStreamAsync(ct);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                string? line;
-                while ((line = await reader.ReadLineAsync(ct)) is not null)
+                using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                idleCts.CancelAfter(TimeSpan.FromSeconds(25));
+                try
                 {
-                    if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    string json = line["data:".Length..].Trim();
-                    if (string.IsNullOrEmpty(json) || json == "[DONE]")
-                        continue;
-                    try
+                    await foreach (SseItem<string> sseItem in SseParser.Create(stream).EnumerateAsync(idleCts.Token))
                     {
-                        using var doc = JsonDocument.Parse(json);
-                        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                            doc.RootElement.TryGetProperty("choices", out var ch) &&
-                            ch.ValueKind == JsonValueKind.Array && ch.GetArrayLength() > 0 &&
-                            ch[0].ValueKind == JsonValueKind.Object &&
-                            ch[0].TryGetProperty("delta", out var delta) &&
-                            delta.ValueKind == JsonValueKind.Object &&
-                            delta.TryGetProperty("content", out var cp) &&
-                            cp.ValueKind == JsonValueKind.String)
+                        idleCts.CancelAfter(TimeSpan.FromSeconds(25));
+                        string json = sseItem.Data.Trim();
+                        if (string.IsNullOrEmpty(json))
+                            continue;
+                        if (json == "[DONE]")
+                            break;
+                        try
                         {
-                            string chunk = cp.GetString() ?? "";
-                            if (!string.IsNullOrEmpty(chunk))
+                            using var doc = JsonDocument.Parse(json);
+                            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                                doc.RootElement.TryGetProperty("choices", out var ch) &&
+                                ch.ValueKind == JsonValueKind.Array && ch.GetArrayLength() > 0 &&
+                                ch[0].ValueKind == JsonValueKind.Object &&
+                                ch[0].TryGetProperty("delta", out var delta) &&
+                                delta.ValueKind == JsonValueKind.Object &&
+                                delta.TryGetProperty("content", out var cp) &&
+                                cp.ValueKind == JsonValueKind.String)
                             {
-                                full.Append(chunk);
-                                streamSpeaker?.Append(chunk);
+                                string chunk = cp.GetString() ?? "";
+                                if (!string.IsNullOrEmpty(chunk))
+                                {
+                                    full.Append(chunk);
+                                    streamSpeaker?.Append(chunk);
+                                }
                             }
                         }
+                        catch
+                        {
+                            // Ignore malformed SSE chunk
+                        }
                     }
-                    catch
-                    {
-                        // Ignore malformed SSE chunk
-                    }
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && full.Length > 0)
+                {
+                    // Stream idled after emitting content; return partial streamed response
                 }
                 string streamed = full.ToString().Trim();
                 return !string.IsNullOrEmpty(streamed) ? (true, streamed) : (false, "Respuesta vacía del proveedor IA.");
@@ -721,17 +730,12 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
             var full = new StringBuilder();
             using var stream = await resp.Content.ReadAsStreamAsync(headerCts.Token);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            while (true)
+            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            idleCts.CancelAfter(TimeSpan.FromSeconds(20));
+            await foreach (SseItem<string> sseItem in SseParser.Create(stream).EnumerateAsync(idleCts.Token))
             {
-                using var lineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                lineCts.CancelAfter(TimeSpan.FromSeconds(20));
-                string? line = await reader.ReadLineAsync(lineCts.Token);
-                if (line is null)
-                    break;
-                if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                string json = line["data:".Length..].Trim();
+                idleCts.CancelAfter(TimeSpan.FromSeconds(20));
+                string json = sseItem.Data.Trim();
                 if (string.IsNullOrEmpty(json))
                     continue;
 

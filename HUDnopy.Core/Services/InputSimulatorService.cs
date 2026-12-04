@@ -23,7 +23,7 @@ namespace HUDnopy.Services;
 /// <summary>
 /// Low-level Windows SendInput keyboard/macro dispatcher targeting Elite Dangerous.
 /// </summary>
-public class InputSimulatorService
+public partial class InputSimulatorService
 {
     private const int MaxMacroSteps = 32;
     private const int MaxTotalDelayMs = 15000;
@@ -487,15 +487,15 @@ public class InputSimulatorService
         if (key.Extended) flags |= KEYEVENTF_EXTENDEDKEY;
         if (keyUp) flags |= KEYEVENTF_KEYUP;
 
-        INPUT[] inputs = new INPUT[1];
-        inputs[0].type = INPUT_KEYBOARD;
-        inputs[0].U.ki.wVk = scanCode != 0 ? (ushort)0 : key.Vk;
-        inputs[0].U.ki.wScan = scanCode;
-        inputs[0].U.ki.dwFlags = flags;
-        inputs[0].U.ki.time = 0;
-        inputs[0].U.ki.dwExtraInfo = IntPtr.Zero;
+        INPUT input = default;
+        input.type = INPUT_KEYBOARD;
+        input.U.ki.wVk = scanCode != 0 ? (ushort)0 : key.Vk;
+        input.U.ki.wScan = scanCode;
+        input.U.ki.dwFlags = flags;
+        input.U.ki.time = 0;
+        input.U.ki.dwExtraInfo = IntPtr.Zero;
 
-        bool sent = SendInput(1, inputs, Marshal.SizeOf<INPUT>()) == 1;
+        bool sent = SendInput(1, in input, Marshal.SizeOf<INPUT>()) == 1;
         error = sent ? 0 : Marshal.GetLastWin32Error();
         return sent;
     }
@@ -621,29 +621,33 @@ public class InputSimulatorService
     private const uint MAPVK_VK_TO_VSC = 0;
     private const int SW_RESTORE = 9;
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static partial uint SendInput(uint nInputs, in INPUT pInputs, int cbSize);
 
-    [DllImport("user32.dll")]
-    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+    [LibraryImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
+    private static partial uint MapVirtualKey(uint uCode, uint uMapType);
 
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetForegroundWindow(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetForegroundWindow();
 
-    [DllImport("user32.dll")]
-    private static extern bool IsIconic(IntPtr hWnd);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsIconic(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
-    [DllImport("user32.dll")]
-    private static extern bool IsWindow(IntPtr hWnd);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsWindow(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [LibraryImport("user32.dll")]
+    private static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT

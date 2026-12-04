@@ -25,7 +25,7 @@ namespace HUDnopy.UI;
 /// Frameless translucent tactical HUD strip rendered over Elite Dangerous (Borderless Windowed).
 /// Supports Win32 WS_EX_TRANSPARENT click-through locking and unlockable drag repositioning.
 /// </summary>
-public sealed class HudOverlayWindow : Window
+public sealed partial class HudOverlayWindow : Window
 {
     private const int GwlExStyle = -20;
     private const int WsExTransparent = 0x00000020;
@@ -38,14 +38,49 @@ public sealed class HudOverlayWindow : Window
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpFrameChanged = 0x0020;
 
-    [DllImport("user32.dll")]
-    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    private const uint MonitorDefaultToNearest = 2;
 
-    [DllImport("user32.dll")]
-    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public uint cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static partial int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    private static partial int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     private readonly ConfigService _configService;
     private readonly Border _shellBorder;
@@ -240,13 +275,15 @@ public sealed class HudOverlayWindow : Window
             var dpi = VisualTreeHelper.GetDpi(dpiSource);
             int px = (int)Math.Round(dipLeft * dpi.DpiScaleX);
             int py = (int)Math.Round(dipTop * dpi.DpiScaleY);
-            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+            IntPtr hMonitor = MonitorFromPoint(new POINT { X = px, Y = py }, MonitorDefaultToNearest);
+            if (hMonitor != IntPtr.Zero)
             {
-                var b = screen.Bounds;
-                if (px >= b.Left - 40 && px <= b.Right - 60 &&
-                    py >= b.Top - 20 && py <= b.Bottom - 40)
+                var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(hMonitor, ref mi))
                 {
-                    return true;
+                    var b = mi.rcMonitor;
+                    return px >= b.Left - 40 && px <= b.Right - 60 &&
+                           py >= b.Top - 20 && py <= b.Bottom - 40;
                 }
             }
             return false;

@@ -25,7 +25,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using Forms = System.Windows.Forms;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
@@ -822,7 +821,7 @@ public partial class MainWindow
             {
                 _aiVoiceStream = new MemoryStream();
                 var format = new NAudio.Wave.WaveFormat(16000, 16, 1);
-                _aiVoiceWriter = new NAudio.Wave.WaveFileWriter(new NonClosingStream(_aiVoiceStream), format);
+                _aiVoiceWriter = new NAudio.Wave.WaveFileWriter(_aiVoiceStream, format);
                 _aiVoiceRecorder = new NAudio.Wave.WaveIn { WaveFormat = format, BufferMilliseconds = 80 };
                 bool pttAutoStop = _configService.Current.AiPttAutoStopOnSilence;
                 bool pttSawSpeech = false;
@@ -1145,6 +1144,7 @@ public partial class MainWindow
         RefreshRowDetailCovasButtonState();
         UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
         UnsubscribeAudioDeviceNotifications();
+        DisposeVadRecorder();
         lock (_vadLock)
         {
             _vadPreBuffer.Clear();
@@ -1154,7 +1154,6 @@ public partial class MainWindow
             _vadSpeechFrames = 0;
             _vadSilenceFrames = 0;
         }
-        DisposeVadRecorder();
 
         if (ViewActivity.BtnAiHandsFree is not null)
         {
@@ -1189,6 +1188,8 @@ public partial class MainWindow
             Buffer.BlockCopy(args.Buffer, 0, preChunk, 0, args.BytesRecorded);
             lock (_vadLock)
             {
+                if (!_aiHandsFreeActive)
+                    return;
                 _vadPreBuffer.Enqueue(preChunk);
                 while (_vadPreBuffer.Count > 8)
                     _vadPreBuffer.Dequeue();
@@ -1238,6 +1239,8 @@ public partial class MainWindow
 
         lock (_vadLock)
         {
+            if (!_aiHandsFreeActive)
+                return;
             if (!_vadInSpeech)
             {
                 if (!bufferedInBargeIn)
@@ -1454,26 +1457,11 @@ public partial class MainWindow
     {
         byte[] conditioned = AudioPlaybackHelper.ProcessVoicePcmForRecognition(pcmData, sampleRate, channels);
         using var ms = new MemoryStream();
-        using (var writer = new NAudio.Wave.WaveFileWriter(new NonClosingStream(ms), new NAudio.Wave.WaveFormat(sampleRate, 16, channels)))
+        using (var writer = new NAudio.Wave.WaveFileWriter(ms, new NAudio.Wave.WaveFormat(sampleRate, 16, channels)))
         {
             writer.Write(conditioned, 0, conditioned.Length);
         }
         return ms.ToArray();
-    }
-
-    private sealed class NonClosingStream(Stream inner) : Stream
-    {
-        public override bool CanRead => inner.CanRead;
-        public override bool CanSeek => inner.CanSeek;
-        public override bool CanWrite => inner.CanWrite;
-        public override long Length => inner.Length;
-        public override long Position { get => inner.Position; set => inner.Position = value; }
-        public override void Flush() => inner.Flush();
-        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
-        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
-        public override void SetLength(long value) => inner.SetLength(value);
-        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
-        protected override void Dispose(bool disposing) { /* Do not close inner MemoryStream */ }
     }
 
     private bool _aiStreamLineOpen;
@@ -2090,11 +2078,13 @@ public partial class MainWindow
     private System.Windows.Interop.HwndSource? _hotkeyHwndSource;
     private bool _globalPttRegistered;
 
-    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [System.Runtime.InteropServices.LibraryImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
-    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [System.Runtime.InteropServices.LibraryImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool UnregisterHotKey(IntPtr hWnd, int id);
 
     private void RegisterGlobalPttHotkey()
     {

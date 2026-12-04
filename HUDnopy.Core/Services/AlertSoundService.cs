@@ -61,7 +61,7 @@ public sealed class AlertSoundService : IDisposable
         try
         {
             using var stream = File.OpenRead(libraryPath);
-            _library = JsonSerializer.Deserialize<SoundLibrary>(stream, HttpClientHeaderDefaults.CaseInsensitiveJsonOptions)
+            _library = JsonSerializer.Deserialize(stream, CoreJsonContext.Default.SoundLibrary)
                 ?? throw new InvalidDataException(errors["libraryEmpty"]);
         }
         catch (JsonException ex)
@@ -263,19 +263,7 @@ public sealed class AlertSoundService : IDisposable
 
         using (var writer = new BinaryWriter(audio, System.Text.Encoding.UTF8, leaveOpen: true))
         {
-            writer.Write("RIFF"u8);
-            writer.Write(36 + dataSize);
-            writer.Write("WAVE"u8);
-            writer.Write("fmt "u8);
-            writer.Write(16);
-            writer.Write((short)1);
-            writer.Write((short)1);
-            writer.Write(_library.SampleRate);
-            writer.Write(_library.SampleRate * sizeof(short));
-            writer.Write((short)sizeof(short));
-            writer.Write((short)16);
-            writer.Write("data"u8);
-            writer.Write(dataSize);
+            AudioPlaybackHelper.WritePcm16WavHeader(writer, _library.SampleRate, dataSize);
 
             foreach (var note in profile.Notes)
             {
@@ -391,14 +379,14 @@ public sealed class AlertSoundService : IDisposable
         IReadOnlyDictionary<string, string> Files,
         IReadOnlyList<string> Errors);
 
-    private sealed class SoundLibrary
+    internal sealed class SoundLibrary
     {
         public int SampleRate { get; set; }
         public int GapMilliseconds { get; set; }
         public List<SoundProfile> Profiles { get; set; } = new();
     }
 
-    private sealed class SoundProfile
+    internal sealed class SoundProfile
     {
         public string Id { get; set; } = "";
         public string Name { get; set; } = "";
@@ -412,7 +400,7 @@ public sealed class AlertSoundService : IDisposable
         public List<SoundNote> Notes { get; set; } = new();
     }
 
-    private sealed class SoundNote
+    internal sealed class SoundNote
     {
         public double Frequency { get; set; }
         public int DurationMilliseconds { get; set; }

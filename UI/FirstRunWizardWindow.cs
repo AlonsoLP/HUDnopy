@@ -404,30 +404,21 @@ public sealed class FirstRunWizardWindow : Window
         btnBrowse.SetResourceReference(StyleProperty, "HudButtonStyle");
         btnBrowse.Click += (_, _) =>
         {
-            using var dialog = new System.Windows.Forms.FolderBrowserDialog
+            var dialog = new Microsoft.Win32.OpenFolderDialog
             {
-                Description = description,
-                SelectedPath = Directory.Exists(targetBox.Text.Trim())
+                Title = description,
+                InitialDirectory = Directory.Exists(targetBox.Text.Trim())
                     ? targetBox.Text.Trim()
                     : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             };
-            var ownerHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            var result = ownerHandle != IntPtr.Zero
-                ? dialog.ShowDialog(new Win32WindowOwner(ownerHandle))
-                : dialog.ShowDialog();
-            if (result == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
+            if (dialog.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dialog.FolderName))
             {
-                targetBox.Text = dialog.SelectedPath;
+                targetBox.Text = dialog.FolderName;
                 onChanged();
             }
         };
         Grid.SetColumn(btnBrowse, 1);
         row.Children.Add(btnBrowse);
         return row;
-    }
-
-    private sealed class Win32WindowOwner(IntPtr handle) : System.Windows.Forms.IWin32Window
-    {
-        public IntPtr Handle => handle;
     }
 }

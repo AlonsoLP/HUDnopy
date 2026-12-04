@@ -25,7 +25,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using Forms = System.Windows.Forms;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
@@ -246,13 +245,13 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(BtnExitHeader, text["exit"]);
         BtnToggleFullscreen.ToolTip = text[_isFullscreen ? "windowed" : "fullscreen"];
         System.Windows.Automation.AutomationProperties.SetName(BtnToggleFullscreen, text["fullscreenName"]);
-        if (_notifyIcon?.ContextMenuStrip is { } menu)
+        if (_trayIcon is not null)
         {
-            _notifyIcon.Text = text["trayActive"];
-            menu.Items[0].Text = text["trayOpen"];
-            menu.Items[1].Text = text["trayWeb"];
-            menu.Items[2].Text = text["trayReload"];
-            menu.Items[4].Text = text["exit"];
+            _trayIcon.ToolTipText = text["trayActive"];
+            if (_trayItemOpen is not null) _trayItemOpen.Header = text["trayOpen"];
+            if (_trayItemWeb is not null) _trayItemWeb.Header = text["trayWeb"];
+            if (_trayItemReload is not null) _trayItemReload.Header = text["trayReload"];
+            if (_trayItemExit is not null) _trayItemExit.Header = text["exit"];
         }
         if (_settingsView is { } sv)
             ApplySettingsViewLabels(sv);

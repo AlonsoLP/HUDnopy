@@ -26,8 +26,8 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.Services.Integrations;
+using HUDnopy.UI.Controls;
 using HUDnopy.UI.Views;
-using Forms = System.Windows.Forms;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
@@ -73,7 +73,7 @@ public partial class MainWindow : Window
     private EventHandler<NAudio.Wave.WaveInEventArgs>? _aiVoiceDataHandler;
     private MemoryStream? _aiVoiceStream;
     private NAudio.Wave.WaveFileWriter? _aiVoiceWriter;
-    private bool _isRecordingAiVoice;
+    private volatile bool _isRecordingAiVoice;
     private NAudio.Wave.WaveIn? _aiVadRecorder;
     private NAudio.CoreAudioApi.MMDeviceEnumerator? _audioDeviceEnumerator;
     private NAudio.CoreAudioApi.MMDeviceNotificationClient? _audioDeviceNotifications;
@@ -92,9 +92,11 @@ public partial class MainWindow : Window
     private bool _shipUiUpdateQueued;
     private volatile bool _isOverlayOpen;
     private readonly CancellationTokenSource _windowLifetimeCts = new();
-    private Forms.ContextMenuStrip? _trayMenu;
-    private Icon? _trayIconHandle;
-    private Font? _trayBoldFont;
+    private ContextMenu? _trayMenu;
+    private MenuItem? _trayItemOpen;
+    private MenuItem? _trayItemWeb;
+    private MenuItem? _trayItemReload;
+    private MenuItem? _trayItemExit;
     private Action<AppConfig>? _configChangedHandler;
 
     private void BeginUiDispatch(Action action)
@@ -139,7 +141,7 @@ public partial class MainWindow : Window
     private System.Windows.Threading.DispatcherTimer? _alertToastTimer;
     private string? _alertToastId;
 
-    private Forms.NotifyIcon? _notifyIcon;
+    private WpfTrayIcon? _trayIcon;
     private bool _isExplicitExit = false;
     private bool _trayBalloonShown = false;
     private bool _suppressEvents = false;
@@ -401,40 +403,48 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
-        _trayIconHandle = CreateHudTrayIcon();
-        _notifyIcon = new Forms.NotifyIcon
+        var iconHandle = CreateHudTrayIcon();
+        var contextMenu = new ContextMenu
         {
-            Icon = _trayIconHandle,
-            Visible = true,
-            Text = "HUDnopy"
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(4)
         };
-
-        var contextMenu = new Forms.ContextMenuStrip();
+        contextMenu.SetResourceReference(BackgroundProperty, "HudPanelBrush");
+        contextMenu.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
+        contextMenu.SetResourceReference(ForegroundProperty, "HudTextBrush");
         _trayMenu = contextMenu;
 
-        var itemOpen = new Forms.ToolStripMenuItem("Abrir Panel Principal");
-        _trayBoldFont = new Font(itemOpen.Font, System.Drawing.FontStyle.Bold);
-        itemOpen.Font = _trayBoldFont;
-        itemOpen.Click += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+        var itemOpen = new MenuItem { Header = "Abrir Panel Principal", FontWeight = FontWeights.Bold, MinHeight = 38 };
+        itemOpen.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        itemOpen.Click += (_, _) => RestoreFromTray();
+        _trayItemOpen = itemOpen;
 
-        var itemOpenWeb = new Forms.ToolStripMenuItem("Abrir Interfaz Web en Navegador");
-        itemOpenWeb.Click += (_, _) => Dispatcher.Invoke(() => BtnOpenWeb_Click(this, new RoutedEventArgs()));
+        var itemOpenWeb = new MenuItem { Header = "Abrir Interfaz Web en Navegador", MinHeight = 38 };
+        itemOpenWeb.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        itemOpenWeb.Click += (_, _) => BtnOpenWeb_Click(this, new RoutedEventArgs());
+        _trayItemWeb = itemOpenWeb;
 
-        var itemReload = new Forms.ToolStripMenuItem("Recargar Archivos del Juego");
-        itemReload.Click += (_, _) => Dispatcher.Invoke(() => BtnReloadFiles_Click(this, new RoutedEventArgs()));
+        var itemReload = new MenuItem { Header = "Recargar Archivos del Juego", MinHeight = 38 };
+        itemReload.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        itemReload.Click += (_, _) => BtnReloadFiles_Click(this, new RoutedEventArgs());
+        _trayItemReload = itemReload;
 
-        var itemExit = new Forms.ToolStripMenuItem("Salir");
-        itemExit.ForeColor = System.Drawing.Color.FromArgb(200, 20, 40);
-        itemExit.Click += (_, _) => Dispatcher.Invoke(ExitApplicationDefinitively);
+        var itemExit = new MenuItem { Header = "Salir", MinHeight = 38 };
+        itemExit.SetResourceReference(ForegroundProperty, "HudDangerBrush");
+        itemExit.Click += (_, _) => ExitApplicationDefinitively();
+        _trayItemExit = itemExit;
 
         contextMenu.Items.Add(itemOpen);
         contextMenu.Items.Add(itemOpenWeb);
         contextMenu.Items.Add(itemReload);
-        contextMenu.Items.Add(new Forms.ToolStripSeparator());
+        contextMenu.Items.Add(new Separator());
         contextMenu.Items.Add(itemExit);
 
-        _notifyIcon.ContextMenuStrip = contextMenu;
-        _notifyIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+        _trayIcon = new WpfTrayIcon(iconHandle, "HUDnopy")
+        {
+            ContextMenu = contextMenu
+        };
+        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
     }
 
     private static Icon CreateHudTrayIcon()
@@ -446,13 +456,16 @@ public partial class MainWindow : Window
             {
                 using (streamInfo.Stream)
                 {
-                    return new System.Drawing.Icon(streamInfo.Stream, Forms.SystemInformation.SmallIconSize);
+                    var smSize = new System.Drawing.Size(
+                        Math.Max(16, (int)Math.Ceiling(SystemParameters.SmallIconWidth)),
+                        Math.Max(16, (int)Math.Ceiling(SystemParameters.SmallIconHeight)));
+                    return new System.Drawing.Icon(streamInfo.Stream, smSize);
                 }
             }
         }
         catch
         {
-            // Usar icono vectorial de respaldo si falla la carga del recurso.
+            // Fall back to procedural vector icon if packaged resource fails to load.
         }
 
         using var bmp = new Bitmap(32, 32);
@@ -488,8 +501,9 @@ public partial class MainWindow : Window
         }
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-    private static extern bool DestroyIcon(IntPtr hIcon);
+    [System.Runtime.InteropServices.LibraryImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool DestroyIcon(IntPtr hIcon);
 
     private void RestoreFromTray()
     {
@@ -504,11 +518,11 @@ public partial class MainWindow : Window
     private void MinimizeToTray()
     {
         Hide();
-        if (!_trayBalloonShown && _notifyIcon != null)
+        if (!_trayBalloonShown && _trayIcon != null)
         {
             _trayBalloonShown = true;
             var text = SettingsTranslations.ForLanguage(_uiLanguage);
-            _notifyIcon.ShowBalloonTip(3000, text["trayBalloonTitle"], text["trayBalloon"], Forms.ToolTipIcon.Info);
+            _trayIcon.ShowBalloonTip(text["trayBalloonTitle"], text["trayBalloon"], TrayBalloonIcon.Info);
         }
     }
 
@@ -561,19 +575,13 @@ public partial class MainWindow : Window
         if (flushPendingSave)
             _configService.Save();
 
-        if (_notifyIcon != null)
-        {
-            _notifyIcon.Visible = false;
-            _notifyIcon.ContextMenuStrip = null;
-            _notifyIcon.Dispose();
-            _notifyIcon = null;
-        }
-        _trayMenu?.Dispose();
+        _trayIcon?.Dispose();
+        _trayIcon = null;
         _trayMenu = null;
-        _trayIconHandle?.Dispose();
-        _trayIconHandle = null;
-        _trayBoldFont?.Dispose();
-        _trayBoldFont = null;
+        _trayItemOpen = null;
+        _trayItemWeb = null;
+        _trayItemReload = null;
+        _trayItemExit = null;
 
         try { _routeDetailEnrichCts?.Cancel(); } catch { }
         _routeDetailEnrichCts?.Dispose();

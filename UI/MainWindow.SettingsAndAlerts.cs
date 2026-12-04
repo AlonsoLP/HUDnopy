@@ -25,7 +25,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using Forms = System.Windows.Forms;
+using HUDnopy.UI.Controls;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
@@ -687,10 +687,10 @@ public partial class MainWindow
     internal void BtnAddSoundDirectory_Click(object sender, RoutedEventArgs e)
     {
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
-        using var dialog = new Forms.FolderBrowserDialog { Description = text["soundDirBrowse"] };
-        if (dialog.ShowDialog() != Forms.DialogResult.OK)
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = text["soundDirBrowse"] };
+        if (dialog.ShowDialog(this) != true)
             return;
-        string directory = Path.GetFullPath(dialog.SelectedPath);
+        string directory = Path.GetFullPath(dialog.FolderName);
         if (_configService.Current.AlertSoundDirectories.Contains(directory, StringComparer.OrdinalIgnoreCase))
         {
             SetStatusBarMessage($"⚠ {text["soundDirDuplicate"]}");
@@ -1238,7 +1238,7 @@ public partial class MainWindow
         _alertToastTimer.Start();
 
         if (WindowState == WindowState.Minimized || !IsVisible)
-            _notifyIcon?.ShowBalloonTip(5000, alert.Title, alert.Message, Forms.ToolTipIcon.Warning);
+            _trayIcon?.ShowBalloonTip(alert.Title, alert.Message, TrayBalloonIcon.Warning);
     }
 
     private void AlertToastTimer_Tick(object? sender, EventArgs e)

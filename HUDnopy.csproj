@@ -4,11 +4,11 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>HUDnopy</RootNamespace>
     <AssemblyName>HUDnopy</AssemblyName>
     <Description>Elite Dangerous telemetry HUD, Web MFD, Fleet Carrier manager, and AI copilot (early preview).</Description>
     <ApplicationIcon>HUDnopy.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <DefaultItemExcludes>$(DefaultItemExcludes);HUDnopy.Core\**;HUDnopy.Tests\**</DefaultItemExcludes>
