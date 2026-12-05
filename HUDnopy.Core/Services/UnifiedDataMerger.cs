@@ -44,17 +44,20 @@ public static class UnifiedDataMerger
             foreach (var w in bgsWatchlist)
             {
                 if (string.IsNullOrWhiteSpace(w.FactionName)) continue;
-                string key = $"{w.FactionName.Trim()}|{w.SystemName.Trim()}";
+                string watchSys = (w.SystemName ?? "").Trim();
+                string key = $"{w.FactionName.Trim()}|{watchSys}";
                 watchedByKey[key] = w;
             }
         }
 
         var usedWatchKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenLocalFactions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var fac in state.SystemFactions ?? Enumerable.Empty<SystemFactionItem>())
         {
             if (string.IsNullOrWhiteSpace(fac.Name)) continue;
             string normName = fac.Name.Trim();
+            if (!seenLocalFactions.Add(normName)) continue;
             string matchKey = $"{normName}|{currentSystem.Trim()}";
             watchedByKey.TryGetValue(matchKey, out var bgsMatch);
             if (bgsMatch is not null)
@@ -97,19 +100,19 @@ public static class UnifiedDataMerger
 
         if (includeRemoteWatchlist && bgsWatchlist is not null)
         {
-            foreach (var w in bgsWatchlist)
+            foreach (var w in watchedByKey.Values)
             {
-                if (string.IsNullOrWhiteSpace(w.FactionName)) continue;
-                string key = $"{w.FactionName.Trim()}|{w.SystemName.Trim()}";
+                string watchSys = (w.SystemName ?? "").Trim();
+                string key = $"{w.FactionName.Trim()}|{watchSys}";
                 if (!usedWatchKeys.Add(key)) continue;
 
                 bool sameSystem = !string.IsNullOrWhiteSpace(currentSystem) &&
-                    string.Equals(w.SystemName.Trim(), currentSystem.Trim(), StringComparison.OrdinalIgnoreCase);
+                    string.Equals(watchSys, currentSystem.Trim(), StringComparison.OrdinalIgnoreCase);
 
                 result.Add(new UnifiedFactionRow
                 {
                     Name = w.FactionName.Trim(),
-                    SystemName = string.IsNullOrWhiteSpace(w.SystemName) ? "—" : w.SystemName.Trim(),
+                    SystemName = string.IsNullOrWhiteSpace(watchSys) ? "—" : watchSys,
                     InfluencePercent = w.InfluencePercent,
                     FactionState = string.IsNullOrWhiteSpace(w.State) ? "None" : w.State,
                     Government = "—",
@@ -265,7 +268,9 @@ public static class UnifiedDataMerger
                     };
                     byKey[key] = row;
                 }
-                else if (string.IsNullOrWhiteSpace(row.DisplayName) && !string.IsNullOrWhiteSpace(item.DisplayName))
+                else if ((string.IsNullOrWhiteSpace(row.DisplayName) ||
+                          string.Equals(row.DisplayName, row.Name, StringComparison.OrdinalIgnoreCase)) &&
+                         !string.IsNullOrWhiteSpace(item.DisplayName))
                 {
                     row.DisplayName = item.DisplayName;
                 }
@@ -292,18 +297,24 @@ public static class UnifiedDataMerger
         IReadOnlyList<CarrierCargoItem>? cargo,
         IReadOnlyList<CarrierMarketOrderItem>? orders)
     {
-        var byName = new Dictionary<string, UnifiedCarrierItem>(StringComparer.OrdinalIgnoreCase);
+        var byKey = new Dictionary<string, UnifiedCarrierItem>(StringComparer.OrdinalIgnoreCase);
 
         if (cargo is not null)
         {
             foreach (var c in cargo)
             {
                 if (string.IsNullOrWhiteSpace(c.Commodity)) continue;
-                string key = c.Commodity.Trim();
-                if (!byName.TryGetValue(key, out var row))
+                string displayName = c.Commodity.Trim();
+                string normKey = TelemetryStateEngine.NormalizeCommodityKey(displayName);
+                if (string.IsNullOrEmpty(normKey)) normKey = displayName;
+                if (!byKey.TryGetValue(normKey, out var row))
                 {
-                    row = new UnifiedCarrierItem { Commodity = key };
-                    byName[key] = row;
+                    row = new UnifiedCarrierItem { Commodity = displayName };
+                    byKey[normKey] = row;
+                }
+                else if (displayName.Contains(' ', StringComparison.Ordinal) && !row.Commodity.Contains(' ', StringComparison.Ordinal))
+                {
+                    row.Commodity = displayName;
                 }
                 row.StockQuantity += Math.Max(0, c.Quantity);
                 row.Stolen |= c.Stolen;
@@ -313,50 +324,58 @@ public static class UnifiedDataMerger
         }
 
         var extraOrderRows = new List<UnifiedCarrierItem>();
+        var extraOrderByKey = new Dictionary<(string NormKey, string OrderType), UnifiedCarrierItem>();
         if (orders is not null)
         {
             foreach (var o in orders)
             {
                 if (string.IsNullOrWhiteSpace(o.Commodity)) continue;
-                string key = o.Commodity.Trim();
-                if (!byName.TryGetValue(key, out var row))
+                string displayName = o.Commodity.Trim();
+                string normKey = TelemetryStateEngine.NormalizeCommodityKey(displayName);
+                if (string.IsNullOrEmpty(normKey)) normKey = displayName;
+                if (!byKey.TryGetValue(normKey, out var row))
                 {
-                    row = new UnifiedCarrierItem { Commodity = key };
-                    byName[key] = row;
+                    row = new UnifiedCarrierItem { Commodity = displayName };
+                    byKey[normKey] = row;
+                }
+                else if (displayName.Contains(' ', StringComparison.Ordinal) && !row.Commodity.Contains(' ', StringComparison.Ordinal))
+                {
+                    row.Commodity = displayName;
                 }
 
                 if (string.IsNullOrWhiteSpace(row.OrderType) ||
                     string.Equals(row.OrderType, o.OrderType, StringComparison.OrdinalIgnoreCase))
                 {
-                    row.OrderType = o.OrderType;
+                    row.OrderType = o.OrderType ?? "";
                     row.OrderQuantity = o.Quantity;
                     row.OrderPrice = o.Price;
                 }
                 else
                 {
-                    var existingExtra = extraOrderRows.FirstOrDefault(r =>
-                        string.Equals(r.Commodity, key, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(r.OrderType, o.OrderType, StringComparison.OrdinalIgnoreCase));
-                    if (existingExtra is not null)
+                    string orderType = o.OrderType ?? "";
+                    string orderTypeKey = orderType.Trim().ToLowerInvariant();
+                    if (extraOrderByKey.TryGetValue((normKey, orderTypeKey), out var existingExtra))
                     {
                         existingExtra.OrderQuantity = o.Quantity;
                         existingExtra.OrderPrice = o.Price;
                     }
                     else
                     {
-                        extraOrderRows.Add(new UnifiedCarrierItem
+                        var extraRow = new UnifiedCarrierItem
                         {
                             Commodity = row.Commodity,
-                            OrderType = o.OrderType,
+                            OrderType = orderType,
                             OrderQuantity = o.Quantity,
                             OrderPrice = o.Price
-                        });
+                        };
+                        extraOrderRows.Add(extraRow);
+                        extraOrderByKey[(normKey, orderTypeKey)] = extraRow;
                     }
                 }
             }
         }
 
-        return byName.Values
+        return byKey.Values
             .Concat(extraOrderRows)
             .OrderByDescending(static i => !string.IsNullOrWhiteSpace(i.OrderType))
             .ThenByDescending(static i => i.StockQuantity)

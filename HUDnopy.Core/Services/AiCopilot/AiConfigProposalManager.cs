@@ -14,6 +14,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using HUDnopy.Models;
 using HUDnopy.Services.Integrations;
 
@@ -123,38 +125,17 @@ internal sealed class AiConfigProposalManager
 
     public (int AppliedCount, string Message) ApplyAllConfigProposals()
     {
-        List<string> ids;
+        List<AiConfigProposal> batch;
         lock (_proposalLock)
         {
             PruneExpiredConfigProposalsUnsafe();
-            ids = _pendingConfigProposals.Select(static e => e.Proposal.Id).ToList();
+            if (_pendingConfigProposals.Count == 0)
+                return (0, "No pending proposals.");
+            batch = _pendingConfigProposals.Select(static e => e.Proposal).ToList();
+            _pendingConfigProposals.Clear();
         }
-        if (ids.Count == 0)
-            return (0, "No pending proposals.");
 
-        int applied = 0;
-        int failed = 0;
-        string lastMsg = "";
-        string lastErr = "";
-        foreach (string id in ids)
-        {
-            var (ok, msg) = ApplyConfigProposal(id);
-            if (ok)
-            {
-                applied++;
-                lastMsg = msg;
-            }
-            else
-            {
-                failed++;
-                lastErr = msg;
-            }
-        }
-        if (applied > 0 && failed > 0)
-            return (applied, $"{applied} COVAS changes applied ({failed} failed: {lastErr}).");
-        if (applied > 0)
-            return (applied, applied == 1 ? lastMsg : $"{applied} COVAS changes applied.");
-        return (0, string.IsNullOrWhiteSpace(lastErr) ? "Proposals expired or already applied." : lastErr);
+        return ApplyProposalBatch(batch);
     }
 
     public int DismissAllConfigProposals()
@@ -301,13 +282,15 @@ internal sealed class AiConfigProposalManager
                 }
             default:
                 {
-                    DismissConfigProposal(pending[0].Id);
-                    reply = isEs ? "Propuesta descartada."
-                          : isFr ? "Proposition annulée."
-                          : isDe ? "Vorschlag verworfen."
-                          : isRu ? "Предложение отменено."
-                          : isPt ? "Proposta descartada."
-                          : "Proposal dismissed.";
+                    bool dismissed = DismissConfigProposal(pending[0].Id);
+                    reply = dismissed
+                        ? (isEs ? "Propuesta descartada."
+                           : isFr ? "Proposition annulée."
+                           : isDe ? "Vorschlag verworfen."
+                           : isRu ? "Предложение отменено."
+                           : isPt ? "Proposta descartada."
+                           : "Proposal dismissed.")
+                        : (isEs ? "No quedaban propuestas pendientes." : "No pending proposals left.");
                     break;
                 }
         }
@@ -365,14 +348,23 @@ internal sealed class AiConfigProposalManager
     {
         result = 0;
         if (string.IsNullOrWhiteSpace(raw)) return false;
-        var match = AiTextUtilities.FlexibleNumberRegex().Match(raw.Replace(',', '.'));
-        if (match.Success && double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+
+        string trimmed = raw.Trim();
+        string lower = trimmed.ToLowerInvariant();
+        if (lower is "null" or "none" or "n/a" or "na" or "nan" or "infinity" or "+infinity" or "-infinity" or "ninguno" or "valor")
+            return false;
+
+        var match = AiTextUtilities.FlexibleNumberRegex().Match(trimmed.Replace(',', '.'));
+        if (match.Success &&
+            double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) &&
+            double.IsFinite(d) &&
+            d >= int.MinValue &&
+            d <= int.MaxValue)
         {
             result = (int)Math.Round(d);
             return true;
         }
 
-        string lower = raw.Trim().ToLowerInvariant();
         int? wordVal = lower switch
         {
             "menos cinco" or "minus five" or "moins cinq" or "minus fünf" or "minus funf" or "минус пять" => -5,
@@ -380,7 +372,7 @@ internal sealed class AiConfigProposalManager
             "menos tres" or "minus three" or "moins trois" or "minus drei" or "menos três" or "минус три" => -3,
             "menos dos" or "minus two" or "moins deux" or "minus zwei" or "menos dois" or "минус два" => -2,
             "menos uno" or "minus one" or "moins un" or "minus eins" or "menos um" or "минус один" => -1,
-            "cero" or "zero" or "zéro" or "null" or "ноль" or "mínimo" or "minimo" or "min" or "normal" => 0,
+            "cero" or "zero" or "zéro" or "ноль" or "mínimo" or "minimo" or "min" or "normal" => 0,
             "uno" or "one" or "un" or "eins" or "um" or "один" => 1,
             "dos" or "two" or "deux" or "zwei" or "dois" or "два" => 2,
             "tres" or "three" or "trois" or "drei" or "três" or "три" => 3,
@@ -413,8 +405,21 @@ internal sealed class AiConfigProposalManager
     {
         result = 0;
         if (string.IsNullOrWhiteSpace(raw)) return false;
-        var match = AiTextUtilities.FlexibleNumberRegex().Match(raw.Replace(',', '.'));
-        return match.Success && double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
+
+        string trimmed = raw.Trim();
+        string lower = trimmed.ToLowerInvariant();
+        if (lower is "null" or "none" or "n/a" or "na" or "nan" or "infinity" or "+infinity" or "-infinity" or "ninguno" or "valor")
+            return false;
+
+        var match = AiTextUtilities.FlexibleNumberRegex().Match(trimmed.Replace(',', '.'));
+        if (match.Success &&
+            double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
+            double.IsFinite(parsed))
+        {
+            result = parsed;
+            return true;
+        }
+        return false;
     }
 
     internal static bool TryParseFlexibleBool(string raw, out bool result, bool allowMuteWords = false)
@@ -494,30 +499,66 @@ internal sealed class AiConfigProposalManager
     {
         normalizedValue = "";
         string val = (rawValue ?? "").Trim();
-        string q = (questionSummary ?? "").Trim();
+        _ = questionSummary;
 
-        switch (key.Trim().ToLowerInvariant())
+        string lowerKey = key.Trim().ToLowerInvariant();
+        switch (lowerKey)
         {
             case "audiomastervolumepercent":
             case "audiovoicevolumepercent":
             case "alertsoundvolumepercent":
             case "radiovolumepercent":
-            case "speechrate":
-            case "aiwakewordfollowupseconds":
-            case "fuellowthresholdpercent":
-            case "fuelcriticalthresholdpercent":
-            case "hullcriticalthresholdpercent":
-                if (TryParseFlexibleInt(val, out int n) || TryParseFlexibleInt(q, out n))
+                if (TryParseFlexibleInt(val, out int volPct))
                 {
-                    normalizedValue = n.ToString(CultureInfo.InvariantCulture);
+                    normalizedValue = Math.Clamp(volPct, 0, 100).ToString(CultureInfo.InvariantCulture);
+                    return true;
+                }
+                return false;
+
+            case "speechrate":
+                if (TryParseFlexibleInt(val, out int sr))
+                {
+                    normalizedValue = Math.Clamp(sr, -5, 5).ToString(CultureInfo.InvariantCulture);
+                    return true;
+                }
+                return false;
+
+            case "aiwakewordfollowupseconds":
+                if (TryParseFlexibleInt(val, out int fSecs))
+                {
+                    normalizedValue = Math.Clamp(fSecs, 5, 60).ToString(CultureInfo.InvariantCulture);
+                    return true;
+                }
+                return false;
+
+            case "fuellowthresholdpercent":
+                if (TryParseFlexibleInt(val, out int fuelLow))
+                {
+                    normalizedValue = Math.Clamp(fuelLow, 10, 60).ToString(CultureInfo.InvariantCulture);
+                    return true;
+                }
+                return false;
+
+            case "fuelcriticalthresholdpercent":
+                if (TryParseFlexibleInt(val, out int fuelCrit))
+                {
+                    normalizedValue = Math.Clamp(fuelCrit, 5, 30).ToString(CultureInfo.InvariantCulture);
+                    return true;
+                }
+                return false;
+
+            case "hullcriticalthresholdpercent":
+                if (TryParseFlexibleInt(val, out int hullCrit))
+                {
+                    normalizedValue = Math.Clamp(hullCrit, 15, 80).ToString(CultureInfo.InvariantCulture);
                     return true;
                 }
                 return false;
 
             case "highgravitythresholdg":
-                if (TryParseFlexibleDouble(val, out double d) || TryParseFlexibleDouble(q, out d))
+                if (TryParseFlexibleDouble(val, out double grav))
                 {
-                    normalizedValue = Math.Round(d, 1).ToString(CultureInfo.InvariantCulture);
+                    normalizedValue = Math.Round(Math.Clamp(grav, 0.5, 5.0), 1).ToString(CultureInfo.InvariantCulture);
                     return true;
                 }
                 return false;
@@ -645,198 +686,386 @@ internal sealed class AiConfigProposalManager
             _pendingConfigProposals.RemoveAt(idx);
         }
 
-        (bool Success, string Message) FailProposal(string msg)
+        var (count, msg) = ApplyProposalBatch([proposal]);
+        return (count == 1, msg);
+    }
+
+    private (int AppliedCount, string Message) ApplyProposalBatch(IReadOnlyList<AiConfigProposal> batch)
+    {
+        var cfg = _configService.Current;
+        var rollbackActions = new List<Action>(batch.Count * 2);
+        var sideEffects = new HashSet<string>(StringComparer.Ordinal);
+        var appliedMessages = new List<string>(batch.Count);
+        int failed = 0;
+        string lastErr = "";
+
+        lock (ConfigService.StateSyncRoot)
         {
-            ConfigProposalApplied?.Invoke();
-            return (false, msg);
+            foreach (var proposal in batch)
+            {
+                if (TryApplySingleMutationUnsafe(cfg, proposal, rollbackActions, sideEffects, out string? errorMsg))
+                {
+                    appliedMessages.Add(proposal.QuestionSummary);
+                }
+                else
+                {
+                    failed++;
+                    lastErr = errorMsg ?? "Could not apply proposal.";
+                }
+            }
         }
 
-        var cfg = _configService.Current;
+        if (appliedMessages.Count == 0)
+        {
+            ConfigProposalApplied?.Invoke();
+            return (0, string.IsNullOrWhiteSpace(lastErr) ? "Proposals expired or already applied." : lastErr);
+        }
+
+        try
+        {
+            _configService.SaveChecked();
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("AI.Proposal", $"Failed saving configuration proposal(s): {ex.Message}");
+            lock (ConfigService.StateSyncRoot)
+            {
+                for (int i = rollbackActions.Count - 1; i >= 0; i--)
+                    rollbackActions[i]();
+            }
+            ConfigProposalApplied?.Invoke();
+            return (0, $"Failed saving configuration: {ex.Message}");
+        }
+
+        RunCoalescedPostSaveSideEffects(cfg, sideEffects);
+        ConfigProposalApplied?.Invoke();
+
+        if (failed > 0)
+            return (appliedMessages.Count, $"{appliedMessages.Count} COVAS changes applied ({failed} failed: {lastErr}).");
+
+        return (appliedMessages.Count, appliedMessages.Count == 1
+            ? appliedMessages[0]
+            : $"{appliedMessages.Count} COVAS changes applied.");
+    }
+
+    private void RunCoalescedPostSaveSideEffects(AppConfig cfg, HashSet<string> sideEffects)
+    {
+        if (sideEffects.Contains("bgs"))
+        {
+            if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
+            {
+                _ = _eliteBgsWatchlist.RefreshAsync().ContinueWith(
+                    static t => AppDiagnosticsLogger.ExternalFailure("AI Proposal BGS Refresh", "Failed refreshing EliteBGS watchlist after proposal apply.", t.Exception!.GetBaseException()),
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted,
+                    TaskScheduler.Default);
+            }
+            else if (!cfg.EnableEliteBgsWatchlist)
+            {
+                _fileWatcher.ApplyCapiEnrichment(static s => s.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>());
+            }
+        }
+
+        if (sideEffects.Contains("discord"))
+        {
+            if (cfg.EnableDiscord && _discord is not null)
+            {
+                _ = _discord.RefreshPresenceAsync().ContinueWith(
+                    static t => AppDiagnosticsLogger.ExternalFailure("AI Proposal Discord", "Failed refreshing Discord presence after proposal apply.", t.Exception!.GetBaseException()),
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted,
+                    TaskScheduler.Default);
+            }
+            else if (!cfg.EnableDiscord)
+            {
+                _discord?.DisconnectIpc();
+            }
+        }
+
+        if (sideEffects.Contains("wake_followup_clear") && !cfg.AiWakeWordFollowUpEnabled)
+            _clearWakeWordFollowUpWindow();
+
+        if (sideEffects.Contains("speech_stop"))
+            _speechService.StopSpeaking();
+
+        if (sideEffects.Contains("radio_volume"))
+            _getCockpitRadio()?.SetVolumePercent(cfg.RadioVolumePercent);
+
+        if (sideEffects.Contains("radio_gain"))
+            _getCockpitRadio()?.RefreshMixerGain();
+    }
+
+    private static bool TryApplySingleMutationUnsafe(
+        AppConfig cfg,
+        AiConfigProposal proposal,
+        List<Action> rollbackActions,
+        HashSet<string> sideEffects,
+        out string? errorMsg)
+    {
+        errorMsg = null;
         string key = proposal.Key.Trim();
         string val = proposal.Value.Trim();
         bool allowMuteWords = key.EndsWith("muted", StringComparison.OrdinalIgnoreCase);
         bool ParseBool(string s) => TryParseFlexibleBool(s, out bool b, allowMuteWords) && b;
 
+        void SetBool(bool prev, Action<bool> assign, bool next)
+        {
+            rollbackActions.Add(() => assign(prev));
+            assign(next);
+        }
+
+        void SetInt(int prev, Action<int> assign, int next)
+        {
+            rollbackActions.Add(() => assign(prev));
+            assign(next);
+        }
+
+        void SetDouble(double prev, Action<double> assign, double next)
+        {
+            rollbackActions.Add(() => assign(prev));
+            assign(next);
+        }
+
+        void SetString(string? prev, Action<string?> assign, string next)
+        {
+            rollbackActions.Add(() => assign(prev));
+            assign(next);
+        }
+
         switch (key.ToLowerInvariant())
         {
             case "enableelitebgswatchlist":
-                cfg.EnableEliteBgsWatchlist = ParseBool(val);
-                if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
-                    _ = _eliteBgsWatchlist.RefreshAsync();
-                else if (!cfg.EnableEliteBgsWatchlist)
-                    _fileWatcher.ApplyCapiEnrichment(static s => s.WatchedBgsFactions = new List<EliteBgsFactionWatchItem>());
-                break;
+                SetBool(cfg.EnableEliteBgsWatchlist, v => cfg.EnableEliteBgsWatchlist = v, ParseBool(val));
+                sideEffects.Add("bgs");
+                return true;
             case "addbgsfaction":
-                if (string.IsNullOrWhiteSpace(val)) return FailProposal("Empty faction name.");
-                lock (ConfigService.StateSyncRoot)
+                if (string.IsNullOrWhiteSpace(val)) { errorMsg = "Empty faction name."; return false; }
                 {
                     var list = (cfg.EliteBgsWatchedFactions ?? "")
                         .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .ToList();
                     if (!list.Contains(val, StringComparer.OrdinalIgnoreCase))
                         list.Add(val);
-                    cfg.EliteBgsWatchedFactions = string.Join(", ", list);
-                    cfg.EnableEliteBgsWatchlist = true;
+                    SetString(cfg.EliteBgsWatchedFactions, v => cfg.EliteBgsWatchedFactions = v ?? "", string.Join(", ", list));
+                    SetBool(cfg.EnableEliteBgsWatchlist, v => cfg.EnableEliteBgsWatchlist = v, true);
+                    sideEffects.Add("bgs");
+                    return true;
                 }
-                if (_eliteBgsWatchlist is not null) _ = _eliteBgsWatchlist.RefreshAsync();
-                break;
             case "removebgsfaction":
-                if (string.IsNullOrWhiteSpace(val)) return FailProposal("Empty faction name.");
+                if (string.IsNullOrWhiteSpace(val)) { errorMsg = "Empty faction name."; return false; }
                 {
-                    static bool MatchesFaction(string existing, string target)
+                    var list = (cfg.EliteBgsWatchedFactions ?? "")
+                        .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .ToList();
+                    int matchIndex = FindBestFactionIndexToRemove(list, val);
+                    if (matchIndex < 0)
                     {
-                        string t = target.Trim();
-                        string e = existing.Trim();
-                        if (e.Equals(t, StringComparison.OrdinalIgnoreCase))
-                            return true;
-
-                        string normA = AiTextUtilities.NormalizeVoiceMatchText(e, null);
-                        string normB = AiTextUtilities.NormalizeVoiceMatchText(t, null);
-                        var wordsBAll = normB.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                        bool targetOnlyGeneric = wordsBAll.Length > 0 && wordsBAll.All(GenericBgsFactionWords.Contains);
-
-                        if (!targetOnlyGeneric && t.Length >= 3 && e.Length >= 3 &&
-                            (e.Contains(t, StringComparison.OrdinalIgnoreCase) ||
-                             t.Contains(e, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            return true;
-                        }
-                        if (normA.Length >= 4 && normB.Length >= 4 && AiTextUtilities.ComputeLevenshteinDistance(normA, normB) <= 2)
-                            return true;
-                        // Match shared distinctive non-generic surname/word (>= 5 chars, e.g. "Jeremy Archer" vs "Jerome Archer")
-                        var wordsA = normA.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                            .Where(static w => w.Length >= 5 && !GenericBgsFactionWords.Contains(w));
-                        var wordsB = normB.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                            .Where(static w => w.Length >= 5 && !GenericBgsFactionWords.Contains(w))
-                            .ToHashSet(StringComparer.Ordinal);
-                        return wordsA.Any(wordsB.Contains);
+                        errorMsg = $"Faction '{val}' not found in BGS watchlist.";
+                        return false;
                     }
-                    int removedCount;
-                    lock (ConfigService.StateSyncRoot)
-                    {
-                        var list = (cfg.EliteBgsWatchedFactions ?? "")
-                            .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                            .ToList();
-                        removedCount = list.RemoveAll(f => MatchesFaction(f, val));
-                        if (removedCount > 0)
-                            cfg.EliteBgsWatchedFactions = string.Join(", ", list);
-                    }
-                    if (removedCount == 0)
-                        return FailProposal($"Faction '{val}' not found in BGS watchlist.");
-                    if (_eliteBgsWatchlist is not null) _ = _eliteBgsWatchlist.RefreshAsync();
+                    list.RemoveAt(matchIndex);
+                    SetString(cfg.EliteBgsWatchedFactions, v => cfg.EliteBgsWatchedFactions = v ?? "", string.Join(", ", list));
+                    sideEffects.Add("bgs");
+                    return true;
                 }
-                break;
-            case "enableedsmsync": cfg.EnableEdsmSync = ParseBool(val); break;
-            case "enableinarasync": cfg.EnableInaraSync = ParseBool(val); break;
-            case "enableeddnupload": cfg.EnableEddnUpload = ParseBool(val); break;
-            case "enablefrontiercapi": cfg.EnableFrontierCapi = ParseBool(val); break;
-            case "enablespanshsystemdata": cfg.EnableSpanshSystemData = ParseBool(val); break;
-            case "enableardentmarketapi": cfg.EnableArdentMarketApi = ParseBool(val); break;
-            case "enablegalpedia": cfg.EnableGalpedia = ParseBool(val); break;
-            case "enableedastrodssa": cfg.EnableEdastroDssa = ParseBool(val); break;
-            case "enablecanonnupload": cfg.EnableCanonnUpload = ParseBool(val); break;
+            case "enableedsmsync": SetBool(cfg.EnableEdsmSync, v => cfg.EnableEdsmSync = v, ParseBool(val)); return true;
+            case "enableinarasync": SetBool(cfg.EnableInaraSync, v => cfg.EnableInaraSync = v, ParseBool(val)); return true;
+            case "enableeddnupload": SetBool(cfg.EnableEddnUpload, v => cfg.EnableEddnUpload = v, ParseBool(val)); return true;
+            case "enablefrontiercapi": SetBool(cfg.EnableFrontierCapi, v => cfg.EnableFrontierCapi = v, ParseBool(val)); return true;
+            case "enablespanshsystemdata": SetBool(cfg.EnableSpanshSystemData, v => cfg.EnableSpanshSystemData = v, ParseBool(val)); return true;
+            case "enableardentmarketapi": SetBool(cfg.EnableArdentMarketApi, v => cfg.EnableArdentMarketApi = v, ParseBool(val)); return true;
+            case "enablegalpedia": SetBool(cfg.EnableGalpedia, v => cfg.EnableGalpedia = v, ParseBool(val)); return true;
+            case "enableedastrodssa": SetBool(cfg.EnableEdastroDssa, v => cfg.EnableEdastroDssa = v, ParseBool(val)); return true;
+            case "enablecanonnupload": SetBool(cfg.EnableCanonnUpload, v => cfg.EnableCanonnUpload = v, ParseBool(val)); return true;
             case "enablediscord":
-                cfg.EnableDiscord = ParseBool(val);
-                if (cfg.EnableDiscord) _ = _discord?.RefreshPresenceAsync();
-                else _discord?.DisconnectIpc();
-                break;
-            case "airequirewakeword": cfg.AiRequireWakeWord = ParseBool(val); break;
+                SetBool(cfg.EnableDiscord, v => cfg.EnableDiscord = v, ParseBool(val));
+                sideEffects.Add("discord");
+                return true;
+            case "airequirewakeword": SetBool(cfg.AiRequireWakeWord, v => cfg.AiRequireWakeWord = v, ParseBool(val)); return true;
             case "aiwakeword":
-                if (val.Length is < 2 or > 24) return FailProposal("Wake word must be 2-24 chars.");
-                cfg.AiWakeWord = val;
-                break;
+                if (val.Length is < 2 or > 24) { errorMsg = "Wake word must be 2-24 chars."; return false; }
+                SetString(cfg.AiWakeWord, v => cfg.AiWakeWord = v ?? "COVAS", val);
+                return true;
             case "aiwakewordfollowupenabled":
-                cfg.AiWakeWordFollowUpEnabled = ParseBool(val);
-                if (!cfg.AiWakeWordFollowUpEnabled) _clearWakeWordFollowUpWindow();
-                break;
+                {
+                    bool enabled = ParseBool(val);
+                    SetBool(cfg.AiWakeWordFollowUpEnabled, v => cfg.AiWakeWordFollowUpEnabled = v, enabled);
+                    if (!enabled) sideEffects.Add("wake_followup_clear");
+                    return true;
+                }
             case "aiwakewordfollowupseconds":
-                if (!TryParseFlexibleInt(val, out int fSecs)) return FailProposal("Invalid seconds.");
-                cfg.AiWakeWordFollowUpSeconds = Math.Clamp(fSecs, 5, 60);
-                break;
-            case "aipttautostoponsilence": cfg.AiPttAutoStopOnSilence = ParseBool(val); break;
-            case "aiautodisablewhennomic": cfg.AiAutoDisableWhenNoMic = ParseBool(val); break;
+                if (!TryParseFlexibleInt(val, out int fSecs)) { errorMsg = "Invalid seconds."; return false; }
+                SetInt(cfg.AiWakeWordFollowUpSeconds, v => cfg.AiWakeWordFollowUpSeconds = v, Math.Clamp(fSecs, 5, 60));
+                return true;
+            case "aipttautostoponsilence": SetBool(cfg.AiPttAutoStopOnSilence, v => cfg.AiPttAutoStopOnSilence = v, ParseBool(val)); return true;
+            case "aiautodisablewhennomic": SetBool(cfg.AiAutoDisableWhenNoMic, v => cfg.AiAutoDisableWhenNoMic = v, ParseBool(val)); return true;
             case "aispeakreplies":
-                cfg.AiSpeakReplies = ParseBool(val);
-                if (!cfg.AiSpeakReplies) _speechService.StopSpeaking();
-                break;
+                {
+                    bool speak = ParseBool(val);
+                    SetBool(cfg.AiSpeakReplies, v => cfg.AiSpeakReplies = v, speak);
+                    if (!speak) sideEffects.Add("speech_stop");
+                    return true;
+                }
             case "whispermodelid":
                 if (!val.Equals("tiny", StringComparison.OrdinalIgnoreCase) && !val.Equals("base", StringComparison.OrdinalIgnoreCase))
-                    return FailProposal("Unsupported Whisper model.");
-                cfg.WhisperModelId = val.ToLowerInvariant();
-                break;
+                {
+                    errorMsg = "Unsupported Whisper model.";
+                    return false;
+                }
+                SetString(cfg.WhisperModelId, v => cfg.WhisperModelId = v ?? "tiny", val.ToLowerInvariant());
+                return true;
             case "audiomastervolumepercent":
-                if (!TryParseFlexibleInt(val, out int mVol)) return FailProposal("Invalid master volume.");
-                cfg.AudioMasterVolumePercent = Math.Clamp(mVol, 0, 100);
-                if (cfg.AudioMasterVolumePercent > 0) cfg.AudioMasterMuted = false;
-                _getCockpitRadio()?.RefreshMixerGain();
-                break;
+                if (!TryParseFlexibleInt(val, out int mVol)) { errorMsg = "Invalid master volume."; return false; }
+                {
+                    int clamped = Math.Clamp(mVol, 0, 100);
+                    SetInt(cfg.AudioMasterVolumePercent, v => cfg.AudioMasterVolumePercent = v, clamped);
+                    if (clamped > 0) SetBool(cfg.AudioMasterMuted, v => cfg.AudioMasterMuted = v, false);
+                    sideEffects.Add("radio_gain");
+                    return true;
+                }
             case "audiomastermuted":
-                cfg.AudioMasterMuted = ParseBool(val);
-                if (cfg.AudioMasterMuted) _speechService.StopSpeaking();
-                _getCockpitRadio()?.RefreshMixerGain();
-                break;
+                {
+                    bool muted = ParseBool(val);
+                    SetBool(cfg.AudioMasterMuted, v => cfg.AudioMasterMuted = v, muted);
+                    if (muted) sideEffects.Add("speech_stop");
+                    sideEffects.Add("radio_gain");
+                    return true;
+                }
             case "audiovoicevolumepercent":
-                if (!TryParseFlexibleInt(val, out int vol)) return FailProposal("Invalid volume.");
-                cfg.AudioVoiceVolumePercent = Math.Clamp(vol, 0, 100);
-                if (cfg.AudioVoiceVolumePercent > 0) cfg.AudioVoiceMuted = false;
-                break;
+                if (!TryParseFlexibleInt(val, out int vol)) { errorMsg = "Invalid volume."; return false; }
+                {
+                    int clamped = Math.Clamp(vol, 0, 100);
+                    SetInt(cfg.AudioVoiceVolumePercent, v => cfg.AudioVoiceVolumePercent = v, clamped);
+                    if (clamped > 0) SetBool(cfg.AudioVoiceMuted, v => cfg.AudioVoiceMuted = v, false);
+                    return true;
+                }
             case "audiovoicemuted":
-                cfg.AudioVoiceMuted = ParseBool(val);
-                if (cfg.AudioVoiceMuted) _speechService.StopSpeaking();
-                break;
+                {
+                    bool muted = ParseBool(val);
+                    SetBool(cfg.AudioVoiceMuted, v => cfg.AudioVoiceMuted = v, muted);
+                    if (muted) sideEffects.Add("speech_stop");
+                    return true;
+                }
             case "alertsoundvolumepercent":
-                if (!TryParseFlexibleInt(val, out int aVol)) return FailProposal("Invalid alerts volume.");
-                cfg.AlertSoundVolumePercent = Math.Clamp(aVol, 0, 100);
-                if (cfg.AlertSoundVolumePercent > 0) cfg.AudioAlertsMuted = false;
-                break;
-            case "audioalertsmuted": cfg.AudioAlertsMuted = ParseBool(val); break;
+                if (!TryParseFlexibleInt(val, out int aVol)) { errorMsg = "Invalid alerts volume."; return false; }
+                {
+                    int clamped = Math.Clamp(aVol, 0, 100);
+                    SetInt(cfg.AlertSoundVolumePercent, v => cfg.AlertSoundVolumePercent = v, clamped);
+                    if (clamped > 0) SetBool(cfg.AudioAlertsMuted, v => cfg.AudioAlertsMuted = v, false);
+                    return true;
+                }
+            case "audioalertsmuted": SetBool(cfg.AudioAlertsMuted, v => cfg.AudioAlertsMuted = v, ParseBool(val)); return true;
             case "radiovolumepercent":
-                if (!TryParseFlexibleInt(val, out int rVol)) return FailProposal("Invalid radio volume.");
-                cfg.RadioVolumePercent = Math.Clamp(rVol, 0, 100);
-                if (cfg.RadioVolumePercent > 0) cfg.AudioRadioMuted = false;
-                var radioForVol = _getCockpitRadio();
-                radioForVol?.SetVolumePercent(cfg.RadioVolumePercent);
-                radioForVol?.RefreshMixerGain();
-                break;
+                if (!TryParseFlexibleInt(val, out int rVol)) { errorMsg = "Invalid radio volume."; return false; }
+                {
+                    int clamped = Math.Clamp(rVol, 0, 100);
+                    SetInt(cfg.RadioVolumePercent, v => cfg.RadioVolumePercent = v, clamped);
+                    if (clamped > 0) SetBool(cfg.AudioRadioMuted, v => cfg.AudioRadioMuted = v, false);
+                    sideEffects.Add("radio_volume");
+                    sideEffects.Add("radio_gain");
+                    return true;
+                }
             case "audioradiomuted":
-                cfg.AudioRadioMuted = ParseBool(val);
-                _getCockpitRadio()?.RefreshMixerGain();
-                break;
+                SetBool(cfg.AudioRadioMuted, v => cfg.AudioRadioMuted = v, ParseBool(val));
+                sideEffects.Add("radio_gain");
+                return true;
             case "speechrate":
-                if (!TryParseFlexibleInt(val, out int sr)) return FailProposal("Invalid speech rate.");
-                cfg.SpeechRate = Math.Clamp(sr, -5, 5);
-                break;
+                if (!TryParseFlexibleInt(val, out int sr)) { errorMsg = "Invalid speech rate."; return false; }
+                SetInt(cfg.SpeechRate, v => cfg.SpeechRate = v, Math.Clamp(sr, -5, 5));
+                return true;
             case "audiovoicedspmode":
-                string dsp = val.ToLowerInvariant();
-                if (dsp is not ("natural" or "covas" or "eva")) return FailProposal("Invalid DSP mode.");
-                cfg.AudioVoiceDspMode = dsp;
-                break;
-            case "audiorogerbeepenabled": cfg.AudioRogerBeepEnabled = ParseBool(val); break;
+                {
+                    string dsp = val.ToLowerInvariant();
+                    if (dsp is not ("natural" or "covas" or "eva")) { errorMsg = "Invalid DSP mode."; return false; }
+                    SetString(cfg.AudioVoiceDspMode, v => cfg.AudioVoiceDspMode = v ?? "natural", dsp);
+                    return true;
+                }
+            case "audiorogerbeepenabled": SetBool(cfg.AudioRogerBeepEnabled, v => cfg.AudioRogerBeepEnabled = v, ParseBool(val)); return true;
             case "fuellowthresholdpercent":
-                if (!TryParseFlexibleInt(val, out int fl)) return FailProposal("Invalid fuel threshold.");
-                cfg.FuelLowThresholdPercent = Math.Clamp(fl, 10, 60);
-                if (cfg.FuelCriticalThresholdPercent >= cfg.FuelLowThresholdPercent)
-                    cfg.FuelCriticalThresholdPercent = Math.Max(5, cfg.FuelLowThresholdPercent - 5);
-                break;
+                if (!TryParseFlexibleInt(val, out int fl)) { errorMsg = "Invalid fuel threshold."; return false; }
+                {
+                    int clamped = Math.Clamp(fl, 10, 60);
+                    SetInt(cfg.FuelLowThresholdPercent, v => cfg.FuelLowThresholdPercent = v, clamped);
+                    if (cfg.FuelCriticalThresholdPercent >= clamped)
+                        SetInt(cfg.FuelCriticalThresholdPercent, v => cfg.FuelCriticalThresholdPercent = v, Math.Max(5, clamped - 5));
+                    return true;
+                }
             case "fuelcriticalthresholdpercent":
-                if (!TryParseFlexibleInt(val, out int fc)) return FailProposal("Invalid critical fuel threshold.");
-                cfg.FuelCriticalThresholdPercent = Math.Clamp(fc, 5, Math.Min(30, Math.Max(5, cfg.FuelLowThresholdPercent - 1)));
-                break;
+                if (!TryParseFlexibleInt(val, out int fc)) { errorMsg = "Invalid critical fuel threshold."; return false; }
+                SetInt(cfg.FuelCriticalThresholdPercent, v => cfg.FuelCriticalThresholdPercent = v, Math.Clamp(fc, 5, Math.Min(30, Math.Max(5, cfg.FuelLowThresholdPercent - 1))));
+                return true;
             case "hullcriticalthresholdpercent":
-                if (!TryParseFlexibleInt(val, out int hc)) return FailProposal("Invalid hull threshold.");
-                cfg.HullCriticalThresholdPercent = Math.Clamp(hc, 15, 80);
-                break;
+                if (!TryParseFlexibleInt(val, out int hc)) { errorMsg = "Invalid hull threshold."; return false; }
+                SetInt(cfg.HullCriticalThresholdPercent, v => cfg.HullCriticalThresholdPercent = v, Math.Clamp(hc, 15, 80));
+                return true;
             case "highgravitythresholdg":
-                if (!TryParseFlexibleDouble(val, out double hg)) return FailProposal("Invalid gravity threshold.");
-                cfg.HighGravityThresholdG = Math.Round(Math.Clamp(hg, 0.5, 5.0), 1);
-                break;
+                if (!TryParseFlexibleDouble(val, out double hg)) { errorMsg = "Invalid gravity threshold."; return false; }
+                SetDouble(cfg.HighGravityThresholdG, v => cfg.HighGravityThresholdG = v, Math.Round(Math.Clamp(hg, 0.5, 5.0), 1));
+                return true;
             default:
-                return FailProposal($"Setting '{key}' is not modifiable by COVAS.");
+                errorMsg = $"Setting '{key}' is not modifiable by COVAS.";
+                return false;
+        }
+    }
+
+    private static int FindBestFactionIndexToRemove(List<string> factions, string target)
+    {
+        string trimmedTarget = target.Trim();
+        for (int i = 0; i < factions.Count; i++)
+        {
+            if (factions[i].Trim().Equals(trimmedTarget, StringComparison.OrdinalIgnoreCase))
+                return i;
         }
 
-        _configService.Save();
-        ConfigProposalApplied?.Invoke();
-        return (true, proposal.QuestionSummary);
+        string normTarget = AiTextUtilities.NormalizeVoiceMatchText(trimmedTarget, null);
+        var wordsTargetAll = normTarget.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        bool targetOnlyGeneric = wordsTargetAll.Length > 0 && wordsTargetAll.All(GenericBgsFactionWords.Contains);
+        var targetDistinctiveWords = wordsTargetAll
+            .Where(static w => w.Length >= 5 && !GenericBgsFactionWords.Contains(w))
+            .ToHashSet(StringComparer.Ordinal);
+
+        int bestIdx = -1;
+        int bestScore = 0;
+        for (int i = 0; i < factions.Count; i++)
+        {
+            string existing = factions[i].Trim();
+            string normExisting = AiTextUtilities.NormalizeVoiceMatchText(existing, null);
+            int score = 0;
+
+            if (normExisting.Length > 0 && normExisting.Equals(normTarget, StringComparison.Ordinal))
+            {
+                score = 100;
+            }
+            else if (!targetOnlyGeneric && trimmedTarget.Length >= 3 && existing.Length >= 3 &&
+                     (existing.Contains(trimmedTarget, StringComparison.OrdinalIgnoreCase) ||
+                      trimmedTarget.Contains(existing, StringComparison.OrdinalIgnoreCase)))
+            {
+                score = Math.Max(50, 85 - Math.Abs(existing.Length - trimmedTarget.Length));
+            }
+            else if (normExisting.Length >= 4 && normTarget.Length >= 4)
+            {
+                int dist = AiTextUtilities.ComputeLevenshteinDistance(normExisting, normTarget);
+                if (dist <= 2)
+                    score = 65 - dist * 5;
+            }
+
+            if (score == 0 && targetDistinctiveWords.Count > 0)
+            {
+                bool sharedDistinctive = normExisting
+                    .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Any(w => w.Length >= 5 && targetDistinctiveWords.Contains(w));
+                if (sharedDistinctive)
+                    score = 40;
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
     }
 
     /// <summary>

@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -104,24 +105,47 @@ public partial class WebServerService
                     string? sessionToken = context.Request.Cookies["hudnopy-session"];
                     var client = new WebSocketClient(ws, remoteIp, deviceLabel, sessionToken);
                     _sockets[id] = client;
+
+                    // Revalidate blocklist and session token after insertion to eliminate TOCTOU races during handshake.
+                    if ((!IsLoopbackIp(remoteIp) && _blockedIps.ContainsKey(remoteIp)) ||
+                        (access is not null && access.GetExpiry(sessionToken) is null))
+                    {
+                        if (_sockets.TryRemove(id, out _))
+                            ServerStatusChanged?.Invoke();
+                        client.CompleteOutbound();
+                        await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Session revoked", CancellationToken.None).ConfigureAwait(false);
+                        return;
+                    }
+
                     ServerStatusChanged?.Invoke();
 
+                    Task? pumpTask = null;
                     try
                     {
-                        await SendToSocketAsync(client, BuildFullPayload());
+                        byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
+                        await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
+                        pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
+
                         var buffer = new byte[1024];
                         while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
                         {
-                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token);
+                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token).ConfigureAwait(false);
                             if (result.MessageType == WebSocketMessageType.Close)
                             {
-                                await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.NormalClosure, "Closed", socketCts.Token);
+                                client.CompleteOutbound();
+                                await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None).ConfigureAwait(false);
                                 break;
                             }
                             // Web HUD clients never transmit unsolicited WS data frames; close on violation.
-                            await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Unsupported client frame", socketCts.Token);
+                            client.CompleteOutbound();
+                            await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Unsupported client frame", CancellationToken.None).ConfigureAwait(false);
                             break;
                         }
+                    }
+                    catch (OperationCanceledException) when (expiry is not null && expiry.Value <= DateTimeOffset.UtcNow)
+                    {
+                        client.CompleteOutbound();
+                        await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Session expired", CancellationToken.None).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -129,11 +153,13 @@ public partial class WebServerService
                     }
                     finally
                     {
-                        if (_sockets.TryRemove(id, out var removed))
+                        client.CompleteOutbound();
+                        if (pumpTask is not null)
                         {
-                            removed.Dispose();
-                            ServerStatusChanged?.Invoke();
+                            try { await Task.WhenAny(pumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
                         }
+                        if (_sockets.TryRemove(id, out _))
+                            ServerStatusChanged?.Invoke();
                     }
                 }
                 finally
@@ -222,83 +248,257 @@ public partial class WebServerService
 
     private IReadOnlyList<WishlistMaterialRow> GetCachedEngineeringWishlist(IReadOnlyList<string> blueprints, ShipState state)
     {
-        string key = blueprints.Count == 0 ? "" : string.Join(",", blueprints);
         var cached = Volatile.Read(ref _cachedWishlist);
         if (cached is not null &&
             ReferenceEquals(cached.Mats, state.MaterialsInventory) &&
             ReferenceEquals(cached.Backpack, state.BackpackInventory) &&
             ReferenceEquals(cached.Locker, state.ShipLockerInventory) &&
-            string.Equals(cached.BlueprintsKey, key, StringComparison.Ordinal))
+            BlueprintsEqual(cached.Blueprints, blueprints))
             return cached.Rows;
 
-        var rows = EngineeringWishlistService.Evaluate(blueprints, state);
-        Volatile.Write(ref _cachedWishlist, new WishlistCache(state.MaterialsInventory, state.BackpackInventory, state.ShipLockerInventory, key, rows));
+        string[] blueprintCopy = blueprints.Count == 0 ? Array.Empty<string>() : blueprints.ToArray();
+        var rows = EngineeringWishlistService.Evaluate(blueprintCopy, state);
+        Volatile.Write(ref _cachedWishlist, new WishlistCache(state.MaterialsInventory, state.BackpackInventory, state.ShipLockerInventory, blueprintCopy, rows));
+        return rows;
+    }
+
+    private static bool BlueprintsEqual(string[] cached, IReadOnlyList<string> current)
+    {
+        if (cached.Length != current.Count)
+            return false;
+        for (int i = 0; i < cached.Length; i++)
+        {
+            if (!string.Equals(cached[i], current[i], StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
+    private LanguageBundleCache GetCachedLanguageBundle(string language)
+    {
+        var cached = Volatile.Read(ref _cachedLanguageBundle);
+        if (cached is not null && string.Equals(cached.Language, language, StringComparison.Ordinal))
+            return cached;
+
+        var bundle = new LanguageBundleCache(
+            language,
+            DeckTranslations.ForLanguage(language),
+            SectionTranslations.ForLanguage(language),
+            NavigationTranslations.ForLanguage(language),
+            DashboardTranslations.ForLanguage(language),
+            CoreAlertTranslations.ForLanguage(language),
+            TableHeaderTranslations.ForLanguage(language),
+            MaterialTranslations.ForLanguage(language),
+            FlightTranslations.ForLanguage(language),
+            OperationsTranslations.ForLanguage(language),
+            ExplorationTranslations.ForLanguage(language),
+            InputTranslations.ForLanguage(language),
+            LanguageSettingsTranslations.ForLanguage(language),
+            DetailPopupTranslations.ForLanguage(language),
+            new { diagIssuesTitle = SettingsTranslations.ForLanguage(language)["diagIssuesTitle"] },
+            SettingsTranslations.ForLanguage(language)["readyStatus"],
+            DeckTranslations.ForLanguage(language)["defaultProfile"]);
+        Volatile.Write(ref _cachedLanguageBundle, bundle);
+        return bundle;
+    }
+
+    private static int ComputeDeckActiveMask(ShipState s)
+    {
+        int mask = 0;
+        if (s.LandingGearDown) mask |= 1 << 0;
+        if (s.CargoScoopDeployed) mask |= 1 << 1;
+        if (s.LightsOn) mask |= 1 << 2;
+        if (s.NightVision) mask |= 1 << 3;
+        if (s.HardpointsDeployed) mask |= 1 << 4;
+        if (s.SilentRunning) mask |= 1 << 5;
+        if (s.FlightAssistOff) mask |= 1 << 6;
+        if (s.SrvHandbrake) mask |= 1 << 7;
+        if (s.SrvHighBeam) mask |= 1 << 8;
+        if (s.SrvUsingTurretView) mask |= 1 << 9;
+        if (s.AnalysisMode) mask |= 1 << 10;
+        return mask;
+    }
+
+    private List<ResolvedDeckTab> GetCachedResolvedDeckTabs(AppConfig cfg, ShipState state, string language)
+    {
+        long rev = Volatile.Read(ref _deckConfigRevision);
+        bool useCustom = cfg.UseCustomDeckLayout;
+        bool hideUnassigned = cfg.HideUnassignedBindings;
+        int activeMask = ComputeDeckActiveMask(state);
+        int tabCount = cfg.DeckTabs?.Count ?? 0;
+
+        var cached = Volatile.Read(ref _cachedResolvedDeck);
+        if (cached is not null &&
+            cached.Revision == rev &&
+            cached.UseCustom == useCustom &&
+            cached.HideUnassigned == hideUnassigned &&
+            cached.ActiveMask == activeMask &&
+            cached.TabCount == tabCount &&
+            string.Equals(cached.Language, language, StringComparison.Ordinal))
+        {
+            return cached.Tabs;
+        }
+
+        var tabs = DeckLayoutService.BuildResolvedTabs(cfg, _bindingsService, state, language, hideUnassigned);
+        Volatile.Write(ref _cachedResolvedDeck, new ResolvedDeckCache(rev, useCustom, hideUnassigned, language, activeMask, tabCount, tabs));
+        return tabs;
+    }
+
+    private List<UnifiedFactionRow> GetCachedUnifiedFactions(ShipState state)
+    {
+        var cached = Volatile.Read(ref _cachedUnifiedFactions);
+        string currentSystem = state.CurrentSystem ?? "";
+        if (cached is not null &&
+            ReferenceEquals(cached.Source, state.SystemFactions) &&
+            ReferenceEquals(cached.Watchlist, state.WatchedBgsFactions) &&
+            string.Equals(cached.CurrentSystem, currentSystem, StringComparison.Ordinal))
+        {
+            return cached.Rows;
+        }
+
+        var rows = UnifiedDataMerger.BuildUnifiedFactions(state, state.WatchedBgsFactions, includeRemoteWatchlist: true);
+        Volatile.Write(ref _cachedUnifiedFactions, new UnifiedFactionsCache(state.SystemFactions, state.WatchedBgsFactions, currentSystem, rows));
+        return rows;
+    }
+
+    private List<UnifiedStationRow> GetCachedUnifiedStations(ShipState state, SpanshSystemSnapshot? spanshSnapshot)
+    {
+        var cached = Volatile.Read(ref _cachedUnifiedStations);
+        string currentSystem = state.CurrentSystem ?? "";
+        string stationName = state.StationName ?? "";
+        string assignedType = state.AssignedLandingStationType ?? "";
+        string economy = state.Economy ?? "";
+        string bodyName = state.BodyName ?? "";
+        if (cached is not null &&
+            ReferenceEquals(cached.Spansh, spanshSnapshot) &&
+            string.Equals(cached.CurrentSystem, currentSystem, StringComparison.Ordinal) &&
+            string.Equals(cached.StationName, stationName, StringComparison.Ordinal) &&
+            cached.Docked == state.Docked &&
+            string.Equals(cached.AssignedType, assignedType, StringComparison.Ordinal) &&
+            string.Equals(cached.Economy, economy, StringComparison.Ordinal) &&
+            string.Equals(cached.BodyName, bodyName, StringComparison.Ordinal) &&
+            ReferenceEquals(cached.Market, state.Market) &&
+            ReferenceEquals(cached.Outfitting, state.Outfitting) &&
+            ReferenceEquals(cached.Shipyard, state.Shipyard))
+        {
+            return cached.Rows;
+        }
+
+        var rows = UnifiedDataMerger.BuildUnifiedStations(state, spanshSnapshot);
+        Volatile.Write(ref _cachedUnifiedStations, new UnifiedStationsCache(
+            spanshSnapshot, currentSystem, stationName, state.Docked, assignedType, economy, bodyName,
+            state.Market, state.Outfitting, state.Shipyard, rows));
+        return rows;
+    }
+
+    private List<UnifiedOnFootItem> GetCachedUnifiedOnFoot(ShipState state)
+    {
+        var cached = Volatile.Read(ref _cachedUnifiedOnFoot);
+        if (cached is not null &&
+            ReferenceEquals(cached.Backpack, state.BackpackInventory) &&
+            ReferenceEquals(cached.Locker, state.ShipLockerInventory))
+        {
+            return cached.Rows;
+        }
+
+        var rows = UnifiedDataMerger.BuildUnifiedOnFootInventory(state.BackpackInventory, state.ShipLockerInventory);
+        Volatile.Write(ref _cachedUnifiedOnFoot, new UnifiedOnFootCache(state.BackpackInventory, state.ShipLockerInventory, rows));
+        return rows;
+    }
+
+    private List<UnifiedCarrierItem> GetCachedUnifiedCarrier(ShipState state)
+    {
+        var cached = Volatile.Read(ref _cachedUnifiedCarrier);
+        if (cached is not null &&
+            ReferenceEquals(cached.Cargo, state.CarrierCargo) &&
+            ReferenceEquals(cached.Orders, state.CarrierMarketOrders))
+        {
+            return cached.Rows;
+        }
+
+        var rows = UnifiedDataMerger.BuildUnifiedCarrierInventory(state.CarrierCargo, state.CarrierMarketOrders);
+        Volatile.Write(ref _cachedUnifiedCarrier, new UnifiedCarrierCache(state.CarrierCargo, state.CarrierMarketOrders, rows));
         return rows;
     }
 
     private object BuildFullPayload()
     {
-        string language = _configService.Current.InterfaceLanguage;
+        var cfg = _configService.Current;
+        string language = cfg.InterfaceLanguage;
+        var lang = GetCachedLanguageBundle(language);
         var state = _fileWatcher.State;
         List<string> blueprints;
         List<SurfaceBookmarkItem> surfaceBookmarksSnapshot;
         lock (ConfigService.StateSyncRoot)
         {
-            blueprints = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? new List<string>();
-            surfaceBookmarksSnapshot = _configService.Current.SurfaceBookmarks?.ToList() ?? new List<SurfaceBookmarkItem>();
+            blueprints = cfg.EngineeringWishlistBlueprints?.ToList() ?? new List<string>();
+            surfaceBookmarksSnapshot = cfg.SurfaceBookmarks?.ToList() ?? new List<SurfaceBookmarkItem>();
         }
-        var radioStatus = CockpitRadio?.GetStatus();
+        var radio = CockpitRadio;
+        var radioStatus = radio?.GetStatus();
         string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
-        var resolvedDeckTabs = DeckLayoutService.BuildResolvedTabs(
-            _configService.Current, _bindingsService, state, language, _configService.Current.HideUnassignedBindings);
-        string autoContextDeckTabId = _configService.Current.AutoContextDeck
+        var resolvedDeckTabs = GetCachedResolvedDeckTabs(cfg, state, language);
+        string autoContextDeckTabId = cfg.AutoContextDeck
             ? (DeckLayoutService.ResolveAutoContextTabId(resolvedDeckTabs, state) ?? "")
             : "";
+        var spanshState = _spanshSystemDataService.State;
+        var recentIssues = AppDiagnosticsLogger.GetRecentIssuesSnapshot();
+        var diagnosticIssues = recentIssues.Count == 0
+            ? Array.Empty<object>()
+            : recentIssues.Select(static i => (object)new
+            {
+                i.TimestampUtc,
+                i.Level,
+                i.Category,
+                i.Message,
+                i.Details,
+                i.Occurrences
+            }).ToArray();
 
         return new
         {
             state,
-            headerModules = HeaderTelemetry.Present(state, _configService.Current, language, radioNow),
-            deckTranslations = DeckTranslations.ForLanguage(language),
-            hideNavigationMenuText = _configService.Current.HideNavigationMenuText,
-            navigationMenuPosition = _configService.Current.NavigationMenuPosition,
-            missionExpiryWarningHours = _configService.Current.MissionExpiryWarningHours,
-            missionExpiryCriticalHours = _configService.Current.MissionExpiryCriticalHours,
+            headerModules = HeaderTelemetry.Present(state, cfg, language, radioNow),
+            deckTranslations = lang.DeckTranslations,
+            hideNavigationMenuText = cfg.HideNavigationMenuText,
+            navigationMenuPosition = cfg.NavigationMenuPosition,
+            missionExpiryWarningHours = cfg.MissionExpiryWarningHours,
+            missionExpiryCriticalHours = cfg.MissionExpiryCriticalHours,
             sectionLanguage = language,
-            sectionTranslations = SectionTranslations.ForLanguage(language),
-            navigationTranslations = NavigationTranslations.ForLanguage(language),
-            dashboardTranslations = DashboardTranslations.ForLanguage(language),
-            coreAlertTranslations = CoreAlertTranslations.ForLanguage(language),
-            tableHeaders = TableHeaderTranslations.ForLanguage(language),
-            materialTranslations = MaterialTranslations.ForLanguage(language),
-            flightTranslations = FlightTranslations.ForLanguage(language),
+            sectionTranslations = lang.SectionTranslations,
+            navigationTranslations = lang.NavigationTranslations,
+            dashboardTranslations = lang.DashboardTranslations,
+            coreAlertTranslations = lang.CoreAlertTranslations,
+            tableHeaders = lang.TableHeaders,
+            materialTranslations = lang.MaterialTranslations,
+            flightTranslations = lang.FlightTranslations,
             onFootStatus = FlightTranslations.OnFootStatus(state, language),
-            operationsTranslations = OperationsTranslations.ForLanguage(language),
-            explorationTranslations = ExplorationTranslations.ForLanguage(language),
-            inputTranslations = InputTranslations.ForLanguage(language),
+            operationsTranslations = lang.OperationsTranslations,
+            explorationTranslations = lang.ExplorationTranslations,
+            inputTranslations = lang.InputTranslations,
             operationsView = BuildOperationsView(state, language),
             spanshView = GetSpanshView(language),
-            spanshEnabled = _configService.Current.EnableSpanshSystemData,
-            unifiedFactions = UnifiedDataMerger.BuildUnifiedFactions(state, state.WatchedBgsFactions, includeRemoteWatchlist: true),
-            unifiedStations = UnifiedDataMerger.BuildUnifiedStations(state, _spanshSystemDataService.State.Snapshot),
-            unifiedOnFoot = UnifiedDataMerger.BuildUnifiedOnFootInventory(state.BackpackInventory, state.ShipLockerInventory),
-            unifiedCarrierInventory = UnifiedDataMerger.BuildUnifiedCarrierInventory(state.CarrierCargo, state.CarrierMarketOrders),
+            spanshEnabled = cfg.EnableSpanshSystemData,
+            unifiedFactions = GetCachedUnifiedFactions(state),
+            unifiedStations = GetCachedUnifiedStations(state, spanshState.Snapshot),
+            unifiedOnFoot = GetCachedUnifiedOnFoot(state),
+            unifiedCarrierInventory = GetCachedUnifiedCarrier(state),
             enabledIntegrations = new
             {
-                frontierCapi = _configService.Current.EnableFrontierCapi,
-                eddn = _configService.Current.EnableEddnUpload,
-                edsm = _configService.Current.EnableEdsmSync,
-                inara = _configService.Current.EnableInaraSync,
-                spansh = _configService.Current.EnableSpanshSystemData,
-                eliteBgsWatchlist = _configService.Current.EnableEliteBgsWatchlist,
-                ardentMarketApi = _configService.Current.EnableArdentMarketApi,
-                edastroDssa = _configService.Current.EnableEdastroDssa,
-                galpedia = _configService.Current.EnableGalpedia,
-                canonnUpload = _configService.Current.EnableCanonnUpload,
-                discord = _configService.Current.EnableDiscord
+                frontierCapi = cfg.EnableFrontierCapi,
+                eddn = cfg.EnableEddnUpload,
+                edsm = cfg.EnableEdsmSync,
+                inara = cfg.EnableInaraSync,
+                spansh = cfg.EnableSpanshSystemData,
+                eliteBgsWatchlist = cfg.EnableEliteBgsWatchlist,
+                ardentMarketApi = cfg.EnableArdentMarketApi,
+                edastroDssa = cfg.EnableEdastroDssa,
+                galpedia = cfg.EnableGalpedia,
+                canonnUpload = cfg.EnableCanonnUpload,
+                discord = cfg.EnableDiscord
             },
             serviceHealth = ExternalServiceHealthEvaluator.Build(
-                _configService.Current,
+                cfg,
                 state,
                 _spanshSystemDataService,
                 _communitySync,
@@ -311,69 +511,59 @@ public partial class WebServerService
                 language: language),
             statusBarText = !string.IsNullOrWhiteSpace(_statusBarMessage)
                 ? _statusBarMessage
-                : SettingsTranslations.ForLanguage(language)["readyStatus"],
-            diagnosticIssues = AppDiagnosticsLogger.GetRecentIssuesSnapshot()
-                .Select(static i => new
-                {
-                    i.TimestampUtc,
-                    i.Level,
-                    i.Category,
-                    i.Message,
-                    i.Details,
-                    i.Occurrences
-                })
-                .ToArray(),
-            inaraSystemUrl = _configService.Current.EnableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
+                : lang.ReadyStatusText,
+            diagnosticIssues,
+            inaraSystemUrl = cfg.EnableInaraSync && !string.IsNullOrWhiteSpace(state.CurrentSystem) && state.CurrentSystem != "---"
                 ? CommunitySyncService.BuildInaraDeepLink("system", state.CurrentSystem)
                 : "",
             surfaceBookmarks = surfaceBookmarksSnapshot,
-            miningTargets = _configService.Current.MiningTargetMinerals ?? "",
-            miningMinPercent = _configService.Current.MiningMinPercent,
-            autoContextDeck = _configService.Current.AutoContextDeck,
+            miningTargets = cfg.MiningTargetMinerals ?? "",
+            miningMinPercent = cfg.MiningMinPercent,
+            autoContextDeck = cfg.AutoContextDeck,
             autoContextDeckTabId,
             deckTabs = resolvedDeckTabs,
-            radioStatus = CockpitRadio?.GetStatus(),
-            radioStations = CockpitRadio?.GetAllStations(),
-            radioPresets = CockpitRadio?.GetPresetStations(),
+            radioStatus,
+            radioStations = radio?.GetAllStations(),
+            radioPresets = radio?.GetPresetStations(),
             radioOptions = new
             {
-                autoDuck = _configService.Current.RadioAutoDuckEnabled,
-                squelch = _configService.Current.RadioSquelchEnabled,
-                combatDuck = _configService.Current.RadioCombatDuckEnabled,
-                witchspaceStatic = _configService.Current.RadioWitchspaceStaticEnabled
+                autoDuck = cfg.RadioAutoDuckEnabled,
+                squelch = cfg.RadioSquelchEnabled,
+                combatDuck = cfg.RadioCombatDuckEnabled,
+                witchspaceStatic = cfg.RadioWitchspaceStaticEnabled
             },
             audioMixer = new
             {
-                masterVolume = _configService.Current.AudioMasterVolumePercent,
-                masterMuted = _configService.Current.AudioMasterMuted,
-                voiceVolume = _configService.Current.AudioVoiceVolumePercent,
-                voiceMuted = _configService.Current.AudioVoiceMuted,
-                alertsVolume = _configService.Current.AlertSoundVolumePercent,
-                alertsMuted = _configService.Current.AudioAlertsMuted,
-                radioVolume = _configService.Current.RadioVolumePercent,
-                radioMuted = _configService.Current.AudioRadioMuted,
-                voiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(_configService.Current.AudioVoiceDspMode),
-                rogerBeep = _configService.Current.AudioRogerBeepEnabled,
-                deckClick = _configService.Current.AudioDeckClickEnabled
+                masterVolume = cfg.AudioMasterVolumePercent,
+                masterMuted = cfg.AudioMasterMuted,
+                voiceVolume = cfg.AudioVoiceVolumePercent,
+                voiceMuted = cfg.AudioVoiceMuted,
+                alertsVolume = cfg.AlertSoundVolumePercent,
+                alertsMuted = cfg.AudioAlertsMuted,
+                radioVolume = cfg.RadioVolumePercent,
+                radioMuted = cfg.AudioRadioMuted,
+                voiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode),
+                rogerBeep = cfg.AudioRogerBeepEnabled,
+                deckClick = cfg.AudioDeckClickEnabled
             },
             engineeringCatalog = StaticEngineeringCatalog,
             carrierView = GetCarrierView(state.Carrier, language),
-            languageSettings = LanguageSettingsTranslations.ForLanguage(language),
-            detailPopup = DetailPopupTranslations.ForLanguage(language),
-            uiTranslations = new { diagIssuesTitle = SettingsTranslations.ForLanguage(language)["diagIssuesTitle"] },
-            aiCopilotEnabled = _configService.Current.EnableAiCopilot,
+            languageSettings = lang.LanguageSettings,
+            detailPopup = lang.DetailPopup,
+            uiTranslations = lang.UiTranslations,
+            aiCopilotEnabled = cfg.EnableAiCopilot,
             aiHandsFreeActive = IsDesktopAiHandsFreeActive,
-            aiAutoDisableWhenNoMic = _configService.Current.AiAutoDisableWhenNoMic,
-            aiRequireWakeWord = _configService.Current.AiRequireWakeWord,
-            aiWakeWord = string.IsNullOrWhiteSpace(_configService.Current.AiWakeWord) ? "COVAS" : _configService.Current.AiWakeWord.Trim(),
-            aiWakeWordFollowUpEnabled = _configService.Current.AiWakeWordFollowUpEnabled,
-            aiWakeWordFollowUpSeconds = Math.Clamp(_configService.Current.AiWakeWordFollowUpSeconds, 5, 60),
+            aiAutoDisableWhenNoMic = cfg.AiAutoDisableWhenNoMic,
+            aiRequireWakeWord = cfg.AiRequireWakeWord,
+            aiWakeWord = string.IsNullOrWhiteSpace(cfg.AiWakeWord) ? "COVAS" : cfg.AiWakeWord.Trim(),
+            aiWakeWordFollowUpEnabled = cfg.AiWakeWordFollowUpEnabled,
+            aiWakeWordFollowUpSeconds = Math.Clamp(cfg.AiWakeWordFollowUpSeconds, 5, 60),
             pendingAiProposals = _aiCopilot.GetPendingConfigProposals(),
-            presetName = _bindingsService.UsingDefaultBindings ? DeckTranslations.ForLanguage(language)["defaultProfile"] : _bindingsService.ActivePresetName,
+            presetName = _bindingsService.UsingDefaultBindings ? lang.DefaultProfileLabel : _bindingsService.ActivePresetName,
             alerts = _alertService.Alerts,
             activeAlerts = _alertService.ActiveAlerts,
-            alertToastDurationSeconds = Math.Clamp(_configService.Current.AlertToastDurationSeconds, 3, 15),
-            bannerAlertIds = SnapshotBannerAlertIds(_configService.Current.AlertPreferences),
+            alertToastDurationSeconds = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15),
+            bannerAlertIds = SnapshotBannerAlertIds(cfg.AlertPreferences),
             galaxyStatus = _galaxyStatus.Current,
             landingPad = state.AssignedLandingPad is int pad && pad > 0
                 ? BuildLandingPadWebView(pad, state.AssignedLandingStation, state.AssignedLandingStationType, state.CurrentSystem, language)
@@ -562,12 +752,12 @@ public partial class WebServerService
             Volatile.Write(ref _cachedCargoStates, cargoCache);
         }
 
-        int currentMinute = DateTimeOffset.UtcNow.Minute;
+        long currentMinute = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
         var missionsCache = Volatile.Read(ref _cachedMissionsView);
         if (missionsCache is null ||
             !ReferenceEquals(missionsCache.Source, state.ActiveMissions) ||
             !string.Equals(missionsCache.Language, language, StringComparison.Ordinal) ||
-            (state.ActiveMissions.Count > 0 && missionsCache.Minute != currentMinute))
+            (state.ActiveMissions.Count > 0 && missionsCache.MinuteEpoch != currentMinute))
         {
             missionsCache = new MissionsViewCache(state.ActiveMissions, language, currentMinute,
                 state.ActiveMissions.Select(item => (object)new
@@ -663,17 +853,9 @@ public partial class WebServerService
                         continue;
                     Volatile.Write(ref _lastBroadcastBytes, bytes);
 
-                    var snapshot = _sockets.ToArray();
-                    if (snapshot.Length == 0) break;
-
-                    // Broadcast in parallel with per-socket locks and individual send timeouts so a slow client never stalls others
-                    var sendTasks = new Task[snapshot.Length];
-                    for (int i = 0; i < snapshot.Length; i++)
-                    {
-                        var (id, client) = snapshot[i];
-                        sendTasks[i] = SendBytesToClientAsync(id, client, bytes);
-                    }
-                    await Task.WhenAll(sendTasks);
+                    // Enqueue into each client's bounded single-slot outbound channel so a stalled client never blocks others.
+                    foreach (var (_, client) in _sockets)
+                        client.EnqueueState(bytes);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -694,20 +876,24 @@ public partial class WebServerService
             }
             break;
         }
+        await Task.CompletedTask;
     }
 
     private void OnRadioStatusChanged(RadioStatusSnapshot status) => _ = BroadcastStateAsync();
 
     private void StartRadioSpectrumTimer()
     {
-        if (CockpitRadio is not null && !_radioSubscribed)
+        lock (_radioEventLock)
         {
-            _radioSubscribed = true;
-            CockpitRadio.StatusChanged += OnRadioStatusChanged;
+            if (CockpitRadio is not null && !_radioSubscribed)
+            {
+                _radioSubscribed = true;
+                CockpitRadio.StatusChanged += OnRadioStatusChanged;
+            }
         }
         _radioSpectrumTimer?.Dispose();
         _radioSpectrumTimer = new System.Threading.Timer(
-            _ => _ = BroadcastRadioSpectrumFrameAsync(),
+            _ => BroadcastRadioSpectrumFrame(),
             null,
             TimeSpan.FromMilliseconds(250),
             TimeSpan.FromMilliseconds(85));
@@ -715,16 +901,37 @@ public partial class WebServerService
 
     private void StopRadioSpectrumTimer()
     {
-        if (CockpitRadio is not null && _radioSubscribed)
+        lock (_radioEventLock)
         {
-            _radioSubscribed = false;
-            CockpitRadio.StatusChanged -= OnRadioStatusChanged;
+            if (CockpitRadio is not null && _radioSubscribed)
+            {
+                _radioSubscribed = false;
+                CockpitRadio.StatusChanged -= OnRadioStatusChanged;
+            }
         }
         _radioSpectrumTimer?.Dispose();
         _radioSpectrumTimer = null;
     }
 
-    private async Task BroadcastRadioSpectrumFrameAsync()
+    private readonly ArrayBufferWriter<byte> _spectrumWriterBuffer = new(256);
+
+    private byte[] SerializeSpectrumFrame(string type, float[] bands)
+    {
+        _spectrumWriterBuffer.Clear();
+        using var writer = new Utf8JsonWriter(_spectrumWriterBuffer);
+        writer.WriteStartObject();
+        writer.WriteString("type", type);
+        writer.WriteStartArray("bands");
+        int count = Math.Min(bands.Length, 48);
+        for (int i = 0; i < count; i++)
+            writer.WriteNumberValue(Math.Clamp((int)Math.Round(bands[i] * 100f), 0, 100));
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.Flush();
+        return _spectrumWriterBuffer.WrittenSpan.ToArray();
+    }
+
+    private void BroadcastRadioSpectrumFrame()
     {
         if (!IsRunning || _sockets.IsEmpty)
             return;
@@ -736,30 +943,18 @@ public partial class WebServerService
             return;
         try
         {
-            var snapshot = _sockets.ToArray();
-            if (snapshot.Length == 0)
-                return;
-
             if (radioBands is { Length: > 0 })
             {
-                int[] pct = new int[radioBands.Length];
-                for (int i = 0; i < radioBands.Length; i++)
-                    pct[i] = Math.Clamp((int)Math.Round(radioBands[i] * 100f), 0, 100);
-                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(
-                    new SpectrumBroadcastDto("radio_spectrum", pct),
-                    CoreJsonContext.Default.SpectrumBroadcastDto);
-                await Task.WhenAll(snapshot.Select(kv => SendBytesToClientAsync(kv.Key, kv.Value, bytes)));
+                byte[] bytes = SerializeSpectrumFrame("radio_spectrum", radioBands);
+                foreach (var (_, client) in _sockets)
+                    client.EnqueueSpectrum(bytes);
             }
 
             if (aiBands is { Length: > 0 })
             {
-                int[] pct = new int[aiBands.Length];
-                for (int i = 0; i < aiBands.Length; i++)
-                    pct[i] = Math.Clamp((int)Math.Round(aiBands[i] * 100f), 0, 100);
-                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(
-                    new SpectrumBroadcastDto("ai_spectrum", pct),
-                    CoreJsonContext.Default.SpectrumBroadcastDto);
-                await Task.WhenAll(snapshot.Select(kv => SendBytesToClientAsync(kv.Key, kv.Value, bytes)));
+                byte[] bytes = SerializeSpectrumFrame("ai_spectrum", aiBands);
+                foreach (var (_, client) in _sockets)
+                    client.EnqueueSpectrum(bytes);
             }
         }
         catch { /* non-fatal visualizer tick */ }
@@ -769,36 +964,72 @@ public partial class WebServerService
         }
     }
 
-    private async Task SendBytesToClientAsync(Guid id, WebSocketClient client, byte[] bytes)
+    private async Task RunClientSendPumpAsync(Guid id, WebSocketClient client, CancellationToken ct)
     {
-        if (client.Socket.State != WebSocketState.Open)
+        try
         {
-            if (_sockets.TryRemove(id, out var closedClient))
+            while (!client.IsOutboundCompleted && !ct.IsCancellationRequested)
             {
-                try { closedClient.Socket.Abort(); } catch { }
-                closedClient.Dispose();
-                ServerStatusChanged?.Invoke();
+                byte[]? next = client.TakeNextOutbound();
+                if (next is not null)
+                {
+                    if (!await SendBytesToClientAsync(id, client, next, ct).ConfigureAwait(false))
+                        break;
+                    continue;
+                }
+
+                client.PrepareToWait();
+                next = client.TakeNextOutbound();
+                if (next is not null)
+                {
+                    if (!await SendBytesToClientAsync(id, client, next, ct).ConfigureAwait(false))
+                        break;
+                    continue;
+                }
+
+                if (client.IsOutboundCompleted)
+                    break;
+                await client.WaitForOutboundAsync(ct).ConfigureAwait(false);
             }
-            return;
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+    }
+
+    private async Task<bool> SendBytesToClientAsync(Guid id, WebSocketClient client, byte[] bytes, CancellationToken clientCt)
+    {
+        var state = client.Socket.State;
+        if (state != WebSocketState.Open)
+        {
+            // Never call Abort() during CloseReceived/CloseSent/Closed so CloseReceivedWebSocketAsync can complete the RFC 6455 close handshake.
+            if (state is not (WebSocketState.CloseReceived or WebSocketState.CloseSent or WebSocketState.Closed))
+            {
+                if (_sockets.TryRemove(id, out _))
+                {
+                    try { client.Socket.Abort(); } catch { }
+                    ServerStatusChanged?.Invoke();
+                }
+            }
+            return false;
         }
 
-        using var sendTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(clientCt);
+        sendTimeout.CancelAfter(TimeSpan.FromSeconds(5));
         bool locked = false;
         bool removeClient = false;
         try
         {
-            await client.SendLock.WaitAsync(sendTimeout.Token);
+            await client.SendLock.WaitAsync(sendTimeout.Token).ConfigureAwait(false);
             locked = true;
             if (client.Socket.State != WebSocketState.Open)
-            {
-                removeClient = true;
-                return;
-            }
-            await client.Socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, sendTimeout.Token);
+                return false;
+            await client.Socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, sendTimeout.Token).ConfigureAwait(false);
+            return true;
         }
         catch
         {
-            removeClient = true;
+            removeClient = client.Socket.State == WebSocketState.Open || clientCt.IsCancellationRequested || sendTimeout.IsCancellationRequested;
+            return false;
         }
         finally
         {
@@ -806,26 +1037,28 @@ public partial class WebServerService
             {
                 try { client.SendLock.Release(); } catch (ObjectDisposedException) { }
             }
-            if (removeClient && _sockets.TryRemove(id, out var removedClient))
+            if (removeClient && _sockets.TryRemove(id, out _))
             {
-                try { removedClient.Socket.Abort(); } catch { }
-                removedClient.Dispose();
+                client.CompleteOutbound();
+                if (client.Socket.State == WebSocketState.Open)
+                {
+                    try { client.Socket.Abort(); } catch { }
+                }
                 ServerStatusChanged?.Invoke();
             }
         }
     }
 
-    private static async Task SendToSocketAsync(WebSocketClient client, object payload)
+    private static async Task SendInitialBytesAsync(WebSocketClient client, byte[] bytes, CancellationToken clientCt)
     {
         if (client.Socket.State != WebSocketState.Open) return;
-        using var sendTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await client.SendLock.WaitAsync(sendTimeout.Token);
+        using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(clientCt);
+        sendTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        await client.SendLock.WaitAsync(sendTimeout.Token).ConfigureAwait(false);
         try
         {
             if (client.Socket.State != WebSocketState.Open) return;
-
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-            await client.Socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, sendTimeout.Token);
+            await client.Socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, sendTimeout.Token).ConfigureAwait(false);
         }
         finally
         {

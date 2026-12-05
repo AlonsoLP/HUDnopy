@@ -39,22 +39,24 @@ public partial class WebServerService
 {
     public bool TryTrustCertificate(out string message)
     {
-        if (_certificate is null)
+        var cert = _certificate;
+        if (cert is null)
         {
             message = "Start the Web HUD server first to generate the HTTPS certificate.";
             return false;
         }
-        return WebHttpsCertificate.TrustInCurrentUserRoot(_certificate, out message);
+        return WebHttpsCertificate.TrustInCurrentUserRoot(cert, out message);
     }
 
     public bool TryUntrustCertificate(out string message)
     {
-        if (_certificate is null)
+        var cert = _certificate;
+        if (cert is null)
         {
             message = "No active HTTPS certificate.";
             return false;
         }
-        return WebHttpsCertificate.UntrustFromCurrentUserRoot(_certificate, out message);
+        return WebHttpsCertificate.UntrustFromCurrentUserRoot(cert, out message);
     }
 
     /// <summary>
@@ -62,19 +64,20 @@ public partial class WebServerService
     /// </summary>
     public bool TryExportCertificateCer(string destinationPath, out string message)
     {
-        if (_certificate is null)
+        var cert = _certificate;
+        if (cert is null)
         {
             message = "No active HTTPS certificate.";
             return false;
         }
         try
         {
-            byte[] derBytes = _certificate.Export(X509ContentType.Cert);
+            byte[] derBytes = cert.Export(X509ContentType.Cert);
             File.WriteAllBytes(destinationPath, derBytes);
             message = destinationPath;
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ObjectDisposedException)
         {
             message = ex.Message;
             return false;
@@ -127,8 +130,13 @@ public partial class WebServerService
             .Where(kv => string.Equals(kv.Value.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase))
             .Select(kv => kv.Key)
             .ToArray();
-        foreach (Guid id in matching)
-            await DisconnectClientAsync(id).ConfigureAwait(false);
+        if (matching.Length > 0)
+        {
+            var disconnectTasks = new List<Task>(matching.Length);
+            foreach (Guid id in matching)
+                disconnectTasks.Add(DisconnectClientAsync(id));
+            await Task.WhenAll(disconnectTasks).ConfigureAwait(false);
+        }
 
         ServerStatusChanged?.Invoke();
         return true;
@@ -169,6 +177,7 @@ public partial class WebServerService
         WebSocketCloseStatus status = WebSocketCloseStatus.PolicyViolation,
         string reason = "Disconnected by host")
     {
+        client.CompleteOutbound();
         bool locked = false;
         try
         {
@@ -193,7 +202,6 @@ public partial class WebServerService
             {
                 try { client.SendLock.Release(); } catch (ObjectDisposedException) { }
             }
-            client.Dispose();
         }
     }
 
@@ -204,7 +212,7 @@ public partial class WebServerService
 
         string? revokedToken = client.SessionToken;
         _accessControl?.RevokeToken(revokedToken);
-        await CloseClientSafelyAsync(client).ConfigureAwait(false);
+        var closeTasks = new List<Task> { CloseClientSafelyAsync(client) };
 
         // Also close any sibling WebSocket connections sharing the same revoked session token.
         if (!string.IsNullOrEmpty(revokedToken))
@@ -214,11 +222,12 @@ public partial class WebServerService
                 if (string.Equals(otherClient.SessionToken, revokedToken, StringComparison.Ordinal) &&
                     _sockets.TryRemove(otherId, out var removedSibling))
                 {
-                    await CloseClientSafelyAsync(removedSibling).ConfigureAwait(false);
+                    closeTasks.Add(CloseClientSafelyAsync(removedSibling));
                 }
             }
         }
 
+        await Task.WhenAll(closeTasks).ConfigureAwait(false);
         ServerStatusChanged?.Invoke();
         return true;
     }
@@ -230,26 +239,26 @@ public partial class WebServerService
     {
         _accessControl?.RevokeAllSessions();
         var snapshot = _sockets.ToArray();
-        int closed = 0;
+        var closeTasks = new List<Task>(snapshot.Length);
         foreach (var (id, _) in snapshot)
         {
             if (_sockets.TryRemove(id, out var removed))
-            {
-                await CloseClientSafelyAsync(removed).ConfigureAwait(false);
-                closed++;
-            }
+                closeTasks.Add(CloseClientSafelyAsync(removed));
         }
+        if (closeTasks.Count > 0)
+            await Task.WhenAll(closeTasks).ConfigureAwait(false);
         ServerStatusChanged?.Invoke();
-        return closed;
+        return closeTasks.Count;
     }
 
     private static Task WriteJsonAsync<T>(HttpContext context, T payload, bool camelCase = false)
     {
         context.Response.ContentType = "application/json; charset=utf-8";
-        string json = camelCase
-            ? JsonSerializer.Serialize(payload, CamelCaseJsonOptions)
-            : JsonSerializer.Serialize(payload);
-        return context.Response.WriteAsync(json, context.RequestAborted);
+        return JsonSerializer.SerializeAsync(
+            context.Response.Body,
+            payload,
+            camelCase ? CamelCaseJsonOptions : null,
+            context.RequestAborted);
     }
 
     private static async Task<JsonDocument?> TryReadJsonBodyAsync(HttpContext context)
@@ -290,7 +299,7 @@ public partial class WebServerService
         };
     }
 
-    private static bool IsValidHexColor(string? hex) => ConfigService.IsValidHexColor(hex);
+    private static bool IsValidHexColor(string? hex) => ConfigService.IsValidHexColor(hex, allowAlpha: false);
 
 
     private void ConfigureSecurityMiddleware(WebApplication app, WebAccessControl? access)
@@ -304,7 +313,13 @@ public partial class WebServerService
                     return;
                 }
                 string host = context.Request.Host.Host;
-                if (!string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) && !IPAddress.TryParse(host, out _))
+                bool isValidHost = string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
+                if (!isValidHost && IPAddress.TryParse(host, out var parsedHost))
+                {
+                    string unbracketed = host.StartsWith('[') && host.EndsWith(']') ? host[1..^1] : host;
+                    isValidHost = string.Equals(parsedHost.ToString(), unbracketed, StringComparison.OrdinalIgnoreCase);
+                }
+                if (!isValidHost)
                 {
                     context.Response.StatusCode = StatusCodes.Status400BadRequest;
                     return;
@@ -314,7 +329,7 @@ public partial class WebServerService
                 context.Response.Headers["Referrer-Policy"] = "no-referrer";
                 context.Response.Headers.XFrameOptions = "DENY";
                 context.Response.Headers.ContentSecurityPolicy =
-                    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' https:; connect-src 'self' wss:; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
+                    $"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' https:; connect-src 'self' wss://{context.Request.Host.Value}; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
                 if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
                 {
                     string fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();

@@ -31,11 +31,12 @@ namespace HUDnopy.Services.AiCopilot;
 /// </summary>
 internal sealed class HttpAiProviderClient : IAiProviderClient
 {
+    private const int MaxSseChars = 64_000;
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
 
     public HttpAiProviderClient()
-        : this(HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(75)), ownsHttpClient: true)
+        : this(HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(75), allowAutoRedirect: false), ownsHttpClient: true)
     {
     }
 
@@ -45,6 +46,36 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         _ownsHttpClient = ownsHttpClient;
     }
 
+    private static bool TryNormalizeApiKey(string? rawKey, out string cleanKey, out string error)
+    {
+        error = "";
+        if (string.IsNullOrWhiteSpace(rawKey))
+        {
+            cleanKey = "";
+            return true;
+        }
+
+        string s = rawKey.Trim();
+        if (s.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            s = s["Bearer ".Length..].Trim();
+
+        foreach (char c in s)
+        {
+            if (char.IsControl(c) || char.IsWhiteSpace(c) || c > 0x7E)
+            {
+                cleanKey = "";
+                error = "Formato de API Key inválido (contiene espacios o caracteres no válidos).";
+                return false;
+            }
+        }
+
+        cleanKey = s;
+        return true;
+    }
+
+    private static string SafeMessage(string? message) =>
+        AppDiagnosticsLogger.SanitizeText(message ?? "");
+
     public async Task<(bool Success, string Reply)> SendTextRequestAsync(
         AppConfig cfg,
         string systemPrompt,
@@ -53,11 +84,12 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         SentenceStreamSpeaker? streamSpeaker = null,
         CancellationToken ct = default)
     {
-        return cfg.AiActiveProvider switch
+        string provider = (cfg.AiActiveProvider ?? "ollama").Trim().ToLowerInvariant();
+        return provider switch
         {
-            "gemini" => await SendGeminiAsync(cfg, systemPrompt, messages, thinkingBudget, streamSpeaker, ct),
-            "openai" => await SendOpenAiCompatibleAsync(cfg, cfg.AiOpenAiEndpoint, cfg.AiOpenAiApiKey, cfg.AiOpenAiModel, systemPrompt, messages, isOllama: false, streamSpeaker: streamSpeaker, ct: ct),
-            _ => await SendOpenAiCompatibleAsync(cfg, cfg.AiOllamaEndpoint, "", cfg.AiOllamaModel, systemPrompt, messages, isOllama: true, streamSpeaker: streamSpeaker, ct: ct)
+            "gemini" => await SendGeminiAsync(cfg, systemPrompt, messages, thinkingBudget, streamSpeaker, ct).ConfigureAwait(false),
+            "openai" => await SendOpenAiCompatibleAsync(cfg, cfg.AiOpenAiEndpoint, cfg.AiOpenAiApiKey, cfg.AiOpenAiModel, systemPrompt, messages, isOllama: false, streamSpeaker: streamSpeaker, ct: ct).ConfigureAwait(false),
+            _ => await SendOpenAiCompatibleAsync(cfg, cfg.AiOllamaEndpoint, "", cfg.AiOllamaModel, systemPrompt, messages, isOllama: true, streamSpeaker: streamSpeaker, ct: ct).ConfigureAwait(false)
         };
     }
 
@@ -71,7 +103,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     {
         string base64 = Convert.ToBase64String(jpegBytes);
 
-        if (string.Equals(cfg.AiActiveProvider, "gemini", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(cfg.AiActiveProvider?.Trim(), "gemini", StringComparison.OrdinalIgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) || string.IsNullOrWhiteSpace(cfg.AiGeminiModel))
                 return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
@@ -88,18 +120,21 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                     }
                 }
             };
-            return await StreamGeminiInternalAsync(cfg, cfg.AiGeminiModel.Trim(), systemPrompt, contents, thinkingBudget: 0, streamSpeaker, isAudio: false, ct: ct);
+            return await StreamGeminiInternalAsync(cfg, cfg.AiGeminiModel.Trim(), systemPrompt, contents, thinkingBudget: 0, streamSpeaker, isAudio: false, ct: ct).ConfigureAwait(false);
         }
 
         // OpenAI / OpenRouter / Ollama vision-capable models (OpenAI multimodal schema)
-        bool isOllama = !string.Equals(cfg.AiActiveProvider, "openai", StringComparison.OrdinalIgnoreCase);
+        bool isOllama = !string.Equals(cfg.AiActiveProvider?.Trim(), "openai", StringComparison.OrdinalIgnoreCase);
         string baseUrl = isOllama ? cfg.AiOllamaEndpoint : cfg.AiOpenAiEndpoint;
         string apiKey = isOllama ? "" : cfg.AiOpenAiApiKey;
         string model = isOllama ? cfg.AiOllamaModel : cfg.AiOpenAiModel;
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
             return (false, "Configura el endpoint y el modelo del proveedor IA en AJUSTES.");
 
-        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", apiKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
+        if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+            return (false, keyErr);
+
+        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
             return (false, uriErr);
 
         var payload = new Dictionary<string, object>
@@ -129,13 +164,13 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+            if (!string.IsNullOrEmpty(cleanKey))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
 
-            using var resp = await _httpClient.SendAsync(req, ct);
-            string body = await resp.Content.ReadAsStringAsync(ct);
+            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, resp.IsSuccessStatusCode ? 2 * 1024 * 1024 : 512 * 1024, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
-                return (false, $"Vision HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(body, 180)}");
+                return (false, $"Vision HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(SafeMessage(body), 180)}");
 
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
@@ -162,8 +197,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("AI.Vision", $"Vision provider request failed: {ex.Message}");
-            return (false, $"Error de visión IA: {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("AI.Vision", "Vision provider request failed", ex);
+            return (false, $"Error de visión IA: {SafeMessage(ex.Message)}");
         }
     }
 
@@ -236,7 +271,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             }
         });
 
-        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contentsList.ToArray(), thinkingBudget, streamSpeaker, isAudio: true, ct: ct);
+        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contentsList.ToArray(), thinkingBudget, streamSpeaker, isAudio: true, ct: ct).ConfigureAwait(false);
     }
 
     public async Task<(bool Success, string Transcript)> TranscribeWithWhisperAsync(
@@ -247,7 +282,10 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         if (string.IsNullOrWhiteSpace(cfg.AiOpenAiEndpoint) || string.IsNullOrWhiteSpace(cfg.AiOpenAiApiKey))
             return (false, "Configura el endpoint y la API Key en AJUSTES.");
 
-        if (!AiTextUtilities.TryBuildAiEndpointUri(cfg.AiOpenAiEndpoint, "/audio/transcriptions", cfg.AiOpenAiApiKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
+        if (!TryNormalizeApiKey(cfg.AiOpenAiApiKey, out string cleanKey, out string keyErr))
+            return (false, keyErr);
+
+        if (!AiTextUtilities.TryBuildAiEndpointUri(cfg.AiOpenAiEndpoint, "/audio/transcriptions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
             return (false, uriErr);
 
         string whisperModel = cfg.AiOpenAiEndpoint.Contains("groq.com", StringComparison.OrdinalIgnoreCase)
@@ -287,12 +325,12 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             form.Add(new StringContent(string.Join(", ", vocabTerms.Distinct(StringComparer.OrdinalIgnoreCase))), "prompt");
 
             using var req = new HttpRequestMessage(HttpMethod.Post, endpointUri) { Content = form };
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.AiOpenAiApiKey.Trim());
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
 
-            using var resp = await _httpClient.SendAsync(req, ct);
-            string body = await resp.Content.ReadAsStringAsync(ct);
+            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
-                return (false, $"Whisper HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(body, 140)}");
+                return (false, $"Whisper HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(SafeMessage(body), 140)}");
 
             using var doc = JsonDocument.Parse(body);
             string text = doc.RootElement.ValueKind == JsonValueKind.Object &&
@@ -308,22 +346,37 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("AI.Whisper", $"Cloud Whisper transcription failed: {ex.Message}");
-            return (false, $"Error Whisper: {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("AI.Whisper", "Cloud Whisper transcription failed", ex);
+            return (false, $"Error Whisper: {SafeMessage(ex.Message)}");
         }
     }
 
     public (bool Success, string Transcript) TranscribeWithWindowsSpeech(
         byte[] wavBytes,
         string language,
-        AppConfig? cfg = null)
+        AppConfig? cfg = null,
+        CancellationToken ct = default)
     {
         try
         {
-            var culture = CultureInfo.GetCultureInfo(language);
-            var recognizerInfo = SpeechRecognitionEngine.InstalledRecognizers()
+            ct.ThrowIfCancellationRequested();
+
+            CultureInfo culture;
+            try
+            {
+                culture = string.IsNullOrWhiteSpace(language)
+                    ? CultureInfo.GetCultureInfo("en-GB")
+                    : CultureInfo.GetCultureInfo(language.Trim());
+            }
+            catch (CultureNotFoundException)
+            {
+                culture = CultureInfo.GetCultureInfo("en-GB");
+            }
+
+            var installed = SpeechRecognitionEngine.InstalledRecognizers();
+            var recognizerInfo = installed
                 .FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName.Equals(culture.TwoLetterISOLanguageName, StringComparison.OrdinalIgnoreCase))
-                ?? SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault();
+                ?? installed.FirstOrDefault();
 
             if (recognizerInfo is null)
                 return (false, "No hay reconocedor de voz de Windows instalado para dictado local. Usa Gemini/Groq o escribe tu consulta.");
@@ -372,15 +425,50 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             engine.LoadGrammar(new DictationGrammar());
             using var ms = new MemoryStream(wavBytes);
             engine.SetInputToWaveStream(ms);
-            var result = engine.Recognize();
-            if (result is null || string.IsNullOrWhiteSpace(result.Text))
+
+            using var done = new ManualResetEventSlim(false);
+            string recognizedText = "";
+            Exception? recogError = null;
+            EventHandler<RecognizeCompletedEventArgs> onCompleted = (_, e) =>
+            {
+                if (e.Error is not null)
+                    recogError = e.Error;
+                else if (!e.Cancelled && e.Result is not null && !string.IsNullOrWhiteSpace(e.Result.Text))
+                    recognizedText = e.Result.Text.Trim();
+                try { done.Set(); } catch (ObjectDisposedException) { }
+            };
+            engine.RecognizeCompleted += onCompleted;
+            using var reg = ct.Register(() =>
+            {
+                try { engine.RecognizeAsyncCancel(); } catch { }
+                try { done.Set(); } catch (ObjectDisposedException) { }
+            });
+            try
+            {
+                engine.RecognizeAsync(RecognizeMode.Single);
+                done.Wait(TimeSpan.FromSeconds(15), ct);
+            }
+            finally
+            {
+                engine.RecognizeCompleted -= onCompleted;
+                try { engine.RecognizeAsyncCancel(); } catch { }
+            }
+
+            ct.ThrowIfCancellationRequested();
+            if (recogError is not null)
+                throw recogError;
+            if (string.IsNullOrWhiteSpace(recognizedText))
                 return (false, "No se entendió el audio. Intenta hablar más claro y cerca del micrófono.");
-            return (true, result.Text.Trim());
+            return (true, recognizedText);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("AI.WindowsSpeech", $"Windows Speech recognition failed: {ex.Message}");
-            return (false, $"Reconocimiento local no disponible: {ex.Message}");
+            return (false, $"Reconocimiento local no disponible: {SafeMessage(ex.Message)}");
         }
     }
 
@@ -392,18 +480,21 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
     {
         try
         {
-            if (provider == "gemini")
+            string normalizedProvider = (provider ?? "").Trim().ToLowerInvariant();
+            if (normalizedProvider == "gemini")
             {
-                if (string.IsNullOrWhiteSpace(apiKey))
+                if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+                    return (false, new List<string>(), keyErr);
+                if (string.IsNullOrWhiteSpace(cleanKey))
                     return (false, new List<string>(), "Introduce primero tu Gemini API Key.");
 
-                const string url = "https://generativelanguage.googleapis.com/v1beta/models";
+                const string url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
-                using var resp = await _httpClient.SendAsync(req, ct);
-                string body = await resp.Content.ReadAsStringAsync(ct);
+                req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
+                using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, resp.IsSuccessStatusCode ? 4 * 1024 * 1024 : 512 * 1024, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
-                    return (false, new List<string>(), $"Gemini HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(body, 140)}");
+                    return (false, new List<string>(), $"Gemini HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(SafeMessage(body), 140)}");
 
                 using var doc = JsonDocument.Parse(body);
                 var models = new List<string>();
@@ -465,17 +556,20 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                 if (string.IsNullOrWhiteSpace(endpoint))
                     return (false, new List<string>(), "Introduce la URL del endpoint.");
 
-                if (!AiTextUtilities.TryBuildAiEndpointUri(endpoint, "/models", apiKey, out Uri? modelsUri, out string uriErr) || modelsUri is null)
+                if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+                    return (false, new List<string>(), keyErr);
+
+                if (!AiTextUtilities.TryBuildAiEndpointUri(endpoint, "/models", cleanKey, out Uri? modelsUri, out string uriErr) || modelsUri is null)
                     return (false, new List<string>(), uriErr);
 
                 using var req = new HttpRequestMessage(HttpMethod.Get, modelsUri);
-                if (!string.IsNullOrWhiteSpace(apiKey))
-                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+                if (!string.IsNullOrEmpty(cleanKey))
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
 
-                using var resp = await _httpClient.SendAsync(req, ct);
-                string body = await resp.Content.ReadAsStringAsync(ct);
+                using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, resp.IsSuccessStatusCode ? 8 * 1024 * 1024 : 512 * 1024, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
-                    return (false, new List<string>(), $"HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(body, 140)}");
+                    return (false, new List<string>(), $"HTTP {(int)resp.StatusCode}: {AiTextUtilities.Truncate(SafeMessage(body), 140)}");
 
                 using var doc = JsonDocument.Parse(body);
                 var models = new List<string>();
@@ -514,10 +608,14 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                 return (true, models, $"{models.Count}");
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("AI.Models", $"Failed to fetch available models for provider '{provider}': {ex.Message}");
-            return (false, new List<string>(), $"Error al consultar modelos: {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("AI.Models", $"Failed to fetch available models for provider '{provider}'", ex);
+            return (false, new List<string>(), $"Error al consultar modelos: {SafeMessage(ex.Message)}");
         }
     }
 
@@ -535,7 +633,10 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
             return (false, "Configura el endpoint y el modelo del proveedor IA en AJUSTES.");
 
-        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", apiKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
+        if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
+            return (false, keyErr);
+
+        if (!AiTextUtilities.TryBuildAiEndpointUri(baseUrl, "/chat/completions", cleanKey, out Uri? endpointUri, out string uriErr) || endpointUri is null)
             return (false, uriErr);
 
         var msgList = new List<object> { new { role = "system", content = systemPrompt } };
@@ -564,35 +665,42 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                 {
                     Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
                 };
-                if (!string.IsNullOrWhiteSpace(apiKey))
-                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+                if (!string.IsNullOrEmpty(cleanKey))
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
 
-                resp = await _httpClient.SendAsync(req, useStream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, ct);
+                resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (resp.IsSuccessStatusCode || (attempt == 0 && (int)resp.StatusCode is not (429 or 503)))
                     break;
                 if (attempt == 0 && (int)resp.StatusCode is 429 or 503)
                 {
+                    TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(3)) ?? TimeSpan.FromMilliseconds(600);
                     resp.Dispose();
                     resp = null;
-                    await Task.Delay(600, ct);
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
                 }
             }
             using var finalResp = resp!;
             if (!finalResp.IsSuccessStatusCode)
             {
-                string errBody = await finalResp.Content.ReadAsStringAsync(ct);
-                return (false, $"Error HTTP {(int)finalResp.StatusCode}: {AiTextUtilities.Truncate(errBody, 180)}");
+                string errBody = await HttpClientHeaderDefaults.ReadBoundedStringAsync(finalResp.Content, 512 * 1024, ct).ConfigureAwait(false);
+                return (false, $"Error HTTP {(int)finalResp.StatusCode}: {AiTextUtilities.Truncate(SafeMessage(errBody), 180)}");
             }
 
-            if (useStream)
+            string? mediaType = finalResp.Content.Headers.ContentType?.MediaType;
+            bool returnedJson = string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase);
+
+            if (useStream && !returnedJson)
             {
                 var full = new StringBuilder();
-                using var stream = await finalResp.Content.ReadAsStreamAsync(ct);
-                using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                string? streamError = null;
+                await using var stream = await finalResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                totalCts.CancelAfter(TimeSpan.FromSeconds(120));
+                using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(totalCts.Token);
                 idleCts.CancelAfter(TimeSpan.FromSeconds(25));
                 try
                 {
-                    await foreach (SseItem<string> sseItem in SseParser.Create(stream).EnumerateAsync(idleCts.Token))
+                    await foreach (SseItem<string> sseItem in SseParser.Create(stream).EnumerateAsync(idleCts.Token).ConfigureAwait(false))
                     {
                         idleCts.CancelAfter(TimeSpan.FromSeconds(25));
                         string json = sseItem.Data.Trim();
@@ -603,20 +711,31 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                         try
                         {
                             using var doc = JsonDocument.Parse(json);
-                            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                                doc.RootElement.TryGetProperty("choices", out var ch) &&
-                                ch.ValueKind == JsonValueKind.Array && ch.GetArrayLength() > 0 &&
-                                ch[0].ValueKind == JsonValueKind.Object &&
-                                ch[0].TryGetProperty("delta", out var delta) &&
-                                delta.ValueKind == JsonValueKind.Object &&
-                                delta.TryGetProperty("content", out var cp) &&
-                                cp.ValueKind == JsonValueKind.String)
+                            if (doc.RootElement.ValueKind == JsonValueKind.Object)
                             {
-                                string chunk = cp.GetString() ?? "";
-                                if (!string.IsNullOrEmpty(chunk))
+                                if (doc.RootElement.TryGetProperty("error", out var errProp) &&
+                                    errProp.ValueKind == JsonValueKind.Object &&
+                                    errProp.TryGetProperty("message", out var errMsg) &&
+                                    errMsg.ValueKind == JsonValueKind.String)
                                 {
-                                    full.Append(chunk);
-                                    streamSpeaker?.Append(chunk);
+                                    streamError ??= errMsg.GetString();
+                                }
+                                if (doc.RootElement.TryGetProperty("choices", out var ch) &&
+                                    ch.ValueKind == JsonValueKind.Array && ch.GetArrayLength() > 0 &&
+                                    ch[0].ValueKind == JsonValueKind.Object &&
+                                    ch[0].TryGetProperty("delta", out var delta) &&
+                                    delta.ValueKind == JsonValueKind.Object &&
+                                    delta.TryGetProperty("content", out var cp) &&
+                                    cp.ValueKind == JsonValueKind.String)
+                                {
+                                    string chunk = cp.GetString() ?? "";
+                                    if (!string.IsNullOrEmpty(chunk))
+                                    {
+                                        full.Append(chunk);
+                                        streamSpeaker?.Append(chunk);
+                                        if (full.Length >= MaxSseChars)
+                                            break;
+                                    }
                                 }
                             }
                         }
@@ -628,13 +747,17 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested && full.Length > 0)
                 {
-                    // Stream idled after emitting content; return partial streamed response
+                    // Stream idled or reached deadline after emitting content; return partial streamed response
                 }
                 string streamed = full.ToString().Trim();
-                return !string.IsNullOrEmpty(streamed) ? (true, streamed) : (false, "Respuesta vacía del proveedor IA.");
+                if (!string.IsNullOrEmpty(streamed))
+                    return (true, streamed);
+                if (!string.IsNullOrWhiteSpace(streamError))
+                    return (false, $"Error del proveedor IA: {AiTextUtilities.Truncate(SafeMessage(streamError), 180)}");
+                return (false, "Respuesta vacía del proveedor IA.");
             }
 
-            string body = await finalResp.Content.ReadAsStringAsync(ct);
+            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(finalResp.Content, 2 * 1024 * 1024, ct).ConfigureAwait(false);
             using var nonStreamDoc = JsonDocument.Parse(body);
             if (nonStreamDoc.RootElement.ValueKind == JsonValueKind.Object &&
                 nonStreamDoc.RootElement.TryGetProperty("choices", out var choices) &&
@@ -648,7 +771,11 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             {
                 string reply = contentProp.GetString()?.Trim() ?? "";
                 if (!string.IsNullOrWhiteSpace(reply))
+                {
+                    if (useStream)
+                        streamSpeaker?.Append(reply);
                     return (true, reply);
+                }
             }
 
             return (false, "Respuesta vacía del proveedor IA.");
@@ -659,8 +786,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("AI.OpenAI", $"Provider request failed ({baseUrl}): {ex.Message}");
-            return (false, $"Error de conexión IA: {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("AI.OpenAI", $"Provider request failed ({baseUrl})", ex);
+            return (false, $"Error de conexión IA: {SafeMessage(ex.Message)}");
         }
     }
 
@@ -682,7 +809,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             parts = new[] { new { text = m.Content } }
         }).ToArray();
 
-        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contents, thinkingBudget, streamSpeaker, isAudio: false, ct: ct);
+        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contents, thinkingBudget, streamSpeaker, isAudio: false, ct: ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -700,11 +827,13 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         bool isAudio,
         CancellationToken ct = default)
     {
+        if (!TryNormalizeApiKey(cfg.AiGeminiApiKey, out string geminiKey, out string keyErr))
+            return (false, keyErr);
+
         string url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse";
-        string geminiKey = cfg.AiGeminiApiKey.Trim();
         string prefix = isAudio ? "Gemini Audio" : "Gemini";
 
-        async Task<(bool Ok, int StatusCode, string TextOrErr)> ExecuteOnceAsync(bool includeThinking, int currentBudget, TimeSpan headerTimeout)
+        async Task<(bool Ok, int StatusCode, TimeSpan? RetryAfter, string TextOrErr)> ExecuteOnceAsync(bool includeThinking, int currentBudget, TimeSpan headerTimeout)
         {
             var payload = new
             {
@@ -721,74 +850,99 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
             using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             headerCts.CancelAfter(headerTimeout);
-            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token);
+            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
-                string err = await resp.Content.ReadAsStringAsync(headerCts.Token);
-                return (false, (int)resp.StatusCode, err);
+                TimeSpan? retryAfter = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(3));
+                string err = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, headerCts.Token).ConfigureAwait(false);
+                return (false, (int)resp.StatusCode, retryAfter, err);
             }
 
             var full = new StringBuilder();
-            using var stream = await resp.Content.ReadAsStreamAsync(headerCts.Token);
-            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            string? streamErr = null;
+            await using var stream = await resp.Content.ReadAsStreamAsync(headerCts.Token).ConfigureAwait(false);
+            using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            totalCts.CancelAfter(TimeSpan.FromSeconds(120));
+            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(totalCts.Token);
             idleCts.CancelAfter(TimeSpan.FromSeconds(20));
-            await foreach (SseItem<string> sseItem in SseParser.Create(stream).EnumerateAsync(idleCts.Token))
+            try
             {
-                idleCts.CancelAfter(TimeSpan.FromSeconds(20));
-                string json = sseItem.Data.Trim();
-                if (string.IsNullOrEmpty(json))
-                    continue;
-
-                try
+                await foreach (SseItem<string> sseItem in SseParser.Create(stream).EnumerateAsync(idleCts.Token).ConfigureAwait(false))
                 {
-                    using var doc = JsonDocument.Parse(json);
-                    string? delta = AiTextUtilities.ExtractGeminiReplyText(doc.RootElement, preserveWhitespace: true);
-                    if (!string.IsNullOrEmpty(delta))
+                    idleCts.CancelAfter(TimeSpan.FromSeconds(20));
+                    string json = sseItem.Data.Trim();
+                    if (string.IsNullOrEmpty(json))
+                        continue;
+
+                    try
                     {
-                        full.Append(delta);
-                        streamSpeaker?.Append(delta);
+                        using var doc = JsonDocument.Parse(json);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                            doc.RootElement.TryGetProperty("error", out var errProp) &&
+                            errProp.ValueKind == JsonValueKind.Object &&
+                            errProp.TryGetProperty("message", out var errMsg) &&
+                            errMsg.ValueKind == JsonValueKind.String)
+                        {
+                            streamErr ??= errMsg.GetString();
+                        }
+                        string? delta = AiTextUtilities.ExtractGeminiReplyText(doc.RootElement, preserveWhitespace: true);
+                        if (!string.IsNullOrEmpty(delta))
+                        {
+                            full.Append(delta);
+                            streamSpeaker?.Append(delta);
+                            if (full.Length >= MaxSseChars)
+                                break;
+                        }
+                    }
+                    catch
+                    {
+                        // Skip malformed SSE event
                     }
                 }
-                catch
-                {
-                    // Skip malformed SSE event
-                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && full.Length > 0)
+            {
+                // Preserve already-streamed reply instead of discarding or re-uploading audio
             }
 
-            return (true, 200, full.ToString().Trim());
+            string text = full.ToString().Trim();
+            if (text.Length == 0 && !string.IsNullOrWhiteSpace(streamErr))
+                return (false, 502, null, streamErr);
+
+            return (true, 200, null, text);
         }
 
         try
         {
-            (bool ok, int statusCode, string textOrErr) result;
+            (bool ok, int statusCode, TimeSpan? retryAfter, string textOrErr) result;
             try
             {
-                result = await ExecuteOnceAsync(includeThinking: true, currentBudget: thinkingBudget, headerTimeout: TimeSpan.FromSeconds(24));
+                result = await ExecuteOnceAsync(includeThinking: true, currentBudget: thinkingBudget, headerTimeout: TimeSpan.FromSeconds(24)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && (streamSpeaker is null || !streamSpeaker.SpokeAnySentence))
             {
                 // First attempt timed out before speaking: retry once in fast zero-thinking mode
                 AppDiagnosticsLogger.Warn("AI.Gemini", $"{prefix} timed out on first attempt ({model}); retrying with zero thinking budget.");
                 streamSpeaker?.Reset();
-                result = await ExecuteOnceAsync(includeThinking: true, currentBudget: 0, headerTimeout: TimeSpan.FromSeconds(24));
+                result = await ExecuteOnceAsync(includeThinking: true, currentBudget: 0, headerTimeout: TimeSpan.FromSeconds(24)).ConfigureAwait(false);
             }
 
             if (!result.ok && result.statusCode is 429 or 503)
             {
-                await Task.Delay(600, ct);
+                await Task.Delay(result.retryAfter ?? TimeSpan.FromMilliseconds(600), ct).ConfigureAwait(false);
                 streamSpeaker?.Reset();
-                result = await ExecuteOnceAsync(includeThinking: true, currentBudget: 0, headerTimeout: TimeSpan.FromSeconds(24));
+                result = await ExecuteOnceAsync(includeThinking: true, currentBudget: thinkingBudget, headerTimeout: TimeSpan.FromSeconds(24)).ConfigureAwait(false);
             }
             if (!result.ok && result.statusCode == 400 &&
                 result.textOrErr.Contains("INVALID_ARGUMENT", StringComparison.OrdinalIgnoreCase) &&
                 AiTextUtilities.SupportsGeminiThinking(model))
             {
                 streamSpeaker?.Reset();
-                result = await ExecuteOnceAsync(includeThinking: false, currentBudget: 0, headerTimeout: TimeSpan.FromSeconds(24));
+                result = await ExecuteOnceAsync(includeThinking: false, currentBudget: 0, headerTimeout: TimeSpan.FromSeconds(24)).ConfigureAwait(false);
             }
 
             if (!result.ok)
-                return (false, $"{prefix} HTTP {result.statusCode}: {AiTextUtilities.Truncate(result.textOrErr, 180)}");
+                return (false, $"{prefix} HTTP {result.statusCode}: {AiTextUtilities.Truncate(SafeMessage(result.textOrErr), 180)}");
 
             return !string.IsNullOrWhiteSpace(result.textOrErr)
                 ? (true, result.textOrErr)
@@ -800,8 +954,8 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("AI.Gemini", $"{prefix} stream failed: {ex.Message}");
-            return (false, $"Error de conexión {prefix}: {ex.Message}");
+            AppDiagnosticsLogger.ExternalFailure("AI.Gemini", $"{prefix} stream failed", ex);
+            return (false, $"Error de conexión {prefix}: {SafeMessage(ex.Message)}");
         }
     }
 

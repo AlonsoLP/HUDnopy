@@ -123,6 +123,9 @@ public static partial class SystemMapLayoutBuilder
     [GeneratedRegex(@"^[A-Z]+$", RegexOptions.CultureInvariant)]
     private static partial Regex PureStarLettersRegex();
 
+    [GeneratedRegex(@"^(?:[A-Z]+\s+)?\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex OrbitingStarNameRegex();
+
     private sealed class TreeEntry
     {
         public ExplorationBodyItem Body { get; init; } = null!;
@@ -160,9 +163,10 @@ public static partial class SystemMapLayoutBuilder
             : systemName;
 
         var entries = bodies
-            .Take(80)
             .OrderBy(static b => b.BodyId ?? int.MaxValue)
+            .ThenBy(static b => !IsStarBody(b))
             .ThenBy(static b => b.BodyName, StringComparer.OrdinalIgnoreCase)
+            .Take(80)
             .Select(b => new TreeEntry
             {
                 Body = b,
@@ -202,8 +206,7 @@ public static partial class SystemMapLayoutBuilder
 
             bool looksLikeNumberedOrbitingStar =
                 !string.IsNullOrEmpty(e.RelativeName) &&
-                !PureStarLettersRegex().IsMatch(e.RelativeName) &&
-                char.IsDigit(e.RelativeName[^1]);
+                OrbitingStarNameRegex().IsMatch(e.RelativeName);
 
             if (!hasParentStarOrPlanet && !looksLikeNumberedOrbitingStar)
             {
@@ -296,10 +299,10 @@ public static partial class SystemMapLayoutBuilder
             //    BELOW Star B (the 2nd star of the inner binary pair), and places Star C below the circumbinary block!
             // 2. Otherwise, place the × row after the last constituent star of the binary pair.
             int anchorIdx = -1;
-            if (baryKey.Length >= 2)
+            for (int k = 0; k < baryKey.Length - 1; k++)
             {
-                string firstKey = baryKey[0].ToString();
-                string secondKey = baryKey[1].ToString();
+                string firstKey = baryKey[k].ToString();
+                string secondKey = baryKey[k + 1].ToString();
                 int idx1 = bands.FindIndex(b => !b.IsBarycentre && string.Equals(b.Key, firstKey, StringComparison.OrdinalIgnoreCase));
                 int idx2 = bands.FindIndex(b => !b.IsBarycentre && string.Equals(b.Key, secondKey, StringComparison.OrdinalIgnoreCase));
                 if (idx1 >= 0 && idx2 > idx1)
@@ -307,16 +310,13 @@ public static partial class SystemMapLayoutBuilder
                     var b1 = bands[idx1];
                     var b2 = bands[idx2];
                     if (b1.BarycentreId.HasValue && b1.BarycentreId == b2.BarycentreId)
-                    {
                         anchorIdx = idx2;
-                    }
                 }
             }
 
             if (anchorIdx < 0)
             {
-                int maxCheck = Math.Min(2, baryKey.Length);
-                for (int k = maxCheck - 1; k >= 0; k--)
+                for (int k = baryKey.Length - 1; k >= 0; k--)
                 {
                     string starLetter = baryKey[k].ToString();
                     int idx = bands.FindIndex(b => !b.IsBarycentre && string.Equals(b.Key, starLetter, StringComparison.OrdinalIgnoreCase));
@@ -340,6 +340,21 @@ public static partial class SystemMapLayoutBuilder
             return newBand;
         }
 
+        var byNonRootBarycentreId = new Dictionary<int, List<TreeEntry>>();
+        foreach (var e in entries)
+        {
+            if (!e.IsRootStar && e.Body.BarycentreId.HasValue && !string.IsNullOrEmpty(e.RelativeName))
+            {
+                int bid = e.Body.BarycentreId.Value;
+                if (!byNonRootBarycentreId.TryGetValue(bid, out var list))
+                {
+                    list = new List<TreeEntry>();
+                    byNonRootBarycentreId[bid] = list;
+                }
+                list.Add(e);
+            }
+        }
+
         // Step 2: Attach every non-root body to either a direct parent body (moon/sub-moon)
         // or a LeftSpineBand (Root Star band or circumbinary × Barycentre band).
         var parentOf = new Dictionary<TreeEntry, TreeEntry>(ReferenceEqualityComparer.Instance);
@@ -348,7 +363,7 @@ public static partial class SystemMapLayoutBuilder
             if (e.IsRootStar)
                 continue;
 
-            TreeEntry? directParent = ResolveDirectNonRootParent(e, entries, byBodyId, byRelName);
+            TreeEntry? directParent = ResolveDirectNonRootParent(e, byNonRootBarycentreId, byBodyId, byRelName);
             if (directParent is not null && !directParent.IsRootStar && !ReferenceEquals(directParent, e))
             {
                 bool createsCycle = false;
@@ -531,6 +546,7 @@ public static partial class SystemMapLayoutBuilder
                 return horizNullCounts.GetValueOrDefault(sharedNull) == 2;
             }
 
+            int prevPlanetNodeIdx = -1;
             for (int hIdx = 0; hIdx < horiz.Count; hIdx++)
             {
                 var p = horiz[hIdx];
@@ -541,21 +557,19 @@ public static partial class SystemMapLayoutBuilder
                     sysPrefix, parentIdx: leftNodeIdx, starBandIdx: bIdx, indentLevel: 0);
                 nodes.Add(curNode);
 
-                if (isBinaryPartnerOfPrev)
+                if (isBinaryPartnerOfPrev && prevPlanetNodeIdx >= 0)
                 {
-                    var prevNode = nodes.LastOrDefault(n => ReferenceEquals(n.Body, horiz[hIdx - 1].Body));
-                    if (prevNode is not null)
-                    {
-                        double curR = curNode.RadiusPx;
-                        double topY = Math.Max(4.0, currentBandY - Math.Max(prevNode.RadiusPx, curR) - 13.0);
-                        brackets.Add(new SystemMapBinaryBracket(
-                            X1: prevNode.X,
-                            X2: colX,
-                            TopY: topY,
-                            AnchorY1: prevNode.Y - prevNode.RadiusPx - 2,
-                            AnchorY2: currentBandY - curR - 2));
-                    }
+                    var prevNode = nodes[prevPlanetNodeIdx];
+                    double curR = curNode.RadiusPx;
+                    double topY = Math.Max(4.0, currentBandY - Math.Max(prevNode.RadiusPx, curR) - 13.0);
+                    brackets.Add(new SystemMapBinaryBracket(
+                        X1: prevNode.X,
+                        X2: colX,
+                        TopY: topY,
+                        AnchorY1: prevNode.Y - prevNode.RadiusPx - 2,
+                        AnchorY2: currentBandY - curR - 2));
                 }
+                prevPlanetNodeIdx = planetNodeIdx;
 
                 // Lay out moons (indent 1) and sub-moons (indent 2+, shifted left) vertically underneath this body
                 double subY = currentBandY;
@@ -603,62 +617,64 @@ public static partial class SystemMapLayoutBuilder
         const double innerBusX = 18.0;
         const double outerBusX = 6.0;
 
-        var connectedBands = new HashSet<LeftSpineBand>();
-
-        // 1. Identify if the top two root stars form a closed inner binary pair (e.g. A & B sharing Null:1)
         var starBands = activeBands.Where(static b => !b.IsBarycentre).ToList();
-        LeftSpineBand? innerPairA = null;
-        LeftSpineBand? innerPairB = null;
-        if (starBands.Count >= 2 &&
-            starBands[0].BarycentreId.HasValue &&
-            starBands[0].BarycentreId == starBands[1].BarycentreId)
+        var innerPairBands = new List<(LeftSpineBand A, LeftSpineBand B, LeftSpineBand? Bary)>();
+        var pairedStars = new HashSet<LeftSpineBand>();
+
+        // 1. Identify any adjacent root star binary pairs (e.g., (A+B), (B+C), (C+D)) sharing a Null barycentre
+        for (int i = 0; i < starBands.Count - 1; i++)
         {
-            innerPairA = starBands[0];
-            innerPairB = starBands[1];
-            spineLines.Add(new SystemMapSpineLine(innerBusX, innerPairA.CenterY, innerPairA.AnchorLeftX, innerPairA.CenterY));
-            spineLines.Add(new SystemMapSpineLine(innerBusX, innerPairB.CenterY, innerPairB.AnchorLeftX, innerPairB.CenterY));
-            spineLines.Add(new SystemMapSpineLine(innerBusX, innerPairA.CenterY, innerBusX, innerPairB.CenterY));
-            connectedBands.Add(innerPairA);
-            connectedBands.Add(innerPairB);
+            var sA = starBands[i];
+            var sB = starBands[i + 1];
+            if (pairedStars.Contains(sA) || !sA.BarycentreId.HasValue || sA.BarycentreId != sB.BarycentreId)
+                continue;
+
+            pairedStars.Add(sA);
+            pairedStars.Add(sB);
+
+            var matchingBary = activeBands.FirstOrDefault(b =>
+                b.IsBarycentre &&
+                b.Key.Length == 2 &&
+                b.Key.Contains(sA.Key, StringComparison.OrdinalIgnoreCase) &&
+                b.Key.Contains(sB.Key, StringComparison.OrdinalIgnoreCase));
+
+            spineLines.Add(new SystemMapSpineLine(innerBusX, sA.CenterY, sA.AnchorLeftX, sA.CenterY));
+            spineLines.Add(new SystemMapSpineLine(innerBusX, sB.CenterY, sB.AnchorLeftX, sB.CenterY));
+            double innerBotY = sB.CenterY;
+            if (matchingBary is not null)
+            {
+                innerBotY = Math.Max(sB.CenterY, matchingBary.CenterY);
+                double innerTopY = Math.Min(sA.CenterY, matchingBary.CenterY);
+                spineLines.Add(new SystemMapSpineLine(innerBusX, Math.Min(sA.CenterY, innerTopY), innerBusX, innerBotY));
+                spineLines.Add(new SystemMapSpineLine(innerBusX, matchingBary.CenterY, matchingBary.AnchorLeftX, matchingBary.CenterY));
+            }
+            else
+            {
+                spineLines.Add(new SystemMapSpineLine(innerBusX, sA.CenterY, innerBusX, innerBotY));
+            }
+
+            innerPairBands.Add((sA, sB, matchingBary));
         }
 
-        // 2. Wire circumbinary × barycentre bands:
-        //    - If the × barycentre belongs specifically to the inner pair ("AB"), drop vertically from innerPairB to the × node on innerBusX.
-        //    - If the × barycentre is an outer circumbinary node ("ABC"), connect it directly to outerBusX!
+        // 2. Wire inner-pair midpoints and remaining stars / outer circumbinary bands to the spine bus
         var outerUnits = new List<(double TapX, double TapY)>();
-        if (innerPairA is not null && innerPairB is not null)
+        foreach (var pair in innerPairBands)
         {
-            double innerMidY = (innerPairA.CenterY + innerPairB.CenterY) / 2.0;
+            double innerMidY = (pair.A.CenterY + pair.B.CenterY) / 2.0;
             outerUnits.Add((innerBusX, innerMidY));
         }
 
         foreach (var b in activeBands)
         {
-            if (ReferenceEquals(b, innerPairA) || ReferenceEquals(b, innerPairB))
+            if (pairedStars.Contains(b) || innerPairBands.Any(p => ReferenceEquals(p.Bary, b)))
                 continue;
-
-            if (b.IsBarycentre &&
-                innerPairA is not null &&
-                innerPairB is not null &&
-                b.Key.Length == 2 &&
-                b.Key.Contains(innerPairA.Key, StringComparison.OrdinalIgnoreCase) &&
-                b.Key.Contains(innerPairB.Key, StringComparison.OrdinalIgnoreCase))
-            {
-                // "AB" barycentre right below Star B: connect directly to innerBusX
-                double topY = Math.Min(innerPairB.CenterY, b.CenterY);
-                double botY = Math.Max(innerPairB.CenterY, b.CenterY);
-                spineLines.Add(new SystemMapSpineLine(innerBusX, topY, innerBusX, botY));
-                spineLines.Add(new SystemMapSpineLine(innerBusX, b.CenterY, b.AnchorLeftX, b.CenterY));
-                connectedBands.Add(b);
-                continue;
-            }
 
             outerUnits.Add((b.AnchorLeftX, b.CenterY));
         }
 
         if (outerUnits.Count >= 2)
         {
-            double busX = (innerPairA is not null) ? outerBusX : innerBusX;
+            double busX = innerPairBands.Count > 0 ? outerBusX : innerBusX;
             double minY = outerUnits.Min(static u => u.TapY);
             double maxY = outerUnits.Max(static u => u.TapY);
             spineLines.Add(new SystemMapSpineLine(busX, minY, busX, maxY));
@@ -691,7 +707,18 @@ public static partial class SystemMapLayoutBuilder
                     break;
                 }
             }
-            return getOrCreateBarycentreBand(starKey, sharedBaryId ?? entry.Body.BarycentreId);
+            return getOrCreateBarycentreBand(starKey, sharedBaryId ?? GetOutermostNullBarycentreId(entry.Body));
+        }
+
+        static int? GetOutermostNullBarycentreId(ExplorationBodyItem body)
+        {
+            int? lastNull = null;
+            foreach (var p in body.Parents)
+            {
+                if (p.Type.Equals("Null", StringComparison.OrdinalIgnoreCase))
+                    lastNull = p.BodyId;
+            }
+            return lastNull;
         }
 
         // 2. Circumbinary body identified via Journal Parents: no HostStarBodyId, and either its direct
@@ -760,6 +787,7 @@ public static partial class SystemMapLayoutBuilder
             }
         }
 
+        int prevChildNodeIdx = -1;
         for (int cIdx = 0; cIdx < parent.Children.Count; cIdx++)
         {
             var child = parent.Children[cIdx];
@@ -788,24 +816,22 @@ public static partial class SystemMapLayoutBuilder
             // Check if this moon forms an exclusive binary moon pair with the previous sibling moon
             if (indentLevel == 1 &&
                 cIdx > 0 &&
+                prevChildNodeIdx >= 0 &&
                 child.Body.DirectParentType.Equals("Null", StringComparison.OrdinalIgnoreCase) &&
                 child.Body.BarycentreId.HasValue &&
                 parent.Children[cIdx - 1].Body.BarycentreId == child.Body.BarycentreId &&
                 siblingNullCounts.GetValueOrDefault(child.Body.BarycentreId.Value) == 2)
             {
-                var prevSiblingBody = parent.Children[cIdx - 1].Body;
-                var prevMoonNode = nodes.LastOrDefault(n => ReferenceEquals(n.Body, prevSiblingBody));
-                if (prevMoonNode is not null)
-                {
-                    double leftBracketX = Math.Min(prevMoonNode.X, childX) - Math.Max(prevMoonNode.RadiusPx, childNode.RadiusPx) - 7;
-                    moonBrackets.Add(new SystemMapMoonBracket(
-                        LeftX: leftBracketX,
-                        AnchorX1: prevMoonNode.X - prevMoonNode.RadiusPx - 2,
-                        Y1: prevMoonNode.Y,
-                        AnchorX2: childX - childNode.RadiusPx - 2,
-                        Y2: currentY));
-                }
+                var prevMoonNode = nodes[prevChildNodeIdx];
+                double leftBracketX = Math.Min(prevMoonNode.X, childX) - Math.Max(prevMoonNode.RadiusPx, childNode.RadiusPx) - 7;
+                moonBrackets.Add(new SystemMapMoonBracket(
+                    LeftX: leftBracketX,
+                    AnchorX1: prevMoonNode.X - prevMoonNode.RadiusPx - 2,
+                    Y1: prevMoonNode.Y,
+                    AnchorX2: childX - childNode.RadiusPx - 2,
+                    Y2: currentY));
             }
+            prevChildNodeIdx = childNodeIdx;
 
             if (child.Children.Count > 0)
             {
@@ -817,7 +843,7 @@ public static partial class SystemMapLayoutBuilder
 
     private static TreeEntry? ResolveDirectNonRootParent(
         TreeEntry entry,
-        List<TreeEntry> allEntries,
+        Dictionary<int, List<TreeEntry>> byNonRootBarycentreId,
         Dictionary<int, TreeEntry> byBodyId,
         Dictionary<string, TreeEntry> byRelName)
     {
@@ -848,16 +874,19 @@ public static partial class SystemMapLayoutBuilder
             {
                 // If another non-root body shares the exact same Null BarycentreId and has a shorter hierarchical
                 // name prefix, attach the deeper sub-moon to the primary moon.
-                if (b.BarycentreId.HasValue)
+                if (b.BarycentreId.HasValue &&
+                    byNonRootBarycentreId.TryGetValue(b.BarycentreId.Value, out var sameBaryPeers))
                 {
-                    var peerMoon = allEntries.FirstOrDefault(other =>
-                        !ReferenceEquals(other, entry) &&
-                        !other.IsRootStar &&
-                        other.Body.BarycentreId == b.BarycentreId &&
-                        other.RelativeName.Length > 0 &&
-                        entry.RelativeName.StartsWith(other.RelativeName + " ", StringComparison.OrdinalIgnoreCase));
-                    if (peerMoon is not null)
-                        return peerMoon;
+                    foreach (var other in sameBaryPeers)
+                    {
+                        if (!ReferenceEquals(other, entry) &&
+                            entry.RelativeName.Length > other.RelativeName.Length &&
+                            entry.RelativeName.StartsWith(other.RelativeName, StringComparison.OrdinalIgnoreCase) &&
+                            entry.RelativeName[other.RelativeName.Length] == ' ')
+                        {
+                            return other;
+                        }
+                    }
                 }
 
                 // Otherwise, walk the full Parents array after the leading Null entry(ies) to find the first
@@ -1103,7 +1132,8 @@ public static partial class SystemMapLayoutBuilder
 
         string cls = b.BodyType;
         bool hasAtmosphere = !string.IsNullOrWhiteSpace(b.AtmosphereType) &&
-                             !b.AtmosphereType.Equals("None", StringComparison.OrdinalIgnoreCase);
+                             !b.AtmosphereType.Equals("None", StringComparison.OrdinalIgnoreCase) &&
+                             !b.AtmosphereType.Equals("No atmosphere", StringComparison.OrdinalIgnoreCase);
 
         // High-value terrestrial worlds
         if (cls.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) || cls.Contains("Earthlike", StringComparison.OrdinalIgnoreCase))
@@ -1115,9 +1145,11 @@ public static partial class SystemMapLayoutBuilder
 
         // Gas & Water giants (specific Sudarsky classes first)
         if (cls.Contains("Water giant", StringComparison.OrdinalIgnoreCase) ||
-            cls.Contains("water-based life", StringComparison.OrdinalIgnoreCase))
+            cls.Contains("water-based life", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("water based life", StringComparison.OrdinalIgnoreCase))
             return "#4FA3C7";
-        if (cls.Contains("ammonia-based life", StringComparison.OrdinalIgnoreCase))
+        if (cls.Contains("ammonia-based life", StringComparison.OrdinalIgnoreCase) ||
+            cls.Contains("ammonia based life", StringComparison.OrdinalIgnoreCase))
             return "#8F8C5E";
         if (cls.Contains("class V", StringComparison.OrdinalIgnoreCase))
             return "#B84A27";
@@ -1152,7 +1184,9 @@ public static partial class SystemMapLayoutBuilder
     internal static string? ResolveAtmosphereHaloHex(string? atmosphereType, string? atmosphere)
     {
         string atm = !string.IsNullOrWhiteSpace(atmosphereType) ? atmosphereType : (atmosphere ?? "");
-        if (string.IsNullOrWhiteSpace(atm) || atm.Equals("None", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(atm) ||
+            atm.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+            atm.Equals("No atmosphere", StringComparison.OrdinalIgnoreCase))
             return null;
 
         if (atm.Contains("Water", StringComparison.OrdinalIgnoreCase) ||

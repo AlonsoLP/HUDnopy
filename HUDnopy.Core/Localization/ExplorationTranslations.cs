@@ -85,8 +85,9 @@ internal static class ExplorationTranslations
                 DetailsPart("orbit", body.OrbitalPeriodSeconds, " s"), DetailsPart("arrivalDistance", body.DistanceFromArrivalLs, " LS"),
                 DetailsPart("semiMajorAxis", body.SemiMajorAxisMeters, " m"),
                 body.Eccentricity.HasValue ? $"{text["eccentricity"]}: {Number(body.Eccentricity.Value, "0.###")}" : "",
-                DetailsPart("inclination", body.OrbitalInclination, "°"), DetailsPart("axialTilt", body.AxialTilt, "°"),
-                DetailsPart("pressure", body.SurfacePressure),
+                body.OrbitalInclination.HasValue ? $"{text["inclination"]}: {Number(body.OrbitalInclination.Value, "0.##")}°" : "",
+                body.AxialTilt.HasValue ? $"{text["axialTilt"]}: {Number(body.AxialTilt.Value * (180.0 / Math.PI), "0.#")}°" : "",
+                body.SurfacePressure.HasValue ? $"{text["pressure"]}: {(body.SurfacePressure.Value < 10 ? Number(body.SurfacePressure.Value, "0.##") : Number(body.SurfacePressure.Value, "N0"))} Pa" : "",
                 !string.IsNullOrWhiteSpace(body.Volcanism) ? $"{text["volcanism"]}: {body.Volcanism}" : "",
                 body.TidalLock.HasValue ? $"{text["tidalLock"]}: {text[body.TidalLock.Value ? "yes" : "no"]}" : ""
             }),

@@ -16,6 +16,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.Services.Integrations;
@@ -585,6 +586,133 @@ internal static partial class Program
             engine.ResetSessionStats();
             Assert(engine.CreateSnapshot().SessionStats?.StartedAtUtc == fixedTime,
                 "TelemetryStateEngine ResetSessionStats must use injected TimeProvider.");
+
+            // 7. Block 1 Audit Regression Invariants:
+            // 7a. NavRoute fuel-star analysis must advance past route[0] on jump and keep IsCurrentSystem synced
+            using (var navDoc = JsonDocument.Parse("""
+                {"Route":[
+                  {"StarSystem":"Shinrarta Dezhra","StarClass":"K","StarPos":[0,0,0]},
+                  {"StarSystem":"FuelHop1","StarClass":"M","StarPos":[10,0,0]},
+                  {"StarSystem":"NoScoop","StarClass":"T","StarPos":[20,0,0]},
+                  {"StarSystem":"EndSystem","StarClass":"L","StarPos":[30,0,0]}
+                ]}
+                """))
+                engine.ApplyNavRouteJson(navDoc.RootElement);
+            Assert(engine.CreateSnapshot().JumpsToNextFuelStar == 1 && !engine.CreateSnapshot().RouteHasNoFuelStar,
+                "Initial NavRoute must see next fuel star 1 jump ahead.");
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:01:00Z","event":"FSDJump","StarSystem":"FuelHop1","SystemAddress":999,"StarPos":[10,0,0],"JumpDist":10.0}""", flushBatch: true);
+            var afterJumpSnap = engine.CreateSnapshot();
+            Assert(afterJumpSnap.RouteHasNoFuelStar && afterJumpSnap.JumpsToNextFuelStar is null &&
+                   !afterJumpSnap.NavRoute[0].IsCurrentSystem && afterJumpSnap.NavRoute[1].IsCurrentSystem,
+                "NavRoute fuel-star analysis must advance past origin system after FSDJump.");
+
+            // 7b. Continuation journal part parsing + mid-session .01 + .02 startup replay
+            Assert(EliteFileWatcherService.TryParseJournalContinuationPart(@"C:\Logs\Journal.2026-04-12T180000.99.log", out var p99, out int n99) &&
+                   EliteFileWatcherService.TryParseJournalContinuationPart(@"C:\Logs\Journal.2026-04-12T180000.100.log", out var p100, out int n100) &&
+                   p99 == p100 && n99 == 99 && n100 == 100,
+                "Continuation journal parser must extract numeric parts cleanly beyond .99.log.");
+            string contDir = Path.Combine(tempDir, "cont_replay");
+            Directory.CreateDirectory(contDir);
+            File.WriteAllText(Path.Combine(contDir, "Journal.2026-12-04T100000.01.log"),
+                "{\"timestamp\":\"2026-12-04T10:00:01Z\",\"event\":\"LoadGame\",\"Commander\":\"ContCmdr\",\"Ship\":\"Krait_MkII\",\"ShipID\":77}\n",
+                Encoding.UTF8);
+            var part2Path = Path.Combine(contDir, "Journal.2026-12-04T100000.02.log");
+            File.WriteAllText(part2Path,
+                "{\"timestamp\":\"2026-12-04T10:05:00Z\",\"event\":\"FSDJump\",\"StarSystem\":\"Colonia\",\"SystemAddress\":3238296097059,\"JumpDist\":22.0}\n",
+                Encoding.UTF8);
+            File.SetLastWriteTimeUtc(part2Path, DateTime.UtcNow.AddSeconds(5));
+            var contCfg = new ConfigService(Path.Combine(tempDir, "cont_config.json"));
+            contCfg.Current.JournalFolderPath = contDir;
+            contCfg.Current.CaptureUnhandledEvents = false;
+            using (var contWatcher = new EliteFileWatcherService(contCfg, new InputSimulatorService(new BindingsService(contCfg), contCfg), new GameEventHub()))
+            {
+                contWatcher.RefreshStateForTest();
+                Assert(contWatcher.State.IsGameDetected &&
+                       contWatcher.State.CommanderName == "CMDR ContCmdr" &&
+                       contWatcher.State.CurrentSystem == "Colonia",
+                    $"Mid-session continuation startup on .02.log must replay .01.log first (Cmdr='{contWatcher.State.CommanderName}', Sys='{contWatcher.State.CurrentSystem}').");
+            }
+
+            // 7c. Exact process name match
+            Assert(EliteFileWatcherService.IsEliteProcessName("EliteDangerous64") &&
+                   !EliteFileWatcherService.IsEliteProcessName("EliteDangerousMarketConnector"),
+                "IsEliteProcessName must match exact game binaries and reject third-party tools.");
+
+            // 7d. Raw Elements material category, SuitName_Localised + SwitchSuitLoadout, and ShipyardSwap ShipType
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:02:00Z","event":"Materials","Raw":[{"Name":"carbon","Count":10}],"Manufactured":[],"Encoded":[]}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:02:05Z","event":"MaterialTrade","TraderType":"raw","Paid":{"Material":"carbon","Category":"$MICRORESOURCE_CATEGORY_Elements;","Quantity":3},"Received":{"Material":"iron","Category":"$MICRORESOURCE_CATEGORY_Elements;","Quantity":9}}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:02:10Z","event":"SwitchSuitLoadout","SuitName":"ExplorationSuit_Class3","SuitName_Localised":"Artemis","LoadoutName":"Exo Runner"}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:02:15Z","event":"ShipyardSwap","ShipType":"mandalay","ShipType_Localised":"Mandalay","ShipID":88}""", flushBatch: true);
+            var b7Snap = engine.CreateSnapshot();
+            Assert((b7Snap.MaterialsInventory.FirstOrDefault(m => m.Name == "carbon")?.Count ?? -1) == 7 &&
+                   (b7Snap.MaterialsInventory.FirstOrDefault(m => m.Name == "iron")?.Count ?? -1) == 9,
+                "Raw MaterialTrade with $MICRORESOURCE_CATEGORY_Elements; must update inventory.");
+            Assert(b7Snap.ActiveSuit == "Artemis" && b7Snap.ActiveSuitLoadout == "Exo Runner",
+                $"SwitchSuitLoadout must read SuitName_Localised (got '{b7Snap.ActiveSuit}').");
+            Assert(b7Snap.ShipType == "Mandalay" && b7Snap.ShipId == 88,
+                $"ShipyardSwap must update ShipType (got '{b7Snap.ShipType}').");
+
+            // 7e. Exploration AxialTilt radians -> degrees, Water giant not Class G star, and DSS Ring ignored
+            var earthBody = new ExplorationBodyItem
+            {
+                PlanetClass = "Earth-like world",
+                AxialTilt = 0.409092, // Earth ~23.44 deg
+                OrbitalInclination = 0.25,
+                SurfacePressure = 101325
+            };
+            var translatedEarth = ExplorationTranslations.Present(earthBody, "en-GB");
+            Assert(earthBody.OrbitalDetailsDisplay.Contains("23,4°", StringComparison.Ordinal) &&
+                   translatedEarth.Orbital.Contains("23.4°", StringComparison.Ordinal) &&
+                   translatedEarth.Orbital.Contains("Pa", StringComparison.Ordinal),
+                $"AxialTilt must convert radians to degrees ('{earthBody.OrbitalDetailsDisplay}' / '{translatedEarth.Orbital}').");
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:03:00Z","event":"SAAScanComplete","BodyName":"FuelHop1 A Ring","BodyID":91,"ProbesUsed":1}""", flushBatch: true);
+            Assert(!engine.CreateSnapshot().ExplorationBodies.Any(b => b.BodyName.EndsWith("Ring", StringComparison.OrdinalIgnoreCase)),
+                "DSS ring scan must not be added as a celestial body.");
+            engine.SyncSpanshSystemBodies(new SpanshSystemSnapshot
+            {
+                Id64 = 999,
+                Name = "FuelHop1",
+                FetchedAtUtc = DateTimeOffset.UtcNow,
+                Bodies = [new SpanshBodySummary("FuelHop1 3", "Water giant with life", 1200, false, BodyId: 55)]
+            });
+            var waterGiant = engine.CreateSnapshot().ExplorationBodies.FirstOrDefault(b => b.BodyId == 55);
+            Assert(waterGiant is not null && waterGiant.StarType == "" && waterGiant.PlanetClass.Contains("Water giant", StringComparison.OrdinalIgnoreCase),
+                $"Water giant must not be misclassified as Class G star (StarType='{waterGiant?.StarType}').");
+
+            // 7f. Partial exploration data sale, Missions snapshot preservation, MassacreStacks split, TargetShip WantedEnemy
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:03:10Z","event":"Scan","BodyName":"FuelHop1 1","BodyID":10,"PlanetClass":"Water world","MassEM":1.0,"WasDiscovered":false,"WasMapped":false,"DistanceFromArrivalLS":50.0}""", flushBatch: true);
+            long beforePartialSale = engine.CreateSnapshot().UnsoldCartographyCredits;
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:03:15Z","event":"SellExplorationData","Systems":["OtherUnrelatedSystem"],"Discovered":[],"BaseValue":1000,"Bonus":0,"TotalEarnings":1000}""", flushBatch: true);
+            Assert(beforePartialSale > 0 && engine.CreateSnapshot().UnsoldCartographyCredits == beforePartialSale,
+                "Partial SellExplorationData for another system must preserve unsold FuelHop1 credits.");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:03:20Z","event":"MissionAccepted","MissionID":501,"Name":"Massacre Pirates A","Faction":"Gold Guild","TargetFaction":"Red Raiders","KillCount":12,"Reward":1000000}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:03:21Z","event":"MissionAccepted","MissionID":502,"Name":"Massacre Pirates B","Faction":"Gold Guild","TargetFaction":"Blue Syndicate","KillCount":8,"Reward":800000}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-03T12:03:22Z","event":"Missions","Active":[{"MissionID":501,"Name":"Massacre Pirates A","PassengerMission":false,"Expires":3600},{"MissionID":502,"Name":"Massacre Pirates B","PassengerMission":false,"Expires":3600}]}""", flushBatch: true);
+            var missionSnap = engine.CreateSnapshot();
+            Assert(missionSnap.ActiveMissions.Count == 2 &&
+                   missionSnap.ActiveMissions.First(m => m.Id == "501").KillCount == 12 &&
+                   missionSnap.MassacreStacks.Count == 2,
+                $"Missions snapshot must preserve MissionAccepted fields and group MassacreStacks by TargetFaction (stacks={missionSnap.MassacreStacks.Count}).");
+
+            // 7g. Models contracts: LastLoadoutJson + IsInteresting JsonIgnore, Null SystemName, ModuleDisplayCatalog, TargetShip, FormattedBind, Frozen MaterialGrades
+            var serializedShip = JsonSerializer.Serialize(new ShipState { LastLoadoutJson = "{\"secret\":true}" });
+            var serializedBody = JsonSerializer.Serialize(earthBody);
+            Assert(!serializedShip.Contains("LastLoadoutJson", StringComparison.Ordinal) &&
+                   !serializedBody.Contains("IsInteresting", StringComparison.Ordinal),
+                "ShipState.LastLoadoutJson and ExplorationBodyItem.IsInteresting must be omitted from JSON serialization.");
+            var safeFactions = UnifiedDataMerger.BuildUnifiedFactions(
+                new ShipState { CurrentSystem = "Sol" },
+                [new EliteBgsFactionWatchItem { FactionName = "Pilot Group", SystemName = null! }],
+                includeRemoteWatchlist: true);
+            Assert(safeFactions.Count == 1 && safeFactions[0].SystemName == "—",
+                "BuildUnifiedFactions must handle null SystemName safely.");
+            Assert(ModuleDisplayCatalog.Format("int_guardianpowerplant_size5", "en-GB").Contains("Guardian Hybrid Power Plant", StringComparison.Ordinal) &&
+                   ModuleDisplayCatalog.Format("hpt_advancedtorppylon_fixed_medium", "de-DE") == "Klasse 2 Torpedopylon (Fest)" &&
+                   new TargetShipState { LegalStatus = "WantedEnemy" }.IsWanted &&
+                   new GameBinding { PrimaryDevice = "Keyboard", PrimaryKey = "", SecondaryDevice = "Joystick", SecondaryKey = "Joy_1" }.FormattedBind == "Joystick: Joy_1" &&
+                   MaterialMetadataCatalog.TryGetGrade("elements", "selenium", out int selGrade) && selGrade == 4,
+                "Model catalog, soft-hyphen, WantedEnemy, FormattedBind, and frozen MaterialMetadataCatalog invariants must hold.");
 
             return Task.CompletedTask;
         }

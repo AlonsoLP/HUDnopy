@@ -69,7 +69,7 @@ public class MissionItem
         set
         {
             _name = value;
-            NameIsFallback = false;
+            NameIsFallback = string.IsNullOrWhiteSpace(value);
         }
     }
     public bool NameIsFallback { get; set; } = true;
@@ -163,7 +163,15 @@ public class ColonisationSnapshot
     internal ColonisationSnapshot Snapshot()
     {
         var copy = (ColonisationSnapshot)MemberwiseClone();
-        copy.Resources = Resources.Select(item => item.Snapshot()).ToList();
+        if (Resources.Count == 0)
+            copy.Resources = new List<ColonisationResourceItem>();
+        else
+        {
+            var list = new List<ColonisationResourceItem>(Resources.Count);
+            foreach (var item in Resources)
+                list.Add(item.Snapshot());
+            copy.Resources = list;
+        }
         return copy;
     }
 
@@ -204,7 +212,15 @@ public class MarketSnapshot
     internal MarketSnapshot Snapshot()
     {
         var copy = (MarketSnapshot)MemberwiseClone();
-        copy.Items = Items.Select(item => item.Snapshot()).ToList();
+        if (Items.Count == 0)
+            copy.Items = new List<MarketCommodityItem>();
+        else
+        {
+            var list = new List<MarketCommodityItem>(Items.Count);
+            foreach (var item in Items)
+                list.Add(item.Snapshot());
+            copy.Items = list;
+        }
         return copy;
     }
 
@@ -278,7 +294,15 @@ public class OutfittingSnapshot
     internal OutfittingSnapshot Snapshot()
     {
         var copy = (OutfittingSnapshot)MemberwiseClone();
-        copy.Items = Items.Select(item => item.Snapshot()).ToList();
+        if (Items.Count == 0)
+            copy.Items = new List<OutfittingItem>();
+        else
+        {
+            var list = new List<OutfittingItem>(Items.Count);
+            foreach (var item in Items)
+                list.Add(item.Snapshot());
+            copy.Items = list;
+        }
         return copy;
     }
 
@@ -314,7 +338,15 @@ public class ShipyardSnapshot
     internal ShipyardSnapshot Snapshot()
     {
         var copy = (ShipyardSnapshot)MemberwiseClone();
-        copy.Items = Items.Select(item => item.Snapshot()).ToList();
+        if (Items.Count == 0)
+            copy.Items = new List<ShipyardItem>();
+        else
+        {
+            var list = new List<ShipyardItem>(Items.Count);
+            foreach (var item in Items)
+                list.Add(item.Snapshot());
+            copy.Items = list;
+        }
         return copy;
     }
 
@@ -400,11 +432,11 @@ public class GameBinding
             {
                 return FormatKeyCombo(SecondaryKey, SecondaryModifiers);
             }
-            if (!string.IsNullOrEmpty(PrimaryDevice) && PrimaryDevice != "{NoDevice}")
+            if (!string.IsNullOrEmpty(PrimaryDevice) && PrimaryDevice != "{NoDevice}" && !string.IsNullOrEmpty(PrimaryKey))
             {
                 return $"{PrimaryDevice}: {CleanKeyName(PrimaryKey)}";
             }
-            if (!string.IsNullOrEmpty(SecondaryDevice) && SecondaryDevice != "{NoDevice}")
+            if (!string.IsNullOrEmpty(SecondaryDevice) && SecondaryDevice != "{NoDevice}" && !string.IsNullOrEmpty(SecondaryKey))
             {
                 return $"{SecondaryDevice}: {CleanKeyName(SecondaryKey)}";
             }
@@ -414,7 +446,9 @@ public class GameBinding
 
     private static string FormatKeyCombo(string key, List<string> modifiers)
     {
-        var parts = new List<string>();
+        if (modifiers.Count == 0)
+            return CleanKeyName(key);
+        var parts = new List<string>(modifiers.Count + 1);
         foreach (var mod in modifiers)
         {
             parts.Add(CleanKeyName(mod));

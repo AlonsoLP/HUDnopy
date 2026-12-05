@@ -137,14 +137,52 @@ public static class DeckLayoutService
         _ => "FAVORITES"
     };
 
+    private static readonly object LookupCacheLock = new();
+    private static List<GameBinding>? _cachedBindingsRef;
+    private static string _cachedUiLanguage = "";
+    private static Dictionary<string, DeckBindingView>? _cachedLookup;
+
+    private static Dictionary<string, DeckBindingView> GetPresentedLookup(BindingsService bindingsService, string uiLanguage)
+    {
+        var rawBindings = bindingsService.Bindings;
+        string lang = uiLanguage ?? "en-GB";
+        lock (LookupCacheLock)
+        {
+            if (ReferenceEquals(_cachedBindingsRef, rawBindings) &&
+                string.Equals(_cachedUiLanguage, lang, StringComparison.OrdinalIgnoreCase) &&
+                _cachedLookup is not null)
+            {
+                return _cachedLookup;
+            }
+        }
+
+        var built = rawBindings
+            .GroupBy(static b => b.ActionId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(static g => g.Key, g => DeckTranslations.Present(g.First(), lang), StringComparer.OrdinalIgnoreCase);
+
+        lock (LookupCacheLock)
+        {
+            _cachedBindingsRef = rawBindings;
+            _cachedUiLanguage = lang;
+            _cachedLookup = built;
+        }
+        return built;
+    }
+
     /// <summary>
     /// Clones the standard BindingsService categories into editable DeckTabDefinition entries.
     /// </summary>
-    public static List<DeckTabDefinition> CreateDefaultTabs(BindingsService bindingsService, string uiLanguage)
+    public static List<DeckTabDefinition> CreateDefaultTabs(BindingsService bindingsService, string uiLanguage) =>
+        CreateDefaultTabs(bindingsService, uiLanguage, GetPresentedLookup(bindingsService, uiLanguage));
+
+    private static List<DeckTabDefinition> CreateDefaultTabs(
+        BindingsService bindingsService,
+        string uiLanguage,
+        IReadOnlyDictionary<string, DeckBindingView> presentedLookup)
     {
         var tabs = new List<DeckTabDefinition>();
         var grouped = bindingsService.Bindings
-            .Select(b => (Raw: b, View: DeckTranslations.Present(b, uiLanguage)))
+            .Select(b => (Raw: b, View: presentedLookup.TryGetValue(b.ActionId, out var cachedView) ? cachedView : DeckTranslations.Present(b, uiLanguage)))
             .GroupBy(x => x.View.CategoryId, StringComparer.OrdinalIgnoreCase);
 
         int tabOrder = 0;
@@ -199,10 +237,19 @@ public static class DeckLayoutService
             if (cfg.DeckTabs is not null)
             {
                 cfg.DeckTabs.RemoveAll(static t => t is null);
-                foreach (var tab in cfg.DeckTabs)
+                for (int i = 0; i < cfg.DeckTabs.Count; i++)
                 {
+                    var tab = cfg.DeckTabs[i];
+                    if (string.IsNullOrWhiteSpace(tab.Id))
+                        tab.Id = $"tab_{i}";
                     tab.Buttons ??= new List<CustomDeckButtonItem>();
                     tab.Buttons.RemoveAll(static b => b is null);
+                    for (int j = 0; j < tab.Buttons.Count; j++)
+                    {
+                        var btn = tab.Buttons[j];
+                        if (string.IsNullOrWhiteSpace(btn.Id))
+                            btn.Id = string.IsNullOrWhiteSpace(btn.ActionId) ? $"btn_{i}_{j}" : $"btn_{btn.ActionId}_{j}";
+                    }
                 }
             }
 
@@ -223,10 +270,11 @@ public static class DeckLayoutService
         bool hideUnassigned,
         string? searchQuery = null)
     {
+        var bindingLookup = GetPresentedLookup(bindingsService, uiLanguage);
         var savedTabsSnapshot = SnapshotDeckTabs(cfg);
         var sourceTabs = cfg.UseCustomDeckLayout && savedTabsSnapshot.Count > 0
             ? savedTabsSnapshot.Where(static t => t.IsVisible).OrderBy(static t => t.Order).ToList()
-            : CreateDefaultTabs(bindingsService, uiLanguage);
+            : CreateDefaultTabs(bindingsService, uiLanguage, bindingLookup);
 
         // If not yet using full custom layout, honor only explicit favorite flags saved in DeckTabs
         HashSet<string>? externalFavorites = null;
@@ -240,10 +288,6 @@ public static class DeckLayoutService
                 externalFavorites.Add(b.ActionId);
             }
         }
-
-        var bindingLookup = bindingsService.Bindings
-            .GroupBy(static b => b.ActionId, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(static g => g.Key, g => DeckTranslations.Present(g.First(), uiLanguage), StringComparer.OrdinalIgnoreCase);
 
         string q = (searchQuery ?? "").Trim();
         var resolvedTabs = new List<ResolvedDeckTab>();
@@ -288,7 +332,7 @@ public static class DeckLayoutService
                     Icon: string.IsNullOrWhiteSpace(b.Icon) ? "⚡" : b.Icon,
                     ActionId: b.ActionId,
                     FormattedBind: formattedBind,
-                    AccentHex: b.AccentHex ?? "",
+                    AccentHex: ConfigService.NormalizeHex6(b.AccentHex) ?? "",
                     IsFavorite: isFav,
                     RequireConfirmation: b.RequireConfirmation,
                     SizeScale: ClampSizeScale(b.SizeScale),
@@ -303,7 +347,7 @@ public static class DeckLayoutService
             if (resolvedButtons.Count > 0 || string.IsNullOrEmpty(q))
             {
                 resolvedTabs.Add(new ResolvedDeckTab(
-                    Id: string.IsNullOrWhiteSpace(tab.Id) ? Guid.NewGuid().ToString("N")[..8] : tab.Id,
+                    Id: string.IsNullOrWhiteSpace(tab.Id) ? $"tab_{resolvedTabs.Count}" : tab.Id,
                     Name: string.IsNullOrWhiteSpace(tab.Name) ? "Deck" : tab.Name,
                     Icon: string.IsNullOrWhiteSpace(tab.Icon) ? "🎛" : tab.Icon,
                     AutoContext: tab.AutoContext ?? "",
@@ -402,17 +446,22 @@ public static class DeckLayoutService
             static string Clamp(string? raw, int maxLen)
             {
                 string trimmed = (raw ?? "").Trim();
-                return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
+                if (trimmed.Length <= maxLen)
+                    return trimmed;
+                int end = maxLen;
+                if (end > 0 && char.IsHighSurrogate(trimmed[end - 1]))
+                    end--;
+                return trimmed[..end];
             }
 
             var sanitizedTabs = new List<DeckTabDefinition>();
             var seenTabIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { FavoritesTabId };
             var seenBtnIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            for (int i = 0; i < parsed.Count && sanitizedTabs.Count < MaxImportTabs; i++)
+            foreach (var t in parsed.Where(static p => p is not null).OrderBy(static p => p.Order))
             {
-                var t = parsed[i];
-                if (t is null) continue;
+                if (sanitizedTabs.Count >= MaxImportTabs)
+                    break;
 
                 string tabId = Clamp(t.Id, 64);
                 if (string.IsNullOrWhiteSpace(tabId) || !seenTabIds.Add(tabId))
@@ -433,11 +482,10 @@ public static class DeckLayoutService
                 var cleanButtons = new List<CustomDeckButtonItem>();
                 if (t.Buttons is not null)
                 {
-                    foreach (var b in t.Buttons)
+                    foreach (var b in t.Buttons.Where(static btn => btn is not null).OrderBy(static btn => btn.Order))
                     {
                         if (cleanButtons.Count >= MaxImportButtonsPerTab)
                             break;
-                        if (b is null) continue;
 
                         string actionId = Clamp(b.ActionId, 160);
                         if (string.IsNullOrWhiteSpace(actionId))

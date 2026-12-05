@@ -90,7 +90,9 @@ public sealed class TargetShipState
     public string Subsystem { get; set; } = "";
     public double? SubsystemHealth { get; set; }
     public int ScanStage { get; set; }
-    public bool IsWanted => LegalStatus.Equals("Wanted", StringComparison.OrdinalIgnoreCase);
+    public bool IsWanted =>
+        LegalStatus.Equals("Wanted", StringComparison.OrdinalIgnoreCase) ||
+        LegalStatus.Equals("WantedEnemy", StringComparison.OrdinalIgnoreCase);
 
     internal TargetShipState Snapshot() => (TargetShipState)MemberwiseClone();
 }

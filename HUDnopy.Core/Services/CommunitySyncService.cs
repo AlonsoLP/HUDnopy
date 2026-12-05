@@ -27,10 +27,11 @@ public sealed class CommunitySyncService : IDisposable
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
-    private readonly HttpClient _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15));
+    private readonly HttpClient _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
     private readonly Lock _statusLock = new();
     private readonly PeriodicTimer _flushTimer;
     private readonly CancellationTokenSource _flushLoopCts = new();
+    private readonly CancellationToken _lifetimeToken;
     private readonly SemaphoreSlim _flushGate = new(1, 1);
     private readonly Task _flushLoopTask;
 
@@ -41,11 +42,15 @@ public sealed class CommunitySyncService : IDisposable
     private int _syncedEventsCount;
     private int _disposed;
     private string _lastSyncStatus = "";
+    private string _lastEdsmStatus = "";
+    private string _lastInaraStatus = "";
 
     public int SyncedEventsCount { get { lock (_statusLock) return _syncedEventsCount; } }
     public int EddnUploadedCount => _eddn.UploadedCount;
     public int InaraUploadedCount => _inara.UploadedCount;
     public string LastSyncStatus { get { lock (_statusLock) return _lastSyncStatus; } }
+    public string LastEdsmStatus { get { lock (_statusLock) return _lastEdsmStatus; } }
+    public string LastInaraStatus { get { lock (_statusLock) return _lastInaraStatus; } }
     public string LastEddnStatus => _eddn.LastStatus;
 
     public event Action? SyncStatusChanged;
@@ -60,9 +65,10 @@ public sealed class CommunitySyncService : IDisposable
         _configService = configService;
         _fileWatcher = fileWatcher;
         _gameEvents = gameEvents;
+        _lifetimeToken = _flushLoopCts.Token;
 
         Func<bool> isDisposed = () => Volatile.Read(ref _disposed) != 0;
-        Func<CancellationToken> getLifetimeToken = () => _flushLoopCts.Token;
+        Func<CancellationToken> getLifetimeToken = () => _lifetimeToken;
 
         _eddn = new EddnSyncClient(_httpClient, _fileWatcher, isDisposed, UpdateStatus);
         _edsm = new EdsmSyncClient(_httpClient, _configService, _fileWatcher, isDisposed, getLifetimeToken, UpdateStatus);
@@ -76,26 +82,26 @@ public sealed class CommunitySyncService : IDisposable
 
         // Batched queue every 35 s using PeriodicTimer (non-overlapping ticks, complies with Inara rate limit)
         _flushTimer = new PeriodicTimer(TimeSpan.FromSeconds(35));
-        _flushLoopTask = RunFlushLoopAsync();
+        _flushLoopTask = Task.Run(RunFlushLoopAsync);
     }
 
     private async Task RunFlushLoopAsync()
     {
         try
         {
-            while (await _flushTimer.WaitForNextTickAsync(_flushLoopCts.Token))
+            while (await _flushTimer.WaitForNextTickAsync(_lifetimeToken).ConfigureAwait(false))
             {
                 try
                 {
-                    await FlushQueuesAsync(forceInara: false, _flushLoopCts.Token);
+                    await FlushQueuesAsync(forceInara: false, _lifetimeToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException && ex is not ObjectDisposedException)
                 {
                     AppDiagnosticsLogger.ExternalFailure("CommunitySync", "Flush loop iteration failed", ex);
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
         {
             // Clean shutdown
         }
@@ -125,8 +131,8 @@ public sealed class CommunitySyncService : IDisposable
                             if (Volatile.Read(ref _disposed) != 0)
                                 return;
 
-                            var disc = await FetchEdsmDiscoveryAndFactionsAsync(arrivedSys, _flushLoopCts.Token).ConfigureAwait(false);
-                            await FetchEdsmSystemIntelAsync(arrivedSys, _flushLoopCts.Token).ConfigureAwait(false);
+                            var disc = await FetchEdsmDiscoveryAndFactionsAsync(arrivedSys, _lifetimeToken).ConfigureAwait(false);
+                            await FetchEdsmSystemIntelAsync(arrivedSys, _lifetimeToken).ConfigureAwait(false);
                             if (disc is null)
                                 _edsm.ClearAutoFetchIfMatch(arrivedSys);
                         }
@@ -149,10 +155,10 @@ public sealed class CommunitySyncService : IDisposable
                         if (Volatile.Read(ref _disposed) != 0)
                             return;
 
-                        var (profOk, _, _) = await FetchInaraCommanderProfileAsync(ct: _flushLoopCts.Token).ConfigureAwait(false);
+                        var (profOk, _, _) = await FetchInaraCommanderProfileAsync(ct: _lifetimeToken).ConfigureAwait(false);
                         bool cgOk = true;
                         if (state.CommunityGoals.Count == 0)
-                            (cgOk, _, _) = await FetchInaraCommunityGoalsAsync(_flushLoopCts.Token).ConfigureAwait(false);
+                            (cgOk, _, _) = await FetchInaraCommunityGoalsAsync(_lifetimeToken).ConfigureAwait(false);
                         if (!profOk && !cgOk)
                             _inara.ResetStartupLoad();
                     }
@@ -174,7 +180,7 @@ public sealed class CommunitySyncService : IDisposable
             if (state.IsLegacyGalaxy)
                 UpdateStatus("EDDN omitido (galaxia Legacy)", increment: false);
             else
-                _ = _eddn.SendJournalEventAsync(gameEvent, schemaRef, state, _flushLoopCts.Token);
+                _ = _eddn.SendJournalEventAsync(gameEvent, schemaRef, state, _lifetimeToken);
         }
 
         bool isBeta = CommunitySyncHelpers.IsBetaVersion(state);
@@ -206,7 +212,7 @@ public sealed class CommunitySyncService : IDisposable
         if (!cfg.EnableEddnUpload || state.IsLegacyGalaxy)
             return;
 
-        _ = _eddn.SendSnapshotAsync(snapshotName, root, state, _flushLoopCts.Token);
+        _ = _eddn.SendSnapshotAsync(snapshotName, root, state, _lifetimeToken);
     }
 
     internal static void AugmentEddnJournalMessage(
@@ -293,8 +299,8 @@ public sealed class CommunitySyncService : IDisposable
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _flushLoopCts.Token);
-            return await FlushQueuesAsync(forceInara: true, linkedCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
+            return await FlushQueuesAsync(forceInara: true, linkedCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -318,7 +324,9 @@ public sealed class CommunitySyncService : IDisposable
         bool gateAcquired = false;
         try
         {
-            gateAcquired = await _flushGate.WaitAsync(0, ct);
+            gateAcquired = allowDuringDispose
+                ? await _flushGate.WaitAsync(TimeSpan.FromMilliseconds(800), ct).ConfigureAwait(false)
+                : await _flushGate.WaitAsync(0, ct).ConfigureAwait(false);
             if (!gateAcquired)
                 return (true, LastSyncStatus);
 
@@ -326,10 +334,16 @@ public sealed class CommunitySyncService : IDisposable
             var state = _fileWatcher.State;
             var results = new List<string>();
 
-            if (await _edsm.FlushQueueAsync(cfg, state, ct) is string edsmRes)
+            if (await _edsm.FlushQueueAsync(cfg, state, ct).ConfigureAwait(false) is string edsmRes)
+            {
                 results.Add(edsmRes);
-            if (await _inara.FlushQueueAsync(cfg, state, forceInara, ct) is string inaraRes)
+                lock (_statusLock) _lastEdsmStatus = edsmRes;
+            }
+            if (await _inara.FlushQueueAsync(cfg, state, forceInara, ct).ConfigureAwait(false) is string inaraRes)
+            {
                 results.Add(inaraRes);
+                lock (_statusLock) _lastInaraStatus = inaraRes;
+            }
 
             if (results.Count == 0)
             {
@@ -380,17 +394,21 @@ public sealed class CommunitySyncService : IDisposable
         try { _flushLoopCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _flushTimer.Dispose(); } catch { }
         try { _flushLoopTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        bool shutdownFlushFinished = false;
         try
         {
             using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            Task.Run(() => FlushQueuesAsync(forceInara: true, shutdownCts.Token, allowDuringDispose: true)).Wait(TimeSpan.FromSeconds(2));
+            shutdownFlushFinished = Task.Run(() => FlushQueuesAsync(forceInara: true, shutdownCts.Token, allowDuringDispose: true)).Wait(TimeSpan.FromSeconds(2));
         }
         catch
         {
             // Ignore timeout on shutdown
         }
         _httpClient.Dispose();
-        try { _flushGate.Dispose(); } catch { }
+        if (shutdownFlushFinished && _flushLoopTask.IsCompleted)
+        {
+            try { _flushGate.Dispose(); } catch { }
+        }
         try { _flushLoopCts.Dispose(); } catch { }
     }
 }

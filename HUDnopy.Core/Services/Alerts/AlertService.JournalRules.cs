@@ -26,7 +26,7 @@ public sealed partial class AlertService
     {
         try
         {
-            RunSynchronizedEvaluation(() => OnJournalEventCore(gameEvent));
+            RunSynchronizedEvaluation(gameEvent, ev => OnJournalEventCore(ev));
         }
         catch (Exception ex)
         {
@@ -37,14 +37,23 @@ public sealed partial class AlertService
     private void OnJournalEventCore(GameJournalEvent gameEvent)
     {
         if (gameEvent.IsHistorical)
+        {
+            // Keep Powerplay pledge tracking in sync during startup history replay without emitting toast/speech alerts.
+            if (gameEvent.EventType is "Powerplay" or "PowerplayJoin")
+                _pledgedPower = GetJournalRawText(gameEvent.Data, "Power") ?? _pledgedPower;
+            else if (gameEvent.EventType == "PowerplayLeave")
+                _pledgedPower = "";
             return;
+        }
 
         if (gameEvent.EventType == "LoadGame")
         {
             ClearAllActiveAlerts();
             _missionAlertConditions.Clear();
             _initializedMissionConditions = false;
+            _previousState = null;
             ResetSessionTrackingState();
+            return;
         }
 
         if (TryCreateExplorationAlert(gameEvent, out var explorationAlert))
@@ -84,9 +93,9 @@ public sealed partial class AlertService
         switch (gameEvent.EventType)
         {
             case "HeatWarning":
-                if ((DateTimeOffset.UtcNow - _lastEmergencyDropAlertUtc).TotalSeconds >= 20)
+                if ((DateTimeOffset.UtcNow - _lastHeatWarningAlertUtc).TotalSeconds >= 20)
                 {
-                    _lastEmergencyDropAlertUtc = DateTimeOffset.UtcNow;
+                    _lastHeatWarningAlertUtc = DateTimeOffset.UtcNow;
                     NotifyActivity(
                         "emergency-drop",
                         "Aviso térmico / emergencia",
@@ -166,9 +175,32 @@ public sealed partial class AlertService
                 EvaluateMiningHotspotAlert(gameEvent);
                 break;
 
+            case "FetchRemoteModule":
             case "ShipyardTransfer":
             case "ModuleRetrieve":
                 RegisterPendingTransfer(gameEvent);
+                break;
+
+            case "ShipyardSwap":
+                _warnedDamagedModuleLevel.Clear();
+                _wasFsdWearActive = false;
+                _wasCargoFullActive = false;
+                _wasFuelScoopFullActive = false;
+                _wasScoopingFuel = false;
+                _wasLimpetsReminderActive = false;
+                _wasShieldsDownInMainShip = false;
+                _wasSilentRunningActive = false;
+                _wasFlightAssistOffActive = false;
+                _wasCombatGearActive = false;
+                break;
+
+            case "Powerplay":
+            case "PowerplayJoin":
+                _pledgedPower = GetJournalRawText(gameEvent.Data, "Power") ?? "";
+                break;
+
+            case "PowerplayLeave":
+                _pledgedPower = "";
                 break;
 
             case "Synthesis":
@@ -248,29 +280,33 @@ public sealed partial class AlertService
 
             case "HeatDamage":
                 _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
-                NotifyActivity(
+                SetCondition(
                     "heat-damage",
+                    true,
                     "Daño por calor",
                     "La nave está sufriendo daño térmico en los módulos.",
                     AlertSeverity.Critical,
-                    gameEvent.Timestamp,
-                    "heatDamageTitle",
-                    "heatDamage");
+                    "heat-damage",
+                    notify: true,
+                    new ActivityAlertLocalization("heatDamageTitle", Array.Empty<object>(), "heatDamage"),
+                    forceRenotify: true);
                 break;
 
             case "ModuleMalfunction":
+            case "JetConeDamage":
                 {
                     _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
                     string modName = GetJournalText(gameEvent.Data, "Module_Localised", "Module") ?? "Módulo";
-                    NotifyActivity(
+                    SetCondition(
                         "heat-damage",
+                        true,
                         "Fallo de módulo",
                         $"Mal funcionamiento detectado en {modName}.",
                         AlertSeverity.Critical,
-                        gameEvent.Timestamp,
-                        "moduleMalfunctionTitle",
-                        "moduleMalfunction",
-                        modName);
+                        "heat-damage",
+                        notify: true,
+                        new ActivityAlertLocalization("moduleMalfunctionTitle", Array.Empty<object>(), "moduleMalfunction", modName),
+                        forceRenotify: true);
                 }
                 break;
 
@@ -289,7 +325,8 @@ public sealed partial class AlertService
             case "HullDamage":
                 {
                     bool isFighter = gameEvent.Data.TryGetProperty("Fighter", out var fProp) && fProp.ValueKind == JsonValueKind.True;
-                    bool isSrv = _fileWatcher.State.InSRV;
+                    bool playerPilot = !gameEvent.Data.TryGetProperty("PlayerPilot", out var ppProp) || ppProp.ValueKind != JsonValueKind.False;
+                    bool isSrv = _fileWatcher.State.InSRV && playerPilot && !isFighter;
                     if ((isFighter || isSrv) && TryGetJournalNumber(gameEvent.Data, "Health", out double vehHealth) && vehHealth <= 0.5)
                     {
                         string vehLabel = isFighter ? $"SLF ({vehHealth * 100:0}%)" : $"SRV ({vehHealth * 100:0}%)";
@@ -419,14 +456,16 @@ public sealed partial class AlertService
                 if ((DateTimeOffset.UtcNow - _lastUnderAttackAlertUtc).TotalSeconds >= 15)
                 {
                     _lastUnderAttackAlertUtc = DateTimeOffset.UtcNow;
-                    NotifyActivity(
+                    SetCondition(
                         "under-attack",
+                        true,
                         "Bajo ataque",
                         "Tu nave está recibiendo fuego hostil.",
                         AlertSeverity.Warning,
-                        gameEvent.Timestamp,
-                        "underAttackTitle",
-                        "underAttack");
+                        "under-attack",
+                        notify: true,
+                        new ActivityAlertLocalization("underAttackTitle", Array.Empty<object>(), "underAttack"),
+                        forceRenotify: true);
                 }
                 break;
 
@@ -678,6 +717,7 @@ public sealed partial class AlertService
 
         if (channel is null ||
             (!channel.Equals("player", StringComparison.OrdinalIgnoreCase) &&
+             !channel.Equals("friend", StringComparison.OrdinalIgnoreCase) &&
              !channel.Equals("wing", StringComparison.OrdinalIgnoreCase) &&
              !channel.Equals("squadron", StringComparison.OrdinalIgnoreCase)))
             return;
@@ -710,14 +750,21 @@ public sealed partial class AlertService
             (sec is not null && (
                 sec.Contains("Anarchy", StringComparison.OrdinalIgnoreCase) ||
                 sec.Contains("Low", StringComparison.OrdinalIgnoreCase)));
-        bool isHostilePower = data.TryGetProperty("PowerplayState", out var pp) &&
+        string? controllingPower = GetJournalRawText(data, "ControllingPower");
+        bool hasHostilePowerState = data.TryGetProperty("PowerplayState", out var pp) &&
             pp.ValueKind == JsonValueKind.String &&
             (pp.GetString()?.Contains("Hostile", StringComparison.OrdinalIgnoreCase) == true);
+        bool isPledgedHostilePower = !string.IsNullOrEmpty(_pledgedPower) &&
+            !string.IsNullOrEmpty(controllingPower) &&
+            !string.Equals(controllingPower, _pledgedPower, StringComparison.OrdinalIgnoreCase);
+        bool isHostilePower = hasHostilePowerState || isPledgedHostilePower;
 
         if (!isAnarchyOrLow && !isHostilePower)
             return;
 
-        string status = isHostilePower ? "Hostile Powerplay" : (sec ?? rawSec ?? "Anarchy");
+        string status = isPledgedHostilePower
+            ? $"Hostile Powerplay ({controllingPower})"
+            : (hasHostilePowerState ? "Hostile Powerplay" : (sec ?? rawSec ?? "Anarchy"));
         NotifyActivity(
             "hostile-system",
             "Sistema de riesgo",
@@ -816,7 +863,7 @@ public sealed partial class AlertService
 
         string item = gameEvent.EventType == "ShipyardTransfer"
             ? (GetJournalText(data, "ShipType_Localised", "ShipType") ?? "Ship")
-            : (GetJournalText(data, "RetrievedItem_Localised", "RetrievedItem") ?? "Module");
+            : (GetJournalText(data, "StoredItem_Localised", "StoredItem", "RetrievedItem_Localised", "RetrievedItem") ?? "Module");
         string station = string.IsNullOrWhiteSpace(_fileWatcher.State.StationName) ? "Station" : _fileWatcher.State.StationName;
         var arrivalUtc = gameEvent.Timestamp.ToUniversalTime().AddSeconds(seconds);
         if (arrivalUtc <= DateTimeOffset.UtcNow)

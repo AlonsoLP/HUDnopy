@@ -26,11 +26,12 @@ internal sealed class SentenceStreamSpeaker(
 {
     private static readonly string[] InternalTagPrefixes =
     [
-        "[ACTION", "[QUERY", "[PROPOSE", "[PROPOSAL", "[WAKE", "[IGNORE", "[SILENCE"
+        "[ACTION", "[QUERY", "[PROPOSE", "[PROPOSAL", "[WAKE", "[IGNORE", "[SILENCE", "[CALLSIGN"
     ];
 
     private readonly StringBuilder _buffer = new();
     private bool _suppressed;
+    private bool _inThinkBlock;
     private bool _sawFirstToken;
     private int _sentenceCount;
 
@@ -40,6 +41,8 @@ internal sealed class SentenceStreamSpeaker(
     {
         _buffer.Clear();
         _suppressed = false;
+        _inThinkBlock = false;
+        _sawFirstToken = false;
     }
 
     public void Append(string chunk)
@@ -55,16 +58,70 @@ internal sealed class SentenceStreamSpeaker(
         _buffer.Append(chunk);
         string current = _buffer.ToString();
 
-        // Strip any completed [[ACTION:...]], [[PROPOSE_CONFIG|...]], [[PROPOSAL_*]], or [[WAKE]] tags in-flight so prose still streams and speaks cleanly
-        if (current.Contains("ACTION", StringComparison.OrdinalIgnoreCase) ||
-            current.Contains("PROPOSE_CONFIG", StringComparison.OrdinalIgnoreCase) ||
-            current.Contains("PROPOSAL_", StringComparison.OrdinalIgnoreCase) ||
-            current.Contains("WAKE", StringComparison.OrdinalIgnoreCase))
+        // Filter out <think>...</think> reasoning blocks incrementally across SSE chunk boundaries.
+        if (_inThinkBlock)
         {
-            string cleaned = AiTextUtilities.WakeTagRegex().Replace(
-                AiTextUtilities.ProposalActionTagRegex().Replace(
-                    AiTextUtilities.ProposeConfigTagRegex().Replace(
-                        AiTextUtilities.ActionTagRegex().Replace(current, ""),
+            int endIdx = current.IndexOf("</think>", StringComparison.OrdinalIgnoreCase);
+            if (endIdx < 0)
+            {
+                if (current.Length > 8)
+                    _buffer.Remove(0, current.Length - 8);
+                return;
+            }
+            _buffer.Remove(0, endIdx + "</think>".Length);
+            _inThinkBlock = false;
+            current = _buffer.ToString();
+            if (string.IsNullOrEmpty(current))
+                return;
+        }
+
+        if (current.Contains("<think", StringComparison.OrdinalIgnoreCase))
+        {
+            while (true)
+            {
+                int startIdx = current.IndexOf("<think", StringComparison.OrdinalIgnoreCase);
+                if (startIdx < 0)
+                    break;
+                int openClose = current.IndexOf('>', startIdx + 6);
+                if (openClose < 0)
+                    break;
+                int closeIdx = current.IndexOf("</think>", openClose + 1, StringComparison.OrdinalIgnoreCase);
+                if (closeIdx >= 0)
+                {
+                    _buffer.Remove(startIdx, (closeIdx + "</think>".Length) - startIdx);
+                    current = _buffer.ToString();
+                    continue;
+                }
+
+                // Unclosed <think> started mid-stream: flush any prose before it and wait for </think>.
+                string proseBeforeThink = AiTextUtilities.StripInternalTags(current[..startIdx]);
+                if (!string.IsNullOrWhiteSpace(proseBeforeThink))
+                    EmitSentence(proseBeforeThink);
+                _buffer.Clear();
+                string tailAfterThink = current[(openClose + 1)..];
+                if (tailAfterThink.Length > 8)
+                    tailAfterThink = tailAfterThink[^8..];
+                _buffer.Append(tailAfterThink);
+                _inThinkBlock = true;
+                return;
+            }
+        }
+
+        // Strip any completed [[ACTION:...]], [[PROPOSE_CONFIG|...]], [[PROPOSAL_*]], [[WAKE]], or [[SILENCE]]/[[IGNORE]] tags in-flight.
+        if (current.Contains('[') && current.Contains(']') &&
+            (current.Contains("ACTION", StringComparison.OrdinalIgnoreCase) ||
+             current.Contains("PROPOSE_CONFIG", StringComparison.OrdinalIgnoreCase) ||
+             current.Contains("PROPOSAL_", StringComparison.OrdinalIgnoreCase) ||
+             current.Contains("WAKE", StringComparison.OrdinalIgnoreCase) ||
+             current.Contains("IGNORE", StringComparison.OrdinalIgnoreCase) ||
+             current.Contains("SILENCE", StringComparison.OrdinalIgnoreCase)))
+        {
+            string cleaned = AiTextUtilities.ControlTagRegex().Replace(
+                AiTextUtilities.WakeTagRegex().Replace(
+                    AiTextUtilities.ProposalActionTagRegex().Replace(
+                        AiTextUtilities.ProposeConfigTagRegex().Replace(
+                            AiTextUtilities.ActionTagRegex().Replace(current, ""),
+                            ""),
                         ""),
                     ""),
                 "");
@@ -78,8 +135,14 @@ internal sealed class SentenceStreamSpeaker(
 
         string trimmedStart = current.TrimStart();
 
-        // Wait only if a leading '[' could be the start of a known internal control/query tag
-        if (trimmedStart.StartsWith("[", StringComparison.Ordinal) &&
+        // Wait only if a leading '[' or '<' could be the start of an internal control/query/think tag.
+        if (trimmedStart.StartsWith('<') &&
+            trimmedStart.Length < 8 &&
+            "<think>".StartsWith(trimmedStart, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        if (trimmedStart.StartsWith('[') &&
             trimmedStart.Length < 12 &&
             FindPotentialInternalTagStart(trimmedStart) == 0)
         {
@@ -98,9 +161,7 @@ internal sealed class SentenceStreamSpeaker(
             return;
         }
 
-        int queryIdx = current.IndexOf("[[QUERY", StringComparison.OrdinalIgnoreCase);
-        if (queryIdx < 0)
-            queryIdx = current.IndexOf("[QUERY:", StringComparison.OrdinalIgnoreCase);
+        int queryIdx = FindQueryTagStart(current);
         if (queryIdx >= 0)
         {
             string beforeQuery = AiTextUtilities.StripInternalTags(current[..queryIdx]);
@@ -111,12 +172,12 @@ internal sealed class SentenceStreamSpeaker(
             return;
         }
 
-        // Emit completed sentences as soon as a sentence terminator arrives, holding back only potential unclosed internal '[' tags
+        // Emit completed sentences as soon as a sentence terminator arrives, holding back potential unclosed internal '[' or '<think' tags.
+        string buf = current;
         while (true)
         {
-            string buf = _buffer.ToString();
-            int openBracketIdx = FindPotentialInternalTagStart(buf);
-            string searchable = openBracketIdx >= 0 ? buf[..openBracketIdx] : buf;
+            int holdIdx = FindHoldbackIndex(buf);
+            string searchable = holdIdx >= 0 ? buf[..holdIdx] : buf;
             int splitIdx = FindSentenceSplitIndex(searchable);
             if (splitIdx < 0)
                 break;
@@ -125,7 +186,45 @@ internal sealed class SentenceStreamSpeaker(
             _buffer.Remove(0, splitIdx + 1);
             if (!string.IsNullOrWhiteSpace(sentence))
                 EmitSentence(sentence);
+            buf = _buffer.ToString();
         }
+    }
+
+    private static int FindQueryTagStart(string text)
+    {
+        int idx = 0;
+        while ((idx = text.IndexOf('[', idx)) >= 0)
+        {
+            int after = idx + 1;
+            if (after < text.Length && text[after] == '[')
+                after++;
+            while (after < text.Length && char.IsWhiteSpace(text[after]))
+                after++;
+            if (text.AsSpan(after).StartsWith("QUERY", StringComparison.OrdinalIgnoreCase))
+            {
+                int sep = after + 5;
+                if (sep < text.Length && text[sep] is ':' or '|' or ' ')
+                    return idx;
+            }
+            idx++;
+        }
+        return -1;
+    }
+
+    private static int FindHoldbackIndex(string text)
+    {
+        int bracketIdx = FindPotentialInternalTagStart(text);
+        int thinkHold = -1;
+        int lastLt = text.LastIndexOf('<');
+        if (lastLt >= 0 && text.Length - lastLt <= 7 &&
+            "<think>".StartsWith(text.AsSpan(lastLt), StringComparison.OrdinalIgnoreCase))
+        {
+            thinkHold = lastLt;
+        }
+
+        if (bracketIdx < 0) return thinkHold;
+        if (thinkHold < 0) return bracketIdx;
+        return Math.Min(bracketIdx, thinkHold);
     }
 
     private static int FindPotentialInternalTagStart(string text)
@@ -191,18 +290,17 @@ internal sealed class SentenceStreamSpeaker(
 
     public void FlushRemaining()
     {
-        if (_suppressed)
+        if (_suppressed || _inThinkBlock)
+        {
+            _buffer.Clear();
             return;
+        }
 
         string rem = _buffer.ToString();
         _buffer.Clear();
         rem = AiTextUtilities.StripInternalTags(rem);
-        if (!string.IsNullOrWhiteSpace(rem) &&
-            !rem.Contains("[[IGNORE]]", StringComparison.OrdinalIgnoreCase) &&
-            !rem.Contains("[[SILENCE]]", StringComparison.OrdinalIgnoreCase))
-        {
+        if (!string.IsNullOrWhiteSpace(rem))
             EmitSentence(rem);
-        }
     }
 
     private void EmitSentence(string sentence)

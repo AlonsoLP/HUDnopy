@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 
@@ -29,12 +30,16 @@ public static partial class ModuleDisplayCatalog
     [GeneratedRegex(@"^([a-z0-9_]+?)_armour_(grade1|grade2|grade3|mirrored|reactive)$", RegexOptions.IgnoreCase)]
     private static partial Regex ArmourRegex();
 
+    private static readonly ConcurrentDictionary<(string RawItem, string Lang), string> FormatCache = new();
+
     private static readonly (string Key, string En, string Es, string Fr, string De, string Ru, string Pt)[] Catalog =
     [
         // Core & FSD
         ("hyperdrive_overcharge", "Frame Shift Drive (SCO)", "Motor de distorsión (SCO)", "Réacteur FSD (SCO)", "Frameshift-Antrieb (SCO)", "Рамочно-сместительный двигатель (SCO)", "Motor de Dobra (SCO)"),
         ("hyperdrive", "Frame Shift Drive", "Motor de distorsión", "Réacteur FSD", "Frameshift-Antrieb", "Рамочно-сместительный двигатель", "Motor de Dobra"),
+        ("guardianpowerplant", "Guardian Hybrid Power Plant", "Núcleo híbrido Guardián", "Générateur hybride Guardian", "Guardian-Hybridkraftwerk", "Гибридная силовая установка Стражей", "Usina Híbrida Guardiã"),
         ("powerplant", "Power Plant", "Núcleo de energía", "Générateur", "Kraftwerk", "Силовая установка", "Usina de Energia"),
+        ("guardianpowerdistributor", "Guardian Hybrid Power Distributor", "Distribuidor híbrido Guardián", "Répartiteur hybride Guardian", "Guardian-Hybridenergieverteiler", "Гибридный распределитель питания Стражей", "Distribuidor Híbrido Guardião"),
         ("powerdistributor", "Power Distributor", "Distribuidor de energía", "Répartiteur de puissance", "Energieverteiler", "Распределитель питания", "Distribuidor de Energia"),
         ("engine", "Thrusters", "Impulsores", "Propulseurs", "Schubdüsen", "Маневровые двигатели", "Propulsores"),
         ("lifesupport", "Life Support", "Soporte vital", "Système de survie", "Lebenserhaltung", "Система жизнеобеспечения", "Suporte de Vida"),
@@ -90,13 +95,14 @@ public static partial class ModuleDisplayCatalog
         ("multicannon", "Multi-Cannon", "Multicañón", "Canon multiple", "Mehrfachgeschütz", "Многоствольное орудие", "Multicanhão"),
         ("guardian_gausscannon", "Guardian Gauss Cannon", "Cañón Gauss Guardián", "Canon Gauss Guardian", "Guardian-Gaußkanone", "Пушка Гаусса Стражей", "Canhão Gauss Guardião"),
         ("guardian_shardcannon", "Guardian Shard Cannon", "Cañón de esquirlas Guardián", "Canon à éclats Guardian", "Guardian-Splitterkanone", "Осколочное орудие Стражей", "Canhão de Estilhaços Guardião"),
+        ("plasmashockcannon", "Shock Cannon", "Cañón de choque", "Canon à choc", "Schockkanone", "Шоковая пушка", "Canhão de Choque"),
         ("cannon", "Cannon", "Cañón", "Canon", "Kanone", "Пушка", "Canhão"),
         ("slugshot", "Fragment Cannon", "Cañón de fragmentación", "Canon à fragmentation", "Splitterkanone", "Залповое орудие", "Canhão de Fragmentação"),
         ("railgun", "Railgun", "Cañón de riel", "Canon électrique", "Railgun", "Рельсотрон", "Canhão Elétrico"),
         ("atdumbfiremissile", "AX Missile Rack", "Lanzamisiles AX", "Lance-missiles AX", "AX-Raketenbatterie", "АК-ракетная установка", "Lançador de Mísseis AX"),
         ("dumbfiremissilerack", "Dumbfire Missile Rack", "Lanzamisiles no guiados", "Lance-missiles non guidés", "Ungelenkte Raketenbatterie", "Неуправляемая ракетная установка", "Lançador de Mísseis Não Guiados"),
         ("basicmissilerack", "Seeker Missile Rack", "Lanzamisiles guiados", "Lance-missiles guidés", "Zielsuchende Raketenbatterie", "Управляемая ракетная установка", "Lançador de Mísseis Guiados"),
-        ("advancedtorppylon", "Torpedo Pylon", "Pilón de torpedos", "Pylône à torpilles", "Torpedopy­lon", "Торпедная установка", "Pilone de Torpedos"),
+        ("advancedtorppylon", "Torpedo Pylon", "Pilón de torpedos", "Pylône à torpilles", "Torpedopylon", "Торпедная установка", "Pilone de Torpedos"),
         ("minelauncher", "Mine Launcher", "Lanzaminas", "Lance-mines", "Minenwerfer", "Минная установка", "Lançador de Minas"),
         ("flakmortar", "Remote Release Flak Launcher", "Lanzador antiaéreo remoto", "Lanceur antiaérien à détonation", "Fernzünder-Flakwerfer", "Зенитная установка с дистанционным подрывом", "Lançador Antiaéreo Remoto"),
         ("flechettelauncher", "Remote Release Flechette Launcher", "Lanzador de flechettes remoto", "Lanceur de fléchettes", "Fernzünder-Flechettewerfer", "Дротиковая установка", "Lançador de Flechettes Remoto"),
@@ -129,8 +135,22 @@ public static partial class ModuleDisplayCatalog
         if (string.IsNullOrWhiteSpace(rawItem))
             return "";
 
+        string trimmed = rawItem.Trim();
         string lang = NormalizeLang(language);
-        string s = rawItem.Trim()
+        var cacheKey = (trimmed, lang);
+        if (FormatCache.TryGetValue(cacheKey, out string? cached))
+            return cached;
+
+        string computed = FormatCore(trimmed, lang);
+        if (FormatCache.Count >= 1024)
+            FormatCache.Clear();
+        FormatCache.TryAdd(cacheKey, computed);
+        return computed;
+    }
+
+    private static string FormatCore(string trimmed, string lang)
+    {
+        string s = trimmed
             .Replace("$", "", StringComparison.Ordinal)
             .Replace("_name;", "", StringComparison.OrdinalIgnoreCase);
 
@@ -189,10 +209,13 @@ public static partial class ModuleDisplayCatalog
             _ => "Class"
         };
 
-        string catalogKey = ClassRegex().Replace(SizeRegex().Replace(lower, ""), "");
+        string stripped = sizeMatch.Success ? SizeRegex().Replace(lower, "") : lower;
+        if (classMatch.Success)
+            stripped = ClassRegex().Replace(stripped, "");
+
         foreach (var entry in Catalog)
         {
-            if (catalogKey.Contains(entry.Key, StringComparison.Ordinal))
+            if (stripped.Contains(entry.Key, StringComparison.Ordinal))
             {
                 string friendly = lang switch
                 {
@@ -214,11 +237,9 @@ public static partial class ModuleDisplayCatalog
         }
 
         // Clean fallback for any unrecognized module ID
-        string fallback = lower
+        string fallback = stripped
             .Replace("int_", "", StringComparison.Ordinal)
             .Replace("hpt_", "", StringComparison.Ordinal);
-        fallback = SizeRegex().Replace(fallback, "");
-        fallback = ClassRegex().Replace(fallback, "");
         string cleanWords = FormatFallbackWords(fallback);
         string fbPrefix = !string.IsNullOrEmpty(sizeCode) ? $"{sizeCode}{rating} " : "";
         return $"{fbPrefix}{cleanWords}".Trim();

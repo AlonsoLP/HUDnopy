@@ -15,7 +15,6 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Timers;
 
 namespace HUDnopy.Services;
 
@@ -45,6 +44,7 @@ public sealed class GalaxyStatusService : IDisposable
     private readonly HttpClient _httpClient;
     private readonly PeriodicTimer _timer;
     private readonly CancellationTokenSource _loopCts = new();
+    private readonly CancellationToken _lifetimeToken;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
     private GalaxyStatusSnapshot _current = GalaxyStatusSnapshot.Empty;
@@ -59,21 +59,22 @@ public sealed class GalaxyStatusService : IDisposable
 
     public GalaxyStatusService()
     {
-        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(12));
+        _lifetimeToken = _loopCts.Token;
+        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(12), allowAutoRedirect: false);
         _timer = new PeriodicTimer(RefreshInterval);
-        _ = RunRefreshLoopAsync();
+        _ = Task.Run(RunRefreshLoopAsync);
     }
 
     private async Task RunRefreshLoopAsync()
     {
         try
         {
-            await Task.Delay(1500, _loopCts.Token);
+            await Task.Delay(1500, _lifetimeToken).ConfigureAwait(false);
             if (Volatile.Read(ref _disposed) == 0)
             {
                 try
                 {
-                    await RefreshAsync(_loopCts.Token);
+                    await RefreshAsync(_lifetimeToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -81,11 +82,11 @@ public sealed class GalaxyStatusService : IDisposable
                 }
             }
 
-            while (await _timer.WaitForNextTickAsync(_loopCts.Token))
+            while (await _timer.WaitForNextTickAsync(_lifetimeToken).ConfigureAwait(false))
             {
                 try
                 {
-                    await RefreshAsync(_loopCts.Token);
+                    await RefreshAsync(_lifetimeToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -96,6 +97,10 @@ public sealed class GalaxyStatusService : IDisposable
         catch (OperationCanceledException)
         {
             // Clean shutdown
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposed during shutdown
         }
     }
 
@@ -111,19 +116,19 @@ public sealed class GalaxyStatusService : IDisposable
         bool acquired = false;
         try
         {
-            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _loopCts.Token);
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            acquired = await _refreshLock.WaitAsync(0, effectiveCt);
+            acquired = await _refreshLock.WaitAsync(0, effectiveCt).ConfigureAwait(false);
             if (!acquired)
                 return Current;
 
             var serverTask = FetchServerStatusAsync(effectiveCt);
             var tickTask = FetchLastBgsTickAsync(effectiveCt);
-            await Task.WhenAll(serverTask, tickTask);
+            await Task.WhenAll(serverTask, tickTask).ConfigureAwait(false);
 
-            var (msg, type, lastUpd) = await serverTask;
-            DateTimeOffset? tickUtc = await tickTask;
+            var (msg, type, lastUpd) = await serverTask.ConfigureAwait(false);
+            DateTimeOffset? tickUtc = await tickTask.ConfigureAwait(false);
 
             var prev = Current;
             bool gotServer = !string.IsNullOrWhiteSpace(msg) || !string.IsNullOrWhiteSpace(type) || !string.IsNullOrWhiteSpace(lastUpd);
@@ -142,8 +147,21 @@ public sealed class GalaxyStatusService : IDisposable
                 StatusUpdated?.Invoke(next);
             return next;
         }
-        catch
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return Current;
+        }
+        catch (ObjectDisposedException)
+        {
+            return Current;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.ExternalFailure("GalaxyStatus", "Refresh failed", ex);
             return Current;
         }
         finally
@@ -160,11 +178,11 @@ public sealed class GalaxyStatusService : IDisposable
     {
         try
         {
-            using var resp = await _httpClient.GetAsync(EdsmServerStatusUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await _httpClient.GetAsync(EdsmServerStatusUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return ("", "", "");
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return ("", "", "");
@@ -196,10 +214,10 @@ public sealed class GalaxyStatusService : IDisposable
         // Primary: Official EDCD Tick Detector (https://tick.edcd.io/api/tick -> ISO 8601 UTC string)
         try
         {
-            using var resp = await _httpClient.GetAsync(EdcdTickUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await _httpClient.GetAsync(EdcdTickUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
-                string raw = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct)).Trim();
+                string raw = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false)).Trim();
                 string? candidate = raw;
                 if (raw.StartsWith('"'))
                 {
@@ -238,10 +256,10 @@ public sealed class GalaxyStatusService : IDisposable
         // Fallback: EliteBGS v5 ticks endpoint
         try
         {
-            using var resp = await _httpClient.GetAsync(EliteBgsTicksUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await _httpClient.GetAsync(EliteBgsTicksUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
-                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct);
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false);
                 var root = doc.RootElement;
 
                 JsonElement? firstEntry = null;

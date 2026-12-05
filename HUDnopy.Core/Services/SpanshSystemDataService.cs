@@ -36,10 +36,14 @@ public sealed class SpanshSystemDataService : IDisposable
     private readonly HttpClient _httpClient;
     private readonly string _cachePath;
     private readonly Lock _sync = new();
+    private readonly Lock _publishGate = new();
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _lifetimeToken;
     private CancellationTokenSource? _activeRequest;
     private ulong? _activeId64;
     private DateTimeOffset _retryAfterUtc;
+    private long _publishSequence;
+    private long _lastPublishedSequence;
     private SpanshSystemDataState _state = new(
         SpanshSystemDataStatus.Disabled, null, false);
     private int _disposed;
@@ -60,6 +64,7 @@ public sealed class SpanshSystemDataService : IDisposable
         _configService = configService;
         _fileWatcher = fileWatcher;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _lifetimeToken = _disposeCts.Token;
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(20));
         _cachePath = HttpClientHeaderDefaults.GetLocalDataPath("Spansh", "current-system.json");
 
@@ -76,7 +81,7 @@ public sealed class SpanshSystemDataService : IDisposable
     {
         CancellationTokenSource? requestToCancel = null;
         CancellationTokenSource? requestToStart = null;
-        SpanshSystemDataState? changedState = null;
+        long? seqToPublish = null;
         ulong id64 = 0;
         DateTimeOffset now = _timeProvider.GetUtcNow();
 
@@ -85,6 +90,7 @@ public sealed class SpanshSystemDataService : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
+            SpanshSystemDataState? changedState = null;
             if (!_configService.Current.EnableSpanshSystemData)
             {
                 requestToCancel = _activeRequest;
@@ -132,21 +138,20 @@ public sealed class SpanshSystemDataService : IDisposable
             }
 
             if (changedState is not null)
+            {
                 _state = changedState;
+                seqToPublish = ++_publishSequence;
+            }
         }
 
         if (requestToCancel is not null)
         {
             try { requestToCancel.Cancel(); } catch (ObjectDisposedException) { }
         }
-        if (changedState is not null)
-        {
-            if (changedState.Status is SpanshSystemDataStatus.Disabled or SpanshSystemDataStatus.WaitingForSystem)
-                _fileWatcher.SyncSpanshSystemBodies(null);
-            StateChanged?.Invoke(changedState);
-        }
+        if (seqToPublish.HasValue)
+            PublishOrderedState(seqToPublish.Value);
         if (requestToStart is not null)
-            _ = LoadSystemAsync(id64, requestToStart);
+            _ = Task.Run(() => LoadSystemAsync(id64, requestToStart));
     }
 
     private async Task LoadSystemAsync(ulong id64, CancellationTokenSource request)
@@ -154,7 +159,7 @@ public sealed class SpanshSystemDataService : IDisposable
         CancellationToken cancellationToken = request.Token;
         try
         {
-            SpanshSystemSnapshot? cached = await ReadCacheAsync(id64, cancellationToken);
+            SpanshSystemSnapshot? cached = await ReadCacheAsync(id64, cancellationToken).ConfigureAwait(false);
             if (cached is not null)
             {
                 bool isStale = _timeProvider.GetUtcNow() - cached.FetchedAtUtc >= CacheLifetime;
@@ -172,18 +177,18 @@ public sealed class SpanshSystemDataService : IDisposable
             using var response = await _httpClient.GetAsync(
                 $"https://spansh.co.uk/api/dump/{id64}",
                 HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             byte[] dumpBytes = await HttpClientHeaderDefaults.ReadBoundedBytesAsync(
-                response.Content, 25 * 1024 * 1024, cancellationToken);
+                response.Content, 25 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
             var dump = JsonSerializer.Deserialize<SpanshApiDump>(dumpBytes, SharedJsonOptions);
             if (dump?.System is null ||
                 dump.System.Id64.HasValue && dump.System.Id64.Value != id64)
                 throw new InvalidDataException("Spansh returned a system dump with a mismatched ID64.");
 
             SpanshSystemSnapshot snapshot = CreateSnapshot(dump.System, id64, _timeProvider.GetUtcNow());
-            await EnrichSnapshotWithEdsmStationsAsync(snapshot, cancellationToken);
-            await WriteCacheAsync(snapshot, cancellationToken);
+            await EnrichSnapshotWithEdsmStationsAsync(snapshot, cancellationToken).ConfigureAwait(false);
+            await WriteCacheAsync(snapshot, cancellationToken).ConfigureAwait(false);
             PublishIfCurrent(id64, request, new(
                 SpanshSystemDataStatus.Ready, snapshot, false));
         }
@@ -238,6 +243,7 @@ public sealed class SpanshSystemDataService : IDisposable
         CancellationTokenSource request,
         SpanshSystemDataState state)
     {
+        long seq;
         lock (_sync)
         {
             if (Volatile.Read(ref _disposed) != 0 ||
@@ -246,11 +252,37 @@ public sealed class SpanshSystemDataService : IDisposable
                 !ReferenceEquals(_activeRequest, request))
                 return false;
             _state = state;
+            seq = ++_publishSequence;
         }
 
-        _fileWatcher.SyncSpanshSystemBodies(state.Snapshot);
-        StateChanged?.Invoke(state);
+        PublishOrderedState(seq);
         return true;
+    }
+
+    private void PublishOrderedState(long targetSeq)
+    {
+        lock (_publishGate)
+        {
+            SpanshSystemDataState snapshot;
+            lock (_sync)
+            {
+                long currentSeq = _publishSequence;
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    targetSeq < currentSeq ||
+                    currentSeq <= _lastPublishedSequence)
+                    return;
+
+                snapshot = _state;
+                _lastPublishedSequence = currentSeq;
+            }
+
+            if (snapshot.Status is SpanshSystemDataStatus.Disabled or SpanshSystemDataStatus.WaitingForSystem)
+                _fileWatcher.SyncSpanshSystemBodies(null);
+            else if (snapshot.Status == SpanshSystemDataStatus.Ready && snapshot.Snapshot is not null)
+                _fileWatcher.SyncSpanshSystemBodies(snapshot.Snapshot);
+
+            StateChanged?.Invoke(snapshot);
+        }
     }
 
     private const int CurrentCacheSchemaVersion = 3;
@@ -266,7 +298,7 @@ public sealed class SpanshSystemDataService : IDisposable
                 _cachePath, FileMode.Open, FileAccess.Read, FileShare.Read,
                 16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
             SpanshSystemSnapshot? snapshot = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
-                stream, SharedJsonOptions, cancellationToken);
+                stream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
             if (snapshot?.Id64 != id64 || snapshot.SchemaVersion < CurrentCacheSchemaVersion)
                 return null;
             return snapshot;
@@ -292,8 +324,8 @@ public sealed class SpanshSystemDataService : IDisposable
                 temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None,
                 16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                await JsonSerializer.SerializeAsync(stream, snapshot, SharedJsonOptions, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
+                await JsonSerializer.SerializeAsync(stream, snapshot, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
             File.Move(temporaryPath, _cachePath, overwrite: true);
         }
@@ -447,11 +479,11 @@ public sealed class SpanshSystemDataService : IDisposable
         try
         {
             string url = $"https://www.edsm.net/api-system-v1/stations?systemName={Uri.EscapeDataString(snapshot.Name)}";
-            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return;
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, ct);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, ct).ConfigureAwait(false);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
                 !doc.RootElement.TryGetProperty("stations", out var stArr) ||
                 stArr.ValueKind != JsonValueKind.Array)
@@ -844,16 +876,16 @@ public sealed class SpanshSystemDataService : IDisposable
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
             string json = JsonSerializer.Serialize(payload);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync("https://spansh.co.uk/api/stations/search", content, effectiveCt);
+            using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/stations/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (false, new List<SpanshServiceStationItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var results = ParseStationSearchResults(doc.RootElement);
             return (true, results, $"Spansh: {results.Count}");
         }
@@ -916,6 +948,7 @@ public sealed class SpanshSystemDataService : IDisposable
         if (string.IsNullOrWhiteSpace(mineralName))
             return (false, new List<SpanshMiningRingItem>(), "Mineral vacío");
 
+        string cleanMineral = mineralName.Trim();
         var filters = new Dictionary<string, object>
         {
             ["reserve_level"] = new { value = new[] { "Pristine" } },
@@ -925,7 +958,7 @@ public sealed class SpanshSystemDataService : IDisposable
                 {
                     signals = new object[]
                     {
-                        new { name = new[] { mineralName.Trim() }, count = new { comparison = "<=>", value = new[] { 1, 20 } } }
+                        new { name = new[] { cleanMineral }, count = new { comparison = "<=>", value = new[] { 1, 20 } } }
                     }
                 }
             }
@@ -942,16 +975,16 @@ public sealed class SpanshSystemDataService : IDisposable
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
             string json = JsonSerializer.Serialize(payload);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync("https://spansh.co.uk/api/bodies/search", content, effectiveCt);
+            using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/bodies/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (false, new List<SpanshMiningRingItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = new List<SpanshMiningRingItem>();
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                 doc.RootElement.TryGetProperty("results", out var arr) &&
@@ -967,7 +1000,7 @@ public sealed class SpanshSystemDataService : IDisposable
 
                     string ringName = bName;
                     string ringType = "";
-                    string signalsText = mineralName;
+                    string signalsText = cleanMineral;
                     if (item.TryGetProperty("rings", out var rings) && rings.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var r in rings.EnumerateArray())
@@ -983,7 +1016,7 @@ public sealed class SpanshSystemDataService : IDisposable
                                         continue;
                                     string sn = GetStr(s, "name") ?? "";
                                     int cnt = GetInt(s, "count") ?? 0;
-                                    if (sn.Equals(mineralName, StringComparison.OrdinalIgnoreCase) && cnt > 0)
+                                    if (sn.Equals(cleanMineral, StringComparison.OrdinalIgnoreCase) && cnt > 0)
                                         matched.Add($"{sn} ×{cnt}");
                                 }
                                 if (matched.Count > 0)
@@ -1054,15 +1087,15 @@ public sealed class SpanshSystemDataService : IDisposable
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync("https://spansh.co.uk/api/bodies/search", content, effectiveCt);
+            using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/bodies/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (false, new List<SpanshBodySearchItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = new List<SpanshBodySearchItem>();
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                 doc.RootElement.TryGetProperty("results", out var arr) &&
@@ -1147,15 +1180,15 @@ public sealed class SpanshSystemDataService : IDisposable
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync("https://spansh.co.uk/api/stations/search", content, effectiveCt);
+            using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/stations/search", content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (false, new List<SpanshCarrierSearchItem>(), $"Spansh HTTP {(int)resp.StatusCode}");
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = ParseCarrierSearchResults(doc.RootElement);
             return (true, list, $"Spansh Carriers: {list.Count}");
         }
@@ -1314,22 +1347,22 @@ public sealed class SpanshSystemDataService : IDisposable
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
             using var content = new FormUrlEncodedContent(form);
-            using var postResp = await _httpClient.PostAsync(endpoint, content, effectiveCt);
+            using var postResp = await _httpClient.PostHeadersReadAsync(endpoint, content, effectiveCt).ConfigureAwait(false);
             if (!postResp.IsSuccessStatusCode)
                 return (false, new List<SpanshRouteWaypoint>(), $"Spansh HTTP {(int)postResp.StatusCode}");
 
-            using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt);
+            using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
             string? jobId = GetStr(postDoc.RootElement, "job");
             if (string.IsNullOrWhiteSpace(jobId))
-                return (false, new List<SpanshRouteWaypoint>(), "Spansh no devolvió job ID");
+                return (false, new List<SpanshRouteWaypoint>(), GetStr(postDoc.RootElement, "error") ?? "Spansh no devolvió job ID");
 
-            JsonDocument? resultDoc = await PollSpanshJobAsync(jobId, effectiveCt);
+            var (resultDoc, pollError) = await PollSpanshJobAsync(jobId, effectiveCt).ConfigureAwait(false);
             if (resultDoc is null)
-                return (false, new List<SpanshRouteWaypoint>(), "Tiempo de espera agotado en Spansh");
+                return (false, new List<SpanshRouteWaypoint>(), pollError ?? "Tiempo de espera agotado en Spansh");
 
             using (resultDoc)
             {
@@ -1384,22 +1417,22 @@ public sealed class SpanshSystemDataService : IDisposable
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
             using var content = new FormUrlEncodedContent(form);
-            using var postResp = await _httpClient.PostAsync("https://spansh.co.uk/api/trade/route", content, effectiveCt);
+            using var postResp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/trade/route", content, effectiveCt).ConfigureAwait(false);
             if (!postResp.IsSuccessStatusCode)
                 return (false, new List<SpanshTradeHopItem>(), $"Spansh HTTP {(int)postResp.StatusCode}");
 
-            using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt);
+            using var postDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(postResp.Content, 1024 * 1024, effectiveCt).ConfigureAwait(false);
             string? jobId = GetStr(postDoc.RootElement, "job");
             if (string.IsNullOrWhiteSpace(jobId))
-                return (false, new List<SpanshTradeHopItem>(), "Spansh no devolvió job ID");
+                return (false, new List<SpanshTradeHopItem>(), GetStr(postDoc.RootElement, "error") ?? "Spansh no devolvió job ID");
 
-            JsonDocument? resultDoc = await PollSpanshJobAsync(jobId, effectiveCt);
+            var (resultDoc, pollError) = await PollSpanshJobAsync(jobId, effectiveCt).ConfigureAwait(false);
             if (resultDoc is null)
-                return (false, new List<SpanshTradeHopItem>(), "Tiempo de espera agotado en Spansh");
+                return (false, new List<SpanshTradeHopItem>(), pollError ?? "Tiempo de espera agotado en Spansh");
 
             using (resultDoc)
             {
@@ -1460,50 +1493,80 @@ public sealed class SpanshSystemDataService : IDisposable
         return hops;
     }
 
-    private async Task<JsonDocument?> PollSpanshJobAsync(string jobId, CancellationToken ct = default)
+    private async Task<(JsonDocument? Doc, string? Error)> PollSpanshJobAsync(string jobId, CancellationToken ct = default)
     {
         string url = $"https://spansh.co.uk/api/results/{Uri.EscapeDataString(jobId)}";
-        for (int attempt = 0; attempt < 25; attempt++)
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadlineCts.CancelAfter(TimeSpan.FromSeconds(50));
+        CancellationToken pollCt = deadlineCts.Token;
+
+        try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(1200), _timeProvider, ct);
-            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-            int code = (int)resp.StatusCode;
-            if (!resp.IsSuccessStatusCode)
+            for (int attempt = 0; attempt < 25; attempt++)
             {
-                if (code == 429)
+                await Task.Delay(TimeSpan.FromMilliseconds(1200), _timeProvider, pollCt).ConfigureAwait(false);
+                using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, pollCt).ConfigureAwait(false);
+                int code = (int)resp.StatusCode;
+                if (!resp.IsSuccessStatusCode)
                 {
-                    TimeSpan wait = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(15), _timeProvider)
-                        ?? TimeSpan.FromSeconds(3);
-                    await Task.Delay(wait, _timeProvider, ct);
+                    if (code == 429)
+                    {
+                        TimeSpan wait = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(15), _timeProvider)
+                            ?? TimeSpan.FromSeconds(3);
+                        await Task.Delay(wait, _timeProvider, pollCt).ConfigureAwait(false);
+                        continue;
+                    }
+                    if (code >= 400 && code < 500)
+                    {
+                        string? errText = null;
+                        try
+                        {
+                            using var errDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 64 * 1024, pollCt).ConfigureAwait(false);
+                            errText = GetStr(errDoc.RootElement, "error");
+                        }
+                        catch
+                        {
+                        }
+                        return (null, !string.IsNullOrWhiteSpace(errText) ? $"Spansh: {errText}" : $"Spansh HTTP {code}");
+                    }
                     continue;
                 }
-                if (code >= 400 && code < 500)
-                    return null;
-                continue;
-            }
-            JsonDocument? doc = null;
-            try
-            {
-                doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, ct);
-                string status = GetStr(doc.RootElement, "status") ?? "";
-                if (status.Equals("ok", StringComparison.OrdinalIgnoreCase))
+
+                JsonDocument? doc = null;
+                try
                 {
-                    var resultDoc = doc;
-                    doc = null;
-                    return resultDoc;
+                    doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, pollCt).ConfigureAwait(false);
+                    string? errProp = GetStr(doc.RootElement, "error");
+                    if (!string.IsNullOrWhiteSpace(errProp))
+                        return (null, $"Spansh: {errProp}");
+
+                    string status = GetStr(doc.RootElement, "status") ?? "";
+                    if (status.Equals("ok", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var resultDoc = doc;
+                        doc = null;
+                        return (resultDoc, null);
+                    }
+                    if (status.Equals("error", StringComparison.OrdinalIgnoreCase) ||
+                        status.Equals("failed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return (null, "Spansh devolvió error al calcular la ruta.");
+                    }
                 }
-                if (status.Equals("error", StringComparison.OrdinalIgnoreCase))
-                    return null;
+                finally
+                {
+                    doc?.Dispose();
+                }
             }
-            finally
-            {
-                doc?.Dispose();
-            }
+            return (null, "Tiempo de espera agotado en Spansh");
         }
-        return null;
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadlineCts.IsCancellationRequested)
+        {
+            return (null, "Tiempo de espera agotado en Spansh");
+        }
     }
 
-    private static List<SpanshRouteWaypoint> ParseSpanshRouteResult(string mode, JsonElement root)
+    internal static List<SpanshRouteWaypoint> ParseSpanshRouteResult(string mode, JsonElement root)
     {
         var list = new List<SpanshRouteWaypoint>();
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("result", out var res))
@@ -1533,7 +1596,8 @@ public sealed class SpanshSystemDataService : IDisposable
                 continue;
 
             double dist = GetDouble(item, "distance_jumped") ?? GetDouble(item, "distance") ?? 0;
-            bool isNeutron = item.TryGetProperty("neutron_star", out var nsp) && nsp.ValueKind == JsonValueKind.True;
+            bool isNeutron = (item.TryGetProperty("neutron_star", out var nsp) && nsp.ValueKind == JsonValueKind.True) ||
+                             (item.TryGetProperty("has_neutron", out var hnp) && hnp.ValueKind == JsonValueKind.True);
 
             var detailParts = new List<string>();
             if (isNeutron) detailParts.Add("⚡ Neutrones");
@@ -1579,10 +1643,28 @@ public sealed class SpanshSystemDataService : IDisposable
             var res = new List<string>();
             var sb = new StringBuilder();
             bool inQuotes = false;
-            foreach (char c in line)
+            for (int i = 0; i < line.Length; i++)
             {
-                if (c == '"') { inQuotes = !inQuotes; continue; }
-                if (c == ',' && !inQuotes) { res.Add(sb.ToString().Trim()); sb.Clear(); continue; }
+                char c = line[i];
+                if (c == '"')
+                {
+                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        sb.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                    }
+                    continue;
+                }
+                if (c == ',' && !inQuotes)
+                {
+                    res.Add(sb.ToString().Trim());
+                    sb.Clear();
+                    continue;
+                }
                 sb.Append(c);
             }
             res.Add(sb.ToString().Trim());
@@ -1598,9 +1680,37 @@ public sealed class SpanshSystemDataService : IDisposable
             string[] headers = SplitCsv(enumerator.Current);
             int sysIdx = Array.FindIndex(headers, static h => h.Contains("System", StringComparison.OrdinalIgnoreCase));
             if (sysIdx < 0) sysIdx = 0;
-            int distIdx = Array.FindIndex(headers, static h => h.Contains("Distance", StringComparison.OrdinalIgnoreCase));
+
+            int distIdx = Array.FindIndex(headers, static h => h.Equals("Distance", StringComparison.OrdinalIgnoreCase));
+            if (distIdx < 0)
+                distIdx = Array.FindIndex(headers, static h => h.Contains("Distance To Jump", StringComparison.OrdinalIgnoreCase));
+            bool distIsArrivalLs = false;
+            if (distIdx < 0)
+            {
+                distIdx = Array.FindIndex(headers, static h =>
+                    h.Contains("Distance To Arrival", StringComparison.OrdinalIgnoreCase));
+                if (distIdx >= 0)
+                    distIsArrivalLs = true;
+            }
+            if (distIdx < 0)
+                distIdx = Array.FindIndex(headers, static h => h.Contains("Distance", StringComparison.OrdinalIgnoreCase));
+
             int bodyIdx = Array.FindIndex(headers, static h => h.Contains("Body", StringComparison.OrdinalIgnoreCase));
-            int fuelIdx = Array.FindIndex(headers, static h => h.Contains("Fuel", StringComparison.OrdinalIgnoreCase) || h.Contains("Tritium", StringComparison.OrdinalIgnoreCase));
+
+            int fuelIdx = Array.FindIndex(headers, static h => h.Contains("Tritium", StringComparison.OrdinalIgnoreCase));
+            string fuelLabel = "Tritio";
+            if (fuelIdx < 0)
+            {
+                fuelIdx = Array.FindIndex(headers, static h => h.Contains("Fuel Used", StringComparison.OrdinalIgnoreCase));
+                fuelLabel = "Combustible";
+            }
+            if (fuelIdx < 0)
+            {
+                fuelIdx = Array.FindIndex(headers, static h => h.Contains("Fuel", StringComparison.OrdinalIgnoreCase));
+                fuelLabel = "Combustible";
+            }
+
+            int neutronIdx = Array.FindIndex(headers, static h => h.Contains("Neutron", StringComparison.OrdinalIgnoreCase));
 
             int idx = 1;
             int rows = 0;
@@ -1613,14 +1723,24 @@ public sealed class SpanshSystemDataService : IDisposable
                 if (sysIdx >= cols.Length || string.IsNullOrWhiteSpace(cols[sysIdx])) continue;
 
                 string sys = cols[sysIdx];
-                string dist = distIdx >= 0 && distIdx < cols.Length && !string.IsNullOrWhiteSpace(cols[distIdx]) ? $"{cols[distIdx]} AL" : "—";
+                string dist = distIdx >= 0 && distIdx < cols.Length && !string.IsNullOrWhiteSpace(cols[distIdx])
+                    ? $"{cols[distIdx]} {(distIsArrivalLs ? "LS" : "AL")}"
+                    : "—";
+
+                bool isNeutron = neutronIdx >= 0 && neutronIdx < cols.Length &&
+                    (cols[neutronIdx].Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                     cols[neutronIdx].Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                     cols[neutronIdx].Equals("1", StringComparison.Ordinal));
+
                 var details = new List<string>();
+                if (isNeutron)
+                    details.Add("⚡ Neutrones");
                 if (bodyIdx >= 0 && bodyIdx < cols.Length && !string.IsNullOrWhiteSpace(cols[bodyIdx]))
                     details.Add(cols[bodyIdx]);
                 if (fuelIdx >= 0 && fuelIdx < cols.Length && !string.IsNullOrWhiteSpace(cols[fuelIdx]))
-                    details.Add($"Tritio: {cols[fuelIdx]} t");
+                    details.Add($"{fuelLabel}: {cols[fuelIdx]} t");
 
-                list.Add(new SpanshRouteWaypoint(idx++, sys, dist, string.Join(" · ", details), false, false));
+                list.Add(new SpanshRouteWaypoint(idx++, sys, dist, string.Join(" · ", details), isNeutron, false));
             }
         }
         catch (Exception ex)
@@ -1635,6 +1755,7 @@ public sealed class SpanshSystemDataService : IDisposable
     private static readonly TimeSpan RouteSummaryCacheTtl = TimeSpan.FromMinutes(30);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedRouteSpansh> _routeSpanshCache =
         new(StringComparer.OrdinalIgnoreCase);
+    private int _routeCachePruneLock;
 
     /// <summary>
     /// Side-effect-free, cached Spansh system lookup for a route jump (stations, bodies, economy, security, Powerplay).
@@ -1651,17 +1772,27 @@ public sealed class SpanshSystemDataService : IDisposable
         DateTimeOffset now = _timeProvider.GetUtcNow();
         if (_routeSpanshCache.TryGetValue(key, out var cached) && now - cached.CachedAtUtc < RouteSummaryCacheTtl)
             return cached.Summary;
-        if (_routeSpanshCache.Count >= 250)
+        if (_routeSpanshCache.Count >= 250 && Interlocked.CompareExchange(ref _routeCachePruneLock, 1, 0) == 0)
         {
-            foreach (string k in _routeSpanshCache.Where(kv => now - kv.Value.CachedAtUtc >= RouteSummaryCacheTtl).Select(static kv => kv.Key).ToList())
-                _routeSpanshCache.TryRemove(k, out _);
-            if (_routeSpanshCache.Count >= 250)
-                _routeSpanshCache.Clear();
+            try
+            {
+                foreach (string k in _routeSpanshCache.Where(kv => now - kv.Value.CachedAtUtc >= RouteSummaryCacheTtl).Select(static kv => kv.Key).ToList())
+                    _routeSpanshCache.TryRemove(k, out _);
+                if (_routeSpanshCache.Count >= 250)
+                {
+                    foreach (string k in _routeSpanshCache.OrderBy(static kv => kv.Value.CachedAtUtc).Take(50).Select(static kv => kv.Key).ToList())
+                        _routeSpanshCache.TryRemove(k, out _);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _routeCachePruneLock, 0);
+            }
         }
 
         try
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
             var token = timeoutCts.Token;
 
@@ -1672,7 +1803,7 @@ public sealed class SpanshSystemDataService : IDisposable
                 page = 0
             };
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync("https://spansh.co.uk/api/systems/search", content, token).ConfigureAwait(false);
+            using var resp = await _httpClient.PostHeadersReadAsync("https://spansh.co.uk/api/systems/search", content, token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return null;
 

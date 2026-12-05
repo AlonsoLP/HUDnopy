@@ -27,6 +27,7 @@ public sealed partial class GalnetService : IDisposable
     private readonly HttpClient _httpClient;
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _lifetimeToken;
     private List<GalnetArticle> _articles = new();
     private long _refreshSeq;
     private int _disposed;
@@ -44,7 +45,8 @@ public sealed partial class GalnetService : IDisposable
 
     public GalnetService()
     {
-        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15));
+        _lifetimeToken = _disposeCts.Token;
+        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
     }
 
     public async Task<(bool Success, string Message)> RefreshAsync(string interfaceLanguage, CancellationToken ct = default)
@@ -65,12 +67,25 @@ public sealed partial class GalnetService : IDisposable
         (bool Success, List<GalnetArticle> Articles, string Error) result;
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            result = await FetchFeedAsync(cmsLang, effectiveCt);
-            if ((!result.Success || result.Articles.Count == 0) && cmsLang != "en-GB")
-                result = await FetchFeedAsync("en-GB", effectiveCt);
+            result = await FetchFeedAsync(cmsLang, effectiveCt).ConfigureAwait(false);
+            if ((!result.Success || result.Articles.Count == 0) &&
+                cmsLang != "en-GB" &&
+                !effectiveCt.IsCancellationRequested &&
+                Volatile.Read(ref _disposed) == 0)
+            {
+                result = await FetchFeedAsync("en-GB", effectiveCt).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "GalNet: cancelado");
         }
         catch (ObjectDisposedException)
         {
@@ -78,9 +93,11 @@ public sealed partial class GalnetService : IDisposable
         }
 
         if (result.Success &&
-            Volatile.Read(ref _disposed) == 0 &&
-            seq == Interlocked.Read(ref _refreshSeq))
+            Volatile.Read(ref _disposed) == 0)
         {
+            if (seq != Interlocked.Read(ref _refreshSeq))
+                return (false, "GalNet: superseded by newer refresh");
+
             bool shouldUpdate;
             lock (_lock)
             {
@@ -101,11 +118,11 @@ public sealed partial class GalnetService : IDisposable
         string url = $"https://cms.zaonce.net/{cmsLang}/jsonapi/node/galnet_article?sort=-published_at&page[limit]=15";
         try
         {
-            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (false, new List<GalnetArticle>(), $"GalNet HTTP {(int)resp.StatusCode}");
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, ct);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, ct).ConfigureAwait(false);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
                 !doc.RootElement.TryGetProperty("data", out var dataArr) ||
                 dataArr.ValueKind != JsonValueKind.Array)
@@ -142,28 +159,28 @@ public sealed partial class GalnetService : IDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return (false, new List<GalnetArticle>(), "GalNet: cancelado");
+            throw;
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("GalNet", "Feed fetch failed", ex);
-            return (false, new List<GalnetArticle>(), $"GalNet: {ex.Message}");
+            return (false, new List<GalnetArticle>(), $"GalNet: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
     }
 
-    [GeneratedRegex(@"<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?</script\s*>|<style\b[^>]*>[\s\S]*?</style\s*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 500)]
     private static partial Regex HtmlNoiseBlockRegex();
 
-    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 500)]
     private static partial Regex HtmlBrRegex();
 
-    [GeneratedRegex(@"</p>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"</p>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 500)]
     private static partial Regex HtmlParagraphEndRegex();
 
-    [GeneratedRegex(@"<[^>]+>")]
+    [GeneratedRegex(@"<[^>]+>", RegexOptions.None, matchTimeoutMilliseconds: 500)]
     private static partial Regex HtmlTagRegex();
 
-    [GeneratedRegex(@"\n{3,}")]
+    [GeneratedRegex(@"\n{3,}", RegexOptions.None, matchTimeoutMilliseconds: 500)]
     private static partial Regex ExcessNewlinesRegex();
 
     internal static string CleanPlainText(string raw)
@@ -172,7 +189,10 @@ public sealed partial class GalnetService : IDisposable
             return "";
         string text = HtmlNoiseBlockRegex().Replace(raw, "");
         text = HtmlTagRegex().Replace(text, "");
-        return System.Net.WebUtility.HtmlDecode(text).Replace('\u00A0', ' ').Trim();
+        text = System.Net.WebUtility.HtmlDecode(text);
+        text = HtmlNoiseBlockRegex().Replace(text, "");
+        text = HtmlTagRegex().Replace(text, "");
+        return text.Replace('\u00A0', ' ').Trim();
     }
 
     internal static string CleanHtml(string raw)
@@ -184,7 +204,10 @@ public sealed partial class GalnetService : IDisposable
         text = HtmlBrRegex().Replace(text, "\n");
         text = HtmlParagraphEndRegex().Replace(text, "\n\n");
         text = HtmlTagRegex().Replace(text, "");
-        text = System.Net.WebUtility.HtmlDecode(text)
+        text = System.Net.WebUtility.HtmlDecode(text);
+        text = HtmlNoiseBlockRegex().Replace(text, "");
+        text = HtmlTagRegex().Replace(text, "");
+        text = text
             .Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace('\r', '\n')
             .Replace('\u00A0', ' ');

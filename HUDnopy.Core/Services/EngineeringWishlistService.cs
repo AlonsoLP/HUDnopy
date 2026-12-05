@@ -71,36 +71,36 @@ public static class EngineeringWishlistService
         new EngineeringBlueprint("pp_armoured_g5", "Power Plant — Armoured (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Vanadium"] = 5,
-                ["Military Grade Alloys"] = 5,
-                ["Security Firmware Patch"] = 5
+                ["Tungsten"] = 5,
+                ["Compound Shielding"] = 5,
+                ["Core Dynamics Composites"] = 5
             }),
         new EngineeringBlueprint("pp_overcharged_g5", "Power Plant — Overcharged (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Tellurium"] = 5,
-                ["Conductive Polymers"] = 5,
-                ["Modified Embedded Firmware"] = 5
+                ["Conductive Ceramics"] = 5,
+                ["Chemical Manipulators"] = 5
             }),
         new EngineeringBlueprint("pd_charge_g5", "Power Distributor — Charge Enhanced (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Selenium"] = 5,
+                ["Chemical Manipulators"] = 5,
                 ["Exquisite Focus Crystals"] = 5,
                 ["Cracked Industrial Firmware"] = 5
             }),
         new EngineeringBlueprint("shield_thermal_g5", "Shield Generator — Thermal Resistant (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Imperial Shielding"] = 5,
-                ["Military Supercapacitors"] = 5,
-                ["Modified Consumer Firmware"] = 5
+                ["Ruthenium"] = 5,
+                ["Refined Focus Crystals"] = 5,
+                ["Untypical Shield Scans"] = 5
             }),
         new EngineeringBlueprint("mc_overcharged_g5", "Multi-Cannon — Overcharged (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Zirconium"] = 5,
-                ["Conductive Ceramics"] = 5,
+                ["Conductive Polymers"] = 5,
                 ["Modified Embedded Firmware"] = 5
             }),
         new EngineeringBlueprint("hull_heavy_g5", "Hull Reinforcement — Heavy Duty (G5, 5 rolls)", "Ship",
@@ -108,25 +108,25 @@ public static class EngineeringWishlistService
             {
                 ["Tungsten"] = 5,
                 ["Core Dynamics Composites"] = 5,
-                ["Proprietary Composites"] = 5
+                ["Compound Shielding"] = 5
             }),
         new EngineeringBlueprint("odyssey_suit_g5", "Odyssey Suit — Grade 4 → 5 Upgrade", "Odyssey",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Suit Schematic"] = 10,
-                ["Health Monitor"] = 10,
-                ["Manufacturing Instructions"] = 15,
-                ["Carbon Fibre Plating"] = 25,
-                ["Graphene"] = 25
+                ["Suit Schematic"] = 5,
+                ["Health Monitor"] = 5,
+                ["Manufacturing Instructions"] = 5,
+                ["Carbon Fibre Plating"] = 12,
+                ["Graphene"] = 12
             }),
         new EngineeringBlueprint("odyssey_weapon_g5", "Odyssey Weapon — Grade 4 → 5 Upgrade", "Odyssey",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Weapon Schematic"] = 10,
-                ["Ionised Gas"] = 10,
-                ["Manufacturing Instructions"] = 15,
-                ["Titanium Plating"] = 25,
-                ["Microelectrode"] = 25
+                ["Weapon Schematic"] = 5,
+                ["Ionised Gas"] = 5,
+                ["Manufacturing Instructions"] = 5,
+                ["Titanium Plating"] = 12,
+                ["Microelectrode"] = 12
             })
     };
 
@@ -155,10 +155,12 @@ public static class EngineeringWishlistService
         if (requiredTotals.Count == 0)
             return new List<WishlistMaterialRow>();
 
+        var ownedByKey = AggregateInventory(state);
         var rows = new List<WishlistMaterialRow>(requiredTotals.Count);
         foreach (var kv in requiredTotals)
         {
-            int owned = CountOwned(kv.Key, state);
+            string normTarget = NormalizeMaterialKey(kv.Key);
+            int owned = !string.IsNullOrEmpty(normTarget) && ownedByKey.TryGetValue(normTarget, out int count) ? count : 0;
             rows.Add(new WishlistMaterialRow
             {
                 MaterialName = kv.Key,
@@ -174,21 +176,31 @@ public static class EngineeringWishlistService
             .ToList();
     }
 
-    private static int CountOwned(string materialName, ShipState state)
+    private static Dictionary<string, int> AggregateInventory(ShipState state)
     {
-        int shipOwned = state.MaterialsInventory
-            .Where(m => MatchesName(m.Name, materialName) || MatchesName(m.DisplayName, materialName))
-            .Sum(static m => m.Count);
+        var totals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-        int lockerOwned = state.ShipLockerInventory
-            .Where(b => MatchesName(b.Name, materialName) || MatchesName(b.DisplayName, materialName))
-            .Sum(static b => b.Count);
+        static void AddEntry(Dictionary<string, int> dict, string? name, string? displayName, int count)
+        {
+            if (count <= 0)
+                return;
 
-        int backpackOwned = state.BackpackInventory
-            .Where(b => MatchesName(b.Name, materialName) || MatchesName(b.DisplayName, materialName))
-            .Sum(static b => b.Count);
+            string normName = string.IsNullOrWhiteSpace(name) ? "" : NormalizeMaterialKey(name);
+            string normDisplay = string.IsNullOrWhiteSpace(displayName) ? "" : NormalizeMaterialKey(displayName);
+            if (!string.IsNullOrEmpty(normName))
+                dict[normName] = dict.GetValueOrDefault(normName) + count;
+            if (!string.IsNullOrEmpty(normDisplay) && !string.Equals(normDisplay, normName, StringComparison.OrdinalIgnoreCase))
+                dict[normDisplay] = dict.GetValueOrDefault(normDisplay) + count;
+        }
 
-        return shipOwned + lockerOwned + backpackOwned;
+        foreach (var m in state.MaterialsInventory)
+            AddEntry(totals, m.Name, m.DisplayName, m.Count);
+        foreach (var b in state.ShipLockerInventory)
+            AddEntry(totals, b.Name, b.DisplayName, b.Count);
+        foreach (var b in state.BackpackInventory)
+            AddEntry(totals, b.Name, b.DisplayName, b.Count);
+
+        return totals;
     }
 
     private static readonly Dictionary<string, string> InternalMaterialAliases = new(StringComparer.OrdinalIgnoreCase)
@@ -201,28 +213,26 @@ public static class EngineeringWishlistService
         ["consumerfirmware"] = "modifiedconsumerfirmware",
         ["industrialfirmware"] = "crackedindustrialfirmware",
         ["fedcorecomposites"] = "coredynamicscomposites",
-        ["fedproprietarycomposites"] = "proprietarycomposites"
+        ["fedproprietarycomposites"] = "proprietarycomposites",
+        ["shieldsoakanalysis"] = "untypicalshieldscans"
     };
-
-    private static bool MatchesName(string? candidate, string target)
-    {
-        if (string.IsNullOrWhiteSpace(candidate) || string.IsNullOrWhiteSpace(target))
-            return false;
-
-        string normCand = NormalizeMaterialKey(candidate);
-        string normTarget = NormalizeMaterialKey(target);
-        return string.Equals(normCand, normTarget, StringComparison.OrdinalIgnoreCase);
-    }
 
     private static string NormalizeMaterialKey(string raw)
     {
-        var sb = new System.Text.StringBuilder(raw.Length);
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+
+        Span<char> stackBuf = raw.Length <= 128 ? stackalloc char[raw.Length] : new char[raw.Length];
+        int len = 0;
         foreach (char c in raw)
         {
             if (char.IsLetterOrDigit(c))
-                sb.Append(char.ToLowerInvariant(c));
+                stackBuf[len++] = char.ToLowerInvariant(c);
         }
-        string key = sb.ToString();
+        if (len == 0)
+            return "";
+
+        string key = new(stackBuf[..len]);
         return InternalMaterialAliases.TryGetValue(key, out string? mapped) ? mapped : key;
     }
 }

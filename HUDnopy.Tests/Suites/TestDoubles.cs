@@ -72,6 +72,27 @@ internal static partial class Program
         }
     }
 
+    private sealed class SpikeSineSampleProvider : ISampleProvider
+    {
+        private int _sampleIndex;
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(44100, 1);
+
+        public int Read(Span<float> buffer)
+        {
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                if (_sampleIndex == 0)
+                    buffer[i] = float.NaN;
+                else if (_sampleIndex == 1)
+                    buffer[i] = 1e35f;
+                else
+                    buffer[i] = 0.25f * MathF.Sin(2f * MathF.PI * 1000f * _sampleIndex / 44100f);
+                _sampleIndex++;
+            }
+            return buffer.Length;
+        }
+    }
+
     private sealed class RecordingThemeApplier : IHudThemeApplier
     {
         public string? AccentHex { get; private set; }
@@ -168,7 +189,8 @@ internal static partial class Program
         public (bool Success, string Transcript) TranscribeWithWindowsSpeech(
             byte[] wavBytes,
             string language,
-            AppConfig? cfg = null) =>
+            AppConfig? cfg = null,
+            CancellationToken ct = default) =>
             (true, "windows speech text");
 
         public Task<(bool Success, List<string> Models, string Message)> FetchAvailableModelsAsync(

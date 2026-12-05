@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -24,29 +25,35 @@ namespace HUDnopy.Services.AiCopilot;
 /// </summary>
 internal static partial class AiTextUtilities
 {
-    [GeneratedRegex(@"(?:\[\[\s*QUERY\s*[:|][^\]]*\]\]|(?<!\[)\[\s*QUERY\s*[:|][^\]]*\](?!\]))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<think>[\s\S]*?(?:</think>|$)", RegexOptions.IgnoreCase)]
+    internal static partial Regex ThinkBlockRegex();
+
+    [GeneratedRegex(@"(?:\[\[\s*QUERY\s*[:|](?:(?!\]\]).)*?\]\]|\[{1,2}\s*QUERY\s*[:|][^\]]*\]{1,2})", RegexOptions.IgnoreCase)]
     internal static partial Regex QueryTagRegex();
 
-    [GeneratedRegex(@"(?:\[\[\s*ACTION\s*[:|][^\]]*\]\]|(?<!\[)\[\s*ACTION\s*[:|][^\]]*\](?!\]))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*ACTION\s*[:|](?:(?!\]\]).)*?\]\]|\[{1,2}\s*ACTION\s*[:|][^\]]*\]{1,2})", RegexOptions.IgnoreCase)]
     internal static partial Regex ActionTagRegex();
 
-    [GeneratedRegex(@"(?:\[\[\s*PROPOSE_CONFIG\s*[:|][^\]]*\]\]|(?<!\[)\[\s*PROPOSE_CONFIG\s*[:|][^\]]*\](?!\]))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*PROPOSE_CONFIG\s*[:|](?:(?!\]\]).)*?\]\]|\[{1,2}\s*PROPOSE_CONFIG\s*[:|][^\]]*\]{1,2})", RegexOptions.IgnoreCase)]
     internal static partial Regex ProposeConfigTagRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*PROPOSE_CONFIG\s*[:|]\s*([^|:\]]+)\s*\|\s*([^|\]]*)\s*\|\s*([^\]]+)\s*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*PROPOSE_CONFIG\s*[:|]\s*(?<k>[^|:\]]+)\s*\|\s*(?<v>[^|\]]*)\s*\|\s*(?<q>(?:(?!\]\]).)+?)\s*\]\]|\[{1,2}\s*PROPOSE_CONFIG\s*[:|]\s*(?<k>[^|:\]]+)\s*\|\s*(?<v>[^|\]]*)\s*\|\s*(?<q>[^\]]+?)\s*\]{1,2})", RegexOptions.IgnoreCase)]
     internal static partial Regex ProposeConfigCaptureRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*ACTION\s*[:|]\s*([A-Z_]+)\s*[:|]\s*([^\]]+?)\s*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*ACTION\s*[:|]\s*(?<k>[A-Z_]+)(?:\s*[:|]\s*(?<p>(?:(?!\]\]).)*?))?\s*\]\]|\[{1,2}\s*ACTION\s*[:|]\s*(?<k>[A-Z_]+)(?:\s*[:|]\s*(?<p>[^\]]*?))?\s*\]{1,2})", RegexOptions.IgnoreCase)]
     internal static partial Regex ActionCaptureRegex();
 
-    [GeneratedRegex(@"\[{1,2}\s*QUERY\s*[:|]\s*([A-Z_]+)(?:\s*[:|]\s*([^\]]*?))?\s*\]{1,2}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\[\[\s*QUERY\s*[:|]\s*(?<k>[A-Z_]+)(?:\s*[:|]\s*(?<p>(?:(?!\]\]).)*?))?\s*\]\]|\[{1,2}\s*QUERY\s*[:|]\s*(?<k>[A-Z_]+)(?:\s*[:|]\s*(?<p>[^\]]*?))?\s*\]{1,2})", RegexOptions.IgnoreCase)]
     internal static partial Regex QueryCaptureRegex();
 
-    [GeneratedRegex(@"(?:\[\[\s*(PROPOSAL_(?:CONFIRM_ALL|CONFIRM|DISMISS_ALL|DISMISS))\s*\]\]|(?<!\[)\[\s*(PROPOSAL_(?:CONFIRM_ALL|CONFIRM|DISMISS_ALL|DISMISS))\s*\](?!\]))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\[{1,2}\s*(PROPOSAL_(?:CONFIRM_ALL|CONFIRM|DISMISS_ALL|DISMISS))\s*\]{1,2}", RegexOptions.IgnoreCase)]
     internal static partial Regex ProposalActionTagRegex();
 
-    [GeneratedRegex(@"(?:\[\[\s*WAKE\s*\]\]|(?<!\[)\[\s*WAKE\s*\](?!\]))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\[{1,2}\s*WAKE\s*\]{1,2}", RegexOptions.IgnoreCase)]
     internal static partial Regex WakeTagRegex();
+
+    [GeneratedRegex(@"(?:\[\[\s*(?:IGNORE|SILENCE|CALLSIGN(?:\s*[:|](?:(?!\]\]).)*?)?)\s*\]\]|\[{1,2}\s*(?:IGNORE|SILENCE|CALLSIGN(?:\s*[:|][^\]]*)?)\s*\]{1,2})", RegexOptions.IgnoreCase)]
+    internal static partial Regex ControlTagRegex();
 
     [GeneratedRegex(@"\s{2,}")]
     internal static partial Regex MultiWhitespaceRegex();
@@ -57,11 +64,16 @@ internal static partial class AiTextUtilities
     [GeneratedRegex(@"[*_`#]+")]
     private static partial Regex RxSpeechMarkdown();
 
-    [GeneratedRegex(@"[⚡🛰📝⚠🔍✨📖🧹⏹➤•·—|]")]
+    // Match full UTF-16 surrogate pairs for astral emojis instead of splitting surrogate halves inside [...]
+    [GeneratedRegex(@"(?:[\uD83C-\uDBFF][\uDC00-\uDFFF]\uFE0F?|[⚡⚠✨⏹➤•·—|])")]
     private static partial Regex RxSpeechSymbols();
 
-    [GeneratedRegex(@"(?<!(?:LAT|LON)\s+-?\d+)(?<=\d),(?=\d{3}(?!\d))|(?<=\d)\.(?=\d{3}(?:\.\d{3})+(?!\d))|(?<=\d(?:\.\d{3})+)\.(?=\d{3}(?!\d))", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<!(?:LAT|LON):?\s+-?\d+)(?<=[1-9]\d{0,2}),(?=\d{3}(?!\d))|(?<=\d)\.(?=\d{3}(?:\.\d{3})+(?!\d))|(?<=\d(?:\.\d{3})+)\.(?=\d{3}(?!\d))", RegexOptions.IgnoreCase)]
     private static partial Regex RxSpeechThousandsSep();
+
+    // In comma-decimal European locales, only strip commas in multi-group thousands (1,250,000) or credits (500,000 CR)
+    [GeneratedRegex(@"(?<!(?:LAT|LON):?\s+-?\d+)(?:(?<=[1-9]\d{0,2}),(?=\d{3},\d{3}(?!\d))|(?<=\d(?:\,\d{3})+),(?=\d{3}(?!\d))|(?<=[1-9]\d{0,2}),(?=\d{3}\s*CR\b))", RegexOptions.IgnoreCase)]
+    private static partial Regex RxSpeechEuroThousandsSep();
 
     [GeneratedRegex(@"(\d+(?:[.,]\d+)?)\s*/\s*(\d+(?:[.,]\d+)?)\s*t\b", RegexOptions.IgnoreCase)]
     private static partial Regex RxSpeechFractionTons();
@@ -75,7 +87,7 @@ internal static partial class AiTextUtilities
     [GeneratedRegex(@"(\d+(?:[.,]\d+)?)\s*t\b", RegexOptions.IgnoreCase)]
     private static partial Regex RxSpeechTons();
 
-    [GeneratedRegex(@"(\d+(?:[.,]\d+)?)\s*(?:AL|LY)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(\d+(?:[.,]\d+)?)\s*(?:(?-i:AL)|(?i:LY))\b")]
     private static partial Regex RxSpeechLightYears();
 
     [GeneratedRegex(@"(\d+(?:[.,]\d+)?)\s*LS\b", RegexOptions.IgnoreCase)]
@@ -84,8 +96,15 @@ internal static partial class AiTextUtilities
     [GeneratedRegex(@"\bCMDR\b", RegexOptions.IgnoreCase)]
     private static partial Regex RxSpeechCmdr();
 
-    [GeneratedRegex(@"\s{2,}")]
-    private static partial Regex RxSpeechMultiSpace();
+    private static readonly string[] LeadingFillers =
+        ["por favor ", "oye ", "eh ", "please ", "hey ", "ok ", "okay ", "bitte ", "dis ", "ei "];
+
+    private static readonly string[] UnclosedInternalTagMarkers =
+    [
+        "[[ACTION", "[[QUERY", "[[PROPOSE_CONFIG", "[[PROPOSAL_", "[[WAKE", "[[IGNORE", "[[SILENCE", "[[CALLSIGN",
+        "[ACTION:", "[ACTION|", "[QUERY:", "[QUERY|", "[PROPOSE_CONFIG:", "[PROPOSE_CONFIG|",
+        "[PROPOSAL_", "[WAKE", "[IGNORE", "[SILENCE", "[CALLSIGN"
+    ];
 
     internal static string TrimOuterQuotes(string? raw)
     {
@@ -105,11 +124,48 @@ internal static partial class AiTextUtilities
     {
         if (string.IsNullOrEmpty(rawReply))
             return "";
-        string noQuery = QueryTagRegex().Replace(rawReply, "");
-        string noAction = ActionTagRegex().Replace(noQuery, "");
-        string noProposal = ProposeConfigTagRegex().Replace(noAction, "");
-        string noProposalAction = ProposalActionTagRegex().Replace(noProposal, "");
-        return WakeTagRegex().Replace(noProposalAction, "").Trim();
+
+        string s = rawReply.Contains("<think", StringComparison.OrdinalIgnoreCase)
+            ? ThinkBlockRegex().Replace(rawReply, "")
+            : rawReply;
+
+        if (!s.Contains('['))
+            return s.Trim();
+
+        s = QueryTagRegex().Replace(s, "");
+        s = ActionTagRegex().Replace(s, "");
+        s = ProposeConfigTagRegex().Replace(s, "");
+        s = ProposalActionTagRegex().Replace(s, "");
+        s = WakeTagRegex().Replace(s, "");
+        s = ControlTagRegex().Replace(s, "");
+        s = StripTrailingUnclosedInternalTag(s);
+        return s.Trim();
+    }
+
+    internal static string StripTrailingUnclosedInternalTag(string text)
+    {
+        int lastOpen = text.LastIndexOf('[');
+        if (lastOpen < 0)
+            return text;
+
+        // Walk back to include the opening '[' of a '[[' pair when the unclosed tag uses double brackets
+        if (lastOpen > 0 && text[lastOpen - 1] == '[')
+            lastOpen--;
+
+        ReadOnlySpan<char> tail = text.AsSpan(lastOpen);
+        if (tail.IndexOf(']') >= 0)
+            return text;
+
+        string tailUpper = tail.Trim().ToString().ToUpperInvariant();
+        foreach (string marker in UnclosedInternalTagMarkers)
+        {
+            if (tailUpper.StartsWith(marker, StringComparison.Ordinal) ||
+                marker.StartsWith(tailUpper, StringComparison.Ordinal))
+            {
+                return text[..lastOpen];
+            }
+        }
+        return text;
     }
 
     internal static string NormalizeTextForSpeech(string text, string language)
@@ -117,6 +173,7 @@ internal static partial class AiTextUtilities
         if (string.IsNullOrWhiteSpace(text))
             return "";
 
+        bool isEn = string.IsNullOrWhiteSpace(language) || language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
         bool isEs = language.StartsWith("es", StringComparison.OrdinalIgnoreCase);
         bool isFr = language.StartsWith("fr", StringComparison.OrdinalIgnoreCase);
         bool isDe = language.StartsWith("de", StringComparison.OrdinalIgnoreCase);
@@ -132,24 +189,34 @@ internal static partial class AiTextUtilities
         string cmdrWord = isEs || isPt ? "Comandante" : isFr ? "Commandant" : isDe ? "Kommandant" : isRu ? "Командир" : "Commander";
 
         string s = text;
-        s = RxSpeechMarkdown().Replace(s, "");
+        if (s.IndexOfAny(['*', '_', '`', '#']) >= 0)
+            s = RxSpeechMarkdown().Replace(s, "");
         s = RxSpeechSymbols().Replace(s, " ");
-        s = RxSpeechThousandsSep().Replace(s, "");
-        s = RxSpeechFractionTons().Replace(s, $"$1 {ofWord} $2 {tonsWord}");
-        s = RxSpeechCreditsPerHour().Replace(s, $"$1 {creditsWord} {perHourWord}");
-        s = RxSpeechCredits().Replace(s, $"$1 {creditsWord}");
-        s = RxSpeechTons().Replace(s, $"$1 {tonsWord}");
-        s = RxSpeechLightYears().Replace(s, $"$1 {lyWord}");
-        s = RxSpeechLightSeconds().Replace(s, $"$1 {lsWord}");
-        s = RxSpeechCmdr().Replace(s, cmdrWord);
-        s = RxSpeechMultiSpace().Replace(s, " ").Trim();
+        if (s.AsSpan().IndexOfAnyInRange('0', '9') >= 0)
+        {
+            s = isEn
+                ? RxSpeechThousandsSep().Replace(s, "")
+                : RxSpeechEuroThousandsSep().Replace(s, "");
+            s = RxSpeechFractionTons().Replace(s, $"$1 {ofWord} $2 {tonsWord}");
+            s = RxSpeechCreditsPerHour().Replace(s, $"$1 {creditsWord} {perHourWord}");
+            s = RxSpeechCredits().Replace(s, $"$1 {creditsWord}");
+            s = RxSpeechTons().Replace(s, $"$1 {tonsWord}");
+            s = RxSpeechLightYears().Replace(s, $"$1 {lyWord}");
+            s = RxSpeechLightSeconds().Replace(s, $"$1 {lsWord}");
+        }
+        if (s.Contains("cmdr", StringComparison.OrdinalIgnoreCase))
+            s = RxSpeechCmdr().Replace(s, cmdrWord);
+        s = MultiWhitespaceRegex().Replace(s, " ").Trim();
         return s;
     }
 
     internal static string Truncate(string s, int max) =>
         string.IsNullOrWhiteSpace(s) ? "" : (s.Length <= max ? s : s[..max] + "...");
 
-    internal static string NormalizeVoiceMatchText(string text, string? wakeWord)
+    internal static string NormalizeVoiceMatchText(string text, string? wakeWord) =>
+        NormalizeVoiceMatchCore(text, wakeWord, stripFillers: true);
+
+    private static string NormalizeVoiceMatchCore(string text, string? wakeWord, bool stripFillers)
     {
         if (string.IsNullOrWhiteSpace(text))
             return "";
@@ -186,20 +253,25 @@ internal static partial class AiTextUtilities
         }
 
         string cleaned = MultiWhitespaceRegex().Replace(sb.ToString(), " ").Trim();
-        string normWake = string.IsNullOrWhiteSpace(wakeWord) ? "" : NormalizeVoiceMatchText(wakeWord, null);
+        if (!stripFillers && string.IsNullOrWhiteSpace(wakeWord))
+            return cleaned;
+
+        string normWake = string.IsNullOrWhiteSpace(wakeWord) ? "" : NormalizeVoiceMatchCore(wakeWord, null, stripFillers: false);
         string phonWake = string.IsNullOrEmpty(normWake) ? "" : NormalizePhonetic(normWake);
-        string[] leadingFillers = ["por favor ", "oye ", "eh ", "please ", "hey ", "ok ", "okay ", "bitte ", "dis ", "ei "];
 
         bool stripped;
         do
         {
             stripped = false;
-            foreach (string filler in leadingFillers)
+            if (stripFillers)
             {
-                if (cleaned.StartsWith(filler, StringComparison.Ordinal))
+                foreach (string filler in LeadingFillers)
                 {
-                    cleaned = cleaned[filler.Length..].TrimStart();
-                    stripped = true;
+                    if (cleaned.StartsWith(filler, StringComparison.Ordinal))
+                    {
+                        cleaned = cleaned[filler.Length..].TrimStart();
+                        stripped = true;
+                    }
                 }
             }
 
@@ -253,41 +325,54 @@ internal static partial class AiTextUtilities
         if (string.IsNullOrEmpty(a)) return b?.Length ?? 0;
         if (string.IsNullOrEmpty(b)) return a.Length;
 
-        int n = a.Length, m = b.Length;
-        int[] prev = new int[m + 1];
-        int[] curr = new int[m + 1];
-        for (int j = 0; j <= m; j++) prev[j] = j;
+        if (b.Length > a.Length)
+            (a, b) = (b, a);
 
-        for (int i = 1; i <= n; i++)
+        int n = a.Length, m = b.Length;
+        int[]? pooled = m > 128 ? ArrayPool<int>.Shared.Rent((m + 1) * 2) : null;
+        try
         {
-            curr[0] = i;
-            for (int j = 1; j <= m; j++)
+            Span<int> prev = pooled is null ? stackalloc int[m + 1] : pooled.AsSpan(0, m + 1);
+            Span<int> curr = pooled is null ? stackalloc int[m + 1] : pooled.AsSpan(m + 1, m + 1);
+            for (int j = 0; j <= m; j++) prev[j] = j;
+
+            for (int i = 1; i <= n; i++)
             {
-                int cost = a[i - 1] == b[j - 1] ? 0 : 1;
-                curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+                curr[0] = i;
+                for (int j = 1; j <= m; j++)
+                {
+                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                    curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+                }
+                curr.CopyTo(prev);
             }
-            (prev, curr) = (curr, prev);
+            return prev[m];
         }
-        return prev[m];
+        finally
+        {
+            if (pooled is not null)
+                ArrayPool<int>.Shared.Return(pooled);
+        }
     }
 
     internal static bool ContainsWakeWord(string transcript, string wakeWord)
     {
         if (string.IsNullOrWhiteSpace(transcript) || string.IsNullOrWhiteSpace(wakeWord))
             return false;
-        string normText = NormalizeVoiceMatchText(transcript, null);
-        string normWake = NormalizeVoiceMatchText(wakeWord, null);
-        if (string.IsNullOrWhiteSpace(normWake))
+        string normText = NormalizeVoiceMatchCore(transcript, null, stripFillers: true);
+        string normWake = NormalizeVoiceMatchCore(wakeWord, null, stripFillers: false);
+        if (string.IsNullOrWhiteSpace(normText) || string.IsNullOrWhiteSpace(normWake))
             return false;
-        if (normText.Contains(normWake, StringComparison.Ordinal))
+
+        if (ContainsWholePhrase(normText, normWake))
             return true;
 
         // Phonetic normalization + edit-distance <= 1 fallback for STT variants (e.g. Whisper transcribing "COVAS" as "cobas", "kovas", "copas")
         string phonWake = NormalizePhonetic(normWake);
-        if (string.IsNullOrWhiteSpace(phonWake))
+        if (phonWake.Length < 3)
             return false;
         string phonText = NormalizePhonetic(normText);
-        if (phonText.Contains(phonWake, StringComparison.Ordinal))
+        if (ContainsWholePhrase(phonText, phonWake))
             return true;
 
         if (phonWake.Length >= 4)
@@ -301,21 +386,44 @@ internal static partial class AiTextUtilities
         return false;
     }
 
-    internal static bool IsSilenceVoiceCommand(string text)
+    private static bool ContainsWholePhrase(string haystack, string phrase)
     {
-        string lower = NormalizeVoiceMatchText(text, null);
-        return lower is "silencio" or "callate" or "para" or "detente"
+        int idx = 0;
+        while ((idx = haystack.IndexOf(phrase, idx, StringComparison.Ordinal)) >= 0)
+        {
+            bool leftOk = idx == 0 || haystack[idx - 1] == ' ';
+            int after = idx + phrase.Length;
+            bool rightOk = after == haystack.Length || haystack[after] == ' ';
+            if (leftOk && rightOk)
+                return true;
+            idx++;
+        }
+        return false;
+    }
+
+    private static bool IsExactSilencePhrase(string lower) =>
+        lower is "silencio" or "callate" or "para" or "detente"
             or "stop" or "silence" or "shut up" or "quiet"
             or "tais toi" or "arrete" or "chut"
             or "ruhe" or "stopp" or "halt" or "still"
             or "cala" or "pare"
-            or "тихо" or "стоп" or "молчи"
-            || lower.EndsWith(" silencio", StringComparison.Ordinal)
-            || lower.EndsWith(" callate", StringComparison.Ordinal)
-            || lower.EndsWith(" stop", StringComparison.Ordinal)
-            || lower.EndsWith(" silence", StringComparison.Ordinal)
-            || lower.EndsWith(" ruhe", StringComparison.Ordinal)
-            || lower.EndsWith(" стоп", StringComparison.Ordinal);
+            or "тихо" or "стоп" or "молчи";
+
+    internal static bool IsSilenceVoiceCommand(string text, string? wakeWord = null)
+    {
+        string lower = NormalizeVoiceMatchText(text, wakeWord);
+        if (string.IsNullOrEmpty(lower))
+            return false;
+        if (IsExactSilencePhrase(lower))
+            return true;
+
+        // When no wakeWord was passed explicitly, still accept "<single-prefix-word> <silence-phrase>" (e.g. "COVAS arrête")
+        // without misclassifying full questions like "COVAS where is the nearest pit stop?".
+        int firstSpace = lower.IndexOf(' ');
+        if (firstSpace > 0)
+            return IsExactSilencePhrase(lower[(firstSpace + 1)..]);
+
+        return false;
     }
 
     internal static bool IsRepeatVoiceCommand(string text, string? wakeWord)
@@ -340,9 +448,22 @@ internal static partial class AiTextUtilities
             || lower.Contains("que hay en pantalla", StringComparison.Ordinal)
             || lower.Contains("look at my screen", StringComparison.Ordinal)
             || lower.Contains("analyze my screen", StringComparison.Ordinal)
+            || lower.Contains("analyse my screen", StringComparison.Ordinal)
             || lower.Contains("whats on my screen", StringComparison.Ordinal)
             || lower.Contains("what s on my screen", StringComparison.Ordinal)
-            || lower.Contains("what is on my screen", StringComparison.Ordinal);
+            || lower.Contains("what is on my screen", StringComparison.Ordinal)
+            || lower.Contains("regarde mon ecran", StringComparison.Ordinal)
+            || lower.Contains("analyse mon ecran", StringComparison.Ordinal)
+            || lower.Contains("que vois tu a l ecran", StringComparison.Ordinal)
+            || lower.Contains("schau auf meinen bildschirm", StringComparison.Ordinal)
+            || lower.Contains("analysiere meinen bildschirm", StringComparison.Ordinal)
+            || lower.Contains("was siehst du auf dem bildschirm", StringComparison.Ordinal)
+            || lower.Contains("посмотри на экран", StringComparison.Ordinal)
+            || lower.Contains("проанализируй экран", StringComparison.Ordinal)
+            || lower.Contains("что на экране", StringComparison.Ordinal)
+            || lower.Contains("olha minha tela", StringComparison.Ordinal)
+            || lower.Contains("analisa minha tela", StringComparison.Ordinal)
+            || lower.Contains("o que tem na tela", StringComparison.Ordinal);
     }
 
     internal static bool ContainsAny(string text, params string[] terms)
@@ -370,6 +491,12 @@ internal static partial class AiTextUtilities
              !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
         {
             error = "URL de endpoint inválida (usa http:// o https://).";
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(baseUri.UserInfo))
+        {
+            error = "URL de endpoint inválida (no se permiten credenciales en la URL).";
             return false;
         }
 

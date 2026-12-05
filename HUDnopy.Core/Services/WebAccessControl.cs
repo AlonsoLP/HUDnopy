@@ -44,6 +44,34 @@ internal sealed class WebAccessControl
         return trimmed;
     }
 
+    internal static string NormalizeRateLimitKey(string? remoteIp, out bool isLoopback)
+    {
+        isLoopback = false;
+        if (string.IsNullOrWhiteSpace(remoteIp))
+            return "unknown";
+        string trimmed = remoteIp.Trim();
+        if (IPAddress.TryParse(trimmed, out var parsed))
+        {
+            if (parsed.IsIPv4MappedToIPv6)
+                parsed = parsed.MapToIPv4();
+            isLoopback = IPAddress.IsLoopback(parsed);
+            if (!isLoopback && parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            {
+                Span<byte> bytes = stackalloc byte[16];
+                if (parsed.TryWriteBytes(bytes, out _))
+                {
+                    ushort g0 = (ushort)((bytes[0] << 8) | bytes[1]);
+                    ushort g1 = (ushort)((bytes[2] << 8) | bytes[3]);
+                    ushort g2 = (ushort)((bytes[4] << 8) | bytes[5]);
+                    ushort g3 = (ushort)((bytes[6] << 8) | bytes[7]);
+                    return string.Create(CultureInfo.InvariantCulture, $"{g0:x}:{g1:x}:{g2:x}:{g3:x}::/64");
+                }
+            }
+            return parsed.ToString();
+        }
+        return trimmed;
+    }
+
     /// <summary>
     /// Generates a new 8-digit session code and invalidates all existing session tokens.
     /// </summary>
@@ -104,14 +132,15 @@ internal sealed class WebAccessControl
     public bool TryLogin(string code, string remoteIp, out string? token, out bool blocked)
     {
         string ipKey = NormalizeIpKey(remoteIp);
+        string rateLimitKey = NormalizeRateLimitKey(remoteIp, out bool isLoopback);
         lock (_gate)
         {
             var now = DateTimeOffset.UtcNow;
             token = null;
 
-            if (!_attemptsByIp.TryGetValue(ipKey, out var state))
+            if (!_attemptsByIp.TryGetValue(rateLimitKey, out var state))
             {
-                if (_attemptsByIp.Count >= MaxTrackedIps)
+                if (!isLoopback && _attemptsByIp.Count >= MaxTrackedIps)
                 {
                     foreach (string stale in _attemptsByIp
                         .Where(kv => kv.Value.BlockedUntil <= now && (now - kv.Value.LastSeen).TotalMinutes >= 10)
@@ -137,7 +166,7 @@ internal sealed class WebAccessControl
                     }
                 }
                 state = new LoginAttemptState { LastSeen = now };
-                _attemptsByIp[ipKey] = state;
+                _attemptsByIp[rateLimitKey] = state;
             }
             state.LastSeen = now;
 

@@ -227,7 +227,10 @@ public sealed partial class AlertService
                 int systems = data.TryGetProperty("Systems", out var systemsElement) &&
                     systemsElement.ValueKind == JsonValueKind.Array
                     ? systemsElement.GetArrayLength()
-                    : 0;
+                    : (data.TryGetProperty("Discovered", out var discoveredElement) &&
+                       discoveredElement.ValueKind == JsonValueKind.Array
+                        ? discoveredElement.GetArrayLength()
+                        : 0);
                 double? earningsValue = GetJournalNumeric(data, "TotalEarnings");
                 string? earnings = earningsValue?.ToString("N0");
                 message = systems > 0
@@ -288,9 +291,10 @@ public sealed partial class AlertService
                     alert = null!;
                     return false;
                 }
+                string? rawStarClass = GetJournalRawText(data, "StarClass");
                 string? jumpStarClass = GetJournalText(data, "StarClass");
                 string? jumpTarget = GetJournalText(data, "StarSystem");
-                if (EliteFileWatcherService.IsHazardousStarClass(jumpStarClass))
+                if (EliteFileWatcherService.IsHazardousStarClass(rawStarClass))
                 {
                     alertId = "copilot-safety";
                     title = "Estrella peligrosa en destino";
@@ -301,7 +305,7 @@ public sealed partial class AlertService
                         jumpStarClass ?? "");
                     break;
                 }
-                if (EliteFileWatcherService.IsScoopableStarClass(jumpStarClass))
+                if (EliteFileWatcherService.IsScoopableStarClass(rawStarClass))
                 {
                     alertId = "scoopable-star";
                     title = "Estrella repostable en destino";
@@ -390,7 +394,7 @@ public sealed partial class AlertService
                 };
                 double? rewardValue = GetJournalNumeric(data, "Amount", "TotalReward", "Reward");
                 string? rewardAmount = rewardValue?.ToString("N0");
-                string? rewardType = GetJournalText(data, "Type", "Faction");
+                string? rewardType = GetJournalText(data, "Type", "AwardingFaction", "Target_Localised", "Target", "VictimFaction", "Faction");
                 message = string.Join(" · ", new[]
                 {
                     rewardType,
@@ -418,7 +422,7 @@ public sealed partial class AlertService
                 title = "Delito cometido";
                 severity = AlertSeverity.Warning;
                 string? crime = GetJournalText(data, "CrimeType_Localised", "CrimeType");
-                double? fineValue = GetJournalNumeric(data, "Fine");
+                double? fineValue = GetJournalNumeric(data, "Fine", "Bounty");
                 string? fine = fineValue?.ToString("N0");
                 message = string.Join(" · ", new[]
                 {
@@ -440,6 +444,7 @@ public sealed partial class AlertService
             case "MarketSell":
             case "CollectCargo":
             case "EjectCargo":
+            case "CargoTransfer":
             case "MarketTransfer":
             case "CargoDepot":
                 alertId = "cargo-activity";
@@ -449,11 +454,31 @@ public sealed partial class AlertService
                     "MarketSell" => "Carga vendida",
                     "CollectCargo" => "Carga recogida",
                     "EjectCargo" => "Carga expulsada",
-                    "MarketTransfer" => "Transferencia de carga",
+                    "CargoTransfer" or "MarketTransfer" => "Transferencia de carga",
                     _ => "Actividad de carga"
                 };
-                string? commodity = GetJournalText(data, "Type_Localised", "Commodity_Localised", "Type", "Commodity");
+                string? commodity = GetJournalText(data, "Type_Localised", "CargoType_Localised", "Commodity_Localised", "Type", "CargoType", "Commodity");
                 double? countValue = GetJournalNumeric(data, "Count");
+                if (eventType is "CargoTransfer" or "MarketTransfer" &&
+                    commodity is null &&
+                    data.TryGetProperty("Transfers", out var transfersElement) &&
+                    transfersElement.ValueKind == JsonValueKind.Array &&
+                    transfersElement.GetArrayLength() > 0)
+                {
+                    double totalTransferred = 0;
+                    int transferEntries = 0;
+                    foreach (var tr in transfersElement.EnumerateArray())
+                    {
+                        commodity ??= GetJournalText(tr, "Type_Localised", "Type");
+                        if (TryGetJournalNumber(tr, "Count", out double trCount) && trCount > 0)
+                            totalTransferred += trCount;
+                        transferEntries++;
+                    }
+                    if (commodity is not null && transferEntries > 1)
+                        commodity = $"{commodity} (+{transferEntries - 1})";
+                    if (!countValue.HasValue && totalTransferred > 0)
+                        countValue = totalTransferred;
+                }
                 string? count = countValue?.ToString("N0");
                 message = string.Join(" · ", new[]
                 {
@@ -468,7 +493,7 @@ public sealed partial class AlertService
                     "MarketSell" => "cargoSoldTitle",
                     "CollectCargo" => "cargoCollectedTitle",
                     "EjectCargo" => "cargoEjectedTitle",
-                    "MarketTransfer" => "cargoTransferTitle",
+                    "CargoTransfer" or "MarketTransfer" => "cargoTransferTitle",
                     _ => "cargoActivityTitle"
                 };
                 localization = commodity is not null
@@ -555,7 +580,7 @@ public sealed partial class AlertService
         return !string.IsNullOrWhiteSpace(text) ? text.Replace('_', ' ') : null;
     }
 
-    private static string? GetJournalText(JsonElement data, params string[] propertyNames)
+    private static string? GetJournalText(JsonElement data, params ReadOnlySpan<string> propertyNames)
     {
         foreach (string propertyName in propertyNames)
         {
@@ -570,7 +595,7 @@ public sealed partial class AlertService
     private static double? GetJournalNumeric(JsonElement data, string propertyName) =>
         TryGetJournalNumber(data, propertyName, out var amount) ? amount : null;
 
-    private static double? GetJournalNumeric(JsonElement data, params string[] propertyNames) =>
+    private static double? GetJournalNumeric(JsonElement data, params ReadOnlySpan<string> propertyNames) =>
         TryGetJournalNumber(data, propertyNames, out var amount) ? amount : null;
 
     private static bool TryGetJournalNumber(JsonElement data, string propertyName, out double number)
@@ -587,7 +612,7 @@ public sealed partial class AlertService
 
     private static bool TryGetJournalNumber(
         JsonElement data,
-        string[] propertyNames,
+        ReadOnlySpan<string> propertyNames,
         out double number)
     {
         foreach (string propertyName in propertyNames)

@@ -27,10 +27,28 @@ public sealed partial class AiCopilotService
     private static readonly FrozenSet<string> DangerousHandsFreeBindings = new[]
     {
         "EjectAllCargo",
+        "EjectAllCargo_Buggy",
         "SilentRunning",
         "ToggleButtonUpInput",
         "Macro:SilentEscape"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> VoiceMacroNegationWords = new[]
+    {
+        "no", "not", "dont", "never", "nunca", "jamas", "tampoco",
+        "pas", "jamais", "nicht", "kein", "keine", "nein",
+        "не", "нет", "никогда", "nao"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> VoiceMacroQuestionStarters = new[]
+    {
+        "porque", "por", "como", "cuando", "cuanto", "donde", "quien", "que", "cual",
+        "why", "how", "when", "where", "what", "which", "who", "should", "would", "could", "can", "do", "does", "did", "is", "are",
+        "pourquoi", "comment", "quand", "ou", "est",
+        "warum", "wie", "wann", "wo", "ist", "sind",
+        "почему", "как", "когда", "где", "кто", "что",
+        "quanto", "quando", "onde"
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     internal static bool IsDangerousHandsFreeAction(AppConfig cfg, string? actionId, int depth = 0)
     {
@@ -41,8 +59,9 @@ public sealed partial class AiCopilotService
         if (DangerousHandsFreeBindings.Contains(trimmed))
             return true;
 
+        // Fail closed when recursion depth limit is reached to prevent nested macro bypasses.
         if (depth >= 3)
-            return false;
+            return true;
 
         if (trimmed.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Contains(',', StringComparison.Ordinal))
@@ -122,22 +141,27 @@ public sealed partial class AiCopilotService
         }, token);
     }
 
-    private async Task<string> ProcessEmbeddedActionsAsync(
+    private async Task<(string CleanProse, string DisplayReply, bool ActionSpoke)> ProcessEmbeddedActionsAsync(
         AppConfig cfg,
         string rawReply,
         bool isHandsFree = false,
+        bool allowActions = true,
         CancellationToken ct = default)
     {
         // Always strip any residual [[QUERY:...]] tags and extract safe [[PROPOSE_CONFIG|...]] proposals
         string sanitized = AiTextUtilities.QueryTagRegex().Replace(rawReply, "").Trim();
         _proposalManager.ExtractConfigProposals(ref sanitized);
 
-        if (!cfg.AiAllowActions || !sanitized.Contains("ACTION", StringComparison.OrdinalIgnoreCase))
-            return AiTextUtilities.StripInternalTags(sanitized);
+        if (!allowActions || !cfg.AiAllowActions || !sanitized.Contains("ACTION", StringComparison.OrdinalIgnoreCase))
+        {
+            string cleanOnly = AiTextUtilities.StripInternalTags(sanitized);
+            return (cleanOnly, cleanOnly, false);
+        }
 
         var matches = AiTextUtilities.ActionCaptureRegex().Matches(sanitized);
-        string cleanText = AiTextUtilities.ActionTagRegex().Replace(sanitized, "").Trim();
+        string cleanText = AiTextUtilities.StripInternalTags(AiTextUtilities.ActionTagRegex().Replace(sanitized, ""));
         var actionLogs = new List<string>();
+        bool actionSpoke = false;
 
         foreach (Match m in matches.Cast<Match>().Take(8))
         {
@@ -153,21 +177,26 @@ public sealed partial class AiCopilotService
                         actionLogs.Add($"🛡 Seguridad manos libres: '{param}' bloqueado (usa Push-to-Talk o teclado para confirmar).");
                         break;
                     }
-                    var (ok, msg) = await _inputSimulator.ExecuteActionAsync(param, ct);
+                    var (ok, msg) = await _inputSimulator.ExecuteActionAsync(param, ct).ConfigureAwait(false);
                     actionLogs.Add(ok ? $"⚡ {msg}" : $"⚠ {msg}");
                     break;
 
                 case "GALNET_READ":
                     {
                         if (_galnetService.Articles.Count == 0)
-                            await _galnetService.RefreshAsync(cfg.InterfaceLanguage);
+                            await _galnetService.RefreshAsync(cfg.InterfaceLanguage, ct).ConfigureAwait(false);
+                        var articlesSnapshot = _galnetService.Articles.ToList();
                         int idx = int.TryParse(param, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n - 1 : 0;
-                        if (idx >= 0 && idx < _galnetService.Articles.Count)
+                        if (idx >= 0 && idx < articlesSnapshot.Count)
                         {
-                            var art = _galnetService.Articles[idx];
+                            var art = articlesSnapshot[idx];
                             string fullText = $"{art.Title}. {art.Body}";
                             if (cfg.AiSpeakReplies)
+                            {
                                 _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(fullText, cfg.InterfaceLanguage));
+                                _lastSpokenReply = fullText;
+                                actionSpoke = true;
+                            }
                             actionLogs.Add($"📰 GalNet #{idx + 1}: {art.Title}\n{art.Body}");
                         }
                         else
@@ -191,7 +220,7 @@ public sealed partial class AiCopilotService
                     else
                     {
                         var state = _fileWatcher.State;
-                        var (sOk, results, sMsg) = await _spanshService.SearchNearestServicesAsync(param, state.CurrentSystem, state.StarPos);
+                        var (sOk, results, sMsg) = await _spanshService.SearchNearestServicesAsync(param, state.CurrentSystem, state.StarPos, ct: ct).ConfigureAwait(false);
                         if (sOk && results.Count > 0)
                         {
                             var top = results[0];
@@ -290,6 +319,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "WISHLIST_CLEAR":
+                    if (isHandsFree)
+                    {
+                        actionLogs.Add("🛡 Seguridad manos libres: 'WISHLIST_CLEAR' bloqueado (usa Push-to-Talk o teclado para confirmar).");
+                        break;
+                    }
                     lock (ConfigService.StateSyncRoot)
                         _configService.Current.EngineeringWishlistBlueprints?.Clear();
                     _configService.Save();
@@ -313,14 +347,14 @@ public sealed partial class AiCopilotService
                         string? lastError = null;
                         foreach (string step in seq)
                         {
-                            var (pipOk, pipMsg) = await _inputSimulator.ExecuteActionAsync(step, ct);
+                            var (pipOk, pipMsg) = await _inputSimulator.ExecuteActionAsync(step, ct).ConfigureAwait(false);
                             if (!pipOk)
                             {
                                 allOk = false;
                                 lastError = pipMsg;
                                 break;
                             }
-                            await Task.Delay(65, ct);
+                            await Task.Delay(65, ct).ConfigureAwait(false);
                         }
                         actionLogs.Add(allOk
                             ? $"⚡ Pips configurados: {preset}"
@@ -331,12 +365,19 @@ public sealed partial class AiCopilotService
                 case "MINING_FILTER":
                     {
                         string[] mfParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
-                        if (mfParts.Length >= 1 && !string.IsNullOrWhiteSpace(mfParts[0]))
-                            _configService.Current.MiningTargetMinerals = mfParts[0];
-                        if (mfParts.Length == 2 && int.TryParse(mfParts[1].TrimEnd('%'), NumberStyles.Integer, CultureInfo.InvariantCulture, out int minPct))
-                            _configService.Current.MiningMinPercent = Math.Clamp(minPct, 1, 100);
+                        string mineralsDisplay;
+                        int minPercentDisplay;
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            if (mfParts.Length >= 1 && !string.IsNullOrWhiteSpace(mfParts[0]))
+                                _configService.Current.MiningTargetMinerals = mfParts[0];
+                            if (mfParts.Length == 2 && int.TryParse(mfParts[1].TrimEnd('%'), NumberStyles.Integer, CultureInfo.InvariantCulture, out int minPct))
+                                _configService.Current.MiningMinPercent = Math.Clamp(minPct, 5, 80);
+                            mineralsDisplay = _configService.Current.MiningTargetMinerals;
+                            minPercentDisplay = _configService.Current.MiningMinPercent;
+                        }
                         _configService.Save();
-                        actionLogs.Add($"⛏ Filtro minería: {_configService.Current.MiningTargetMinerals} (≥{_configService.Current.MiningMinPercent}%)");
+                        actionLogs.Add($"⛏ Filtro minería: {mineralsDisplay} (≥{minPercentDisplay}%)");
                         break;
                     }
 
@@ -448,7 +489,7 @@ public sealed partial class AiCopilotService
 
                 case "DELAY":
                     if (int.TryParse(param, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
-                        await Task.Delay(Math.Clamp(ms, 100, 5000), ct);
+                        await Task.Delay(Math.Clamp(ms, 100, 5000), ct).ConfigureAwait(false);
                     break;
 
                 case "NOTE":
@@ -465,7 +506,13 @@ public sealed partial class AiCopilotService
                         _configService.Save();
                         _fileWatcher.SyncCurrentSystemNote();
                         if (_configService.Current.EnableEdsmSync)
-                            _ = _communitySync.SetEdsmSystemCommentAsync(sys, param);
+                        {
+                            _ = _communitySync.SetEdsmSystemCommentAsync(sys, param, ct).ContinueWith(
+                                t => AppDiagnosticsLogger.ExternalFailure("AI Copilot EDSM Note", $"Failed updating EDSM comment for {sys}.", t.Exception!.GetBaseException()),
+                                CancellationToken.None,
+                                TaskContinuationOptions.OnlyOnFaulted,
+                                TaskScheduler.Default);
+                        }
                         actionLogs.Add($"📝 Nota guardada en {sys}.");
                     }
                     break;
@@ -473,7 +520,7 @@ public sealed partial class AiCopilotService
                 case "DISCORD":
                     if (_discord is not null && !string.IsNullOrWhiteSpace(param))
                     {
-                        var (dOk, dMsg) = await _discord.SendWebhookAsync("🛰 COVAS Report", param);
+                        var (dOk, dMsg) = await _discord.SendWebhookAsync("🛰 COVAS Report", param, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(dOk ? $"📨 {dMsg}" : $"⚠ {dMsg}");
                     }
                     break;
@@ -487,7 +534,7 @@ public sealed partial class AiCopilotService
                         string body = mode == "ship"
                             ? $"**Ship:** {st.ShipType} ({st.ShipName} / {st.ShipIdent})\n**System:** `{st.CurrentSystem}`{(string.IsNullOrWhiteSpace(st.StationName) ? "" : $" — {st.StationName}")}\n**Hull:** {st.HullHealth:0}% | **Fuel:** {st.FuelMain:0.0}/{st.FuelMax:0.0} t | **Cargo:** {st.CargoUsed}/{st.CargoCapacity} t | **Credits:** {st.Credits:N0} CR"
                             : $"**System:** `{st.CurrentSystem}` | **Ship:** {st.ShipType}\n**Net Credits:** {st.SessionStats.NetCredits:+#,0;-#,0;0} CR ({st.SessionStats.CreditsPerHour:N0} CR/h)\n**Systems:** {st.SessionStats.SystemsVisited} ({st.SessionStats.TotalDistanceLy:0.0} LY) | **Scans:** {st.SessionStats.BodiesScanned} | **Exobiology:** {st.SessionStats.OrganicsAnalysed} | **Missions:** {st.SessionStats.MissionsCompleted}";
-                        var (dsOk, dsMsg) = await _discord.SendWebhookAsync(title, body);
+                        var (dsOk, dsMsg) = await _discord.SendWebhookAsync(title, body, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(dsOk ? $"📨 {dsMsg}" : $"⚠ {dsMsg}");
                     }
                     break;
@@ -495,17 +542,22 @@ public sealed partial class AiCopilotService
                 case "DISCORD_EXPEDITION":
                     if (_discord is not null)
                     {
-                        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100);
+                        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: ct).ConfigureAwait(false);
                         string body = $"**Journals:** {exp.JournalsScanned:N0} | **Jumps:** {exp.TotalJumps:N0} ({exp.TotalDistanceLy:N1} LY)\n**Unique Systems:** {exp.UniqueSystems:N0} | **ELW/WW/AW:** {exp.EarthLikeWorlds}/{exp.WaterWorlds}/{exp.AmmoniaWorlds}\n**Exobiology:** {exp.OrganicsAnalysed:N0} | **Missions:** {exp.MissionsCompleted:N0} | **Earnings:** {exp.TotalBountiesAndSalesCredits:N0} CR";
-                        var (deOk, deMsg) = await _discord.SendWebhookAsync($"🧭 {_fileWatcher.State.CommanderName} — Expedition Report", body, 0x3498DB);
+                        var (deOk, deMsg) = await _discord.SendWebhookAsync($"🧭 {_fileWatcher.State.CommanderName} — Expedition Report", body, 0x3498DB, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(deOk ? $"📨 {deMsg}" : $"⚠ {deMsg}");
                     }
                     break;
 
                 case "DISCORD_SCREENSHOT":
+                    if (isHandsFree)
+                    {
+                        actionLogs.Add("🛡 Seguridad manos libres: 'DISCORD_SCREENSHOT' bloqueado (usa Push-to-Talk o teclado para confirmar).");
+                        break;
+                    }
                     if (_discord is not null)
                     {
-                        byte[]? shot = CapturePrimaryScreenJpeg(maxWidth: 1600, jpegQuality: 84);
+                        byte[]? shot = await Task.Run(() => CapturePrimaryScreenJpeg(maxWidth: 1600, jpegQuality: 84), ct).ConfigureAwait(false);
                         if (shot is { Length: > 0 })
                         {
                             var st = _fileWatcher.State;
@@ -514,7 +566,7 @@ public sealed partial class AiCopilotService
                                 : $"{param}\n\n";
                             string loc = !string.IsNullOrWhiteSpace(st.BodyName) ? $"{st.CurrentSystem} · {st.BodyName}" : st.CurrentSystem;
                             string desc = $"{caption}**System:** `{loc}` | **Ship:** {st.ShipType} ({st.ShipName}) | **CMDR:** {st.CommanderName}";
-                            var (ssOk, ssMsg) = await _discord.SendWebhookWithImageAsync($"📸 {st.CommanderName} — Cockpit Capture", desc, shot);
+                            var (ssOk, ssMsg) = await _discord.SendWebhookWithImageAsync($"📸 {st.CommanderName} — Cockpit Capture", desc, shot, ct: ct).ConfigureAwait(false);
                             actionLogs.Add(ssOk ? $"📸 {ssMsg}" : $"⚠ {ssMsg}");
                         }
                         else
@@ -535,7 +587,7 @@ public sealed partial class AiCopilotService
                                 : "";
                             string svcs = st.CarrierServices.Count > 0 ? $"\n**Services:** {string.Join(", ", st.CarrierServices)}" : "";
                             string body = $"**System:** `{fc.System}` | **Tritium:** {fc.Fuel?.ToString() ?? "?"} t\n**Free Space:** {fc.FreeSpace?.ToString("N0") ?? "?"}/{fc.Capacity?.ToString("N0") ?? "?"} t | **Balance:** {fc.Balance?.ToString("N0") ?? "?"} CR{depLine}{svcs}";
-                            var (dcOk, dcMsg) = await _discord.SendWebhookAsync($"🚢 {fc.Name} [{fc.Callsign}] — Carrier Status", body, 0xFF7100);
+                            var (dcOk, dcMsg) = await _discord.SendWebhookAsync($"🚢 {fc.Name} [{fc.Callsign}] — Carrier Status", body, 0xFF7100, ct: ct).ConfigureAwait(false);
                             actionLogs.Add(dcOk ? $"📨 {dcMsg}" : $"⚠ {dcMsg}");
                         }
                         else
@@ -571,7 +623,7 @@ public sealed partial class AiCopilotService
                         }
                         if (body.Length > 4096)
                             body = body[..4096];
-                        var (dbOk, dbMsg) = await _discord.SendWebhookAsync($"🛠 {st.CommanderName} — Ship Loadout", body, 0x9B59B6);
+                        var (dbOk, dbMsg) = await _discord.SendWebhookAsync($"🛠 {st.CommanderName} — Ship Loadout", body, 0x9B59B6, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(dbOk ? $"📨 {dbMsg}" : $"⚠ {dbMsg}");
                     }
                     break;
@@ -642,7 +694,7 @@ public sealed partial class AiCopilotService
                 case "CAPI_SYNC":
                     if (_frontierCapi is not null)
                     {
-                        var (cOk, cMsg) = await _frontierCapi.SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked);
+                        var (cOk, cMsg) = await _frontierCapi.SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(cOk ? $"🔄 {cMsg}" : $"⚠ {cMsg}");
                     }
                     break;
@@ -650,7 +702,7 @@ public sealed partial class AiCopilotService
                 case "CAPI_JOURNAL":
                     if (_frontierCapi is not null)
                     {
-                        var (jOk, _, jMsg) = await _frontierCapi.FetchJournalHistoryAsync();
+                        var (jOk, _, jMsg) = await _frontierCapi.FetchJournalHistoryAsync(ct: ct).ConfigureAwait(false);
                         actionLogs.Add(jOk ? $"📜 {jMsg}" : $"⚠ {jMsg}");
                     }
                     break;
@@ -658,7 +710,7 @@ public sealed partial class AiCopilotService
                 case "BGS_REFRESH":
                     if (_eliteBgsWatchlist is not null)
                     {
-                        var (bOk, _, bMsg) = await _eliteBgsWatchlist.RefreshAsync();
+                        var (bOk, _, bMsg) = await _eliteBgsWatchlist.RefreshAsync(ct).ConfigureAwait(false);
                         actionLogs.Add(bOk ? $"🏛 {bMsg}" : $"⚠ {bMsg}");
                     }
                     break;
@@ -666,7 +718,7 @@ public sealed partial class AiCopilotService
                 case "DSSA_FIND":
                     if (_edastroCanonn is not null)
                     {
-                        var (dsOk, carriers, dsMsg) = await _edastroCanonn.GetNearestDssaCarriersAsync();
+                        var (dsOk, carriers, dsMsg) = await _edastroCanonn.GetNearestDssaCarriersAsync(ct: ct).ConfigureAwait(false);
                         if (dsOk && carriers.Count > 0)
                         {
                             var top = carriers[0];
@@ -686,7 +738,7 @@ public sealed partial class AiCopilotService
                         string[] aParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
                         string comm = aParts.Length > 0 ? aParts[0] : "";
                         string mode = aParts.Length > 1 && aParts[1].Equals("buy", StringComparison.OrdinalIgnoreCase) ? "buy" : "sell";
-                        var (aOk, offers, aMsg) = await _ardentMarket.SearchCommodityAsync(comm, mode);
+                        var (aOk, offers, aMsg) = await _ardentMarket.SearchCommodityAsync(comm, mode, ct: ct).ConfigureAwait(false);
                         if (aOk && offers.Count > 0)
                         {
                             var best = offers[0];
@@ -701,7 +753,7 @@ public sealed partial class AiCopilotService
 
                 case "GALAXY_REFRESH":
                     {
-                        var snap = await _galaxyStatus.RefreshAsync();
+                        var snap = await _galaxyStatus.RefreshAsync(ct).ConfigureAwait(false);
                         actionLogs.Add($"🌌 Servidor: {snap.ServerMessage} | BGS Tick: {(snap.LastBgsTickUtc?.ToString("yyyy-MM-dd HH:mm") ?? "?")}Z");
                         break;
                     }
@@ -762,7 +814,11 @@ public sealed partial class AiCopilotService
                         else if (radioArg.Equals("play", StringComparison.OrdinalIgnoreCase) ||
                                  radioArg.Equals("on", StringComparison.OrdinalIgnoreCase))
                         {
-                            _ = CockpitRadio.PlayAsync();
+                            _ = CockpitRadio.PlayAsync().ContinueWith(
+                                t => AppDiagnosticsLogger.ExternalFailure("AI Copilot Radio", "Failed starting cockpit radio playback.", t.Exception!.GetBaseException()),
+                                CancellationToken.None,
+                                TaskContinuationOptions.OnlyOnFaulted,
+                                TaskScheduler.Default);
                             actionLogs.Add("📻 Reproduciendo radio de cabina.");
                         }
                         else
@@ -772,7 +828,11 @@ public sealed partial class AiCopilotService
                                 st.Name.Contains(radioArg, StringComparison.OrdinalIgnoreCase));
                             if (match is not null)
                             {
-                                _ = CockpitRadio.PlayAsync(match.Id);
+                                _ = CockpitRadio.PlayAsync(match.Id).ContinueWith(
+                                    t => AppDiagnosticsLogger.ExternalFailure("AI Copilot Radio", $"Failed tuning station {match.Name}.", t.Exception!.GetBaseException()),
+                                    CancellationToken.None,
+                                    TaskContinuationOptions.OnlyOnFaulted,
+                                    TaskScheduler.Default);
                                 actionLogs.Add($"📻 Sintonizando {match.Name}.");
                             }
                             else
@@ -786,16 +846,35 @@ public sealed partial class AiCopilotService
         }
 
         if (actionLogs.Count == 0)
-            return cleanText;
+            return (cleanText, cleanText, actionSpoke);
 
-        return string.IsNullOrWhiteSpace(cleanText)
-            ? string.Join("\n", actionLogs)
-            : $"{cleanText}\n\n{string.Join("\n", actionLogs)}";
+        string joined = string.Join("\n", actionLogs);
+        string displayReply = string.IsNullOrWhiteSpace(cleanText)
+            ? joined
+            : $"{cleanText}\n\n{joined}";
+        return (cleanText, displayReply, actionSpoke);
     }
 
-    // =========================================================================
-    // Zero-LLM Voice Macros & Instant Cockpit Telemetry Replies
-    // =========================================================================
+    private static bool ShouldRejectVoiceMacroInput(string rawPrompt, string normalizedInput)
+    {
+        if (rawPrompt.Contains('?', StringComparison.Ordinal) || rawPrompt.Contains('¿', StringComparison.Ordinal))
+            return true;
+
+        string[] words = normalizedInput.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0)
+            return true;
+
+        if (VoiceMacroQuestionStarters.Contains(words[0]))
+            return true;
+
+        foreach (string w in words)
+        {
+            if (VoiceMacroNegationWords.Contains(w))
+                return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Checks whether the commander's input matches an instant zero-LLM voice macro and executes it immediately.
@@ -803,7 +882,10 @@ public sealed partial class AiCopilotService
     private async Task<(bool Matched, string Reply)> TryExecuteVoiceMacroAsync(
         AppConfig cfg,
         string rawPrompt,
-        bool isHandsFree = false)
+        string? preNormalizedInput = null,
+        bool isHandsFree = false,
+        bool speakOverride = true,
+        CancellationToken ct = default)
     {
         List<VoiceMacroDefinition>? macrosSnapshot;
         lock (ConfigService.StateSyncRoot)
@@ -812,10 +894,13 @@ public sealed partial class AiCopilotService
         if (macrosSnapshot is not { Count: > 0 } || string.IsNullOrWhiteSpace(rawPrompt))
             return (false, "");
 
-        string normalizedInput = AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord);
-        if (string.IsNullOrWhiteSpace(normalizedInput))
+        string normalizedInput = string.IsNullOrWhiteSpace(preNormalizedInput)
+            ? AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord)
+            : preNormalizedInput;
+        if (string.IsNullOrWhiteSpace(normalizedInput) || ShouldRejectVoiceMacroInput(rawPrompt, normalizedInput))
             return (false, "");
 
+        int inputWordCount = normalizedInput.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
         VoiceMacroDefinition? match = null;
         foreach (var macro in macrosSnapshot)
         {
@@ -829,9 +914,11 @@ public sealed partial class AiCopilotService
                 if (string.IsNullOrWhiteSpace(normAlias))
                     continue;
 
-                if (normalizedInput.Equals(normAlias, StringComparison.Ordinal) ||
-                    normalizedInput.StartsWith(normAlias + " ", StringComparison.Ordinal) ||
-                    normalizedInput.EndsWith(" " + normAlias, StringComparison.Ordinal))
+                int aliasWordCount = normAlias.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+                if (inputWordCount <= aliasWordCount + 1 &&
+                    (normalizedInput.Equals(normAlias, StringComparison.Ordinal) ||
+                     normalizedInput.StartsWith(normAlias + " ", StringComparison.Ordinal) ||
+                     normalizedInput.EndsWith(" " + normAlias, StringComparison.Ordinal)))
                 {
                     match = macro;
                     break;
@@ -867,28 +954,41 @@ public sealed partial class AiCopilotService
         }
 
         var logs = new List<string>();
+        int totalDelayMs = 0;
         foreach (string step in steps)
         {
+            ct.ThrowIfCancellationRequested();
             if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
             {
                 if (int.TryParse(step["DELAY:".Length..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
-                    await Task.Delay(Math.Clamp(ms, 50, 5000));
+                {
+                    int clamped = Math.Clamp(ms, 50, 5000);
+                    int waitMs = Math.Min(clamped, Math.Max(0, 15_000 - totalDelayMs));
+                    if (waitMs > 0)
+                    {
+                        totalDelayMs += waitMs;
+                        await Task.Delay(waitMs, ct).ConfigureAwait(false);
+                    }
+                }
                 continue;
             }
 
-            var (ok, msg) = await _inputSimulator.ExecuteActionAsync(step);
+            var (ok, msg) = await _inputSimulator.ExecuteActionAsync(step, ct).ConfigureAwait(false);
             logs.Add(ok ? $"⚡ {msg}" : $"⚠ {msg}");
             if (!ok)
                 break;
-            await Task.Delay(75);
+            await Task.Delay(75, ct).ConfigureAwait(false);
         }
 
         string spoken = !string.IsNullOrWhiteSpace(match.SpokenConfirmation)
             ? match.SpokenConfirmation.Trim()
             : $"Macro ejecutada: {match.TriggerPhrase.Split(',')[0].Trim()}.";
 
-        if (cfg.AiSpeakReplies)
+        if (speakOverride && cfg.AiSpeakReplies)
+        {
             _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(spoken, cfg.InterfaceLanguage));
+            _lastSpokenReply = spoken;
+        }
 
         string reply = logs.Count > 0 ? $"{spoken}\n\n{string.Join("\n", logs)}" : spoken;
         return (true, reply);
@@ -897,9 +997,14 @@ public sealed partial class AiCopilotService
     /// <summary>
     /// Answers ultra-frequent single-stat cockpit voice queries in 0 ms / 0 LLM tokens.
     /// </summary>
-    private (bool Matched, string Reply) TryAnswerInstantTelemetryQuery(AppConfig cfg, string rawPrompt)
+    private (bool Matched, string Reply) TryAnswerInstantTelemetryQuery(
+        AppConfig cfg,
+        string rawPrompt,
+        string? preNormalizedInput = null)
     {
-        string norm = AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord);
+        string norm = string.IsNullOrWhiteSpace(preNormalizedInput)
+            ? AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord)
+            : preNormalizedInput;
         if (string.IsNullOrWhiteSpace(norm))
             return (false, "");
 
@@ -1006,7 +1111,8 @@ public sealed partial class AiCopilotService
             or "target" or "current target" or "target status"
             or "cible" or "ziel" or "цель" or "alvo")
         {
-            if (s.CurrentTarget is null || string.IsNullOrWhiteSpace(s.CurrentTarget.PilotName))
+            if (s.CurrentTarget is null ||
+                (string.IsNullOrWhiteSpace(s.CurrentTarget.Ship) && string.IsNullOrWhiteSpace(s.CurrentTarget.PilotName)))
                 return (true, ops["covasInstantNoTarget"]);
             return (true, _queryExecutor.QueryCurrentTargetReport());
         }

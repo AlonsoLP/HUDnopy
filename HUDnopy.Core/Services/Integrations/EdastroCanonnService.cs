@@ -12,6 +12,7 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -46,10 +47,15 @@ public sealed class EdastroCanonnService : IDisposable
     private readonly SemaphoreSlim _dssaLock = new(1, 1);
     private readonly SemaphoreSlim _canonnGate = new(2, 2);
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _lifetimeToken;
+    private readonly Lock _dedupLock = new();
+    private readonly HashSet<string> _uploadedCanonnKeys = new(StringComparer.Ordinal);
+    private readonly Queue<string> _uploadedCanonnQueue = new();
 
     private List<DssaCarrierItem> _cachedDssa = new();
     private long _dssaFetchedAtUtcTicks;
     private long _dssaRetryAfterUtcTicks;
+    private long _canonnCooldownUntilTicks;
     private int _canonnPendingCount;
     private int _canonnUploadedCount;
     private int _disposed;
@@ -67,7 +73,8 @@ public sealed class EdastroCanonnService : IDisposable
         _fileWatcher = fileWatcher;
         _gameEvents = gameEvents;
 
-        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15));
+        _lifetimeToken = _disposeCts.Token;
+        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
     }
@@ -81,10 +88,13 @@ public sealed class EdastroCanonnService : IDisposable
             return;
 
         var state = _fileWatcher.State;
-        if (state.IsLegacyGalaxy)
+        if (state.IsLegacyGalaxy || CommunitySyncHelpers.IsBetaVersion(state))
             return;
 
         if (!CanonnSupportedEvents.Contains(gameEvent.EventType))
+            return;
+
+        if (gameEvent.EventType == "FSSSignalDiscovered" && !IsScientificFssSignal(gameEvent.Data))
             return;
 
         if (!HttpClientHeaderDefaults.IsValidCommanderName(state.CommanderName) ||
@@ -93,13 +103,53 @@ public sealed class EdastroCanonnService : IDisposable
             !starPos.All(double.IsFinite))
             return;
 
+        string dedupKey = BuildCanonnDedupKey(gameEvent, state);
+        lock (_dedupLock)
+        {
+            if (!_uploadedCanonnKeys.Add(dedupKey))
+                return;
+            _uploadedCanonnQueue.Enqueue(dedupKey);
+            while (_uploadedCanonnQueue.Count > 512)
+                _uploadedCanonnKeys.Remove(_uploadedCanonnQueue.Dequeue());
+        }
+
         if (Interlocked.Increment(ref _canonnPendingCount) > 20)
         {
             Interlocked.Decrement(ref _canonnPendingCount);
             return;
         }
 
-        _ = UploadCanonnEventAsync(gameEvent, state);
+        _ = Task.Run(() => UploadCanonnEventAsync(gameEvent, state));
+    }
+
+    private static bool IsScientificFssSignal(JsonElement data)
+    {
+        if (data.TryGetProperty("IsStation", out var st) && st.ValueKind == JsonValueKind.True)
+            return false;
+
+        if (data.TryGetProperty("USSType", out var uss) && uss.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(uss.GetString()))
+            return false;
+
+        string? signalType = GetStr(data, "SignalType");
+        if (!string.IsNullOrEmpty(signalType) &&
+            (signalType.Equals("FleetCarrier", StringComparison.OrdinalIgnoreCase) ||
+             signalType.Contains("Station", StringComparison.OrdinalIgnoreCase) ||
+             signalType.Equals("Outpost", StringComparison.OrdinalIgnoreCase) ||
+             signalType.Equals("MegaShip", StringComparison.OrdinalIgnoreCase) ||
+             signalType.Equals("USS", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static string BuildCanonnDedupKey(GameJournalEvent gameEvent, ShipState state)
+    {
+        string timestamp = GetStr(gameEvent.Data, "timestamp") ?? gameEvent.Timestamp.ToString("O");
+        string name = GetStr(gameEvent.Data, "Name") ?? GetStr(gameEvent.Data, "SignalName") ?? GetStr(gameEvent.Data, "BodyName") ?? "";
+        return $"{gameEvent.EventType}|{state.SystemAddress}|{timestamp}|{name}";
     }
 
     /// <summary>
@@ -169,10 +219,14 @@ public sealed class EdastroCanonnService : IDisposable
             nowPreTicks < retryPreTicks)
             return;
 
+        CancellationTokenSource? linkedCts = null;
         bool acquired = false;
         try
         {
-            await _dssaLock.WaitAsync(ct);
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            await _dssaLock.WaitAsync(effectiveCt).ConfigureAwait(false);
             acquired = true;
             long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
             var cached = Volatile.Read(ref _cachedDssa);
@@ -183,15 +237,15 @@ public sealed class EdastroCanonnService : IDisposable
                 nowTicks < retryTicks)
                 return;
 
-            using var resp = await _httpClient.GetAsync(EdastroDssaUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await _httpClient.GetAsync(EdastroDssaUrl, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 Interlocked.Exchange(ref _dssaRetryAfterUtcTicks, DateTimeOffset.UtcNow.UtcTicks + DssaFailureCooldown.Ticks);
                 return;
             }
 
-            string json = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 10 * 1024 * 1024, ct);
-            var parsed = ParseDssaJson(json);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 10 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
+            var parsed = ParseDssaJsonElement(doc.RootElement);
             if (parsed.Count > 0)
             {
                 Volatile.Write(ref _cachedDssa, parsed);
@@ -207,13 +261,16 @@ public sealed class EdastroCanonnService : IDisposable
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (ObjectDisposedException)
         {
         }
         catch (Exception ex)
         {
             Interlocked.Exchange(ref _dssaRetryAfterUtcTicks, DateTimeOffset.UtcNow.UtcTicks + DssaFailureCooldown.Ticks);
-            AppDiagnosticsLogger.Warn("EDAstro", $"DSSA directory fetch failed: {ex.Message}");
+            AppDiagnosticsLogger.Warn("EDAstro", $"DSSA directory fetch failed: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
@@ -221,6 +278,7 @@ public sealed class EdastroCanonnService : IDisposable
             {
                 try { _dssaLock.Release(); } catch (ObjectDisposedException) { }
             }
+            linkedCts?.Dispose();
         }
     }
 
@@ -253,11 +311,23 @@ public sealed class EdastroCanonnService : IDisposable
 
     internal static List<DssaCarrierItem> ParseDssaJson(string json)
     {
-        var list = new List<DssaCarrierItem>();
         try
         {
             using var doc = JsonDocument.Parse(json);
-            JsonElement arr = doc.RootElement;
+            return ParseDssaJsonElement(doc.RootElement);
+        }
+        catch
+        {
+            return new List<DssaCarrierItem>();
+        }
+    }
+
+    internal static List<DssaCarrierItem> ParseDssaJsonElement(JsonElement root)
+    {
+        var list = new List<DssaCarrierItem>();
+        try
+        {
+            JsonElement arr = root;
             if (arr.ValueKind == JsonValueKind.Object && arr.TryGetProperty("carriers", out var inner))
                 arr = inner;
             if (arr.ValueKind != JsonValueKind.Array)
@@ -310,9 +380,12 @@ public sealed class EdastroCanonnService : IDisposable
         bool gateAcquired = false;
         try
         {
-            await _canonnGate.WaitAsync(_disposeCts.Token);
+            await _canonnGate.WaitAsync(_lifetimeToken).ConfigureAwait(false);
             gateAcquired = true;
             if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            if (Interlocked.Read(ref _canonnCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
                 return;
 
             string cmdr = HttpClientHeaderDefaults.CleanCommanderName(state.CommanderName);
@@ -322,6 +395,7 @@ public sealed class EdastroCanonnService : IDisposable
                 !sp.All(double.IsFinite))
                 return;
 
+            var sanitizedEvent = CommunitySyncHelpers.SanitizeElementToDictionary(gameEvent.Data);
             var payload = new
             {
                 gameState = new
@@ -331,16 +405,23 @@ public sealed class EdastroCanonnService : IDisposable
                     systemCoordinates = sp,
                     bodyName = state.BodyName,
                     clientVersion = $"{HttpClientHeaderDefaults.ProductName} {HttpClientHeaderDefaults.ProductVersion}",
-                    isBeta = false,
+                    isBeta = CommunitySyncHelpers.IsBetaVersion(state),
                     isOdyssey = state.IsOdyssey
                 },
-                rawEvent = gameEvent.Data,
+                rawEvent = sanitizedEvent,
                 cmdrName = cmdr
             };
 
             string json = JsonSerializer.Serialize(payload);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.PostAsync(CanonnPostEventUrl, content, _disposeCts.Token);
+            using var resp = await HttpClientHeaderDefaults.PostHeadersReadAsync(_httpClient, CanonnPostEventUrl, content, _lifetimeToken).ConfigureAwait(false);
+            if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+            {
+                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
+                    ?? TimeSpan.FromSeconds(15);
+                Interlocked.Exchange(ref _canonnCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                return;
+            }
             if (resp.IsSuccessStatusCode)
             {
                 int count = Interlocked.Increment(ref _canonnUploadedCount);

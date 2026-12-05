@@ -42,8 +42,10 @@ internal sealed partial class TelemetryStateEngine
         _state.Health = TryGetStatusDouble(root, "Health");
         _state.TemperatureKelvin = TryGetStatusDouble(root, "Temperature");
         _state.Gravity = TryGetStatusDouble(root, "Gravity");
-        _state.SelectedWeapon = root.TryGetProperty("SelectedWeapon", out var weaponProp) &&
-            weaponProp.ValueKind == JsonValueKind.String ? weaponProp.GetString() ?? "" : "";
+        string weaponLoc = ReadJsonString(root, "SelectedWeapon_Localised");
+        _state.SelectedWeapon = !string.IsNullOrWhiteSpace(weaponLoc)
+            ? weaponLoc
+            : ReadJsonString(root, "SelectedWeapon");
         _state.HasOnFootTelemetry = _state.Oxygen.HasValue || _state.Health.HasValue ||
             _state.TemperatureKelvin.HasValue || _state.Gravity.HasValue ||
             !string.IsNullOrWhiteSpace(_state.SelectedWeapon);
@@ -101,31 +103,46 @@ internal sealed partial class TelemetryStateEngine
         if (root.TryGetProperty("BodyName", out var bodyProp) && bodyProp.ValueKind == JsonValueKind.String)
             _state.BodyName = bodyProp.GetString() ?? "";
 
-        if (root.TryGetProperty("Latitude", out var latProp) &&
-            latProp.ValueKind == JsonValueKind.Number && latProp.TryGetDouble(out double latVal) && double.IsFinite(latVal))
-            _state.Latitude = Math.Round(latVal, 4);
+        if (_state.HasLatLong)
+        {
+            if (root.TryGetProperty("Latitude", out var latProp) &&
+                latProp.ValueKind == JsonValueKind.Number && latProp.TryGetDouble(out double latVal) && double.IsFinite(latVal))
+                _state.Latitude = Math.Round(latVal, 4);
 
-        if (root.TryGetProperty("Longitude", out var lonProp) &&
-            lonProp.ValueKind == JsonValueKind.Number && lonProp.TryGetDouble(out double lonVal) && double.IsFinite(lonVal))
-            _state.Longitude = Math.Round(lonVal, 4);
+            if (root.TryGetProperty("Longitude", out var lonProp) &&
+                lonProp.ValueKind == JsonValueKind.Number && lonProp.TryGetDouble(out double lonVal) && double.IsFinite(lonVal))
+                _state.Longitude = Math.Round(lonVal, 4);
 
-        if (root.TryGetProperty("Altitude", out var altProp) &&
-            altProp.ValueKind == JsonValueKind.Number && altProp.TryGetDouble(out double altVal) && double.IsFinite(altVal))
-            _state.Altitude = Math.Round(altVal, 1);
+            if (root.TryGetProperty("Altitude", out var altProp) &&
+                altProp.ValueKind == JsonValueKind.Number && altProp.TryGetDouble(out double altVal) && double.IsFinite(altVal))
+                _state.Altitude = Math.Round(altVal, 1);
 
-        if (root.TryGetProperty("Heading", out var headProp) &&
-            headProp.ValueKind == JsonValueKind.Number && headProp.TryGetDouble(out double headVal) && double.IsFinite(headVal))
-            _state.Heading = Math.Round(headVal, 0);
-        if (root.TryGetProperty("PlanetRadius", out var radiusProp) &&
-            radiusProp.ValueKind == JsonValueKind.Number &&
-            radiusProp.TryGetDouble(out double planetRadius) &&
-            double.IsFinite(planetRadius))
-            _state.PlanetRadius = planetRadius;
+            if (root.TryGetProperty("Heading", out var headProp) &&
+                headProp.ValueKind == JsonValueKind.Number && headProp.TryGetDouble(out double headVal) && double.IsFinite(headVal))
+                _state.Heading = Math.Round(headVal, 0);
+
+            if (root.TryGetProperty("PlanetRadius", out var radiusProp) &&
+                radiusProp.ValueKind == JsonValueKind.Number &&
+                radiusProp.TryGetDouble(out double planetRadius) &&
+                double.IsFinite(planetRadius))
+                _state.PlanetRadius = planetRadius;
+        }
+        else
+        {
+            _state.Latitude = 0;
+            _state.Longitude = 0;
+            _state.Altitude = 0;
+            _state.Heading = 0;
+            _state.PlanetRadius = 0;
+        }
 
         if (root.TryGetProperty("Destination", out var destProp) &&
             destProp.ValueKind == JsonValueKind.Object)
         {
-            _state.DestinationName = ReadJsonString(destProp, "Name");
+            string destLoc = ReadJsonString(destProp, "Name_Localised");
+            _state.DestinationName = !string.IsNullOrWhiteSpace(destLoc)
+                ? destLoc
+                : ReadJsonString(destProp, "Name");
             _state.DestinationSystem = ReadJsonIdentifier(destProp, "System");
             _state.DestinationBody = ReadJsonIdentifier(destProp, "Body");
         }
@@ -136,7 +153,7 @@ internal sealed partial class TelemetryStateEngine
             _state.DestinationBody = "";
         }
 
-        if (_state.Gravity.HasValue && _state.Gravity.Value > 0)
+        if (!_state.OnFootInStation && _state.Gravity.HasValue && _state.Gravity.Value > 0)
             _state.ApproachBodyGravityG = Math.Round(_state.Gravity.Value, 2);
 
         if (_state.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } tracker &&
@@ -144,15 +161,27 @@ internal sealed partial class TelemetryStateEngine
             _state.HasLatLong &&
             _state.PlanetRadius > 0)
         {
-            double minDist = _activeExoSampleCoords.Min(coord =>
-                SurfaceNavigationService.CalculateDistanceMeters(
-                    coord.Lat, coord.Lon, _state.Latitude, _state.Longitude, _state.PlanetRadius));
-            var nextTracker = tracker.Snapshot();
-            nextTracker.CurrentDistanceMeters = Math.Round(minDist, 0);
-            nextTracker.PlayerHeadingDegrees = _state.Heading;
-            nextTracker.SamplePoints = ExobiologyTrackerState.ProjectSamplePoints(
+            var projected = ExobiologyTrackerState.ProjectSamplePoints(
                 _activeExoSampleCoords, _state.Latitude, _state.Longitude, _state.Heading, _state.PlanetRadius);
-            _state.ExobiologyTracker = nextTracker;
+            double minDist = projected.Count > 0 ? projected[0].DistanceMeters : 0;
+            for (int i = 1; i < projected.Count; i++)
+            {
+                if (projected[i].DistanceMeters < minDist)
+                    minDist = projected[i].DistanceMeters;
+            }
+            _state.ExobiologyTracker = new ExobiologyTrackerState
+            {
+                Species = tracker.Species,
+                Genus = tracker.Genus,
+                BodyName = tracker.BodyName,
+                SamplesCollected = tracker.SamplesCollected,
+                RequiredDistanceMeters = tracker.RequiredDistanceMeters,
+                CurrentDistanceMeters = Math.Round(minDist, 0),
+                LastSampleLatitude = tracker.LastSampleLatitude,
+                LastSampleLongitude = tracker.LastSampleLongitude,
+                PlayerHeadingDegrees = _state.Heading,
+                SamplePoints = projected
+            };
         }
 
         _stateDirty = true;
@@ -175,11 +204,14 @@ internal sealed partial class TelemetryStateEngine
             double x = 0, y = 0, z = 0;
             if (item.TryGetProperty("StarPos", out var pos) &&
                 pos.ValueKind == JsonValueKind.Array &&
-                pos.GetArrayLength() >= 3)
+                pos.GetArrayLength() >= 3 &&
+                pos[0].ValueKind == JsonValueKind.Number && pos[0].TryGetDouble(out double px) && double.IsFinite(px) &&
+                pos[1].ValueKind == JsonValueKind.Number && pos[1].TryGetDouble(out double py) && double.IsFinite(py) &&
+                pos[2].ValueKind == JsonValueKind.Number && pos[2].TryGetDouble(out double pz) && double.IsFinite(pz))
             {
-                x = pos[0].GetDouble();
-                y = pos[1].GetDouble();
-                z = pos[2].GetDouble();
+                x = px;
+                y = py;
+                z = pz;
             }
 
             if (idx == 1)
@@ -226,10 +258,10 @@ internal sealed partial class TelemetryStateEngine
         string vessel = ReadJsonString(root, "Vessel");
         foreach (var item in invProp.EnumerateArray())
         {
-            string name = item.TryGetProperty("Name", out var n) ? (n.GetString() ?? "") : "";
-            string loc = item.TryGetProperty("Name_Localised", out var nl) ? (nl.GetString() ?? name) : name;
-            int count = item.TryGetProperty("Count", out var c) ? c.GetInt32() : 0;
-            int stolen = item.TryGetProperty("Stolen", out var st) ? st.GetInt32() : 0;
+            string name = ReadJsonString(item, "Name");
+            string loc = ReadJsonString(item, "Name_Localised", name);
+            int count = item.TryGetProperty("Count", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out int ci) ? ci : 0;
+            int stolen = item.TryGetProperty("Stolen", out var st) && st.ValueKind == JsonValueKind.Number && st.TryGetInt32(out int si) ? si : 0;
 
             list.Add(new CargoItem
             {
@@ -446,8 +478,10 @@ internal sealed partial class TelemetryStateEngine
     public void ApplyBackpackJson(JsonElement data)
     {
         var items = new List<BackpackItem>();
-        foreach (string category in new[] { "Items", "Components", "Consumables", "Data" })
-            AppendBackpackItems(items, data, category);
+        AppendBackpackItems(items, data, "Items");
+        AppendBackpackItems(items, data, "Components");
+        AppendBackpackItems(items, data, "Consumables");
+        AppendBackpackItems(items, data, "Data");
         if (items.Count > 0 ||
             data.TryGetProperty("Items", out _) ||
             data.TryGetProperty("Components", out _) ||
@@ -466,8 +500,10 @@ internal sealed partial class TelemetryStateEngine
     public void ApplyShipLockerJson(JsonElement data)
     {
         var items = new List<BackpackItem>();
-        foreach (string category in new[] { "Items", "Components", "Consumables", "Data" })
-            AppendBackpackItems(items, data, category);
+        AppendBackpackItems(items, data, "Items");
+        AppendBackpackItems(items, data, "Components");
+        AppendBackpackItems(items, data, "Consumables");
+        AppendBackpackItems(items, data, "Data");
         if (items.Count > 0 ||
             data.TryGetProperty("Items", out _) ||
             data.TryGetProperty("Components", out _) ||
@@ -551,34 +587,32 @@ internal sealed partial class TelemetryStateEngine
                 neededByKey[NormalizeCommodityKey(res.DisplayName)] = remaining;
         }
 
+        var items = _state.Market.Items;
+        long[] neededValues = new long[items.Count];
         bool anyChanged = false;
-        foreach (var item in _state.Market.Items)
+        for (int i = 0; i < items.Count; i++)
         {
+            var item = items[i];
             long needed = 0;
-            if (neededByKey.TryGetValue(NormalizeCommodityKey(item.Name), out long n1))
-                needed = n1;
-            else if (neededByKey.TryGetValue(NormalizeCommodityKey(item.DisplayName), out long n2))
-                needed = n2;
-            if (item.ColonisationNeeded != needed)
+            if (neededByKey.Count > 0)
             {
-                anyChanged = true;
-                break;
+                if (!string.IsNullOrWhiteSpace(item.Name) && neededByKey.TryGetValue(NormalizeCommodityKey(item.Name), out long n1))
+                    needed = n1;
+                else if (!string.IsNullOrWhiteSpace(item.DisplayName) && neededByKey.TryGetValue(NormalizeCommodityKey(item.DisplayName), out long n2))
+                    needed = n2;
             }
+            neededValues[i] = needed;
+            if (item.ColonisationNeeded != needed)
+                anyChanged = true;
         }
         if (!anyChanged)
             return;
 
         var marketCopy = _state.Market.Snapshot();
-        foreach (var item in marketCopy.Items)
-        {
-            long needed = 0;
-            if (neededByKey.TryGetValue(NormalizeCommodityKey(item.Name), out long n1))
-                needed = n1;
-            else if (neededByKey.TryGetValue(NormalizeCommodityKey(item.DisplayName), out long n2))
-                needed = n2;
-            item.ColonisationNeeded = needed;
-        }
+        for (int i = 0; i < marketCopy.Items.Count; i++)
+            marketCopy.Items[i].ColonisationNeeded = neededValues[i];
         _state.Market = marketCopy;
+        _lastSyncedMarketRef = marketCopy;
         _stateDirty = true;
     }
 

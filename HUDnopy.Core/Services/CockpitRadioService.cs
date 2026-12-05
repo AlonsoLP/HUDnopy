@@ -14,6 +14,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -208,10 +209,16 @@ public sealed partial class CockpitRadioService : IDisposable
 
     [GeneratedRegex(@"StreamTitle='(.*?)'(?:;|$)", RegexOptions.IgnoreCase)]
     private static partial Regex IcyTitleRegex();
-    private static readonly HttpClient IcyHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
+    private static readonly SocketsHttpHandler RadioHttpHandler = new()
+    {
+        AllowAutoRedirect = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        ConnectTimeout = TimeSpan.FromSeconds(6)
+    };
+    private static readonly HttpClient IcyHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10), RadioHttpHandler);
 
     private readonly ConfigService _configService;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private MediaFoundationReader? _reader;
     private RadioDspSampleProvider? _dspProvider;
     private IWavePlayer? _output;
@@ -225,10 +232,11 @@ public sealed partial class CockpitRadioService : IDisposable
     private int _reconnectAttempts;
     private string _currentStationId;
     private string _currentStationName = "";
+    private string _currentFrequencyMhz = "101.4";
     private string _nowPlaying = "";
     private string _signalState = "standby";
     private string _statusMessage = "Standby";
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public event Action<RadioStatusSnapshot>? StatusChanged;
 
@@ -240,6 +248,7 @@ public sealed partial class CockpitRadioService : IDisposable
             : configService.Current.RadioLastStationId;
         var st = GetAllStations().FirstOrDefault(s => string.Equals(s.Id, _currentStationId, StringComparison.OrdinalIgnoreCase)) ?? BuiltInStations[0];
         _currentStationName = st.Name;
+        _currentFrequencyMhz = GetFrequencyMhz(_currentStationId);
     }
 
     public IReadOnlyList<RadioStationItem> GetAllStations()
@@ -359,7 +368,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 Math.Clamp(_configService.Current.RadioVolumePercent, 0, 100),
                 IsEffectivelyDuckedLocked(),
                 _statusMessage,
-                GetFrequencyMhz(_currentStationId),
+                _currentFrequencyMhz,
                 _nowPlaying,
                 NormalizeDspMode(_configService.Current.RadioDspMode),
                 _signalState,
@@ -368,9 +377,55 @@ public sealed partial class CockpitRadioService : IDisposable
         }
     }
 
-    public static bool IsValidStreamUrl(string? url) =>
-        Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) &&
-        (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+    public static bool IsValidStreamUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+
+        string trimmed = url.Trim();
+        foreach (char c in trimmed)
+        {
+            if (char.IsControl(c))
+                return false;
+        }
+
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+            return false;
+        if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+            return false;
+        if (string.IsNullOrWhiteSpace(uri.Host))
+            return false;
+
+        if (uri.IsLoopback ||
+            uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            uri.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (IPAddress.TryParse(uri.Host.Trim('[', ']'), out var ip))
+        {
+            if (IPAddress.IsLoopback(ip) ||
+                ip.Equals(IPAddress.Any) ||
+                ip.Equals(IPAddress.IPv6Any) ||
+                ip.IsIPv6LinkLocal ||
+                ip.IsIPv6Multicast ||
+                ip.IsIPv6SiteLocal)
+                return false;
+
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                Span<byte> b = stackalloc byte[4];
+                if (ip.TryWriteBytes(b, out int written) && written == 4)
+                {
+                    if (b[0] == 0 || b[0] == 127 || (b[0] == 169 && b[1] == 254) || b[0] >= 224)
+                        return false;
+                }
+            }
+        }
+
+        return true;
+    }
 
     public static string NormalizeDspMode(string? mode) =>
         (mode ?? "hifi").Trim().ToLowerInvariant() switch
@@ -384,9 +439,12 @@ public sealed partial class CockpitRadioService : IDisposable
     {
         var all = GetAllStations();
         if (all.Count == 0) return (false, "No stations.");
+        string curId;
+        lock (_sync)
+            curId = _currentStationId;
         int idx = 0;
         for (int i = 0; i < all.Count; i++)
-            if (string.Equals(all[i].Id, _currentStationId, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+            if (string.Equals(all[i].Id, curId, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
         var next = all[(idx + 1) % all.Count];
         return await PlayAsync(next.Id);
     }
@@ -395,9 +453,12 @@ public sealed partial class CockpitRadioService : IDisposable
     {
         var all = GetAllStations();
         if (all.Count == 0) return (false, "No stations.");
+        string curId;
+        lock (_sync)
+            curId = _currentStationId;
         int idx = 0;
         for (int i = 0; i < all.Count; i++)
-            if (string.Equals(all[i].Id, _currentStationId, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+            if (string.Equals(all[i].Id, curId, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
         var prev = all[(idx - 1 + all.Count) % all.Count];
         return await PlayAsync(prev.Id);
     }
@@ -458,9 +519,17 @@ public sealed partial class CockpitRadioService : IDisposable
             return (false, "Radio service disposed.");
 
         var stations = GetAllStations();
-        string targetId = string.IsNullOrWhiteSpace(stationId) ? _currentStationId : stationId.Trim();
+        string curId;
+        lock (_sync)
+            curId = _currentStationId;
+        string targetId = string.IsNullOrWhiteSpace(stationId) ? curId : stationId.Trim();
         var station = stations.FirstOrDefault(s => string.Equals(s.Id, targetId, StringComparison.OrdinalIgnoreCase))
                       ?? stations[0];
+        string trimmedUrl = station.StreamUrl.Trim();
+        if (!IsValidStreamUrl(trimmedUrl))
+            return (false, $"Invalid stream URL for {station.Name}.");
+
+        string computedFreq = GetFrequencyMhz(station.Id);
 
         StopInternal(notify: false, preserveSleepTimer: true);
 
@@ -477,11 +546,12 @@ public sealed partial class CockpitRadioService : IDisposable
             connectToken = cts.Token;
             _currentStationId = station.Id;
             _currentStationName = station.Name;
+            _currentFrequencyMhz = computedFreq;
             _nowPlaying = "";
             if (!isReconnect)
                 _reconnectAttempts = 0;
             _signalState = isReconnect ? "reconnecting" : "connecting";
-            _statusMessage = isReconnect ? $"Reconnecting {station.Name}..." : $"Tuning {GetFrequencyMhz(station.Id)} MHz · {station.Name}...";
+            _statusMessage = isReconnect ? $"Reconnecting {station.Name}..." : $"Tuning {computedFreq} MHz · {station.Name}...";
         }
         _configService.Current.RadioLastStationId = station.Id;
         _configService.Save();
@@ -494,17 +564,30 @@ public sealed partial class CockpitRadioService : IDisposable
             string outDeviceId = _configService.Current.AudioRadioOutputDeviceId;
             float initialGain = ComputeEffectiveGain(_configService.Current, IsEffectivelyDuckedSnapshot());
 
+            // Pre-flight async HTTP reachability & redirect validation so unresponsive hosts fail cleanly without pinning MediaFoundationReader.
+            string resolvedStreamUrl = trimmedUrl;
+            using (var preflightCts = CancellationTokenSource.CreateLinkedTokenSource(connectToken))
+            {
+                preflightCts.CancelAfter(TimeSpan.FromSeconds(8));
+                var (preflightResp, finalUrl) = await SendWithValidatedRedirectsAsync(trimmedUrl, requestIcyMeta: false, preflightCts.Token).ConfigureAwait(false);
+                using (preflightResp)
+                {
+                    if (preflightResp is null || !preflightResp.IsSuccessStatusCode)
+                        throw new HttpRequestException($"Stream unavailable (HTTP {(int?)preflightResp?.StatusCode ?? 0}).");
+                    resolvedStreamUrl = finalUrl;
+                }
+            }
+
             var (reader, dsp, output) = await Task.Run(() =>
             {
                 connectToken.ThrowIfCancellationRequested();
                 MediaFoundationReader? mf = null;
-                NAudio.Wave.IWavePlayer? wo = null;
+                IWavePlayer? wo = null;
                 try
                 {
-                    mf = new MediaFoundationReader(station.StreamUrl);
+                    mf = new MediaFoundationReader(resolvedStreamUrl);
                     var sp = new RadioDspSampleProvider(mf.ToSampleProvider(), dspMode, initialGain, squelch ? 300 : 0);
-                    wo = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 90, deviceId: outDeviceId);
-                    wo.Init(sp);
+                    wo = AudioPlaybackHelper.CreateAndInitOutputPlayer(sp, latencyMs: 90, deviceId: outDeviceId);
                     return (mf, sp, wo);
                 }
                 catch
@@ -513,10 +596,11 @@ public sealed partial class CockpitRadioService : IDisposable
                     try { mf?.Dispose(); } catch { }
                     throw;
                 }
-            }, connectToken);
+            }, connectToken).ConfigureAwait(false);
 
             CancellationToken icyToken;
             bool aborted = false;
+            Exception? playException = null;
             lock (_sync)
             {
                 if (_disposed || connectToken.IsCancellationRequested || !ReferenceEquals(_connectCts, cts))
@@ -537,13 +621,38 @@ public sealed partial class CockpitRadioService : IDisposable
                         : $"♪ {station.Name} — {station.Genre}";
                     ApplyEffectiveVolumeLocked();
                     output.PlaybackStopped += (_, args) => OnOutputPlaybackStopped(output, station.Id, station.Name, args.Exception);
-                    _output.Play();
+                    try
+                    {
+                        output.Play();
+                    }
+                    catch (Exception playEx)
+                    {
+                        playException = playEx;
+                        _output = null;
+                        _dspProvider = null;
+                        _reader = null;
+                        _isPlaying = false;
+                    }
 
-                    try { _icyCts?.Cancel(); } catch { }
-                    _icyCts?.Dispose();
-                    _icyCts = new CancellationTokenSource();
-                    icyToken = _icyCts.Token;
+                    if (playException is null)
+                    {
+                        try { _icyCts?.Cancel(); } catch { }
+                        _icyCts?.Dispose();
+                        _icyCts = new CancellationTokenSource();
+                        icyToken = _icyCts.Token;
+                    }
+                    else
+                    {
+                        icyToken = CancellationToken.None;
+                    }
                 }
+            }
+
+            if (playException is not null)
+            {
+                try { output.Dispose(); } catch { }
+                try { reader.Dispose(); } catch { }
+                throw playException;
             }
 
             if (aborted)
@@ -553,7 +662,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 return (false, "Cancelled.");
             }
 
-            StartIcyMetadataLoop(station.Id, station.StreamUrl, icyToken);
+            StartIcyMetadataLoop(station.Id, resolvedStreamUrl, icyToken);
             NotifyStatus();
             return (true, $"Playing {station.Name}");
         }
@@ -751,6 +860,48 @@ public sealed partial class CockpitRadioService : IDisposable
         _dspProvider?.SetTargetGain(target);
     }
 
+    private enum IcyFetchOutcome
+    {
+        Success,
+        Unsupported,
+        TransientError
+    }
+
+    private static async Task<(HttpResponseMessage? Response, string FinalUrl)> SendWithValidatedRedirectsAsync(
+        string startUrl,
+        bool requestIcyMeta,
+        CancellationToken ct)
+    {
+        string currentUrl = startUrl;
+        for (int hop = 0; hop < 5; hop++)
+        {
+            if (!IsValidStreamUrl(currentUrl))
+                return (null, currentUrl);
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
+            if (requestIcyMeta)
+                req.Headers.TryAddWithoutValidation("Icy-MetaData", "1");
+            req.Headers.TryAddWithoutValidation("User-Agent", "HUDnopy/0.5 (Subspace Radio)");
+
+            var resp = await IcyHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            int code = (int)resp.StatusCode;
+            if (code is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location is { } location)
+            {
+                var nextUri = location.IsAbsoluteUri ? location : new Uri(new Uri(currentUrl), location);
+                string nextUrl = nextUri.AbsoluteUri;
+                resp.Dispose();
+                if (!IsValidStreamUrl(nextUrl))
+                    return (null, nextUrl);
+                currentUrl = nextUrl;
+                continue;
+            }
+
+            return (resp, currentUrl);
+        }
+
+        return (null, currentUrl);
+    }
+
     private void StartIcyMetadataLoop(string stationId, string streamUrl, CancellationToken ct)
     {
         _ = Task.Run(async () =>
@@ -759,8 +910,11 @@ public sealed partial class CockpitRadioService : IDisposable
             {
                 try
                 {
-                    string? title = await FetchIcyNowPlayingAsync(streamUrl, ct).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(title))
+                    var (outcome, title) = await FetchIcyNowPlayingAsync(streamUrl, ct).ConfigureAwait(false);
+                    if (outcome == IcyFetchOutcome.Unsupported)
+                        return;
+
+                    if (outcome == IcyFetchOutcome.Success && !string.IsNullOrWhiteSpace(title))
                     {
                         bool updated = false;
                         lock (_sync)
@@ -782,7 +936,7 @@ public sealed partial class CockpitRadioService : IDisposable
                 }
                 catch
                 {
-                    // Non-fatal: some streams do not expose ICY metadata or experience transient HTTP timeouts
+                    // Non-fatal: transient HTTP or ICY framing timeout
                 }
 
                 try { await Task.Delay(TimeSpan.FromSeconds(22), ct).ConfigureAwait(false); }
@@ -802,50 +956,55 @@ public sealed partial class CockpitRadioService : IDisposable
         return title.Length > 120 ? title[..120].TrimEnd() + "…" : title;
     }
 
-    private static async Task<string?> FetchIcyNowPlayingAsync(string streamUrl, CancellationToken ct)
+    private static async Task<(IcyFetchOutcome Outcome, string? Title)> FetchIcyNowPlayingAsync(string streamUrl, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
-        req.Headers.TryAddWithoutValidation("Icy-MetaData", "1");
-        req.Headers.TryAddWithoutValidation("User-Agent", "HUDnopy/0.5 (Subspace Radio)");
+        using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        fetchCts.CancelAfter(TimeSpan.FromSeconds(10));
+        var fetchCt = fetchCts.Token;
 
-        using var resp = await IcyHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-            return null;
-
-        if (!resp.Headers.TryGetValues("icy-metaint", out var metaVals) ||
-            !int.TryParse(metaVals.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int metaInt) ||
-            metaInt <= 0 || metaInt > 262144)
-            return null;
-
-        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        byte[] skipBuf = new byte[Math.Min(8192, metaInt)];
-        int remaining = metaInt;
-        while (remaining > 0)
+        var (resp, _) = await SendWithValidatedRedirectsAsync(streamUrl, requestIcyMeta: true, fetchCt).ConfigureAwait(false);
+        using (resp)
         {
-            int n = await stream.ReadAsync(skipBuf.AsMemory(0, Math.Min(skipBuf.Length, remaining)), ct).ConfigureAwait(false);
-            if (n <= 0) return null;
-            remaining -= n;
+            if (resp is null || !resp.IsSuccessStatusCode)
+                return (IcyFetchOutcome.TransientError, null);
+
+            if (!resp.Headers.TryGetValues("icy-metaint", out var metaVals) ||
+                !int.TryParse(metaVals.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int metaInt) ||
+                metaInt <= 0 || metaInt > 262144)
+            {
+                return (IcyFetchOutcome.Unsupported, null);
+            }
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(fetchCt).ConfigureAwait(false);
+            byte[] skipBuf = new byte[Math.Min(8192, metaInt)];
+            int remaining = metaInt;
+            while (remaining > 0)
+            {
+                int n = await stream.ReadAsync(skipBuf.AsMemory(0, Math.Min(skipBuf.Length, remaining)), fetchCt).ConfigureAwait(false);
+                if (n <= 0) return (IcyFetchOutcome.TransientError, null);
+                remaining -= n;
+            }
+
+            byte[] lenBuf = new byte[1];
+            if (await stream.ReadAsync(lenBuf.AsMemory(0, 1), fetchCt).ConfigureAwait(false) != 1)
+                return (IcyFetchOutcome.TransientError, null);
+
+            int metaLen = lenBuf[0] * 16;
+            if (metaLen <= 0 || metaLen > 4096)
+                return (IcyFetchOutcome.Success, null);
+
+            byte[] metaBuf = new byte[metaLen];
+            int readTotal = 0;
+            while (readTotal < metaLen)
+            {
+                int n = await stream.ReadAsync(metaBuf.AsMemory(readTotal, metaLen - readTotal), fetchCt).ConfigureAwait(false);
+                if (n <= 0) break;
+                readTotal += n;
+            }
+
+            string raw = Encoding.UTF8.GetString(metaBuf, 0, readTotal).TrimEnd('\0');
+            return (IcyFetchOutcome.Success, ParseIcyMetadataTitle(raw));
         }
-
-        byte[] lenBuf = new byte[1];
-        if (await stream.ReadAsync(lenBuf.AsMemory(0, 1), ct).ConfigureAwait(false) != 1)
-            return null;
-
-        int metaLen = lenBuf[0] * 16;
-        if (metaLen <= 0 || metaLen > 4096)
-            return null;
-
-        byte[] metaBuf = new byte[metaLen];
-        int readTotal = 0;
-        while (readTotal < metaLen)
-        {
-            int n = await stream.ReadAsync(metaBuf.AsMemory(readTotal, metaLen - readTotal), ct).ConfigureAwait(false);
-            if (n <= 0) break;
-            readTotal += n;
-        }
-
-        string raw = Encoding.UTF8.GetString(metaBuf, 0, readTotal).TrimEnd('\0');
-        return ParseIcyMetadataTitle(raw);
     }
 
     private void StopInternal(bool notify, bool preserveSleepTimer)
@@ -914,6 +1073,14 @@ public sealed partial class CockpitRadioService : IDisposable
                 return;
 
             _isPlaying = false;
+            deadIcyCts = _icyCts;
+            _icyCts = null;
+            deadOutput = _output;
+            _output = null;
+            _dspProvider = null;
+            deadReader = _reader;
+            _reader = null;
+
             if (_reconnectAttempts < 3)
             {
                 _reconnectAttempts++;
@@ -925,13 +1092,6 @@ public sealed partial class CockpitRadioService : IDisposable
             }
             else
             {
-                deadIcyCts = _icyCts;
-                _icyCts = null;
-                deadOutput = _output;
-                _output = null;
-                _dspProvider = null;
-                deadReader = _reader;
-                _reader = null;
                 _signalState = "error";
                 _statusMessage = error is not null ? $"Stream lost: {stationName}" : $"Stream ended: {stationName}";
             }
@@ -979,7 +1139,17 @@ public sealed partial class CockpitRadioService : IDisposable
         });
     }
 
-    private void NotifyStatus() => StatusChanged?.Invoke(GetStatus());
+    private void NotifyStatus()
+    {
+        try
+        {
+            StatusChanged?.Invoke(GetStatus());
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CockpitRadioService", $"StatusChanged listener error: {ex.Message}");
+        }
+    }
 
     public void Dispose()
     {
@@ -1002,20 +1172,25 @@ public sealed partial class CockpitRadioService : IDisposable
         private const int FftM = 9; // 2^9 = 512
         private const int BandCount = 24;
 
+        private sealed record RadioFilterSet(string Mode, BiQuadFilter[] Hp, BiQuadFilter[] Lp, BiQuadFilter[] Shelf);
+
         private readonly ISampleProvider _source;
         private readonly int _channels;
         private readonly int _sampleRate;
-        private readonly object _dspLock = new();
+        private readonly float _maxCutoff;
+        private readonly Lock _bandsLock = new();
         private readonly Complex[] _fftBuf = new Complex[FftSize];
+        private readonly float[] _scratchBands = new float[BandCount];
         private readonly float[] _bands = new float[BandCount];
+        private readonly int[] _bandStart = new int[BandCount];
+        private readonly int[] _bandEnd = new int[BandCount];
+        private readonly double[] _bandTiltDb = new double[BandCount];
         private readonly Random _rng = new();
 
-        private BiQuadFilter[] _hpFilters = Array.Empty<BiQuadFilter>();
-        private BiQuadFilter[] _lpFilters = Array.Empty<BiQuadFilter>();
-        private BiQuadFilter[] _shelfFilters = Array.Empty<BiQuadFilter>();
-        private string _dspMode = "hifi";
+        private volatile RadioFilterSet _filterSet = new("hifi", Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>(), Array.Empty<BiQuadFilter>());
         private float _currentGain;
         private float _targetGain;
+        private int _pendingStaticBurstSamples;
         private int _staticSamplesRemaining;
         private int _staticTotalSamples;
         private int _fftPos;
@@ -1028,60 +1203,76 @@ public sealed partial class CockpitRadioService : IDisposable
             _source = source;
             _channels = Math.Max(1, source.WaveFormat.Channels);
             _sampleRate = Math.Max(8000, source.WaveFormat.SampleRate);
-            _currentGain = initialGain;
-            _targetGain = initialGain;
+            _maxCutoff = _sampleRate * 0.45f;
+            _currentGain = Math.Clamp(initialGain, 0f, 1f);
+            Volatile.Write(ref _targetGain, _currentGain);
+
+            // Cap at ~13.5 kHz because 128 kbps MP3 streams low-pass above ~15 kHz
+            int usableMaxBin = Math.Clamp((int)(13500.0 * FftSize / _sampleRate), 32, FftSize / 2);
+            const double minFreqBin = 1.0;
+            double logRatio = Math.Log(usableMaxBin / minFreqBin);
+            for (int b = 0; b < BandCount; b++)
+            {
+                int bStart = Math.Clamp((int)Math.Round(minFreqBin * Math.Exp(logRatio * b / BandCount)), 1, usableMaxBin - 1);
+                int bEnd = Math.Clamp((int)Math.Round(minFreqBin * Math.Exp(logRatio * (b + 1) / BandCount)), bStart + 1, usableMaxBin);
+                _bandStart[b] = bStart;
+                _bandEnd[b] = bEnd;
+                _bandTiltDb[b] = 16.0 * (b / (double)(BandCount - 1));
+            }
+
             SetDspMode(dspMode);
             if (initialSquelchMs > 0)
                 TriggerStaticBurst(initialSquelchMs);
         }
 
-        public void SetTargetGain(float gain)
-        {
-            lock (_dspLock)
-                _targetGain = Math.Clamp(gain, 0f, 1f);
-        }
+        public void SetTargetGain(float gain) =>
+            Volatile.Write(ref _targetGain, Math.Clamp(gain, 0f, 1f));
 
         public void TriggerStaticBurst(int durationMs)
         {
-            lock (_dspLock)
-            {
-                int samples = (int)(_sampleRate * (Math.Clamp(durationMs, 80, 1200) / 1000.0)) * _channels;
-                _staticSamplesRemaining = samples;
-                _staticTotalSamples = Math.Max(1, samples);
-            }
+            int samples = (int)(_sampleRate * (Math.Clamp(durationMs, 80, 1200) / 1000.0)) * _channels;
+            Interlocked.Exchange(ref _pendingStaticBurstSamples, Math.Max(1, samples));
         }
 
         public void SetDspMode(string mode)
         {
-            lock (_dspLock)
+            string norm = NormalizeDspMode(mode);
+            var hp = new BiQuadFilter[_channels];
+            var lp = new BiQuadFilter[_channels];
+            var shelf = new BiQuadFilter[_channels];
+            for (int c = 0; c < _channels; c++)
+                CreateChannelFilters(norm, c, hp, lp, shelf);
+            _filterSet = new RadioFilterSet(norm, hp, lp, shelf);
+        }
+
+        private void CreateChannelFilters(string normMode, int ch, BiQuadFilter[] hp, BiQuadFilter[] lp, BiQuadFilter[] shelf)
+        {
+            if (normMode == "comms")
             {
-                _dspMode = NormalizeDspMode(mode);
-                _hpFilters = new BiQuadFilter[_channels];
-                _lpFilters = new BiQuadFilter[_channels];
-                _shelfFilters = new BiQuadFilter[_channels];
-                float maxCutoff = _sampleRate * 0.45f;
-                for (int c = 0; c < _channels; c++)
-                {
-                    if (_dspMode == "comms")
-                    {
-                        _hpFilters[c] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(360f, maxCutoff * 0.5f), 0.8f);
-                        _lpFilters[c] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(3100f, maxCutoff), 0.8f);
-                        _shelfFilters[c] = BiQuadFilter.PeakingEQ(_sampleRate, MathF.Min(1400f, maxCutoff), 1.2f, 3.5f);
-                    }
-                    else if (_dspMode == "cockpit")
-                    {
-                        _hpFilters[c] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(55f, maxCutoff * 0.5f), 0.7f);
-                        _lpFilters[c] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(14500f, maxCutoff), 0.7f);
-                        _shelfFilters[c] = BiQuadFilter.LowShelf(_sampleRate, MathF.Min(160f, maxCutoff * 0.5f), 0.8f, 3.0f);
-                    }
-                }
+                hp[ch] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(360f, _maxCutoff * 0.5f), 0.8f);
+                lp[ch] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(3100f, _maxCutoff), 0.8f);
+                shelf[ch] = BiQuadFilter.PeakingEQ(_sampleRate, MathF.Min(1400f, _maxCutoff), 1.2f, 3.5f);
+            }
+            else if (normMode == "cockpit")
+            {
+                hp[ch] = BiQuadFilter.HighPassFilter(_sampleRate, MathF.Min(55f, _maxCutoff * 0.5f), 0.7f);
+                lp[ch] = BiQuadFilter.LowPassFilter(_sampleRate, MathF.Min(14500f, _maxCutoff), 0.7f);
+                shelf[ch] = BiQuadFilter.LowShelf(_sampleRate, MathF.Min(160f, _maxCutoff * 0.5f), 0.8f, 3.0f);
             }
         }
 
         public float[] GetSpectrumSnapshot()
         {
-            lock (_dspLock)
+            lock (_bandsLock)
                 return (float[])_bands.Clone();
+        }
+
+        public int CopySpectrumSnapshot(Span<float> destination)
+        {
+            int count = Math.Min(BandCount, destination.Length);
+            lock (_bandsLock)
+                _bands.AsSpan(0, count).CopyTo(destination);
+            return count;
         }
 
         public int Read(Span<float> buffer)
@@ -1094,107 +1285,118 @@ public sealed partial class CockpitRadioService : IDisposable
 
         private void ProcessSamples(Span<float> span)
         {
-            lock (_dspLock)
+            var filters = _filterSet;
+            float targetGain = Volatile.Read(ref _targetGain);
+            int requestedBurst = Interlocked.Exchange(ref _pendingStaticBurstSamples, 0);
+            if (requestedBurst > 0)
             {
-                // ~250ms smooth ramp per sample
-                float gainStep = 1.0f / Math.Max(1f, _sampleRate * 0.25f * _channels);
+                _staticSamplesRemaining = requestedBurst;
+                _staticTotalSamples = requestedBurst;
+            }
 
-                for (int i = 0; i < span.Length; i++)
+            // ~250ms smooth ramp per sample
+            float gainStep = 1.0f / Math.Max(1f, _sampleRate * 0.25f * _channels);
+
+            for (int i = 0; i < span.Length; i++)
+            {
+                int ch = i % _channels;
+                float sample = span[i];
+                sample = float.IsFinite(sample) ? Math.Clamp(sample, -16f, 16f) : 0f;
+
+                // 1. Apply cabin/comms BiQuadFilter DSP
+                if (filters.Mode != "hifi" && ch < filters.Hp.Length)
                 {
-                    int ch = i % _channels;
-                    float sample = span[i];
+                    sample = filters.Hp[ch].Transform(sample);
+                    sample = filters.Lp[ch].Transform(sample);
+                    sample = filters.Shelf[ch].Transform(sample);
                     if (!float.IsFinite(sample))
+                    {
                         sample = 0f;
-
-                    // 1. Apply cabin/comms BiQuadFilter DSP
-                    if (_dspMode != "hifi" && ch < _hpFilters.Length)
-                    {
-                        sample = _hpFilters[ch].Transform(sample);
-                        sample = _lpFilters[ch].Transform(sample);
-                        sample = _shelfFilters[ch].Transform(sample);
-                        if (!float.IsFinite(sample))
-                            sample = 0f;
-                        if (_dspMode == "comms")
-                            sample = MathF.Tanh(sample * 1.35f) * 0.85f;
+                        CreateChannelFilters(filters.Mode, ch, filters.Hp, filters.Lp, filters.Shelf);
                     }
-
-                    // 2. Mix synthesized squelch / Witchspace static burst if active
-                    if (_staticSamplesRemaining > 0)
+                    else if (filters.Mode == "comms")
                     {
-                        float env = _staticSamplesRemaining / (float)_staticTotalSamples;
-                        float noise = ((float)_rng.NextDouble() * 2f - 1f) * 0.28f;
-                        _phase += 2.0 * Math.PI * 1050.0 / (_sampleRate * _channels);
-                        float carrier = (float)Math.Sin(_phase) * 0.04f;
-                        sample = sample * (1f - env * 0.75f) + (noise + carrier) * env;
-                        _staticSamplesRemaining--;
+                        sample = MathF.Tanh(sample * 1.35f) * 0.85f;
                     }
+                }
 
-                    if (!float.IsFinite(sample))
-                        sample = 0f;
+                // 2. Mix synthesized squelch / Witchspace static burst if active
+                if (_staticSamplesRemaining > 0)
+                {
+                    float env = _staticSamplesRemaining / (float)_staticTotalSamples;
+                    float noise = ((float)_rng.NextDouble() * 2f - 1f) * 0.28f;
+                    _phase += 2.0 * Math.PI * 1050.0 / (_sampleRate * _channels);
+                    float carrier = (float)Math.Sin(_phase) * 0.04f;
+                    sample = sample * (1f - env * 0.75f) + (noise + carrier) * env;
+                    _staticSamplesRemaining--;
+                }
 
-                    // 3. Capture pre-fader sample for FFT so visualizer stays lively at any volume
-                    float fftSample = sample;
+                if (!float.IsFinite(sample))
+                    sample = 0f;
 
-                    // 4. Smooth gain ramp (volume + COVAS/combat ducking)
-                    if (_currentGain < _targetGain)
-                        _currentGain = Math.Min(_targetGain, _currentGain + gainStep);
-                    else if (_currentGain > _targetGain)
-                        _currentGain = Math.Max(_targetGain, _currentGain - gainStep);
+                // 3. Capture pre-fader sample for FFT so visualizer stays lively at any volume
+                float fftSample = sample;
 
-                    sample *= _currentGain;
-                    span[i] = sample;
+                // 4. Smooth gain ramp (volume + COVAS/combat ducking)
+                if (_currentGain < targetGain)
+                    _currentGain = Math.Min(targetGain, _currentGain + gainStep);
+                else if (_currentGain > targetGain)
+                    _currentGain = Math.Max(targetGain, _currentGain - gainStep);
 
-                    // 5. Feed mono pre-fader channel into 512-point Hann-windowed FFT
-                    if (ch == 0)
+                sample *= _currentGain;
+                span[i] = sample;
+
+                // 5. Feed mono pre-fader channel into 512-point Hann-windowed FFT
+                if (ch == 0)
+                {
+                    _fftBuf[_fftPos].X = fftSample * AudioPlaybackHelper.HannWindow512[_fftPos];
+                    _fftBuf[_fftPos].Y = 0;
+                    _fftPos++;
+                    if (_fftPos >= FftSize)
                     {
-                        float win = 0.5f * (1f - MathF.Cos(2f * MathF.PI * _fftPos / (FftSize - 1)));
-                        _fftBuf[_fftPos].X = fftSample * win;
-                        _fftBuf[_fftPos].Y = 0;
-                        _fftPos++;
-                        if (_fftPos >= FftSize)
-                        {
-                            _fftPos = 0;
-                            ComputeBandsLocked();
-                        }
+                        _fftPos = 0;
+                        ComputeBandsIntoScratchAndPublish();
                     }
                 }
             }
         }
 
-        private void ComputeBandsLocked()
+        private void ComputeBandsIntoScratchAndPublish()
         {
             FastFourierTransform.FFT(true, FftM, _fftBuf);
-            // Cap at ~13.5 kHz because 128 kbps MP3 streams low-pass above ~15 kHz
-            int usableMaxBin = Math.Clamp((int)(13500.0 * FftSize / _sampleRate), 32, FftSize / 2);
-            const double minFreqBin = 1.0;
-            double logRatio = Math.Log(usableMaxBin / minFreqBin);
 
             for (int b = 0; b < BandCount; b++)
             {
-                int bStart = Math.Clamp((int)Math.Round(minFreqBin * Math.Exp(logRatio * b / BandCount)), 1, usableMaxBin - 1);
-                int bEnd = Math.Clamp((int)Math.Round(minFreqBin * Math.Exp(logRatio * (b + 1) / BandCount)), bStart + 1, usableMaxBin);
+                int bStart = _bandStart[b];
+                int bEnd = _bandEnd[b];
 
                 double sumSq = 0.0;
-                int count = 0;
                 for (int k = bStart; k < bEnd; k++)
                 {
-                    double mag = Math.Sqrt(_fftBuf[k].X * _fftBuf[k].X + _fftBuf[k].Y * _fftBuf[k].Y);
-                    sumSq += mag * mag;
-                    count++;
+                    float re = _fftBuf[k].X;
+                    float im = _fftBuf[k].Y;
+                    sumSq += re * re + im * im;
                 }
+                int count = bEnd - bStart;
                 double rms = count > 0 ? Math.Sqrt(sumSq / count) : 0.0;
 
                 // Convert to dB and apply +0..+16 dB treble tilt to compensate pink-noise 1/f music roll-off
-                double db = 20.0 * Math.Log10(rms + 1e-6);
-                double trebleTiltDb = 16.0 * (b / (double)(BandCount - 1));
-                double adjustedDb = db + trebleTiltDb;
+                double adjustedDb = 20.0 * Math.Log10(rms + 1e-6) + _bandTiltDb[b];
 
                 // Map [-54 dB .. -12 dB] -> [0.0 .. 1.0]
-                float norm = double.IsFinite(adjustedDb) ? (float)Math.Clamp((adjustedDb + 54.0) / 42.0, 0.0, 1.0) : 0f;
-                // Snappy attack, smooth gravity decay
-                _bands[b] = norm > _bands[b]
-                    ? _bands[b] * 0.30f + norm * 0.70f
-                    : _bands[b] * 0.76f + norm * 0.24f;
+                _scratchBands[b] = double.IsFinite(adjustedDb) ? (float)Math.Clamp((adjustedDb + 54.0) / 42.0, 0.0, 1.0) : 0f;
+            }
+
+            lock (_bandsLock)
+            {
+                for (int b = 0; b < BandCount; b++)
+                {
+                    float norm = _scratchBands[b];
+                    // Snappy attack, smooth gravity decay
+                    _bands[b] = norm > _bands[b]
+                        ? _bands[b] * 0.30f + norm * 0.70f
+                        : _bands[b] * 0.76f + norm * 0.24f;
+                }
             }
         }
     }

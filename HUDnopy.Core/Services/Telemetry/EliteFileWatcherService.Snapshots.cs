@@ -27,26 +27,28 @@ public partial class EliteFileWatcherService
 
     private void ReadNavRouteJson(string path)
     {
-        if (!ShouldReadSnapshotFile(path)) return;
+        if (!ShouldReadSnapshotFile(path, out var fileStamp)) return;
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var doc = JsonDocument.Parse(fs);
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
-            bool emitUpdate = _hasCompletedInitialJournalLoad && hadStamp;
+            bool writtenInSession = _sessionStartUtc != DateTime.MinValue && fileStamp.LastWriteUtcTicks >= _sessionStartUtc.Ticks;
+            bool emitUpdate = _hasCompletedInitialJournalLoad && (hadStamp || writtenInSession);
             if (_engine.ApplyNavRouteJson(doc.RootElement, emitUpdateEvent: false))
             {
                 MarkSnapshotFileRead(path);
                 if (emitUpdate)
-                {
-                    SyncPublishedStateSnapshot();
-                    SnapshotFileUpdated?.Invoke("NavRoute", doc.RootElement.Clone());
-                }
+                    QueueSnapshotPublish("NavRoute", doc.RootElement.Clone());
+            }
+            else
+            {
+                _pendingSnapshotStamps.Remove(path);
             }
         }
         catch
         {
-            // Ignore concurrent write
+            _pendingSnapshotStamps.Remove(path);
         }
     }
 
@@ -76,17 +78,19 @@ public partial class EliteFileWatcherService
 
     private void TryReadStampedSnapshot(string path, Func<JsonElement, bool> apply)
     {
-        if (!ShouldReadSnapshotFile(path)) return;
+        if (!ShouldReadSnapshotFile(path, out _)) return;
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var doc = JsonDocument.Parse(fs);
             if (apply(doc.RootElement))
                 MarkSnapshotFileRead(path);
+            else
+                _pendingSnapshotStamps.Remove(path);
         }
         catch
         {
-            // Ignore concurrent write
+            _pendingSnapshotStamps.Remove(path);
         }
     }
 
@@ -95,26 +99,33 @@ public partial class EliteFileWatcherService
 
     private void TryReadStampedPublishableSnapshot(string path, string snapshotName, Action<JsonElement, bool> apply)
     {
-        if (!ShouldReadSnapshotFile(path)) return;
+        if (!ShouldReadSnapshotFile(path, out var fileStamp)) return;
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var doc = JsonDocument.Parse(fs);
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
-            bool emitUpdate = _hasCompletedInitialJournalLoad && hadStamp;
-            // Apply state first and update stamp BEFORE firing SnapshotFileUpdated so state & stamps stay consistent.
+            bool writtenInSession = _sessionStartUtc != DateTime.MinValue && fileStamp.LastWriteUtcTicks >= _sessionStartUtc.Ticks;
+            bool emitUpdate = _hasCompletedInitialJournalLoad && (hadStamp || writtenInSession);
+            // Apply state first and update stamp BEFORE queueing SnapshotFileUpdated so state & stamps stay consistent.
             apply(doc.RootElement, false);
             MarkSnapshotFileRead(path);
             if (emitUpdate)
-            {
-                SyncPublishedStateSnapshot();
-                SnapshotFileUpdated?.Invoke(snapshotName, doc.RootElement.Clone());
-            }
+                QueueSnapshotPublish(snapshotName, doc.RootElement.Clone());
         }
         catch
         {
-            // Ignore concurrent write
+            _pendingSnapshotStamps.Remove(path);
         }
+    }
+
+    private void QueueSnapshotPublish(string snapshotName, JsonElement root)
+    {
+        SyncPublishedStateSnapshot();
+        if (_activeBatch is { } batch)
+            (batch.SnapshotUpdates ??= new List<(string, JsonElement)>()).Add((snapshotName, root));
+        else
+            InvokeSnapshotFileUpdated(snapshotName, root);
     }
 
     /// <summary>
@@ -154,18 +165,47 @@ public partial class EliteFileWatcherService
         {
             try
             {
-                var snapshot = await FetchEdsmShipyardAsync(system, station);
-                if (snapshot is null)
+                if (Volatile.Read(ref _disposed) != 0)
                     return;
 
+                var (snapshot, transientFailure) = await FetchEdsmShipyardInternalAsync(system, station);
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+
+                if (snapshot is null)
+                {
+                    if (transientFailure)
+                    {
+                        lock (_refreshLock)
+                        {
+                            if (string.Equals(_lastEdsmShipyardLookupKey, key, StringComparison.OrdinalIgnoreCase))
+                                _lastEdsmShipyardLookupKey = "";
+                        }
+                    }
+                    return;
+                }
+
+                PendingDispatchBatch? batch = null;
                 lock (_refreshLock)
                 {
+                    if (Volatile.Read(ref _disposed) != 0)
+                        return;
                     if (_engine.TryApplyEdsmShipyardFallback(system, station, snapshot))
-                        PublishState();
+                    {
+                        batch = new PendingDispatchBatch();
+                        PreparePublishLocked(batch);
+                    }
                 }
+                if (batch is not null)
+                    DispatchPendingEvents(batch);
             }
             catch (Exception ex)
             {
+                lock (_refreshLock)
+                {
+                    if (string.Equals(_lastEdsmShipyardLookupKey, key, StringComparison.OrdinalIgnoreCase))
+                        _lastEdsmShipyardLookupKey = "";
+                }
                 AppDiagnosticsLogger.Warn("FileWatcher.Shipyard", $"EDSM shipyard fallback failed for '{station}': {ex.Message}");
             }
         });
@@ -174,26 +214,27 @@ public partial class EliteFileWatcherService
     /// <summary>
     /// Fetches a station's shipyard catalog from EDSM's public API (shared by Watcher fallback and COVAS AI).
     /// </summary>
-    internal static async Task<ShipyardSnapshot?> FetchEdsmShipyardAsync(string system, string station)
+    internal static async Task<ShipyardSnapshot?> FetchEdsmShipyardAsync(string system, string station) =>
+        (await FetchEdsmShipyardInternalAsync(system, station)).Snapshot;
+
+    private static async Task<(ShipyardSnapshot? Snapshot, bool TransientFailure)> FetchEdsmShipyardInternalAsync(string system, string station)
     {
         if (string.IsNullOrWhiteSpace(system) || string.IsNullOrWhiteSpace(station))
-            return null;
+            return (null, false);
 
         try
         {
             string url = $"https://www.edsm.net/api-system-v1/stations/shipyard?systemName={Uri.EscapeDataString(system.Trim())}&stationName={Uri.EscapeDataString(station.Trim())}";
             using var resp = await EdsmShipyardHttp.GetAsync(url);
             if (!resp.IsSuccessStatusCode)
-                return null;
+                return (null, (int)resp.StatusCode is >= 500 or 408 or 429);
 
-            string json = await resp.Content.ReadAsStringAsync();
-            if (string.IsNullOrWhiteSpace(json) || json.Trim() is "{}" or "[]")
-                return null;
-
-            using var doc = JsonDocument.Parse(json);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, default);
             var root = doc.RootElement;
-            if (!root.TryGetProperty("ships", out var shipsProp) || shipsProp.ValueKind != JsonValueKind.Array)
-                return null;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("ships", out var shipsProp) ||
+                shipsProp.ValueKind != JsonValueKind.Array)
+                return (null, false);
 
             var items = new List<ShipyardItem>();
             foreach (var ship in shipsProp.EnumerateArray())
@@ -214,9 +255,9 @@ public partial class EliteFileWatcherService
             }
 
             if (items.Count == 0)
-                return null;
+                return (null, false);
 
-            return new ShipyardSnapshot
+            var snap = new ShipyardSnapshot
             {
                 Timestamp = TelemetryStateEngine.ReadJsonTimestamp(root, "updateTime") ?? DateTimeOffset.UtcNow,
                 MarketId = TelemetryStateEngine.ReadJsonInt64(root, "marketId"),
@@ -225,15 +266,17 @@ public partial class EliteFileWatcherService
                 StarSystem = system.Trim(),
                 Items = items.OrderBy(static i => i.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList()
             };
+            return (snap, false);
         }
         catch
         {
-            return null;
+            return (null, true);
         }
     }
 
-    private bool ShouldReadSnapshotFile(string path)
+    private bool ShouldReadSnapshotFile(string path, out (long Length, long LastWriteUtcTicks) stampOut)
     {
+        stampOut = default;
         try
         {
             var info = new FileInfo(path);
@@ -253,10 +296,12 @@ public partial class EliteFileWatcherService
             }
 
             _pendingSnapshotStamps[path] = current;
+            stampOut = current;
             return true;
         }
         catch (IOException)
         {
+            _pendingSnapshotStamps.Remove(path);
             return true;
         }
         catch (UnauthorizedAccessException)

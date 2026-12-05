@@ -10,6 +10,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -575,5 +576,186 @@ internal static partial class Program
         Assert(GameHudThemeImportService.TryParseGraphicsOverrideXml(scopedXml, out string scopedPrimary, out _) &&
                string.Equals(scopedPrimary, "#0071FF", StringComparison.OrdinalIgnoreCase),
             $"GUIColour/Default must take precedence over unrelated Default nodes, got '{scopedPrimary}'.");
+
+        await TestBlock5NavigationAndCalculatorsHardeningAsync();
+    }
+
+    private static async Task TestBlock5NavigationAndCalculatorsHardeningAsync()
+    {
+        // 1. EngineeringWishlistService: corrected G5 recipes, Odyssey 18.08 counts & shieldsoakanalysis alias
+        var ppArmoured = EngineeringWishlistService.Catalog.First(b => b.Id == "pp_armoured_g5");
+        var pdCharge = EngineeringWishlistService.Catalog.First(b => b.Id == "pd_charge_g5");
+        var shieldTherm = EngineeringWishlistService.Catalog.First(b => b.Id == "shield_thermal_g5");
+        var odSuit = EngineeringWishlistService.Catalog.First(b => b.Id == "odyssey_suit_g5");
+        Assert(ppArmoured.Ingredients.ContainsKey("Tungsten") &&
+               ppArmoured.Ingredients.ContainsKey("Compound Shielding") &&
+               pdCharge.Ingredients.ContainsKey("Chemical Manipulators") &&
+               !pdCharge.Ingredients.ContainsKey("Selenium") &&
+               shieldTherm.Ingredients.ContainsKey("Ruthenium") &&
+               shieldTherm.Ingredients.ContainsKey("Untypical Shield Scans") &&
+               odSuit.Ingredients["Suit Schematic"] == 5 &&
+               odSuit.Ingredients["Graphene"] == 12,
+            "EngineeringWishlistService must use accurate G5 ship recipes and post-18.08 Odyssey upgrade counts.");
+
+        var wishState = new ShipState();
+        wishState.MaterialsInventory.Add(new MaterialItem { Name = "shieldsoakanalysis", DisplayName = "Untypical Shield Scans", Category = "Encoded", Count = 4 });
+        var shieldRows = EngineeringWishlistService.Evaluate(new[] { "shield_thermal_g5" }, wishState);
+        Assert(shieldRows.Any(r => r.MaterialName == "Untypical Shield Scans" && r.Owned == 4 && r.Missing == 1),
+            "EngineeringWishlistService must map internal 'shieldsoakanalysis' token to Untypical Shield Scans.");
+
+        // 2. ExobiologyPredictor: DSS genus refinement, AnalysedSpecies precedence, null temp, No volcanism, sort-before-take, airless scaling
+        var dssStratumBody = new ExplorationBodyItem
+        {
+            BodyName = "HMC Tectonicas",
+            PlanetClass = "High metal content body",
+            AtmosphereType = "CarbonDioxide",
+            SurfaceTemperatureKelvin = 200,
+            Landable = true,
+            WasFootfalled = false,
+            BiologicalSignalCount = 1,
+            Genuses = new List<string> { "Stratum" }
+        };
+        ExobiologyPredictor.UpdateBodyInsights(dssStratumBody);
+        Assert(dssStratumBody.EstimatedExobiologyCredits == 95_054_000,
+            $"DSS Stratum on >=165K CO2 HMC must refine to Stratum Tectonicas (95,054,000 Cr), got {dssStratumBody.EstimatedExobiologyCredits}.");
+
+        dssStratumBody.AnalysedSpecies.Add("Stratum Tectonicas");
+        ExobiologyPredictor.UpdateBodyInsights(dssStratumBody);
+        Assert(dssStratumBody.EstimatedExobiologyCredits == 95_054_000,
+            "AnalysedSpecies must replace unanalysed genus entries without double-counting.");
+
+        Assert(ExobiologyPredictor.EstimateSpeciesCredits("Concha Biconcavis", false) == 19_010_800 &&
+               ExobiologyPredictor.EstimateSpeciesCredits("Tussock Stigmasis", false) == 19_010_800,
+            "High-value Odyssey species Concha Biconcavis and Tussock Stigmasis must evaluate to 19,010,800 Cr.");
+
+        var nullTempArgon = new ExplorationBodyItem
+        {
+            BodyName = "Null Temp Argon",
+            PlanetClass = "Icy body",
+            AtmosphereType = "Argon",
+            SurfaceTemperatureKelvin = null,
+            Landable = true,
+            BiologicalSignalCount = 1
+        };
+        ExobiologyPredictor.UpdateBodyInsights(nullTempArgon);
+        Assert(!nullTempArgon.PredictedExobiology.Contains("Electricae", StringComparison.OrdinalIgnoreCase),
+            "Null SurfaceTemperatureKelvin must not falsely predict Electricae (<=150K).");
+
+        var noVolcBody = new ExplorationBodyItem
+        {
+            BodyName = "No Volc Rocky",
+            PlanetClass = "Rocky body",
+            AtmosphereType = "CarbonDioxide",
+            Volcanism = "No volcanism",
+            SurfaceTemperatureKelvin = 200,
+            SurfaceGravity = 4.9, // 0.50G (>=0.27G so Recepta does not mask Aleoida vs Tussock ranking)
+            Landable = true,
+            WasFootfalled = false,
+            BiologicalSignalCount = 1
+        };
+        ExobiologyPredictor.UpdateBodyInsights(noVolcBody);
+        Assert(!noVolcBody.PredictedExobiology.Contains("Fumerola", StringComparison.OrdinalIgnoreCase) &&
+               noVolcBody.PredictedExobiology.Contains("Aleoida", StringComparison.OrdinalIgnoreCase) &&
+               noVolcBody.EstimatedExobiologyCredits == 3_385_200 * 5,
+            $"No-volcanism Rocky CO2 body must skip Fumerola and rank Aleoida (3,385,200x5) above Tussock, got '{noVolcBody.PredictedExobiology}'.");
+
+        var airlessMultiBio = new ExplorationBodyItem
+        {
+            BodyName = "Airless Multi",
+            PlanetClass = "Rocky body",
+            AtmosphereType = "None",
+            Landable = true,
+            WasFootfalled = false,
+            BiologicalSignalCount = 3
+        };
+        ExobiologyPredictor.UpdateBodyInsights(airlessMultiBio);
+        Assert(airlessMultiBio.EstimatedExobiologyCredits == 1_500_000L * 5 * 3,
+            "Airless body with 3 bio signals must scale base Horizons estimate by BiologicalSignalCount.");
+
+        // 3. ExplorationValueEstimator: 1.5x First Discovery on stars & Spansh class/terraform aliases
+        var neutronStar = new ExplorationBodyItem { BodyName = "Jackson", StarType = "N", StellarMass = 1.4, WasDiscovered = false };
+        ExplorationValueEstimator.UpdateEstimate(neutronStar);
+        long expectedNeutron = (long)Math.Round((22628 + (1.4 * 22628 / 66.25)) * 1.5, MidpointRounding.AwayFromZero);
+        Assert(neutronStar.EstimatedCredits == expectedNeutron,
+            $"Undiscovered star must apply 1.5x (not 2.6x), expected {expectedNeutron}, got {neutronStar.EstimatedCredits}.");
+
+        var spanshHmc = new ExplorationBodyItem
+        {
+            BodyName = "Spansh HMC",
+            PlanetClass = "High metal content world",
+            TerraformState = "Candidate for terraforming",
+            MassEarth = 1.0,
+            WasDiscovered = true
+        };
+        ExplorationValueEstimator.UpdateEstimate(spanshHmc);
+        Assert(spanshHmc.EstimatedCredits > 150_000,
+            $"Spansh 'High metal content world' + 'Candidate for terraforming' must evaluate as terraformable HMC, got {spanshHmc.EstimatedCredits}.");
+
+        // 4. SystemMapLayoutBuilder: >80 bodies sort-before-take, "No atmosphere", "water based life", and "Gliese 412"
+        var manyBodies = new List<ExplorationBodyItem>();
+        for (int id = 89; id >= 0; id--)
+        {
+            manyBodies.Add(id == 0
+                ? new ExplorationBodyItem { BodyId = 0, BodyName = "MegaSys", SystemName = "MegaSys", StarType = "G" }
+                : new ExplorationBodyItem { BodyId = id, BodyName = $"MegaSys {id}", SystemName = "MegaSys", PlanetClass = "Icy body", DirectParentBodyId = 0, HostStarBodyId = 0 });
+        }
+        var megaMap = SystemMapLayoutBuilder.Build(manyBodies, "MegaSys");
+        Assert(megaMap.Nodes.Any(n => n.Body.BodyId == 0 && n.IsRootStar),
+            "SystemMapLayoutBuilder must sort bodies by BodyId BEFORE capping to 80 so BodyId 0 root star is never dropped.");
+
+        Assert(SystemMapLayoutBuilder.ResolveAtmosphereHaloHex("No atmosphere", null) is null &&
+               SystemMapLayoutBuilder.ResolveBodyFillHex(new ExplorationBodyItem { PlanetClass = "Gas giant with water based life" }, false, false) == "#4FA3C7",
+            "SystemMapLayoutBuilder must treat 'No atmosphere' as airless and color 'water based life' gas giants.");
+
+        var catalogStarMap = SystemMapLayoutBuilder.Build(new List<ExplorationBodyItem>
+        {
+            new() { BodyId = 1, BodyName = "Sol", SystemName = "Sol", StarType = "G", DirectParentType = "Null", DirectParentBodyId = 0, BarycentreId = 0 },
+            new() { BodyId = 2, BodyName = "Gliese 412", SystemName = "Sol", StarType = "M", DirectParentType = "Null", DirectParentBodyId = 0, BarycentreId = 0 }
+        }, "Sol");
+        Assert(catalogStarMap.Nodes.Count(n => n.IsRootStar) == 2,
+            "Catalog companion star 'Gliese 412' ending in digits must remain a root star.");
+
+        // 5. ExpeditionAnalyticsService: unassignedElws in partial match & CultureInfo.InvariantCulture Markdown
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-b5-nav-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        CultureInfo prevCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "Journal.2026-12-05T100000.01.log"),
+                """{"timestamp":"2026-12-05T10:00:00Z","event":"FSDJump","StarSystem":"PartialSys Alpha","JumpDist":12.5}""" + "\n" +
+                """{"timestamp":"2026-12-05T10:01:00Z","event":"Scan","BodyName":"PartialSys Alpha 3","PlanetClass":"Earthlike body"}""" + "\n");
+            string logbookAns = await ExpeditionAnalyticsService.QueryLogbookAsync(tempDir, "PartialSys");
+            Assert(logbookAns.Contains("Planetas tipo Tierra detectados ahí: 1", StringComparison.Ordinal),
+                $"Partial logbook match must include unassigned ELW bodies, got '{logbookAns}'.");
+
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("es-ES");
+            var sampleSnap = new ExpeditionStatsSnapshot(10, 1234, 1234.5, 500, 1, 2, 3, 4, 5, 1000, null, null);
+            string md = sampleSnap.ToMarkdownReport("Tester");
+            Assert(md.Contains("1,234", StringComparison.Ordinal) && md.Contains("1,234.5 LY", StringComparison.Ordinal),
+                $"ToMarkdownReport must use CultureInfo.InvariantCulture consistently, got:\n{md}");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = prevCulture;
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+
+        // 6. ShipLoadoutExportService & LandingPadLocatorService
+        Assert(ShipLoadoutExportService.BuildEdsyUrl("[1,2,3]") is null &&
+               ShipLoadoutExportService.BuildEdsyUrl("{}") is null,
+            "ShipLoadoutExportService must reject non-object or non-loadout JSON.");
+        string? shipIdUrl = ShipLoadoutExportService.BuildEdsyUrl("""{"Ship":"CobraMkIII","Modules":[{"Slot":"ShipID0","Item":"id"},{"Slot":"PowerPlant","Item":"pp"}]}""");
+        Assert(!string.IsNullOrEmpty(shipIdUrl), "Valid Ship+Modules JSON with ShipID0 must produce an export URL.");
+        byte[] gzId = Convert.FromBase64String(Uri.UnescapeDataString(shipIdUrl!.Split("#/I=")[1]));
+        using (var gs = new GZipStream(new MemoryStream(gzId), CompressionMode.Decompress))
+        using (var srId = new StreamReader(gs, Encoding.UTF8))
+        {
+            string unpacked = srId.ReadToEnd();
+            Assert(!unpacked.Contains("ShipID0", StringComparison.Ordinal),
+                "ShipLoadoutExportService must strip cosmetic ShipID* slots.");
+        }
+
+        string nullLangPad = LandingPadLocatorService.Resolve(10, "Coriolis Starport").FormatGuidance(null);
+        Assert(!string.IsNullOrWhiteSpace(nullLangPad), "FormatGuidance(null) must safely fall back to English.");
     }
 }

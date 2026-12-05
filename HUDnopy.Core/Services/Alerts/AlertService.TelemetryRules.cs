@@ -17,11 +17,20 @@ namespace HUDnopy.Services;
 
 public sealed partial class AlertService
 {
+    private static readonly AlertLocalization FuelUnknownLoc = new("fuelUnknown");
+    private static readonly AlertLocalization OverheatingLoc = new("overheating");
+    private static readonly AlertLocalization ShieldsDownLoc = new("shieldsDown");
+    private static readonly AlertLocalization InterdictionLoc = new("interdiction");
+    private static readonly AlertLocalization DangerLoc = new("danger");
+    private static readonly AlertLocalization CockpitBreachLoc = new("cockpitBreach");
+    private static readonly ActivityAlertLocalization SilentRunningLoc =
+        new("silentRunningTitle", Array.Empty<object>(), "silentRunning");
+
     private void OnStateUpdated(ShipState state)
     {
         try
         {
-            RunSynchronizedEvaluation(() => OnStateUpdatedCore(state));
+            RunSynchronizedEvaluation(state, s => OnStateUpdatedCore(s));
         }
         catch (Exception ex)
         {
@@ -44,13 +53,18 @@ public sealed partial class AlertService
             return;
         }
 
-        EvaluateMissionExpiryConditions(state);
-
         if (!current.HasStatusTelemetry)
         {
             ClearAllActiveAlerts();
+            _missionAlertConditions.Clear();
+            _initializedMissionConditions = false;
+            _lastMissionExpiryEvalUtc = DateTimeOffset.MinValue;
+            _lastMissionsRef = null;
+            _lastMissionsCount = -1;
             return;
         }
+
+        EvaluateMissionExpiryConditions(state);
 
         bool hasPreviousGameStatus = previous is
         {
@@ -67,36 +81,58 @@ public sealed partial class AlertService
             double fuelPercent = GetFuelPercent(current);
             bool critical = fuelPercent <= criticalThreshold;
             bool low = !critical && fuelPercent <= lowThreshold;
-            SetCondition(
-                "fuel-low",
-                low,
-                "Combustible bajo",
-                $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Aviso: {lowThreshold}%.",
-                AlertSeverity.Warning,
-                new AlertLocalization("fuelLow", current.FuelMain, current.FuelMax, fuelPercent, lowThreshold));
-            SetCondition(
-                "fuel-critical",
-                critical,
-                "Combustible crítico",
-                $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Crítico: {criticalThreshold}%.",
-                AlertSeverity.Critical,
-                new AlertLocalization("fuelCritical", current.FuelMain, current.FuelMax, fuelPercent, criticalThreshold));
+            if (low)
+            {
+                SetCondition(
+                    "fuel-low",
+                    true,
+                    "Combustible bajo",
+                    $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Aviso: {lowThreshold}%.",
+                    AlertSeverity.Warning,
+                    new AlertLocalization("fuelLow", current.FuelMain, current.FuelMax, fuelPercent, lowThreshold));
+            }
+            else
+            {
+                ClearConditionIfActive("fuel-low");
+            }
+
+            if (critical)
+            {
+                SetCondition(
+                    "fuel-critical",
+                    true,
+                    "Combustible crítico",
+                    $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Crítico: {criticalThreshold}%.",
+                    AlertSeverity.Critical,
+                    new AlertLocalization("fuelCritical", current.FuelMain, current.FuelMax, fuelPercent, criticalThreshold));
+            }
+            else
+            {
+                ClearConditionIfActive("fuel-critical");
+            }
         }
         else if (current.InMainShip || state.InSRV)
         {
-            SetCondition(
-                "fuel-low",
-                current.LowFuel,
-                "Combustible bajo",
-                "El juego indica combustible bajo; aún no se ha leído la capacidad del depósito para calcular el porcentaje.",
-                AlertSeverity.Warning,
-                new AlertLocalization("fuelUnknown"));
-            SetCondition("fuel-critical", false, "", "", AlertSeverity.Critical);
+            if (current.LowFuel)
+            {
+                SetCondition(
+                    "fuel-low",
+                    true,
+                    "Combustible bajo",
+                    "El juego indica combustible bajo; aún no se ha leído la capacidad del depósito para calcular el porcentaje.",
+                    AlertSeverity.Warning,
+                    FuelUnknownLoc);
+            }
+            else
+            {
+                ClearConditionIfActive("fuel-low");
+            }
+            ClearConditionIfActive("fuel-critical");
         }
         else
         {
-            SetCondition("fuel-low", false, "", "", AlertSeverity.Warning);
-            SetCondition("fuel-critical", false, "", "", AlertSeverity.Critical);
+            ClearConditionIfActive("fuel-low");
+            ClearConditionIfActive("fuel-critical");
         }
 
         SetTransitionCondition(
@@ -107,22 +143,29 @@ public sealed partial class AlertService
             "Sobrecalentamiento",
             "La temperatura de la nave es demasiado alta.",
             AlertSeverity.Critical,
-            new AlertLocalization("overheating"));
+            OverheatingLoc);
         int hullCriticalThreshold = Math.Clamp(config.HullCriticalThresholdPercent, 1, 99);
-        SetCondition(
-            "hull-critical",
-            current.InMainShip && current.HasHullTelemetry && current.HullHealth < hullCriticalThreshold,
-            "Casco crítico",
-            $"Integridad del casco: {current.HullHealth:0.0}% (crítico por debajo del {hullCriticalThreshold}%).",
-            AlertSeverity.Critical,
-            new AlertLocalization("hullCritical", current.HullHealth, hullCriticalThreshold));
-        bool shieldsDownPrev = previous is not null &&
-            !previous.ShieldsUp &&
-            previous.InMainShip &&
-            !previous.Docked &&
-            !previous.Landed &&
-            !previous.SilentRunning &&
-            (!previous.HasLoadoutTelemetry || previous.HasShieldGenerator);
+        if (current.InMainShip && current.HasHullTelemetry && current.HullHealth < hullCriticalThreshold)
+        {
+            SetCondition(
+                "hull-critical",
+                true,
+                "Casco crítico",
+                $"Integridad del casco: {current.HullHealth:0.0}% (crítico por debajo del {hullCriticalThreshold}%).",
+                AlertSeverity.Critical,
+                new AlertLocalization("hullCritical", current.HullHealth, hullCriticalThreshold));
+        }
+        else
+        {
+            ClearConditionIfActive("hull-critical");
+        }
+        bool shieldsDownPrev = previous is { } prev &&
+            !prev.ShieldsUp &&
+            prev.InMainShip &&
+            !prev.Docked &&
+            !prev.Landed &&
+            !prev.SilentRunning &&
+            (!prev.HasLoadoutTelemetry || prev.HasShieldGenerator);
         bool shieldsDownNow = !current.ShieldsUp &&
             current.InMainShip &&
             !current.Docked &&
@@ -137,7 +180,7 @@ public sealed partial class AlertService
             "Escudos caídos",
             "Los escudos de la nave están desactivados.",
             AlertSeverity.Warning,
-            new AlertLocalization("shieldsDown"));
+            ShieldsDownLoc);
         SetTransitionCondition(
             "interdiction",
             hasPreviousGameStatus,
@@ -146,7 +189,7 @@ public sealed partial class AlertService
             "Interdicción",
             "La nave está siendo interceptada.",
             AlertSeverity.Warning,
-            new AlertLocalization("interdiction"));
+            InterdictionLoc);
         SetTransitionCondition(
             "danger",
             hasPreviousGameStatus,
@@ -155,14 +198,21 @@ public sealed partial class AlertService
             "Situación de peligro",
             "El estado de la nave indica una situación de peligro.",
             AlertSeverity.Critical,
-            new AlertLocalization("danger"));
-        SetCondition(
-            "cockpit-breach",
-            current.CockpitBreached,
-            "Cabina comprometida",
-            "La cabina ha perdido integridad. Comprueba el soporte vital.",
-            AlertSeverity.Critical,
-            new AlertLocalization("cockpitBreach"));
+            DangerLoc);
+        if (current.CockpitBreached)
+        {
+            SetCondition(
+                "cockpit-breach",
+                true,
+                "Cabina comprometida",
+                "La cabina ha perdido integridad. Comprueba el soporte vital.",
+                AlertSeverity.Critical,
+                CockpitBreachLoc);
+        }
+        else
+        {
+            ClearConditionIfActive("cockpit-breach");
+        }
 
         EvaluateTacticalCopilotAlerts(state);
     }
@@ -289,11 +339,24 @@ public sealed partial class AlertService
         }
         _wasCargoFullActive = cargoFull;
 
+        if (state.InMainShip && state.ScoopingFuel)
+        {
+            _wasScoopingFuel = true;
+            _lastScoopingFuelUtc = DateTimeOffset.UtcNow;
+        }
+        else if (!state.InMainShip || (DateTimeOffset.UtcNow - _lastScoopingFuelUtc).TotalSeconds > 2.5)
+        {
+            _wasScoopingFuel = false;
+        }
+
         if (state.HasFuelCapacity && state.FuelMax > 0)
         {
             if (state.FuelMain < state.FuelMax * 0.94)
+            {
                 _wasFuelScoopFullActive = false;
-            else if (state.ScoopingFuel && state.FuelMain >= state.FuelMax * 0.995 && !_wasFuelScoopFullActive)
+            }
+            else if (state.InMainShip && state.HasFuelTelemetry && (state.ScoopingFuel || _wasScoopingFuel) &&
+                     state.FuelMain >= state.FuelMax * 0.995 && !_wasFuelScoopFullActive)
             {
                 _wasFuelScoopFullActive = true;
                 NotifyActivity(
@@ -377,7 +440,7 @@ public sealed partial class AlertService
         }
         else
         {
-            SetCondition("high-gravity", false, "", "", AlertSeverity.Warning);
+            ClearConditionIfActive("high-gravity");
         }
         _wasHighGravityActive = highGravity;
 
@@ -420,6 +483,10 @@ public sealed partial class AlertService
                         module.DisplayName,
                         Math.Round(module.HealthPercent));
                 }
+                else if (level < prevLevel)
+                {
+                    _warnedDamagedModuleLevel[module.Slot] = level;
+                }
             }
             else
             {
@@ -438,11 +505,11 @@ public sealed partial class AlertService
                 AlertSeverity.Warning,
                 "silent-running",
                 !_wasSilentRunningActive,
-                new ActivityAlertLocalization("silentRunningTitle", Array.Empty<object>(), "silentRunning"));
+                SilentRunningLoc);
         }
         else
         {
-            SetCondition("silent-running", false, "", "", AlertSeverity.Warning);
+            ClearConditionIfActive("silent-running");
         }
         _wasSilentRunningActive = silentRunning;
 
@@ -534,7 +601,7 @@ public sealed partial class AlertService
         }
         else
         {
-            SetCondition("carrier-tritium-low", false, "", "", AlertSeverity.Warning);
+            ClearConditionIfActive("carrier-tritium-low");
         }
         _wasCarrierTritiumLowActive = carrierTritiumLow;
 
@@ -561,36 +628,39 @@ public sealed partial class AlertService
                 _lastCarrierDepartureNotified5m = depTime;
                 // Re-surface the urgent 1-minute countdown even if the commander dismissed the 5-minute banner
                 lock (_alertsLock)
-                    _dismissedConditions.Remove("carrier-jump-countdown");
-                NotifyActivity(
+                {
+                    if (_dismissedConditions.Remove("carrier-jump-countdown"))
+                        Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
+                }
+                SetCondition(
                     "carrier-jump-countdown",
+                    true,
                     "Salto de Portanaves inminente",
                     $"Salto de portanaves hacia {dest} en menos de 1 minuto.",
                     AlertSeverity.Warning,
-                    DateTimeOffset.Now,
-                    "carrierCountdownTitle",
-                    "carrierCountdown",
-                    dest,
-                    1);
+                    "carrier-jump-countdown",
+                    notify: true,
+                    new ActivityAlertLocalization("carrierCountdownTitle", Array.Empty<object>(), "carrierCountdown", dest, 1),
+                    forceRenotify: true);
             }
             else if (rem > TimeSpan.FromMinutes(1) && rem <= TimeSpan.FromMinutes(5) && _lastCarrierDepartureNotified5m != depTime)
             {
                 _lastCarrierDepartureNotified5m = depTime;
-                NotifyActivity(
+                SetCondition(
                     "carrier-jump-countdown",
+                    true,
                     "Cuenta atrás de Portanaves",
                     $"Salto de portanaves hacia {dest} en menos de 5 minutos.",
                     AlertSeverity.Warning,
-                    DateTimeOffset.Now,
-                    "carrierCountdownTitle",
-                    "carrierCountdown",
-                    dest,
-                    5);
+                    "carrier-jump-countdown",
+                    notify: true,
+                    new ActivityAlertLocalization("carrierCountdownTitle", Array.Empty<object>(), "carrierCountdown", dest, 5),
+                    forceRenotify: true);
             }
         }
         else
         {
-            SetCondition("carrier-jump-countdown", false, "", "", AlertSeverity.Warning);
+            ClearConditionIfActive("carrier-jump-countdown");
         }
 
         // Auto-clear transient hazard banners once the hazard condition subsides (reset tracker to avoid repeated polling clears)
@@ -598,22 +668,22 @@ public sealed partial class AlertService
             (state.Docked || (!state.OverHeating && (utcNow - _lastHeatDamageAlertUtc).TotalSeconds >= 15)))
         {
             _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
-            SetCondition("heat-damage", false, "", "", AlertSeverity.Critical);
+            ClearConditionIfActive("heat-damage");
         }
         else if (state.Docked)
         {
-            SetCondition("heat-damage", false, "", "", AlertSeverity.Critical);
+            ClearConditionIfActive("heat-damage");
         }
 
         if (_lastUnderAttackAlertUtc != DateTimeOffset.MinValue &&
             (state.Docked || state.Supercruise || (!state.IsInDanger && !state.BeingInterdicted && (utcNow - _lastUnderAttackAlertUtc).TotalSeconds >= 20)))
         {
             _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
-            SetCondition("under-attack", false, "", "", AlertSeverity.Warning);
+            ClearConditionIfActive("under-attack");
         }
         else if (state.Docked || state.Supercruise)
         {
-            SetCondition("under-attack", false, "", "", AlertSeverity.Warning);
+            ClearConditionIfActive("under-attack");
         }
 
         // Check completed ship/module transfers (snapshot matured items before invoking Notify outside lock)
@@ -654,23 +724,47 @@ public sealed partial class AlertService
 
     private void EvaluateMissionExpiryConditions(ShipState state)
     {
+        var missions = state.ActiveMissions;
+        var utcNow = DateTimeOffset.UtcNow;
+        if (_initializedMissionConditions &&
+            ReferenceEquals(_lastMissionsRef, missions) &&
+            _lastMissionsCount == missions.Count &&
+            (utcNow - _lastMissionExpiryEvalUtc).TotalSeconds < 1.0)
+        {
+            return;
+        }
+
+        _lastMissionExpiryEvalUtc = utcNow;
+        _lastMissionsRef = missions;
+        _lastMissionsCount = missions.Count;
+
+        if (missions.Count == 0 && _missionAlertConditions.Count == 0)
+        {
+            _initializedMissionConditions = true;
+            return;
+        }
+
         bool notifyNewConditions = _initializedMissionConditions;
-        var currentConditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _scratchMissionConditions.Clear();
         int warningHours = _configService.Current.MissionExpiryWarningHours;
         int criticalHours = _configService.Current.MissionExpiryCriticalHours;
+        var nowLocal = DateTimeOffset.Now;
 
-        foreach (var mission in state.ActiveMissions)
+        foreach (var mission in missions)
         {
             if (!mission.Expiry.HasValue)
                 continue;
 
-            var remaining = mission.Expiry.Value - DateTimeOffset.Now;
+            var remaining = mission.Expiry.Value - nowLocal;
             bool critical = remaining <= TimeSpan.FromHours(criticalHours);
             bool warning = !critical && remaining <= TimeSpan.FromHours(warningHours);
+
+            if (!warning && !critical)
+                continue;
+
             string warningKey = $"mission-expiry:{mission.Id}:warning";
             string criticalKey = $"mission-expiry:{mission.Id}:critical";
-            currentConditions.Add(warningKey);
-            currentConditions.Add(criticalKey);
+            _scratchMissionConditions.Add(warning ? warningKey : criticalKey);
 
             string remainingText = remaining <= TimeSpan.Zero
                 ? "La fecha límite ha pasado."
@@ -679,34 +773,53 @@ public sealed partial class AlertService
             object[] messageArguments = remaining <= TimeSpan.Zero
                 ? Array.Empty<object>()
                 : new object[] { new AlertRemainingTime(remaining) };
-            SetCondition(
-                "mission-expiry",
-                warning,
-                $"Misión próxima a vencer: {mission.Name}",
-                remainingText,
-                AlertSeverity.Warning,
-                warningKey,
-                notifyNewConditions,
-                new ActivityAlertLocalization("expiryWarningTitle", new object[] { mission.NameIsFallback ? new LocalizedAlertArgument("mission") : mission.Name }, messageKey, messageArguments));
-            SetCondition(
-                "mission-expiry",
-                critical,
-                remaining <= TimeSpan.Zero
-                    ? $"Misión vencida: {mission.Name}"
-                    : $"Misión en tiempo crítico: {mission.Name}",
-                remainingText,
-                AlertSeverity.Critical,
-                criticalKey,
-                notifyNewConditions,
-                new ActivityAlertLocalization(remaining <= TimeSpan.Zero ? "expiryExpiredTitle" : "expiryCriticalTitle",
-                    new object[] { mission.NameIsFallback ? new LocalizedAlertArgument("mission") : mission.Name }, messageKey, messageArguments));
+            object nameArg = mission.NameIsFallback ? new LocalizedAlertArgument("mission") : mission.Name;
+
+            if (warning)
+            {
+                ClearConditionIfActive(criticalKey);
+                SetCondition(
+                    "mission-expiry",
+                    true,
+                    $"Misión próxima a vencer: {mission.Name}",
+                    remainingText,
+                    AlertSeverity.Warning,
+                    warningKey,
+                    notifyNewConditions,
+                    new ActivityAlertLocalization("expiryWarningTitle", new object[] { nameArg }, messageKey, messageArguments));
+            }
+            else
+            {
+                ClearConditionIfActive(warningKey);
+                SetCondition(
+                    "mission-expiry",
+                    true,
+                    remaining <= TimeSpan.Zero
+                        ? $"Misión vencida: {mission.Name}"
+                        : $"Misión en tiempo crítico: {mission.Name}",
+                    remainingText,
+                    AlertSeverity.Critical,
+                    criticalKey,
+                    notifyNewConditions,
+                    new ActivityAlertLocalization(remaining <= TimeSpan.Zero ? "expiryExpiredTitle" : "expiryCriticalTitle",
+                        new object[] { nameArg }, messageKey, messageArguments));
+            }
         }
 
-        foreach (string previousCondition in _missionAlertConditions.Except(currentConditions).ToArray())
-            SetCondition("mission-expiry", false, "", "", AlertSeverity.Warning, previousCondition, false);
+        if (_missionAlertConditions.Count > 0)
+        {
+            _scratchRemovedConditions.Clear();
+            foreach (string prev in _missionAlertConditions)
+            {
+                if (!_scratchMissionConditions.Contains(prev))
+                    _scratchRemovedConditions.Add(prev);
+            }
+            foreach (string previousCondition in _scratchRemovedConditions)
+                ClearConditionIfActive(previousCondition);
+        }
 
         _missionAlertConditions.Clear();
-        _missionAlertConditions.UnionWith(currentConditions);
+        _missionAlertConditions.UnionWith(_scratchMissionConditions);
         _initializedMissionConditions = true;
     }
 
@@ -734,7 +847,7 @@ public sealed partial class AlertService
         state.FuelMain,
         state.FuelMax);
 
-    private sealed record StateSnapshot(
+    private readonly record struct StateSnapshot(
         bool IsGameDetected,
         bool HasStatusTelemetry,
         bool HasLoadoutTelemetry,

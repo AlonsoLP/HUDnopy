@@ -38,15 +38,15 @@ public class AppConfig
     public string NavigationMenuPosition { get; set; } = "left";
     public List<string> HeaderModules { get; set; } = ["system", "credits"];
     public int GameProcessExitGraceSeconds { get => field; set => field = Math.Clamp(value, 1, 300); } = 15;
-    public int FuelLowThresholdPercent { get; set; } = 20;
-    public int FuelCriticalThresholdPercent { get; set; } = 10;
-    public int HullCriticalThresholdPercent { get; set; } = 50;
-    public int MissionExpiryWarningHours { get; set; } = 24;
-    public int MissionExpiryCriticalHours { get; set; } = 1;
-    public int CargoFullThresholdPercent { get; set; } = 90;
-    public int FsdHealthThresholdPercent { get; set; } = 80;
-    public double HighGravityThresholdG { get; set; } = 1.5;
-    public int AlertToastDurationSeconds { get; set; } = 10;
+    public int FuelLowThresholdPercent { get => field; set => field = Math.Clamp(value, 1, 95); } = 20;
+    public int FuelCriticalThresholdPercent { get => field; set => field = Math.Clamp(value, 1, 90); } = 10;
+    public int HullCriticalThresholdPercent { get => field; set => field = Math.Clamp(value, 1, 99); } = 50;
+    public int MissionExpiryWarningHours { get => field; set => field = Math.Clamp(value, 1, 168); } = 24;
+    public int MissionExpiryCriticalHours { get => field; set => field = Math.Clamp(value, 1, 72); } = 1;
+    public int CargoFullThresholdPercent { get => field; set => field = Math.Clamp(value, 10, 100); } = 90;
+    public int FsdHealthThresholdPercent { get => field; set => field = Math.Clamp(value, 10, 100); } = 80;
+    public double HighGravityThresholdG { get => field; set => field = double.IsFinite(value) ? Math.Clamp(value, 0.2, 20.0) : 1.5; } = 1.5;
+    public int AlertToastDurationSeconds { get => field; set => field = Math.Clamp(value, 3, 30); } = 10;
     public bool SuppressInfoAlertsInCombat { get; set; }
     public int AlertSoundVolumePercent { get => field; set => field = Math.Clamp(value, 0, 100); } = 100;
     public List<string> AlertSoundDirectories { get; set; } = [];
@@ -55,7 +55,7 @@ public class AppConfig
     public string PiperVoiceId { get; set; } = "auto";
     public int SpeechRate { get; set; }
     public string SpeechQueueMode { get; set; } = "tactical";
-    public int SpeechQueueExpirationSeconds { get; set; } = 5;
+    public int SpeechQueueExpirationSeconds { get => field; set => field = Math.Clamp(value, 1, 60); } = 5;
     public bool CaptureUnhandledEvents { get; set; }
     public bool EnableAutoUpdateCheck { get; set; }
     public bool HasCompletedFirstRunWizard { get; set; } = false;
@@ -108,7 +108,7 @@ public class AppConfig
     public bool AiRequireWakeWord { get; set; }
     public string AiWakeWord { get; set; } = "COVAS";
     public bool AiWakeWordFollowUpEnabled { get; set; }
-    public int AiWakeWordFollowUpSeconds { get; set; } = 15;
+    public int AiWakeWordFollowUpSeconds { get => field; set => field = Math.Clamp(value, 3, 120); } = 15;
     public bool AiPttAutoStopOnSilence { get; set; }
     public bool AiAutoDisableWhenNoMic { get; set; } = true;
     public string AiCustomPersonality { get; set; } = "";
@@ -198,7 +198,7 @@ public class CustomDeckButtonItem
     public bool IsVisible { get; set; } = true;
     public bool IsFavorite { get; set; }
     public bool RequireConfirmation { get; set; }
-    public double SizeScale { get; set; } = 1.0;
+    public double SizeScale { get => field; set => field = HUDnopy.Services.DeckLayoutService.ClampSizeScale(value); } = 1.0;
 }
 
 /// <summary>

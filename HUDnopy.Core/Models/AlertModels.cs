@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using HUDnopy.Localization;
 
@@ -57,20 +58,20 @@ public static class AlertDefinitions
     public static IReadOnlyList<AlertDefinition> ForLanguage(string language) =>
         AlertTranslations.ForLanguage(language);
 
-    private static readonly HashSet<string> DefaultBannerAlertIds = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly FrozenSet<string> DefaultBannerAlertIds = FrozenSet.ToFrozenSet(
+    [
         "fuel-low", "fuel-critical", "overheating", "heat-damage", "hull-critical",
         "shields-down", "cockpit-breach", "interdiction", "under-attack", "high-gravity",
         "silent-running", "mission-expiry", "carrier-jump-countdown", "carrier-tritium-low"
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> ConditionAlertIds = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly FrozenSet<string> ConditionAlertIds = FrozenSet.ToFrozenSet(
+    [
         "fuel-low", "fuel-critical", "overheating", "hull-critical",
         "shields-down", "interdiction", "danger", "cockpit-breach", "mission-expiry",
         "high-gravity", "silent-running", "carrier-tritium-low", "carrier-jump-countdown",
         "heat-damage", "under-attack"
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Returns whether the specified alert ID represents an ongoing stateful condition.

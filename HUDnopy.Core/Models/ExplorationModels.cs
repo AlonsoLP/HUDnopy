@@ -28,16 +28,26 @@ public class ExplorationBodyItem
     internal ExplorationBodyItem Snapshot()
     {
         var copy = (ExplorationBodyItem)MemberwiseClone();
-        copy.Genuses = new List<string>(Genuses);
-        copy.AnalysedSpecies = new List<string>(AnalysedSpecies);
-        copy.Materials = Materials.Select(item => item.Snapshot()).ToList();
-        copy.AtmosphereComposition = AtmosphereComposition.Select(item => item.Snapshot()).ToList();
+        copy.Genuses = Genuses.Count == 0 ? new() : new List<string>(Genuses);
+        copy.AnalysedSpecies = AnalysedSpecies.Count == 0 ? new() : new List<string>(AnalysedSpecies);
+        copy.Materials = SnapshotList(Materials, static item => item.Snapshot());
+        copy.AtmosphereComposition = SnapshotList(AtmosphereComposition, static item => item.Snapshot());
         copy.Composition = Composition.Snapshot();
-        copy.Rings = Rings.Select(item => item.Snapshot()).ToList();
-        copy.Anomalies = Anomalies.ToList();
-        copy.Parents = new List<ExplorationParentRef>(Parents);
-        copy.Stations = new List<string>(Stations);
+        copy.Rings = SnapshotList(Rings, static item => item.Snapshot());
+        copy.Anomalies = Anomalies.Count == 0 ? new() : new List<string>(Anomalies);
+        copy.Parents = Parents.Count == 0 ? new() : new List<ExplorationParentRef>(Parents);
+        copy.Stations = Stations.Count == 0 ? new() : new List<string>(Stations);
         return copy;
+    }
+
+    private static List<T> SnapshotList<T>(List<T> source, Func<T, T> cloneItem)
+    {
+        if (source.Count == 0)
+            return new List<T>();
+        var list = new List<T>(source.Count);
+        foreach (var item in source)
+            list.Add(cloneItem(item));
+        return list;
     }
     public string Id { get; set; } = "";
     public int? BodyId { get; set; }
@@ -144,9 +154,9 @@ public class ExplorationBodyItem
         DistanceFromArrivalLs.HasValue ? $"Distancia de llegada: {FormatExplorationNumber(DistanceFromArrivalLs)} LS" : "",
         SemiMajorAxisMeters.HasValue ? $"Semieje mayor: {FormatExplorationNumber(SemiMajorAxisMeters)} m" : "",
         Eccentricity.HasValue ? $"Excentricidad: {Eccentricity.Value.ToString("0.###", ShipState.EsCulture)}" : "",
-        OrbitalInclination.HasValue ? $"Inclinación: {FormatExplorationNumber(OrbitalInclination)}°" : "",
-        AxialTilt.HasValue ? $"Inclinación axial: {FormatExplorationNumber(AxialTilt)}°" : "",
-        SurfacePressure.HasValue ? $"Presión superficial: {FormatExplorationNumber(SurfacePressure)}" : "",
+        OrbitalInclination.HasValue ? $"Inclinación: {OrbitalInclination.Value.ToString("0.##", ShipState.EsCulture)}°" : "",
+        AxialTilt.HasValue ? $"Inclinación axial: {(AxialTilt.Value * (180.0 / Math.PI)).ToString("0.#", ShipState.EsCulture)}°" : "",
+        SurfacePressure.HasValue ? $"Presión superficial: {(SurfacePressure.Value < 10 ? SurfacePressure.Value.ToString("0.##", ShipState.EsCulture) : SurfacePressure.Value.ToString("N0", ShipState.EsCulture))} Pa" : "",
         !string.IsNullOrWhiteSpace(Volcanism) ? $"Volcanismo: {Volcanism}" : "",
         TidalLock.HasValue ? $"Bloqueo de marea: {(TidalLock.Value ? "Sí" : "No")}" : ""
     });
@@ -240,7 +250,29 @@ public class ExplorationBodyItem
             yield return anomaly;
     }
 
-    public bool IsInteresting => !string.IsNullOrWhiteSpace(InterestReasons);
+    [JsonIgnore]
+    public bool IsInteresting =>
+        HasCompletedMapping ||
+        BiologicalSignalCount > 0 ||
+        GeologicalSignalCount > 0 ||
+        IsVirginBioLandable ||
+        Anomalies.Count > 0 ||
+        !string.IsNullOrWhiteSpace(PredictedExobiology) ||
+        (!string.IsNullOrWhiteSpace(TerraformState) &&
+         !TerraformState.Equals("Not terraformable", StringComparison.OrdinalIgnoreCase)) ||
+        StarType.Equals("N", StringComparison.OrdinalIgnoreCase) ||
+        StarType.Equals("H", StringComparison.OrdinalIgnoreCase) ||
+        StarType.Equals("SupermassiveBlackHole", StringComparison.OrdinalIgnoreCase) ||
+        StarType.StartsWith("D", StringComparison.OrdinalIgnoreCase) ||
+        StarType.Equals("W", StringComparison.OrdinalIgnoreCase) ||
+        StarType.Equals("WN", StringComparison.OrdinalIgnoreCase) ||
+        StarType.Equals("WNC", StringComparison.OrdinalIgnoreCase) ||
+        StarType.Equals("WC", StringComparison.OrdinalIgnoreCase) ||
+        StarType.Equals("WO", StringComparison.OrdinalIgnoreCase) ||
+        PlanetClass.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
+        PlanetClass.Contains("Earthlike", StringComparison.OrdinalIgnoreCase) ||
+        PlanetClass.Contains("Water world", StringComparison.OrdinalIgnoreCase) ||
+        PlanetClass.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase);
 }
 
 public class ExplorationMaterialItem

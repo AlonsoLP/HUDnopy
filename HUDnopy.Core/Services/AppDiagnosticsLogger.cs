@@ -44,20 +44,25 @@ public sealed record DiagnosticIssueEntry(
 /// </summary>
 public static partial class AppDiagnosticsLogger
 {
-    private const long MaxFileSizeBytes = 5 * 1024 * 1024; // 5 MB safety cap per daily file
+    private const long MaxFileSizeBytes = 5 * 1024 * 1024; // 5 MB safety cap per log part
+    private const int MaxDailyLogParts = 3;
     private const int RetentionDays = 7;
     private const int MaxBreadcrumbs = 40;
     private const int MaxRecentIssues = 50;
+    private const int MaxDedupEntries = 16;
     private static readonly TimeSpan DedupWindow = TimeSpan.FromSeconds(10);
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    private static readonly Lock WriteLock = new();
+    private static readonly Lock MemoryLock = new();
+    private static readonly Lock FileIoLock = new();
     private static readonly Queue<string> Breadcrumbs = new(MaxBreadcrumbs);
     private static readonly List<DiagnosticIssueEntry> RecentIssues = new(MaxRecentIssues);
+    private static readonly Dictionary<string, (DateTimeOffset LastSeenUtc, int LastIssueIndex)> RecentDedupKeys = new(StringComparer.Ordinal);
+    private static readonly Queue<string> RecentDedupOrder = new();
     private static Exception? _lastRecordedException;
     private static string _lastRecordedExceptionSource = "HUDnopy";
     private static DateOnly _lastPrunedDayUtc = DateOnly.MinValue;
-    private static string _lastDedupKey = "";
-    private static DateTimeOffset _lastDedupUtc = DateTimeOffset.MinValue;
+    private static string _lastCreatedDirectory = "";
     private static int _suppressedDuplicates;
 
     /// <summary>
@@ -71,14 +76,17 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static event Action? RecentIssuesChanged;
 
-    [GeneratedRegex(@"(""(?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code_verifier)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|webhook[_-]?url)|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
     private static partial Regex JsonQuotedSecretRegex();
 
-    [GeneratedRegex(@"((?:api[_-]?key|access[_-]?token|refresh[_-]?token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code_verifier|key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"((?:(?<![A-Za-z0-9_])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)|(?<=[?&])(?:code|key)|(?:^|[\s&;,{""'])key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
     private static partial Regex QueryOrKeyValueSecretRegex();
 
     [GeneratedRegex(@"\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gsk_[A-Za-z0-9_-]{20,})\b")]
     private static partial Regex KnownProviderApiKeyRegex();
+
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")]
+    private static partial Regex StandaloneJwtRegex();
 
     [GeneratedRegex(@"(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)", RegexOptions.IgnoreCase)]
     private static partial Regex BearerTokenRegex();
@@ -95,7 +103,7 @@ public static partial class AppDiagnosticsLogger
     [GeneratedRegex(@"(https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/)([^\s""']+)", RegexOptions.IgnoreCase)]
     private static partial Regex DiscordWebhookRegex();
 
-    [GeneratedRegex(@"([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s""']+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"([A-Za-z]:[\\/]+Users[\\/]+)(?:[^\\/\r\n""':=]{1,64}?(?=[\\/])|[^\\/\s""']+)", RegexOptions.IgnoreCase)]
     private static partial Regex WindowsUserPathRegex();
 
     /// <summary>
@@ -106,10 +114,18 @@ public static partial class AppDiagnosticsLogger
         get => field;
         internal set
         {
-            field = value;
-            _lastPrunedDayUtc = DateOnly.MinValue;
-            _lastDedupKey = "";
-            _suppressedDuplicates = 0;
+            lock (MemoryLock)
+            {
+                field = value;
+                RecentDedupKeys.Clear();
+                RecentDedupOrder.Clear();
+                _suppressedDuplicates = 0;
+            }
+            lock (FileIoLock)
+            {
+                _lastPrunedDayUtc = DateOnly.MinValue;
+                _lastCreatedDirectory = "";
+            }
         }
     } = HttpClientHeaderDefaults.GetLocalDataPath("logs");
 
@@ -128,7 +144,7 @@ public static partial class AppDiagnosticsLogger
             return;
 
         string entry = $"{DateTimeOffset.UtcNow:HH:mm:ss.fff}Z [{category}] {RedactSecrets(detail)}";
-        lock (WriteLock)
+        lock (MemoryLock)
         {
             if (Breadcrumbs.Count >= MaxBreadcrumbs)
                 Breadcrumbs.Dequeue();
@@ -150,13 +166,22 @@ public static partial class AppDiagnosticsLogger
         redacted = BearerTokenRegex().Replace(redacted, "$1[REMOVED]");
         redacted = BasicAuthRegex().Replace(redacted, "$1[REMOVED]");
         redacted = DpapiBlobRegex().Replace(redacted, "dpapi:[REMOVED]");
+        redacted = StandaloneJwtRegex().Replace(redacted, "[REMOVED_JWT]");
         redacted = JsonQuotedSecretRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
         redacted = KnownProviderApiKeyRegex().Replace(redacted, "[REMOVED]");
-        redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
         if (!string.IsNullOrWhiteSpace(Environment.UserName) && Environment.UserName.Length >= 3)
-            redacted = redacted.Replace($"\\{Environment.UserName}\\", "\\[USER]\\", StringComparison.OrdinalIgnoreCase)
-                               .Replace($"/{Environment.UserName}/", "/[USER]/", StringComparison.OrdinalIgnoreCase);
+        {
+            string user = Environment.UserName;
+            string escUser = Uri.EscapeDataString(user);
+            redacted = redacted
+                .Replace($"\\\\{user}\\\\", "\\\\[USER]\\\\", StringComparison.OrdinalIgnoreCase)
+                .Replace($"\\{user}\\", "\\[USER]\\", StringComparison.OrdinalIgnoreCase)
+                .Replace($"/{user}/", "/[USER]/", StringComparison.OrdinalIgnoreCase);
+            if (!string.Equals(escUser, user, StringComparison.OrdinalIgnoreCase))
+                redacted = redacted.Replace($"/{escUser}/", "/[USER]/", StringComparison.OrdinalIgnoreCase);
+        }
+        redacted = WindowsUserPathRegex().Replace(redacted, "$1[USER]");
         if (!string.IsNullOrWhiteSpace(Environment.MachineName) && Environment.MachineName.Length >= 3)
             redacted = redacted.Replace(Environment.MachineName, "[HOST]", StringComparison.OrdinalIgnoreCase);
         return redacted;
@@ -199,7 +224,16 @@ public static partial class AppDiagnosticsLogger
         if (body.Length > 3500)
             body = body[..3480] + "\n...```\n";
 
-        return $"https://github.com/AlonsoLP/HUDnopy/issues/new?labels=bug&title={Uri.EscapeDataString(title)}&body={Uri.EscapeDataString(body)}";
+        string escTitle = Uri.EscapeDataString(title);
+        string escBody = Uri.EscapeDataString(body);
+        const int maxEscapedBodyLen = 6500;
+        while (escBody.Length > maxEscapedBodyLen && body.Length > 200)
+        {
+            body = body[..Math.Max(200, (int)(body.Length * 0.75))] + "\n...```\n";
+            escBody = Uri.EscapeDataString(body);
+        }
+
+        return $"https://github.com/AlonsoLP/HUDnopy/issues/new?labels=bug&title={escTitle}&body={escBody}";
     }
 
     /// <summary>
@@ -220,18 +254,20 @@ public static partial class AppDiagnosticsLogger
             ? Path.Combine(LogsDirectory, $"HUDnopy-Support-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.zip")
             : outputZipPath;
 
-        string? parentDir = Path.GetDirectoryName(Path.GetFullPath(targetZip));
+        string fullTargetZip = Path.GetFullPath(targetZip);
+        string? parentDir = Path.GetDirectoryName(fullTargetZip);
         if (!string.IsNullOrEmpty(parentDir))
             Directory.CreateDirectory(parentDir);
 
         string[] crumbsSnapshot;
-        lock (WriteLock)
+        lock (MemoryLock)
             crumbsSnapshot = [.. Breadcrumbs];
 
-        if (File.Exists(targetZip))
-            File.Delete(targetZip);
-
-        using var archive = ZipFile.Open(targetZip, ZipArchiveMode.Create);
+        string tempZip = $"{fullTargetZip}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var archive = ZipFile.Open(tempZip, ZipArchiveMode.Create))
+            {
 
         // 1. Environment & recent breadcrumbs
         var envSb = new StringBuilder();
@@ -317,10 +353,12 @@ public static partial class AppDiagnosticsLogger
         WriteZipTextEntry(archive, "config.sanitized.json", safeCfg);
 
         // 3. Up to 3 most recent daily rolling log files (re-sanitized on export for defense-in-depth)
-        if (Directory.Exists(LogsDirectory))
+        var logsDirInfo = new DirectoryInfo(LogsDirectory);
+        if (logsDirInfo.Exists && (logsDirInfo.Attributes & FileAttributes.ReparsePoint) == 0)
         {
-            var recentLogs = new DirectoryInfo(LogsDirectory)
+            var recentLogs = logsDirInfo
                 .EnumerateFiles("hudnopy-*.log")
+                .Where(static f => (f.Attributes & FileAttributes.ReparsePoint) == 0)
                 .OrderByDescending(static f => f.LastWriteTimeUtc)
                 .Take(3);
             foreach (var logFile in recentLogs)
@@ -328,6 +366,8 @@ public static partial class AppDiagnosticsLogger
                 try
                 {
                     using var fs = new FileStream(logFile.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    if (fs.Length > MaxFileSizeBytes)
+                        fs.Seek(-MaxFileSizeBytes, SeekOrigin.End);
                     using var sr = new StreamReader(fs, Encoding.UTF8);
                     WriteZipTextEntry(archive, $"logs/{logFile.Name}", RedactSecrets(sr.ReadToEnd()));
                 }
@@ -337,8 +377,15 @@ public static partial class AppDiagnosticsLogger
                 }
             }
         }
+            }
 
-        return targetZip;
+            File.Move(tempZip, fullTargetZip, overwrite: true);
+            return targetZip;
+        }
+        finally
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+        }
     }
 
     private static string BuildEnvironmentSummary(AppConfig cfg) =>
@@ -400,7 +447,7 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static IReadOnlyList<DiagnosticIssueEntry> GetRecentIssuesSnapshot()
     {
-        lock (WriteLock)
+        lock (MemoryLock)
         {
             var copy = new List<DiagnosticIssueEntry>(RecentIssues.Count);
             for (int i = RecentIssues.Count - 1; i >= 0; i--)
@@ -414,7 +461,7 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static (Exception Exception, string Source) GetLastReportableException()
     {
-        lock (WriteLock)
+        lock (MemoryLock)
         {
             if (_lastRecordedException is not null)
                 return (_lastRecordedException, _lastRecordedExceptionSource);
@@ -446,14 +493,27 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static void ClearRecentIssues()
     {
-        lock (WriteLock)
+        lock (MemoryLock)
         {
             RecentIssues.Clear();
             _lastRecordedException = null;
-            _lastDedupKey = "";
+            RecentDedupKeys.Clear();
+            RecentDedupOrder.Clear();
             _suppressedDuplicates = 0;
         }
-        try { RecentIssuesChanged?.Invoke(); } catch { }
+        RaiseRecentIssuesChanged();
+    }
+
+    private static void RaiseRecentIssuesChanged()
+    {
+        var handlers = RecentIssuesChanged;
+        if (handlers is null)
+            return;
+
+        foreach (Delegate d in handlers.GetInvocationList())
+        {
+            try { ((Action)d)(); } catch { }
+        }
     }
 
     private static void Write(string level, string category, string message, Exception? ex)
@@ -464,26 +524,27 @@ public static partial class AppDiagnosticsLogger
             DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
             DateOnly todayUtc = DateOnly.FromDateTime(nowUtc.UtcDateTime);
             string dir = LogsDirectory;
-            string filePath = Path.Combine(dir, $"hudnopy-{todayUtc:yyyy-MM-dd}.log");
             string cleanMessage = RedactSecrets(message);
             string cleanExMessage = ex is not null ? RedactSecrets(ex.Message) : "";
             string dedupKey = $"{level}|{category}|{cleanMessage}|{ex?.GetType().FullName}|{cleanExMessage}";
 
-            lock (WriteLock)
+            StringBuilder sb;
+            lock (MemoryLock)
             {
-                // Suppress identical error/warning storms within a 10-second window (both with and without Exception)
-                if (dedupKey == _lastDedupKey && (nowUtc - _lastDedupUtc) < DedupWindow)
+                if (RecentDedupKeys.TryGetValue(dedupKey, out var seen) && (nowUtc - seen.LastSeenUtc) < DedupWindow)
                 {
                     _suppressedDuplicates++;
-                    if (level is "WARN" or "ERROR" && RecentIssues.Count > 0)
+                    RecentDedupKeys[dedupKey] = (seen.LastSeenUtc, seen.LastIssueIndex);
+                    if (level is "WARN" or "ERROR" &&
+                        seen.LastIssueIndex >= 0 &&
+                        seen.LastIssueIndex < RecentIssues.Count)
                     {
-                        var lastIssue = RecentIssues[^1];
-                        int nextOccurrences = lastIssue.Occurrences + 1;
-                        string baseMsg = cleanMessage;
-                        RecentIssues[^1] = lastIssue with
+                        var prevIssue = RecentIssues[seen.LastIssueIndex];
+                        int nextOccurrences = prevIssue.Occurrences + 1;
+                        RecentIssues[seen.LastIssueIndex] = prevIssue with
                         {
                             TimestampUtc = nowUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-                            Message = $"{baseMsg} (×{nextOccurrences})",
+                            Message = $"{cleanMessage} (×{nextOccurrences})",
                             Occurrences = nextOccurrences
                         };
                         notifyIssuesChanged = true;
@@ -491,7 +552,7 @@ public static partial class AppDiagnosticsLogger
                     goto NotifyIfNeeded;
                 }
 
-                var sb = new StringBuilder(256);
+                sb = new StringBuilder(256);
                 if (_suppressedDuplicates > 0)
                 {
                     sb.Append(nowUtc.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture))
@@ -500,9 +561,6 @@ public static partial class AppDiagnosticsLogger
                       .AppendLine(" identical repeated log message(s) in the last 10s.");
                     _suppressedDuplicates = 0;
                 }
-
-                _lastDedupKey = dedupKey;
-                _lastDedupUtc = nowUtc;
 
                 sb.Append(nowUtc.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture))
                   .Append("Z [").Append(level).Append("] [T").Append(Environment.CurrentManagedThreadId)
@@ -519,6 +577,7 @@ public static partial class AppDiagnosticsLogger
                         sb.Append("    ").AppendLine(crumb);
                 }
 
+                int recordedIdx = -1;
                 if (level is "WARN" or "ERROR")
                 {
                     if (ex is not null)
@@ -527,7 +586,15 @@ public static partial class AppDiagnosticsLogger
                         _lastRecordedExceptionSource = category;
                     }
                     if (RecentIssues.Count >= MaxRecentIssues)
+                    {
                         RecentIssues.RemoveAt(0);
+                        // Keep tracked indices aligned with shifted list
+                        foreach (string k in RecentDedupKeys.Keys.ToList())
+                        {
+                            var entry = RecentDedupKeys[k];
+                            RecentDedupKeys[k] = (entry.LastSeenUtc, Math.Max(-1, entry.LastIssueIndex - 1));
+                        }
+                    }
                     RecentIssues.Add(new DiagnosticIssueEntry(
                         nowUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture),
                         level,
@@ -536,20 +603,36 @@ public static partial class AppDiagnosticsLogger
                         sb.ToString().Trim(),
                         ex,
                         Occurrences: 1));
+                    recordedIdx = RecentIssues.Count - 1;
                     notifyIssuesChanged = true;
                 }
 
-                Directory.CreateDirectory(dir);
+                RecentDedupKeys[dedupKey] = (nowUtc, recordedIdx);
+                RecentDedupOrder.Enqueue(dedupKey);
+                while (RecentDedupOrder.Count > MaxDedupEntries)
+                {
+                    string oldest = RecentDedupOrder.Dequeue();
+                    if (RecentDedupKeys.TryGetValue(oldest, out var val) && (nowUtc - val.LastSeenUtc) >= DedupWindow)
+                        RecentDedupKeys.Remove(oldest);
+                }
+            }
+
+            byte[] logBytes = Utf8NoBom.GetBytes(sb.ToString());
+            lock (FileIoLock)
+            {
+                if (!string.Equals(dir, _lastCreatedDirectory, StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(dir);
+                    _lastCreatedDirectory = dir;
+                }
+
                 if (todayUtc != _lastPrunedDayUtc)
                 {
                     PruneOldLogs(dir, todayUtc);
                     _lastPrunedDayUtc = todayUtc;
                 }
 
-                if (File.Exists(filePath) && new FileInfo(filePath).Length >= MaxFileSizeBytes)
-                    goto NotifyIfNeeded;
-
-                File.AppendAllText(filePath, sb.ToString(), Encoding.UTF8);
+                WriteBoundedLogBytes(dir, todayUtc, logBytes);
             }
         }
         catch (Exception logEx)
@@ -559,8 +642,22 @@ public static partial class AppDiagnosticsLogger
 
     NotifyIfNeeded:
         if (notifyIssuesChanged)
+            RaiseRecentIssuesChanged();
+    }
+
+    private static void WriteBoundedLogBytes(string dir, DateOnly todayUtc, byte[] logBytes)
+    {
+        for (int part = 0; part < MaxDailyLogParts; part++)
         {
-            try { RecentIssuesChanged?.Invoke(); } catch { }
+            string suffix = part == 0 ? "" : $".part{part}";
+            string candidate = Path.Combine(dir, $"hudnopy-{todayUtc:yyyy-MM-dd}{suffix}.log");
+            using var fs = new FileStream(candidate, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
+            if (fs.Length >= MaxFileSizeBytes)
+                continue;
+            fs.Seek(0, SeekOrigin.End);
+            fs.Write(logBytes, 0, logBytes.Length);
+            fs.Flush();
+            return;
         }
     }
 
@@ -604,8 +701,9 @@ public static partial class AppDiagnosticsLogger
             foreach (string path in Directory.EnumerateFiles(dir, "hudnopy-*.log"))
             {
                 string fileName = Path.GetFileNameWithoutExtension(path);
-                if (fileName.Length == "hudnopy-yyyy-MM-dd".Length &&
-                    DateOnly.TryParseExact(fileName.AsSpan(8), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fileDay) &&
+                if (fileName.Length >= "hudnopy-yyyy-MM-dd".Length &&
+                    fileName.StartsWith("hudnopy-", StringComparison.OrdinalIgnoreCase) &&
+                    DateOnly.TryParseExact(fileName.AsSpan(8, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fileDay) &&
                     fileDay < cutoff)
                 {
                     try { File.Delete(path); } catch { }

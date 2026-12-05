@@ -23,14 +23,18 @@ namespace HUDnopy.Services;
 /// <summary>
 /// Low-level Windows SendInput keyboard/macro dispatcher targeting Elite Dangerous.
 /// </summary>
-public partial class InputSimulatorService
+public partial class InputSimulatorService : IDisposable
 {
     private const int MaxMacroSteps = 32;
     private const int MaxTotalDelayMs = 15000;
+    private static readonly int InputStructSize = Marshal.SizeOf<INPUT>();
 
     private readonly BindingsService _bindingsService;
     private readonly ConfigService _configService;
     private readonly SemaphoreSlim _executionLock = new(1, 1);
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly CancellationToken _shutdownToken;
+    private int _disposed;
 
     internal readonly record struct KeySpec(ushort Vk, ushort ScanCode, bool Extended);
 
@@ -41,10 +45,14 @@ public partial class InputSimulatorService
     {
         _bindingsService = bindingsService;
         _configService = configService;
+        _shutdownToken = _shutdownCts.Token;
     }
 
     public async Task<(bool Success, string Message)> ExecuteActionAsync(string? actionId, CancellationToken ct = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Input simulator disposed.");
+
         var language = _configService.Current.InterfaceLanguage;
         var text = InputTranslations.ForLanguage(language);
         if (string.IsNullOrWhiteSpace(actionId))
@@ -53,14 +61,31 @@ public partial class InputSimulatorService
         if (!IsGameDetected())
             return (false, text["gameInactive"]);
 
-        await _executionLock.WaitAsync(ct);
+        CancellationTokenSource? linkedCts = null;
+        bool lockAcquired = false;
         try
         {
-            return await ExecuteActionCoreAsync(actionId.Trim(), language, text, depth: 0, ct);
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownToken);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            await _executionLock.WaitAsync(effectiveCt).ConfigureAwait(false);
+            lockAcquired = true;
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Input simulator disposed.");
+
+            return await ExecuteActionCoreAsync(actionId.Trim(), language, text, depth: 0, effectiveCt).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Input simulator disposed.");
         }
         finally
         {
-            _executionLock.Release();
+            if (lockAcquired)
+            {
+                try { _executionLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            linkedCts?.Dispose();
         }
     }
 
@@ -109,9 +134,12 @@ public partial class InputSimulatorService
                                    !string.IsNullOrEmpty(binding.SecondaryKey);
 
         string? failedToken = null;
+        string sentComboLabel = presentation.FormattedBind;
         bool resolved = primaryIsKeyboard && TryResolveKeyboardCombo(
             binding.PrimaryDevice, binding.PrimaryKey, binding.PrimaryModifiers,
             out mainKey, out modKeys, out failedToken);
+        if (resolved)
+            sentComboLabel = FormatComboLabel(binding.PrimaryKey, binding.PrimaryModifiers);
 
         if (!resolved && secondaryIsKeyboard)
         {
@@ -119,6 +147,8 @@ public partial class InputSimulatorService
                 binding.SecondaryDevice, binding.SecondaryKey, binding.SecondaryModifiers,
                 out mainKey, out modKeys, out string? secondaryFailed);
             failedToken ??= secondaryFailed;
+            if (resolved)
+                sentComboLabel = FormatComboLabel(binding.SecondaryKey, binding.SecondaryModifiers);
         }
 
         if (!resolved)
@@ -130,7 +160,7 @@ public partial class InputSimulatorService
 
         if (_configService.Current.FocusGameWindowOnInput)
         {
-            var (focused, focusMessage) = await FocusEliteDangerousWindowAsync(text, ct);
+            var (focused, focusMessage) = await FocusEliteDangerousWindowAsync(text, ct).ConfigureAwait(false);
             if (!focused)
                 return (false, focusMessage);
         }
@@ -157,7 +187,7 @@ public partial class InputSimulatorService
 
             if (pressedModifiers.Count > 0)
             {
-                await Task.Delay(25, ct);
+                await Task.Delay(25, ct).ConfigureAwait(false);
             }
 
             // Press main key and hold 55ms so Elite Dangerous DirectInput reliably detects it
@@ -169,7 +199,7 @@ public partial class InputSimulatorService
             }
 
             mainKeyPressed = true;
-            await Task.Delay(55, ct);
+            await Task.Delay(55, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -193,7 +223,15 @@ public partial class InputSimulatorService
             return (false, modifierReleaseError);
 
         CommandExecuted?.Invoke(binding.ActionId, binding.DisplayName);
-        return (true, string.Format(text["sent"], presentation.DisplayName, presentation.FormattedBind));
+        return (true, string.Format(text["sent"], presentation.DisplayName, sentComboLabel));
+    }
+
+    private static string FormatComboLabel(string mainKey, List<string>? modifiers)
+    {
+        static string Clean(string token) => token.Replace("Key_", "", StringComparison.OrdinalIgnoreCase);
+        if (modifiers is null || modifiers.Count == 0)
+            return Clean(mainKey);
+        return string.Join(" + ", modifiers.Where(static m => !string.IsNullOrWhiteSpace(m)).Select(Clean).Append(Clean(mainKey)));
     }
 
     private async Task<(bool Success, string Message)> ExecuteMacroAsync(
@@ -209,13 +247,7 @@ public partial class InputSimulatorService
             "macro:escapeposture" => new[] { "ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseEnginesPower", "IncreaseEnginesPower", "UseBoostJuice" },
             "macro:explorationposture" => new[] { "ResetPowerDistribution", "IncreaseEnginesPower", "IncreaseEnginesPower", "PlayerHUDModeToggle" },
             "macro:silentescape" => new[] { "ToggleButtonUpInput", "DeployHeatSink", "UseBoostJuice" },
-            _ => (_configService.Current.CustomMacros ?? Enumerable.Empty<DeckMacroDefinition>())
-                .FirstOrDefault(m => !string.IsNullOrWhiteSpace(m?.Id) && string.Equals(
-                    m.Id.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ? m.Id : "Macro:" + m.Id,
-                    actionId,
-                    StringComparison.OrdinalIgnoreCase))?.Steps?
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                ?? Array.Empty<string>()
+            _ => ResolveCustomMacroSteps(actionId)
         };
 
         if (steps.Length == 0)
@@ -236,7 +268,7 @@ public partial class InputSimulatorService
                     if (delayMs > 0)
                     {
                         totalDelayMs += delayMs;
-                        await Task.Delay(delayMs, ct);
+                        await Task.Delay(delayMs, ct).ConfigureAwait(false);
                     }
                 }
                 continue;
@@ -247,11 +279,13 @@ public partial class InputSimulatorService
                 step.Contains(',', StringComparison.Ordinal))
                 continue;
 
-            var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct);
+            if (executedSteps > 0)
+                await Task.Delay(90, ct).ConfigureAwait(false);
+
+            var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct).ConfigureAwait(false);
             if (!ok)
                 return (false, msg);
             executedSteps++;
-            await Task.Delay(90, ct);
         }
 
         if (executedSteps == 0)
@@ -261,6 +295,22 @@ public partial class InputSimulatorService
             string.Equals(b.ActionId, actionId, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? actionId;
         CommandExecuted?.Invoke(actionId, label);
         return (true, string.Format(text["sent"], label, "MACRO"));
+    }
+
+    private string[] ResolveCustomMacroSteps(string actionId)
+    {
+        string? rawSteps;
+        lock (ConfigService.StateSyncRoot)
+        {
+            rawSteps = (_configService.Current.CustomMacros ?? Enumerable.Empty<DeckMacroDefinition>())
+                .FirstOrDefault(m => !string.IsNullOrWhiteSpace(m?.Id) && string.Equals(
+                    m.Id.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ? m.Id : "Macro:" + m.Id,
+                    actionId,
+                    StringComparison.OrdinalIgnoreCase))?.Steps;
+        }
+
+        return rawSteps?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+               ?? Array.Empty<string>();
     }
 
     private async Task<(bool Success, string Message)> ExecuteInlineSequenceAsync(
@@ -292,7 +342,7 @@ public partial class InputSimulatorService
                     if (delayMs > 0)
                     {
                         totalDelayMs += delayMs;
-                        await Task.Delay(delayMs, ct);
+                        await Task.Delay(delayMs, ct).ConfigureAwait(false);
                     }
                 }
                 continue;
@@ -303,11 +353,13 @@ public partial class InputSimulatorService
                 step.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct);
+            if (executedSteps > 0)
+                await Task.Delay(90, ct).ConfigureAwait(false);
+
+            var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct).ConfigureAwait(false);
             if (!ok)
                 return (false, msg);
             executedSteps++;
-            await Task.Delay(90, ct);
         }
 
         if (executedSteps == 0)
@@ -341,6 +393,7 @@ public partial class InputSimulatorService
 
         if (modifiers is not null)
         {
+            var seenMods = new HashSet<KeySpec> { mainKey };
             foreach (string mod in modifiers)
             {
                 if (string.IsNullOrWhiteSpace(mod))
@@ -351,7 +404,8 @@ public partial class InputSimulatorService
                     failedToken = mod;
                     return false;
                 }
-                modKeys.Add(modKey);
+                if (seenMods.Add(modKey))
+                    modKeys.Add(modKey);
             }
         }
 
@@ -362,7 +416,7 @@ public partial class InputSimulatorService
         IReadOnlyDictionary<string, string> text,
         CancellationToken ct)
     {
-        IntPtr windowHandle = FindEliteDangerousWindow();
+        IntPtr windowHandle = await Task.Run(FindEliteDangerousWindow, ct).ConfigureAwait(false);
         if (windowHandle == IntPtr.Zero)
         {
             return (false, text["gameWindowMissing"]);
@@ -377,11 +431,12 @@ public partial class InputSimulatorService
             ShowWindow(windowHandle, SW_RESTORE);
 
         SetForegroundWindow(windowHandle);
-        await Task.Delay(100, ct);
+        await Task.Delay(100, ct).ConfigureAwait(false);
 
         if (GetForegroundWindow() != windowHandle)
         {
-            _cachedWindowHandle = IntPtr.Zero;
+            if (!IsWindow(windowHandle))
+                _cachedWindowHandle = IntPtr.Zero;
             return (false, text["focusDenied"]);
         }
 
@@ -436,11 +491,11 @@ public partial class InputSimulatorService
 
                 try
                 {
-                    IntPtr windowHandle = process.MainWindowHandle;
-                    if (windowHandle == IntPtr.Zero)
+                    if (!EliteFileWatcherService.IsEliteProcessName(process.ProcessName))
                         continue;
 
-                    if (EliteFileWatcherService.IsEliteProcessName(process.ProcessName))
+                    IntPtr windowHandle = process.MainWindowHandle;
+                    if (windowHandle != IntPtr.Zero)
                         processMatch = windowHandle;
                 }
                 catch (InvalidOperationException)
@@ -495,7 +550,7 @@ public partial class InputSimulatorService
         input.U.ki.time = 0;
         input.U.ki.dwExtraInfo = IntPtr.Zero;
 
-        bool sent = SendInput(1, in input, Marshal.SizeOf<INPUT>()) == 1;
+        bool sent = SendInput(1, in input, InputStructSize) == 1;
         error = sent ? 0 : Marshal.GetLastWin32Error();
         return sent;
     }
@@ -581,6 +636,14 @@ public partial class InputSimulatorService
             case "slash": spec = new KeySpec(0xBF, 0x35, false); return true;
             case "oem_102":
             case "oem102": spec = new KeySpec(0xE2, 0x56, false); return true;
+            case "hash": spec = new KeySpec(0xDF, 0x2B, false); return true;
+            case "tilde": spec = new KeySpec(0xC0, 0x29, false); return true;
+            case "plus": spec = new KeySpec(0xBB, 0x0D, false); return true;
+            case "circumflex": spec = new KeySpec(0xDC, 0x29, false); return true;
+            case "acute": spec = new KeySpec(0xDD, 0x0D, false); return true;
+            case "apps": spec = new KeySpec(0x5D, 0x5D, true); return true;
+            case "numpad_equals": spec = new KeySpec(0x92, 0x59, false); return true;
+            case "numpad_comma": spec = new KeySpec(0xB0, 0x7E, false); return true;
             case "numpad_0": spec = new KeySpec(0x60, 0x52, false); return true;
             case "numpad_1": spec = new KeySpec(0x61, 0x4F, false); return true;
             case "numpad_2": spec = new KeySpec(0x62, 0x50, false); return true;
@@ -609,9 +672,65 @@ public partial class InputSimulatorService
             case "f10": spec = new KeySpec(0x79, 0x44, false); return true;
             case "f11": spec = new KeySpec(0x7A, 0x57, false); return true;
             case "f12": spec = new KeySpec(0x7B, 0x58, false); return true;
+            case "f13": spec = new KeySpec(0x7C, 0x64, false); return true;
+            case "f14": spec = new KeySpec(0x7D, 0x65, false); return true;
+            case "f15": spec = new KeySpec(0x7E, 0x66, false); return true;
+            case "f16": spec = new KeySpec(0x7F, 0x67, false); return true;
+            case "f17": spec = new KeySpec(0x80, 0x68, false); return true;
+            case "f18": spec = new KeySpec(0x81, 0x69, false); return true;
+            case "f19": spec = new KeySpec(0x82, 0x6A, false); return true;
+            case "f20": spec = new KeySpec(0x83, 0x6B, false); return true;
+            case "f21": spec = new KeySpec(0x84, 0x6C, false); return true;
+            case "f22": spec = new KeySpec(0x85, 0x6D, false); return true;
+            case "f23": spec = new KeySpec(0x86, 0x6E, false); return true;
+            case "f24": spec = new KeySpec(0x87, 0x76, false); return true;
             default:
+                if (clean.Length == 1)
+                {
+                    IntPtr hkl = GetKeyboardLayout(0);
+                    short vkAndShift = VkKeyScanEx((ushort)clean[0], hkl);
+                    if ((vkAndShift & 0xFF) != 0xFF && vkAndShift != -1)
+                    {
+                        ushort vk = (ushort)(vkAndShift & 0xFF);
+                        uint vscEx = MapVirtualKeyEx(vk, 4 /* MAPVK_VK_TO_VSC_EX */, hkl);
+                        if (vscEx == 0)
+                            vscEx = MapVirtualKeyEx(vk, MAPVK_VK_TO_VSC, hkl);
+                        ushort scanCode = (ushort)(vscEx & 0xFF);
+                        bool extended = (vscEx & 0xFF00) == 0xE000 || (vscEx & 0xFF00) == 0xE100;
+                        if (scanCode != 0)
+                        {
+                            spec = new KeySpec(vk, scanCode, extended);
+                            return true;
+                        }
+                    }
+                }
                 return false;
         }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        try { _shutdownCts.Cancel(); } catch (ObjectDisposedException) { }
+        bool acquired = false;
+        try
+        {
+            acquired = _executionLock.Wait(250);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _executionLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+        try { _executionLock.Dispose(); } catch { }
+        try { _shutdownCts.Dispose(); } catch { }
     }
 
     private const uint INPUT_KEYBOARD = 1;
@@ -626,6 +745,15 @@ public partial class InputSimulatorService
 
     [LibraryImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
     private static partial uint MapVirtualKey(uint uCode, uint uMapType);
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetKeyboardLayout(uint idThread);
+
+    [LibraryImport("user32.dll", EntryPoint = "VkKeyScanExW")]
+    private static partial short VkKeyScanEx(ushort ch, IntPtr dwhkl);
+
+    [LibraryImport("user32.dll", EntryPoint = "MapVirtualKeyExW")]
+    private static partial uint MapVirtualKeyEx(uint uCode, uint uMapType, IntPtr dwhkl);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

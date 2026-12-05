@@ -33,6 +33,7 @@ public sealed class ArdentMarketService : IDisposable
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly HttpClient _httpClient;
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _lifetimeToken;
     private long _cooldownUntilTicks;
     private int _disposed;
 
@@ -43,14 +44,21 @@ public sealed class ArdentMarketService : IDisposable
         _configService = configService;
         _fileWatcher = fileWatcher;
 
-        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15));
+        _lifetimeToken = _disposeCts.Token;
+        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
     }
 
-    private static bool IsSafePathToken(string token) =>
-        !string.IsNullOrWhiteSpace(token) &&
-        token != "." &&
-        token != ".." &&
-        !token.Any(char.IsControl);
+    internal static bool IsSafePathToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token) ||
+            token.Contains('/') ||
+            token.Contains('\\') ||
+            token.Any(char.IsControl))
+            return false;
+
+        string compact = string.Concat(token.Where(static c => !char.IsWhiteSpace(c)));
+        return !string.IsNullOrEmpty(compact) && compact != "." && compact != "..";
+    }
 
     /// <summary>
     /// Searches nearby stations buying ("sell" = station imports) or selling ("buy" = station exports) a commodity.
@@ -91,33 +99,37 @@ public sealed class ArdentMarketService : IDisposable
         // "imports" = stations buying from commander (commander sells); "exports" = stations selling to commander (commander buys)
         string direction = isSellMode ? "imports" : "exports";
         string normalizedCommodity = cleanCommodity.ToLowerInvariant().Replace(" ", "");
+        if (!IsSafePathToken(normalizedCommodity))
+            return (false, new List<ArdentMarketOfferItem>(), "Enter a valid commodity name.");
 
         string url = $"{ArdentBaseUrl}/system/name/{Uri.EscapeDataString(system)}/commodity/name/{Uri.EscapeDataString(normalizedCommodity)}/{direction}?maxDistance=150&fleetCarriers={(includeCarriers ? "1" : "0")}";
 
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, effectiveCt);
-            if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+            using var resp = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.TooManyRequests ||
+                resp.StatusCode == HttpStatusCode.ServiceUnavailable)
             {
-                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(30))
+                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
                     ?? TimeSpan.FromSeconds(10);
                 Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
-                LastStatus = "Ardent API HTTP 429";
+                LastStatus = $"Ardent API HTTP {(int)resp.StatusCode}";
                 return (false, new List<ArdentMarketOfferItem>(), LastStatus);
             }
 
             if (resp.StatusCode == HttpStatusCode.NotFound &&
-                !string.Equals(normalizedCommodity, cleanCommodity, StringComparison.Ordinal))
+                !string.Equals(normalizedCommodity, cleanCommodity, StringComparison.OrdinalIgnoreCase))
             {
-                // Retry with raw escaped commodity name only when stripped form returned 404 and differs
+                // Retry with raw escaped commodity name only when whitespace stripping altered the token
                 string fallbackUrl = $"{ArdentBaseUrl}/system/name/{Uri.EscapeDataString(system)}/commodity/name/{Uri.EscapeDataString(cleanCommodity)}/{direction}?maxDistance=150&fleetCarriers={(includeCarriers ? "1" : "0")}";
-                using var retryResp = await _httpClient.GetAsync(fallbackUrl, HttpCompletionOption.ResponseHeadersRead, effectiveCt);
-                if (retryResp.StatusCode == HttpStatusCode.TooManyRequests)
+                using var retryResp = await _httpClient.GetAsync(fallbackUrl, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
+                if (retryResp.StatusCode == HttpStatusCode.TooManyRequests ||
+                    retryResp.StatusCode == HttpStatusCode.ServiceUnavailable)
                 {
-                    TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(retryResp, TimeSpan.FromSeconds(30))
+                    TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(retryResp, TimeSpan.FromMinutes(2))
                         ?? TimeSpan.FromSeconds(10);
                     Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
                 }
@@ -126,8 +138,8 @@ public sealed class ArdentMarketService : IDisposable
                     LastStatus = $"Ardent API HTTP {(int)retryResp.StatusCode}";
                     return (false, new List<ArdentMarketOfferItem>(), LastStatus);
                 }
-                string retryJson = await HttpClientHeaderDefaults.ReadBoundedStringAsync(retryResp.Content, 2 * 1024 * 1024, effectiveCt);
-                return FinalizeOffers(cleanCommodity, isSellMode ? "sell" : "buy", retryJson);
+                using var retryDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(retryResp.Content, 2 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
+                return FinalizeOffers(cleanCommodity, isSellMode ? "sell" : "buy", retryDoc.RootElement);
             }
 
             if (!resp.IsSuccessStatusCode)
@@ -136,8 +148,8 @@ public sealed class ArdentMarketService : IDisposable
                 return (false, new List<ArdentMarketOfferItem>(), LastStatus);
             }
 
-            string json = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 2 * 1024 * 1024, effectiveCt);
-            return FinalizeOffers(cleanCommodity, isSellMode ? "sell" : "buy", json);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
+            return FinalizeOffers(cleanCommodity, isSellMode ? "sell" : "buy", doc.RootElement);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -153,15 +165,18 @@ public sealed class ArdentMarketService : IDisposable
         }
         catch (Exception ex)
         {
-            LastStatus = $"Ardent API error: {ex.Message}";
+            LastStatus = $"Ardent API error: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
             AppDiagnosticsLogger.Warn("Ardent", LastStatus);
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
     }
 
-    private (bool Success, List<ArdentMarketOfferItem> Offers, string Message) FinalizeOffers(string commodity, string mode, string json)
+    private (bool Success, List<ArdentMarketOfferItem> Offers, string Message) FinalizeOffers(string commodity, string mode, JsonElement root)
     {
-        if (!TryParseOffers(commodity, mode, json, out var offers))
+        if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableArdentMarketApi)
+            return (false, _fileWatcher.State.ArdentMarketOffers.ToList(), "Ardent Insight Market API is disabled.");
+
+        if (!TryParseOffers(commodity, mode, root, out var offers))
         {
             LastStatus = $"Ardent API invalid response ({commodity})";
             return (false, _fileWatcher.State.ArdentMarketOffers.ToList(), LastStatus);
@@ -176,11 +191,24 @@ public sealed class ArdentMarketService : IDisposable
 
     internal static bool TryParseOffers(string commodity, string mode, string json, out List<ArdentMarketOfferItem> offers)
     {
-        var list = new List<ArdentMarketOfferItem>();
         try
         {
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            return TryParseOffers(commodity, mode, doc.RootElement, out offers);
+        }
+        catch
+        {
+            offers = new List<ArdentMarketOfferItem>();
+            return false;
+        }
+    }
+
+    internal static bool TryParseOffers(string commodity, string mode, JsonElement root, out List<ArdentMarketOfferItem> offers)
+    {
+        var list = new List<ArdentMarketOfferItem>();
+        try
+        {
+            if (root.ValueKind != JsonValueKind.Array)
             {
                 offers = list;
                 return false;
@@ -188,7 +216,7 @@ public sealed class ArdentMarketService : IDisposable
 
             bool isSell = string.Equals(mode, "sell", StringComparison.OrdinalIgnoreCase);
 
-            foreach (var item in doc.RootElement.EnumerateArray())
+            foreach (var item in root.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object)
                     continue;

@@ -66,7 +66,7 @@ internal static class ExplorationValueEstimator
         }
         else if (isFirstDiscovery)
         {
-            basis = "Primer descubrimiento (x2,6)";
+            basis = isPlanet ? "Primer descubrimiento (x2,6)" : "Primer descubrimiento (x1,5)";
         }
         else if (body.WasDiscovered == null)
         {
@@ -77,12 +77,12 @@ internal static class ExplorationValueEstimator
             estimate = Math.Max(500.0, estimate);
 
         if (isFirstDiscovery)
-            estimate *= 2.6;
+            estimate *= isPlanet ? 2.6 : 1.5;
 
         if (!double.IsFinite(estimate) || estimate <= 0 || estimate > long.MaxValue)
             return;
 
-        body.EstimatedCredits = (long)estimate;
+        body.EstimatedCredits = (long)Math.Round(estimate, MidpointRounding.AwayFromZero);
         body.RewardEstimateBasis = basis + "; sin bonificación Odyssey ni exobiología";
     }
 
@@ -109,21 +109,24 @@ internal static class ExplorationValueEstimator
             return false;
 
         string planetClass = body.PlanetClass.Replace('_', ' ').Replace('-', ' ').ToLowerInvariant();
-        bool terraformable = body.TerraformState.Equals("Terraformable", StringComparison.OrdinalIgnoreCase);
+        bool terraformable = body.TerraformState.Equals("Terraformable", StringComparison.OrdinalIgnoreCase) ||
+                             body.TerraformState.Equals("Candidate for terraforming", StringComparison.OrdinalIgnoreCase);
         double kPlanet = planetClass switch
         {
             "metal rich body" => 21790 + (terraformable ? 65631 : 0),
             "ammonia world" => 96932,
-            "sudarsky class i gas giant" => 1656,
-            "sudarsky class ii gas giant" or "high metal content body" =>
+            "sudarsky class i gas giant" or "class i gas giant" => 1656,
+            "sudarsky class ii gas giant" or "class ii gas giant" or "high metal content body" or "high metal content world" =>
                 9654 + (terraformable ? 100677 : 0),
             "water world" => 64831 + (terraformable ? 116295 : 0),
             "earthlike body" or "earth like world" => 64831 + 116295,
-            "icy body" or "rocky body" or "rocky ice body" or
+            "icy body" or "rocky body" or "rocky ice body" or "rocky ice world" or
                 "water giant" or "water giant with life" or
                 "gas giant with water based life" or "gas giant with ammonia based life" or
-                "sudarsky class iii gas giant" or "sudarsky class iv gas giant" or
-                "sudarsky class v gas giant" or "sudarsky class vi gas giant" or
+                "sudarsky class iii gas giant" or "class iii gas giant" or
+                "sudarsky class iv gas giant" or "class iv gas giant" or
+                "sudarsky class v gas giant" or "class v gas giant" or
+                "sudarsky class vi gas giant" or "class vi gas giant" or
                 "helium rich gas giant" or "helium gas giant" =>
                 300 + (terraformable ? 93328 : 0),
             _ => 0

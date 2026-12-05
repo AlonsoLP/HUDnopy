@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -35,6 +36,8 @@ public partial class EliteFileWatcherService : IDisposable
     private FileSystemWatcher? _watcher;
     private readonly PeriodicTimer _pollTimer;
     private readonly CancellationTokenSource _pollCts = new();
+    private readonly CancellationToken _pollLifetimeToken;
+    private int _started;
     private string _currentJournalFile = "";
     private long _lastJournalPosition;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _snapshotFileStamps = new(StringComparer.OrdinalIgnoreCase);
@@ -42,29 +45,55 @@ public partial class EliteFileWatcherService : IDisposable
 
     private readonly Lock _unhandledLock = new();
     private readonly Dictionary<string, UnhandledGameMessageItem> _unhandledGrouped = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<UnhandledGameMessageItem> _unhandledHistory = new();
+    private readonly LinkedList<UnhandledGameMessageItem> _unhandledHistory = new();
     private readonly HashSet<string> _recordedUnhandledKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _recordedUnhandledKeyOrder = new();
     private const int MaxRecordedUnhandledKeys = 2000;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _unhandledFileStamps = new(StringComparer.OrdinalIgnoreCase);
 
+    [Flags]
+    private enum WatcherDirtyFlags
+    {
+        None = 0,
+        Status = 1,
+        Journal = 2,
+        Snapshots = 4,
+        Unhandled = 8,
+        All = Status | Journal | Snapshots | Unhandled
+    }
+
+    private sealed class PendingDispatchBatch
+    {
+        public ShipState? StateToPublish { get; set; }
+        public List<GameJournalEvent>? JournalEvents { get; set; }
+        public List<(string Name, JsonElement Root)>? SnapshotUpdates { get; set; }
+        public List<string>? UnhandledLinesToWrite { get; set; }
+        public bool NotifyUnhandled { get; set; }
+    }
+
     private bool _unhandledBatchDirty;
+    private bool _loadedUnhandledFromDisk;
     private bool _hasCompletedInitialJournalLoad;
+    private int _tailDrainRetryCount;
+    private string _carrierHistoryRestoredFolder = "";
+    private DateTime _sessionStartUtc = DateTime.MinValue;
     private DateTime? _processMissingSinceUtc;
     private ShipState _publishedState = new();
+    private PendingDispatchBatch? _activeBatch;
     private int _watcherRefreshPending;
-    private int _watcherRefreshRequested;
+    private int _pendingDirtyFlags;
     private string _watchedJournalFolder = "";
-    private static int? _cachedGameProcessId;
-    private static long _lastProcessScanTick;
+    private int _cachedGameProcessId;
+    private long _lastProcessCheckTick;
+    private long _lastProcessScanTick;
     private static readonly HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
     private string _lastEdsmShipyardLookupKey = "";
     private DateTime _lastHeartbeatPublishUtc = DateTime.MinValue;
-    private volatile bool _disposed;
+    private int _disposed;
     private bool _hasAttemptedIdleCarrierRestore;
 
     public ShipState State => Volatile.Read(ref _publishedState);
-    public string UnhandledEventsFilePath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "unhandled_events.jsonl");
+    public string UnhandledEventsFilePath => Path.Combine(HttpClientHeaderDefaults.LocalDataDirectory, "unhandled_events.jsonl");
     public event Action<ShipState>? StateUpdated;
     public event Action? UnhandledMessagesUpdated;
     public event Action<string, JsonElement>? SnapshotFileUpdated;
@@ -72,41 +101,78 @@ public partial class EliteFileWatcherService : IDisposable
     public EliteFileWatcherService(
         ConfigService configService,
         InputSimulatorService inputSimulator,
-        GameEventHub gameEvents)
+        GameEventHub gameEvents,
+        bool autoStart = true)
     {
         _configService = configService;
         _inputSimulator = inputSimulator;
         _gameEvents = gameEvents;
+        _pollLifetimeToken = _pollCts.Token;
         _engine = new TelemetryStateEngine(
             configService,
             new TelemetryEngineCallbacks
             {
                 SyncPublishedSnapshot = snapshot => Volatile.Write(ref _publishedState, snapshot),
-                PublishJournalEvent = gameEvent => _gameEvents.Publish(gameEvent),
-                PublishSnapshotFileUpdated = (name, root) => SnapshotFileUpdated?.Invoke(name, root),
+                PublishJournalEvent = gameEvent =>
+                {
+                    if (_activeBatch is { } batch)
+                    {
+                        (batch.JournalEvents ??= new List<GameJournalEvent>()).Add(gameEvent);
+                    }
+                    else
+                    {
+                        _gameEvents.Publish(gameEvent);
+                    }
+                },
+                PublishSnapshotFileUpdated = (name, root) =>
+                {
+                    if (_activeBatch is { } batch)
+                    {
+                        (batch.SnapshotUpdates ??= new List<(string, JsonElement)>()).Add((name, root));
+                    }
+                    else
+                    {
+                        InvokeSnapshotFileUpdated(name, root);
+                    }
+                },
                 RecordUnhandledMessage = RecordUnhandledMessage,
-                ClearSnapshotFileStamps = () => _snapshotFileStamps.Clear()
+                ClearSnapshotFileStamps = () =>
+                {
+                    _snapshotFileStamps.Clear();
+                    _pendingSnapshotStamps.Clear();
+                    _sessionStartUtc = DateTime.UtcNow;
+                }
             });
 
         _configService.ConfigChanged += OnConfigChanged;
         _inputSimulator.CommandExecuted += OnCommandExecuted;
 
         LoadUnhandledEventsFromFile();
-        if (_configService.Current.CaptureUnhandledEvents)
-            ScanCurrentFolderForUnhandledMessages(notify: false);
 
         _pollTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(1200));
 
+        if (autoStart)
+            Start();
+    }
+
+    /// <summary>
+    /// Starts the directory watcher, runs the initial state scan/startup replay, and begins periodic polling.
+    /// </summary>
+    public void Start()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Interlocked.Exchange(ref _started, 1) != 0)
+            return;
+
         InitializeWatcher();
         RefreshState(forcePublish: true);
-        _ = RunPollLoopAsync();
+        _ = Task.Run(RunPollLoopAsync);
     }
 
     private async Task RunPollLoopAsync()
     {
         try
         {
-            while (await _pollTimer.WaitForNextTickAsync(_pollCts.Token))
+            while (await _pollTimer.WaitForNextTickAsync(_pollLifetimeToken).ConfigureAwait(false))
             {
                 try
                 {
@@ -124,29 +190,46 @@ public partial class EliteFileWatcherService : IDisposable
         }
         catch (ObjectDisposedException)
         {
-            // Clean shutdown
-        }
-        finally
-        {
-            try { _pollCts.Dispose(); } catch { }
+            // Disposed during shutdown
         }
     }
 
     private void OnConfigChanged(AppConfig cfg)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         bool purged = false;
         lock (_refreshLock)
         {
-            if (!string.Equals(_watchedJournalFolder, cfg.JournalFolderPath, StringComparison.OrdinalIgnoreCase))
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            bool folderChanged = !string.Equals(_watchedJournalFolder, cfg.JournalFolderPath, StringComparison.OrdinalIgnoreCase);
+            if (folderChanged)
             {
                 _currentJournalFile = "";
                 _lastJournalPosition = 0;
                 _hasCompletedInitialJournalLoad = false;
+                _tailDrainRetryCount = 0;
+                _carrierHistoryRestoredFolder = "";
+                _sessionStartUtc = DateTime.MinValue;
                 _processMissingSinceUtc = null;
+                _hasAttemptedIdleCarrierRestore = false;
+                _lastEdsmShipyardLookupKey = "";
                 _snapshotFileStamps.Clear();
+                _pendingSnapshotStamps.Clear();
+                lock (_unhandledLock)
+                    _unhandledFileStamps.Clear();
                 _engine.ResetOnFolderChanged();
+                InitializeWatcher();
             }
-            InitializeWatcher();
+            else if (_watcher is null)
+            {
+                InitializeWatcher();
+            }
+
+            _engine.InvalidateSystemNote();
             if (_engine.HasMaterialsInventory)
                 _engine.HasMaterialsChanged = true;
             purged = PurgeDisabledExternalDataLocked(cfg);
@@ -165,7 +248,7 @@ public partial class EliteFileWatcherService : IDisposable
     {
         try
         {
-            if (_disposed)
+            if (Volatile.Read(ref _disposed) != 0)
                 return;
 
             _watcher?.Dispose();
@@ -175,15 +258,15 @@ public partial class EliteFileWatcherService : IDisposable
             _watchedJournalFolder = path;
             if (!Directory.Exists(path)) return;
 
-            _watcher = new FileSystemWatcher(path)
+            var watcher = new FileSystemWatcher(path)
             {
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
-                Filter = "*.*",
-                EnableRaisingEvents = true
+                Filter = "*.*"
             };
-
-            _watcher.Changed += OnFileChanged;
-            _watcher.Created += OnFileChanged;
+            watcher.Changed += OnFileChanged;
+            watcher.Created += OnFileChanged;
+            watcher.EnableRaisingEvents = true;
+            _watcher = watcher;
         }
         catch
         {
@@ -193,53 +276,65 @@ public partial class EliteFileWatcherService : IDisposable
 
     private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
-        if (_disposed || e.Name == null) return;
-        if (IsHandledSnapshotFileName(e.Name) ||
-            e.Name.StartsWith("Journal.", StringComparison.OrdinalIgnoreCase) ||
-            (_configService.Current.CaptureUnhandledEvents && e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+        if (Volatile.Read(ref _disposed) != 0 || e.Name == null)
+            return;
+
+        WatcherDirtyFlags flags = WatcherDirtyFlags.None;
+        if (e.Name.Equals("Status.json", StringComparison.OrdinalIgnoreCase))
+            flags = WatcherDirtyFlags.Status;
+        else if (e.Name.StartsWith("Journal.", StringComparison.OrdinalIgnoreCase))
+            flags = WatcherDirtyFlags.Journal;
+        else if (IsHandledSnapshotFileName(e.Name))
+            flags = WatcherDirtyFlags.Snapshots;
+        else if (_configService.Current.CaptureUnhandledEvents && e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            flags = WatcherDirtyFlags.Unhandled;
+
+        if (flags == WatcherDirtyFlags.None)
+            return;
+
+        Interlocked.Or(ref _pendingDirtyFlags, (int)flags);
+        if (Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
         {
-            Interlocked.Exchange(ref _watcherRefreshRequested, 1);
-            if (Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
+            _ = Task.Run(async () =>
             {
-                _ = Task.Run(async () =>
+                bool exitedCleanly = false;
+                try
                 {
-                    bool exitedCleanly = false;
-                    try
+                    while (true)
                     {
-                        while (true)
+                        var pending = (WatcherDirtyFlags)Interlocked.Exchange(ref _pendingDirtyFlags, 0);
+                        if (pending != WatcherDirtyFlags.None)
                         {
-                            if (Interlocked.Exchange(ref _watcherRefreshRequested, 0) == 1)
-                            {
-                                await Task.Delay(40).ConfigureAwait(false);
-                                if (_disposed)
-                                    break;
-                                RefreshState(forcePublish: false);
-                                continue;
-                            }
-
-                            Interlocked.Exchange(ref _watcherRefreshPending, 0);
-                            if (!_disposed &&
-                                Volatile.Read(ref _watcherRefreshRequested) == 1 &&
-                                Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
-                            {
-                                continue;
-                            }
-
-                            exitedCleanly = true;
-                            break;
+                            await Task.Delay(40).ConfigureAwait(false);
+                            if (Volatile.Read(ref _disposed) != 0)
+                                break;
+                            pending |= (WatcherDirtyFlags)Interlocked.Exchange(ref _pendingDirtyFlags, 0);
+                            RefreshStateCore(forcePublish: false, pending);
+                            continue;
                         }
+
+                        Interlocked.Exchange(ref _watcherRefreshPending, 0);
+                        if (Volatile.Read(ref _disposed) == 0 &&
+                            Volatile.Read(ref _pendingDirtyFlags) != 0 &&
+                            Interlocked.Exchange(ref _watcherRefreshPending, 1) == 0)
+                        {
+                            continue;
+                        }
+
+                        exitedCleanly = true;
+                        break;
                     }
-                    catch (Exception ex)
-                    {
-                        AppDiagnosticsLogger.Warn("FileWatcher", $"Error during debounced file refresh: {ex.Message}");
-                    }
-                    finally
-                    {
-                        if (!exitedCleanly)
-                            Interlocked.Exchange(ref _watcherRefreshPending, 0);
-                    }
-                });
-            }
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("FileWatcher", $"Error during debounced file refresh: {ex.Message}");
+                }
+                finally
+                {
+                    if (!exitedCleanly)
+                        Interlocked.Exchange(ref _watcherRefreshPending, 0);
+                }
+            });
         }
     }
 
@@ -247,128 +342,282 @@ public partial class EliteFileWatcherService : IDisposable
     {
         lock (_refreshLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
             _engine.JournalSessionActive = true;
         }
         RefreshState(forcePublish: true);
     }
 
-    public void RefreshState(bool forcePublish = true)
+    public void RefreshState(bool forcePublish = true) =>
+        RefreshStateCore(forcePublish, WatcherDirtyFlags.All);
+
+    private void RefreshStateCore(bool forcePublish, WatcherDirtyFlags dirtyFlags)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        PendingDispatchBatch? dispatch = null;
         lock (_refreshLock)
         {
-            var cfg = _configService.Current;
-            _engine.SyncThemeFromConfig(cfg);
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
 
-            string folder = cfg.JournalFolderPath;
-            long prevJournalPos = _lastJournalPosition;
-            string prevJournalFile = _currentJournalFile;
-            bool prevGameDetected = _engine.RawState.IsGameDetected;
-            bool isGameProcessRunning = IsEliteDangerousProcessRunning();
-
-            if (isGameProcessRunning || _engine.JournalSessionActive == true)
+            var batch = new PendingDispatchBatch();
+            _activeBatch = batch;
+            try
             {
-                ReadLatestJournal(folder);
-            }
-            else if (!_hasCompletedInitialJournalLoad && !_hasAttemptedIdleCarrierRestore && _engine.RawState.Carrier is null)
-            {
-                _hasAttemptedIdleCarrierRestore = true;
-                RestoreCarrierHistoryFromRecentJournals(folder, "");
-            }
+                var cfg = _configService.Current;
+                _engine.SyncThemeFromConfig(cfg);
 
-            if (_lastJournalPosition != prevJournalPos || !string.Equals(_currentJournalFile, prevJournalFile, StringComparison.OrdinalIgnoreCase))
-                _engine.StateDirty = true;
-            _engine.SyncDeferredMaterialsIfNeeded();
+                string folder = cfg.JournalFolderPath;
+                long prevJournalPos = _lastJournalPosition;
+                string prevJournalFile = _currentJournalFile;
+                bool prevGameDetected = _engine.RawState.IsGameDetected;
+                bool isGameProcessRunning = IsEliteDangerousProcessRunning();
 
-            if (_engine.JournalSessionActive == true)
-            {
-                if (isGameProcessRunning)
+                if ((dirtyFlags & WatcherDirtyFlags.Journal) != 0 &&
+                    (isGameProcessRunning || _engine.JournalSessionActive == true))
                 {
-                    _processMissingSinceUtc = null;
+                    ReadLatestJournal(folder);
+                }
+                else if (!_hasCompletedInitialJournalLoad &&
+                         !_hasAttemptedIdleCarrierRestore &&
+                         _engine.RawState.Carrier is null &&
+                         !string.Equals(_carrierHistoryRestoredFolder, folder, StringComparison.OrdinalIgnoreCase))
+                {
+                    _hasAttemptedIdleCarrierRestore = true;
+                    _carrierHistoryRestoredFolder = folder;
+                    RestoreCarrierHistoryFromRecentJournals(folder, "");
+                }
+
+                if (_lastJournalPosition != prevJournalPos || !string.Equals(_currentJournalFile, prevJournalFile, StringComparison.OrdinalIgnoreCase))
+                    _engine.StateDirty = true;
+                _engine.SyncDeferredMaterialsIfNeeded();
+
+                if (_engine.JournalSessionActive == true)
+                {
+                    if (isGameProcessRunning)
+                    {
+                        _processMissingSinceUtc = null;
+                    }
+                    else
+                    {
+                        _processMissingSinceUtc ??= DateTime.UtcNow;
+                        if (DateTime.UtcNow - _processMissingSinceUtc.Value >=
+                            TimeSpan.FromSeconds(Math.Clamp(cfg.GameProcessExitGraceSeconds, 1, 300)))
+                        {
+                            _engine.JournalSessionActive = false;
+                        }
+                    }
                 }
                 else
                 {
-                    _processMissingSinceUtc ??= DateTime.UtcNow;
-                    if (DateTime.UtcNow - _processMissingSinceUtc.Value >=
-                        TimeSpan.FromSeconds(Math.Clamp(cfg.GameProcessExitGraceSeconds, 1, 300)))
-                    {
-                        _engine.JournalSessionActive = false;
-                    }
+                    _processMissingSinceUtc = null;
                 }
-            }
-            else
-            {
-                _processMissingSinceUtc = null;
-            }
 
-            bool isGameSessionActive = _engine.JournalSessionActive == true;
-            if (isGameSessionActive)
-            {
-                _engine.MarkSessionActive();
-                ReadStatusJson(Path.Combine(folder, "Status.json"));
-                ReadNavRouteJson(Path.Combine(folder, "NavRoute.json"));
-                ReadCargoJson(Path.Combine(folder, "Cargo.json"));
-                ReadMarketJson(Path.Combine(folder, "Market.json"));
-                _engine.SyncMarketColonisationNeeds();
-                ReadOutfittingJson(Path.Combine(folder, "Outfitting.json"));
-                _engine.RelocalizeModuleNames();
-                ReadShipyardJson(Path.Combine(folder, "Shipyard.json"));
-                TryEnsureEdsmShipyardFallback();
-                ReadModulesInfoJson(Path.Combine(folder, "ModulesInfo.json"));
-                ReadBackpackJson(Path.Combine(folder, "Backpack.json"));
-                ReadShipLockerJson(Path.Combine(folder, "ShipLocker.json"));
-                ReadCarrierMaterialsJson(Path.Combine(folder, "FCMaterials.json"));
-                _engine.SyncCurrentSystemNote();
-                _engine.SyncSessionStatsToState();
-                if (cfg.CaptureUnhandledEvents)
-                    ReadUnhandledJsonFiles(folder);
+                bool isGameSessionActive = _engine.JournalSessionActive == true;
+                if (isGameSessionActive)
+                {
+                    _engine.MarkSessionActive();
+                    if ((dirtyFlags & WatcherDirtyFlags.Status) != 0)
+                        ReadStatusJson(Path.Combine(folder, "Status.json"));
+
+                    if ((dirtyFlags & WatcherDirtyFlags.Snapshots) != 0)
+                    {
+                        ReadNavRouteJson(Path.Combine(folder, "NavRoute.json"));
+                        ReadCargoJson(Path.Combine(folder, "Cargo.json"));
+                        ReadMarketJson(Path.Combine(folder, "Market.json"));
+                        _engine.SyncMarketColonisationNeeds();
+                        ReadOutfittingJson(Path.Combine(folder, "Outfitting.json"));
+                        _engine.RelocalizeModuleNames();
+                        ReadShipyardJson(Path.Combine(folder, "Shipyard.json"));
+                        TryEnsureEdsmShipyardFallback();
+                        ReadModulesInfoJson(Path.Combine(folder, "ModulesInfo.json"));
+                        ReadBackpackJson(Path.Combine(folder, "Backpack.json"));
+                        ReadShipLockerJson(Path.Combine(folder, "ShipLocker.json"));
+                        ReadCarrierMaterialsJson(Path.Combine(folder, "FCMaterials.json"));
+                    }
+
+                    if (!string.Equals(_engine.RawState.StationName, _lastDockedStationForShipyard, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _lastDockedStationForShipyard = _engine.RawState.StationName;
+                        if (string.IsNullOrWhiteSpace(_lastDockedStationForShipyard))
+                            _lastEdsmShipyardLookupKey = "";
+                    }
+
+                    _engine.SyncCurrentSystemNote();
+                    _engine.SyncSessionStatsToState();
+                    if (cfg.CaptureUnhandledEvents && (dirtyFlags & WatcherDirtyFlags.Unhandled) != 0)
+                        ReadUnhandledJsonFiles(folder);
+                }
+                else
+                {
+                    _engine.ClearSessionActive();
+                }
+
+                CollectUnhandledBatchLocked(batch);
+                if (_engine.RawState.IsGameDetected != prevGameDetected)
+                    _engine.StateDirty = true;
+
+                DateTime nowUtc = DateTime.UtcNow;
+                bool carrierCountdownActive = _engine.ApplyCarrierExpiryTick(nowUtc);
+                bool heartbeatDue = isGameSessionActive && (nowUtc - _lastHeartbeatPublishUtc).TotalSeconds >= 15;
+
+                if (forcePublish || _engine.StateDirty || carrierCountdownActive || heartbeatDue)
+                {
+                    _engine.StateDirty = false;
+                    _lastHeartbeatPublishUtc = nowUtc;
+                    _engine.RawState.LastUpdated = nowUtc;
+                    PreparePublishLocked(batch);
+                }
+
+                dispatch = batch;
             }
-            else
+            finally
             {
-                _engine.ClearSessionActive();
-            }
-
-            FlushUnhandledBatchIfNeeded();
-            if (_engine.RawState.IsGameDetected != prevGameDetected)
-                _engine.StateDirty = true;
-
-            DateTime nowUtc = DateTime.UtcNow;
-            bool carrierCountdownActive = _engine.ApplyCarrierExpiryTick(nowUtc);
-            bool heartbeatDue = isGameSessionActive && (nowUtc - _lastHeartbeatPublishUtc).TotalSeconds >= 15;
-
-            if (forcePublish || _engine.StateDirty || carrierCountdownActive || heartbeatDue)
-            {
-                _engine.StateDirty = false;
-                _lastHeartbeatPublishUtc = nowUtc;
-                _engine.RawState.LastUpdated = nowUtc;
-                PublishState();
+                _activeBatch = null;
             }
         }
+
+        if (dispatch is not null)
+            DispatchPendingEvents(dispatch);
     }
+
+    private string _lastDockedStationForShipyard = "";
 
     private void SyncPublishedStateSnapshot() =>
         Volatile.Write(ref _publishedState, _engine.CreateSnapshot());
 
-    private void PublishState()
+    private void PreparePublishLocked(PendingDispatchBatch batch)
     {
         var snapshot = _engine.CreateSnapshot();
         Volatile.Write(ref _publishedState, snapshot);
-        StateUpdated?.Invoke(snapshot);
+        batch.StateToPublish = snapshot;
+    }
+
+    private void DispatchPendingEvents(PendingDispatchBatch batch)
+    {
+        if (batch.UnhandledLinesToWrite is { } unhandledLines)
+            WriteUnhandledLinesAtomically(unhandledLines);
+
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (batch.NotifyUnhandled)
+            InvokeUnhandledMessagesUpdated();
+
+        if (batch.SnapshotUpdates is { } snapshots)
+        {
+            foreach (var (name, root) in snapshots)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+                InvokeSnapshotFileUpdated(name, root);
+            }
+        }
+
+        if (batch.JournalEvents is { } journalEvents)
+        {
+            foreach (var gameEvent in journalEvents)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+                _gameEvents.Publish(gameEvent);
+            }
+        }
+
+        if (batch.StateToPublish is { } snapshot)
+            InvokeStateUpdated(snapshot);
+    }
+
+    private void InvokeStateUpdated(ShipState snapshot)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(StateUpdated))
+        {
+            if (Volatile.Read(ref _disposed) != 0 ||
+                !ReferenceEquals(snapshot, Volatile.Read(ref _publishedState)))
+            {
+                break;
+            }
+            try
+            {
+                handler(snapshot);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("FileWatcher", $"StateUpdated subscriber failed: {ex.Message}");
+            }
+        }
+    }
+
+    private void InvokeSnapshotFileUpdated(string snapshotName, JsonElement root)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(SnapshotFileUpdated))
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                break;
+            try
+            {
+                handler(snapshotName, root);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("FileWatcher", $"SnapshotFileUpdated subscriber failed ({snapshotName}): {ex.Message}");
+            }
+        }
+    }
+
+    private void InvokeUnhandledMessagesUpdated()
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(UnhandledMessagesUpdated))
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                break;
+            try
+            {
+                handler();
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("FileWatcher", $"UnhandledMessagesUpdated subscriber failed: {ex.Message}");
+            }
+        }
     }
 
     internal static bool IsEliteProcessName(string processName) =>
-        processName.Contains("EliteDangerous", StringComparison.OrdinalIgnoreCase) ||
-        (processName.Contains("Elite", StringComparison.OrdinalIgnoreCase) &&
-         processName.Contains("Dangerous", StringComparison.OrdinalIgnoreCase));
+        string.Equals(processName, "EliteDangerous64", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(processName, "EliteDangerous32", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(processName, "EliteDangerous", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsEliteDangerousProcessRunning()
+    private bool IsEliteDangerousProcessRunning()
     {
-        if (_cachedGameProcessId is int cachedPid)
+        long now = Environment.TickCount64;
+        int cachedPid = Volatile.Read(ref _cachedGameProcessId);
+        if (cachedPid != 0)
         {
+            long lastCheck = Volatile.Read(ref _lastProcessCheckTick);
+            if (lastCheck != 0 && now - lastCheck < 1500)
+                return true;
+            Volatile.Write(ref _lastProcessCheckTick, now);
+
             try
             {
                 using var cachedProcess = Process.GetProcessById(cachedPid);
-                if (!cachedProcess.HasExited && IsEliteProcessName(cachedProcess.ProcessName))
-                    return true;
+                // Verify ProcessName BEFORE HasExited so recycled PIDs belonging to elevated system processes
+                // do not throw Win32Exception and lock in a permanent false positive.
+                if (IsEliteProcessName(cachedProcess.ProcessName))
+                {
+                    try
+                    {
+                        if (!cachedProcess.HasExited)
+                            return true;
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        return true;
+                    }
+                }
             }
             catch (ArgumentException)
             {
@@ -382,11 +631,11 @@ public partial class EliteFileWatcherService : IDisposable
                 return true;
             }
 
-            _cachedGameProcessId = null;
+            Volatile.Write(ref _cachedGameProcessId, 0);
+            Volatile.Write(ref _lastProcessScanTick, now);
         }
         else
         {
-            long now = Environment.TickCount64;
             long lastScan = Volatile.Read(ref _lastProcessScanTick);
             if (lastScan != 0 && now - lastScan < 2000)
                 return false;
@@ -414,7 +663,8 @@ public partial class EliteFileWatcherService : IDisposable
                     if (!processFound && IsEliteProcessName(process.ProcessName))
                     {
                         processFound = true;
-                        _cachedGameProcessId = process.Id;
+                        Volatile.Write(ref _cachedGameProcessId, process.Id);
+                        Volatile.Write(ref _lastProcessCheckTick, now);
                     }
                 }
                 catch (InvalidOperationException)
@@ -433,40 +683,75 @@ public partial class EliteFileWatcherService : IDisposable
 
     private void OnCommandExecuted(string actionId, string displayName)
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
-            if (!_engine.RawState.IsGameDetected) return;
+            if (Volatile.Read(ref _disposed) != 0 || !_engine.RawState.IsGameDetected)
+                return;
 
             _engine.AddCommandExecutedEntry(actionId, displayName);
-            PublishState();
+            PreparePublishLocked(batch);
         }
+        DispatchPendingEvents(batch);
+    }
+
+    public void SyncMaterialsWishlist()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var batch = new PendingDispatchBatch();
+        lock (_refreshLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            _engine.HasMaterialsChanged = true;
+            _engine.SyncDeferredMaterialsIfNeeded();
+            PreparePublishLocked(batch);
+        }
+        DispatchPendingEvents(batch);
     }
 
     public void ResetSessionStats()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
             _engine.ResetSessionStats();
-            PublishState();
+            PreparePublishLocked(batch);
         }
+        DispatchPendingEvents(batch);
     }
 
     public void SyncCurrentSystemNote()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
-            if (_engine.SyncCurrentSystemNote())
-                PublishState();
+            if (Volatile.Read(ref _disposed) != 0) return;
+            if (_engine.SyncCurrentSystemNote(force: true))
+                PreparePublishLocked(batch);
         }
+        DispatchPendingEvents(batch);
     }
 
     public void ApplyCapiEnrichment(Action<ShipState> mutator)
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
             _engine.ApplyExternalEnrichment(mutator);
-            PublishState();
+            PreparePublishLocked(batch);
         }
+        DispatchPendingEvents(batch);
     }
 
     /// <summary>
@@ -475,11 +760,16 @@ public partial class EliteFileWatcherService : IDisposable
     /// </summary>
     public void MergeCommunityGoals(IReadOnlyList<CommunityGoalItem> incoming, bool isAuthoritative)
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var batch = new PendingDispatchBatch();
         lock (_refreshLock)
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
             _engine.MergeCommunityGoals(incoming, isAuthoritative);
-            PublishState();
+            PreparePublishLocked(batch);
         }
+        DispatchPendingEvents(batch);
     }
 
     private void RecordUnhandledMessage(
@@ -513,6 +803,8 @@ public partial class EliteFileWatcherService : IDisposable
             string groupKey = $"{source}:{eventType}";
             if (_unhandledGrouped.TryGetValue(groupKey, out var existing))
             {
+                if (_loadedUnhandledFromDisk && !_hasCompletedInitialJournalLoad)
+                    return;
                 existing.Count++;
                 existing.Timestamp = ts;
                 existing.RawJson = normalizedJson;
@@ -529,7 +821,7 @@ public partial class EliteFileWatcherService : IDisposable
                 };
             }
 
-            _unhandledHistory.Insert(0, new UnhandledGameMessageItem
+            _unhandledHistory.AddFirst(new UnhandledGameMessageItem
             {
                 Timestamp = ts,
                 Source = source,
@@ -537,29 +829,34 @@ public partial class EliteFileWatcherService : IDisposable
                 Count = 1,
                 RawJson = normalizedJson
             });
-            if (_unhandledHistory.Count > 500)
-                _unhandledHistory.RemoveAt(_unhandledHistory.Count - 1);
+            while (_unhandledHistory.Count > 500)
+                _unhandledHistory.RemoveLast();
 
             _unhandledBatchDirty = true;
         }
     }
 
-    private void FlushUnhandledBatchIfNeeded(bool notify = true)
+    private void CollectUnhandledBatchLocked(PendingDispatchBatch batch, bool notify = true)
     {
-        bool shouldNotify = false;
         lock (_unhandledLock)
         {
-            if (_unhandledBatchDirty)
-            {
-                _unhandledBatchDirty = false;
-                shouldNotify = true;
-                if (_configService.Current.WriteUnhandledEventsToFile)
-                    SaveUnhandledEventsToFileCore();
-            }
+            if (!_unhandledBatchDirty)
+                return;
+            _unhandledBatchDirty = false;
+            batch.NotifyUnhandled = notify;
+            if (_configService.Current.WriteUnhandledEventsToFile)
+                batch.UnhandledLinesToWrite = SerializeUnhandledLinesLocked();
         }
+    }
 
-        if (notify && shouldNotify)
-            UnhandledMessagesUpdated?.Invoke();
+    private void FlushUnhandledBatchIfNeeded(bool notify = true)
+    {
+        var batch = new PendingDispatchBatch();
+        CollectUnhandledBatchLocked(batch, notify);
+        if (batch.UnhandledLinesToWrite is { } lines)
+            WriteUnhandledLinesAtomically(lines);
+        if (batch.NotifyUnhandled)
+            InvokeUnhandledMessagesUpdated();
     }
 
     private void ReadUnhandledJsonFiles(string folder)
@@ -729,21 +1026,32 @@ public partial class EliteFileWatcherService : IDisposable
 
     public void SaveUnhandledEventsToFile()
     {
+        List<string> lines;
         lock (_unhandledLock)
         {
-            SaveUnhandledEventsToFileCore();
+            lines = SerializeUnhandledLinesLocked();
         }
+        WriteUnhandledLinesAtomically(lines);
     }
 
-    private void SaveUnhandledEventsToFileCore()
+    private List<string> SerializeUnhandledLinesLocked() =>
+        _unhandledGrouped.Values
+            .OrderBy(static item => item.Source, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static item => item.EventType, StringComparer.OrdinalIgnoreCase)
+            .Select(static item => JsonSerializer.Serialize(item))
+            .ToList();
+
+    private void WriteUnhandledLinesAtomically(List<string> lines)
     {
         try
         {
-            var lines = _unhandledGrouped.Values
-                .OrderBy(static item => item.Source, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(static item => item.EventType, StringComparer.OrdinalIgnoreCase)
-                .Select(static item => JsonSerializer.Serialize(item));
-            File.WriteAllLines(UnhandledEventsFilePath, lines, Encoding.UTF8);
+            string target = UnhandledEventsFilePath;
+            string? dir = Path.GetDirectoryName(target);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+            string tmp = target + ".tmp";
+            File.WriteAllLines(tmp, lines, Encoding.UTF8);
+            File.Move(tmp, target, overwrite: true);
         }
         catch
         {
@@ -774,7 +1082,8 @@ public partial class EliteFileWatcherService : IDisposable
                         item.Count = Math.Max(1, item.Count);
                         _unhandledGrouped[$"{source}:{item.EventType}"] = item;
                         if (_unhandledHistory.Count < 500)
-                            _unhandledHistory.Add(item.Snapshot());
+                            _unhandledHistory.AddLast(item.Snapshot());
+                        _loadedUnhandledFromDisk = true;
                     }
                     catch
                     {
@@ -791,9 +1100,8 @@ public partial class EliteFileWatcherService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
         _configService.ConfigChanged -= OnConfigChanged;
         _inputSimulator.CommandExecuted -= OnCommandExecuted;
         try { _pollCts.Cancel(); } catch (ObjectDisposedException) { }
@@ -803,5 +1111,6 @@ public partial class EliteFileWatcherService : IDisposable
             try { _watcher?.Dispose(); } catch { }
             _watcher = null;
         }
+        try { _pollCts.Dispose(); } catch { }
     }
 }

@@ -26,10 +26,7 @@ public sealed class GameEventHub : IGameEventSource
         if (!gameEvent.IsHistorical && gameEvent.EventType is "LoadGame" or "FSDJump" or "Docked" or "Undocked" or "CarrierJump")
             AppDiagnosticsLogger.RecordBreadcrumb("Journal", gameEvent.EventType);
 
-        var handlers = JournalEventReceived?.GetInvocationList();
-        if (handlers == null) return;
-
-        foreach (var handler in handlers.Cast<Action<GameJournalEvent>>())
+        foreach (var handler in Delegate.EnumerateInvocationList(JournalEventReceived))
         {
             try
             {

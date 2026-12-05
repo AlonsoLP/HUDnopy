@@ -80,7 +80,7 @@ public sealed class AlertSpeechService : IDisposable
     public event Action<string>? SpeechFailed;
     public event Action<bool>? SpeakingStateChanged;
 
-    private readonly object _voiceVizLock = new();
+    private readonly Lock _voiceVizLock = new();
     private AudioPlaybackHelper.VoiceDspSampleProvider? _activeVoiceProvider;
     private readonly float[] _micSpectrumBands = new float[18];
     private long _lastMicSpectrumTickUtc;
@@ -89,6 +89,15 @@ public sealed class AlertSpeechService : IDisposable
         120, 180, 250, 340, 460, 620, 820, 1080, 1400,
         1800, 2300, 2900, 3600, 4400, 5200, 6000, 6800, 7500
     };
+    private static readonly double[] MicBandGoertzelCoeffs = CreateGoertzelCoeffs(MicBandFrequenciesHz, 16000.0);
+
+    private static double[] CreateGoertzelCoeffs(double[] frequenciesHz, double sampleRate)
+    {
+        var coeffs = new double[frequenciesHz.Length];
+        for (int i = 0; i < frequenciesHz.Length; i++)
+            coeffs[i] = 2.0 * Math.Cos(2.0 * Math.PI * frequenciesHz[i] / sampleRate);
+        return coeffs;
+    }
 
     /// <summary>
     /// Feeds live 16 kHz mono PCM16 microphone audio into the 18-band spectrum equalizer for voice input / hands-free visualization.
@@ -106,24 +115,28 @@ public sealed class AlertSpeechService : IDisposable
         if (sampleCount < 32)
             return;
 
-        const double sampleRate = 16000.0;
+        Span<double> samples = stackalloc double[sampleCount];
+        for (int i = 0; i < sampleCount; i++)
+        {
+            short pcm = (short)(buffer[i * 2] | (buffer[i * 2 + 1] << 8));
+            samples[i] = pcm / 32768.0;
+        }
+
+        double invHalfSamples = 1.0 / (sampleCount * 0.5);
         Span<float> frame = stackalloc float[18];
         for (int b = 0; b < 18; b++)
         {
-            double omega = 2.0 * Math.PI * MicBandFrequenciesHz[b] / sampleRate;
-            double coeff = 2.0 * Math.Cos(omega);
+            double coeff = MicBandGoertzelCoeffs[b];
             double sPrev = 0.0;
             double sPrev2 = 0.0;
             for (int i = 0; i < sampleCount; i++)
             {
-                short sample = (short)(buffer[i * 2] | (buffer[i * 2 + 1] << 8));
-                double x = sample / 32768.0;
-                double s = x + coeff * sPrev - sPrev2;
+                double s = samples[i] + coeff * sPrev - sPrev2;
                 sPrev2 = sPrev;
                 sPrev = s;
             }
             double power = sPrev2 * sPrev2 + sPrev * sPrev - coeff * sPrev * sPrev2;
-            double mag = Math.Sqrt(Math.Max(0.0, power)) / (sampleCount * 0.5);
+            double mag = Math.Sqrt(Math.Max(0.0, power)) * invHalfSamples;
             // Boost speech frequencies into a responsive 0..1 visual range
             frame[b] = (float)Math.Clamp(Math.Pow(mag * 18.0, 0.72), 0.0, 1.0);
         }
@@ -159,11 +172,19 @@ public sealed class AlertSpeechService : IDisposable
     /// </summary>
     public float[]? GetVoiceSpectrumBands()
     {
+        AudioPlaybackHelper.VoiceDspSampleProvider? provider;
+        lock (_voiceVizLock)
+            provider = _activeVoiceProvider;
+
+        if (provider is not null)
+        {
+            var ttsBands = provider.GetSpectrumSnapshot();
+            if (ttsBands.Length > 0)
+                return ttsBands;
+        }
+
         lock (_voiceVizLock)
         {
-            var ttsBands = _activeVoiceProvider?.GetSpectrumSnapshot();
-            if (ttsBands is not null && ttsBands.Length > 0)
-                return ttsBands;
             if (_lastMicSpectrumTickUtc > 0 && Environment.TickCount64 - _lastMicSpectrumTickUtc <= 350)
                 return (float[])_micSpectrumBands.Clone();
             return null;
@@ -276,26 +297,44 @@ public sealed class AlertSpeechService : IDisposable
         var preTask = req.PreSynthesizedWavTask;
         if (preTask is not null && !preTask.IsCompleted)
         {
-            _ = preTask.ContinueWith(static (_, state) =>
+            _ = preTask.ContinueWith(static (t, state) =>
             {
+                _ = t.Exception;
                 ((SpeechRequest)state!).Dispose();
             }, req, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
         else
         {
+            if (preTask is { IsFaulted: true })
+                _ = preTask.Exception;
             req.Dispose();
         }
     }
 
+    private static void CancelAndDisposeAll(List<SpeechRequest>? requests)
+    {
+        if (requests is null || requests.Count == 0)
+            return;
+        foreach (var req in requests)
+            CancelAndDisposeRequest(req);
+    }
+
     public void StopSpeaking()
     {
+        List<SpeechRequest>? toCancel = null;
+        SpeechRequest? current;
         lock (_queueLock)
         {
-            foreach (var req in _pendingRequests)
-                CancelAndDisposeRequest(req);
-            _pendingRequests.Clear();
-            _currentRequest?.Cancel();
+            if (_pendingRequests.Count > 0)
+            {
+                toCancel = new List<SpeechRequest>(_pendingRequests);
+                _pendingRequests.Clear();
+            }
+            current = _currentRequest;
         }
+
+        CancelAndDisposeAll(toCancel);
+        current?.Cancel();
     }
 
     private void OnAlertTriggered(AlertNotification alert, AlertChannelPreferences preferences)
@@ -318,6 +357,7 @@ public sealed class AlertSpeechService : IDisposable
         if (!string.Equals(GetQueueMode(), "tactical", StringComparison.Ordinal))
             return;
 
+        List<SpeechRequest>? obsolete = null;
         lock (_queueLock)
         {
             for (int i = _pendingRequests.Count - 1; i >= 0; i--)
@@ -326,11 +366,13 @@ public sealed class AlertSpeechService : IDisposable
                 if (!req.IsManualPreview && !req.AppendSequential &&
                     !_alertService.IsAlertStillRelevant(req.AlertId, req.NotificationId))
                 {
-                    CancelAndDisposeRequest(req);
+                    (obsolete ??= new List<SpeechRequest>()).Add(req);
                     _pendingRequests.RemoveAt(i);
                 }
             }
         }
+
+        CancelAndDisposeAll(obsolete);
     }
 
     private string GetQueueMode() =>
@@ -341,20 +383,21 @@ public sealed class AlertSpeechService : IDisposable
     private TimeSpan GetTransientExpiration() =>
         TimeSpan.FromSeconds(Math.Clamp(_configService.Current.SpeechQueueExpirationSeconds, 2, 15));
 
-    private void ClearPendingRequestsLocked()
+    private void ClearPendingRequestsLocked(List<SpeechRequest> removed)
     {
-        foreach (var req in _pendingRequests)
-            CancelAndDisposeRequest(req);
+        if (_pendingRequests.Count == 0)
+            return;
+        removed.AddRange(_pendingRequests);
         _pendingRequests.Clear();
     }
 
-    private void RemovePendingRequestsLocked(Predicate<SpeechRequest> match)
+    private void RemovePendingRequestsLocked(Predicate<SpeechRequest> match, List<SpeechRequest> removed)
     {
         for (int i = _pendingRequests.Count - 1; i >= 0; i--)
         {
             if (match(_pendingRequests[i]))
             {
-                CancelAndDisposeRequest(_pendingRequests[i]);
+                removed.Add(_pendingRequests[i]);
                 _pendingRequests.RemoveAt(i);
             }
         }
@@ -401,6 +444,7 @@ public sealed class AlertSpeechService : IDisposable
 
         bool startWorker = false;
         SpeechRequest? requestToCancel = null;
+        List<SpeechRequest>? evicted = null;
         string mode = GetQueueMode();
 
         lock (_queueLock)
@@ -408,10 +452,21 @@ public sealed class AlertSpeechService : IDisposable
             if (request.AppendSequential)
             {
                 _pendingRequests.Add(request);
+                int seqCount = _pendingRequests.Count(static r => r.AppendSequential);
+                while (seqCount > MaxSequentialPendingRequests)
+                {
+                    int oldestSeqIdx = _pendingRequests.FindIndex(static r => r.AppendSequential);
+                    if (oldestSeqIdx < 0)
+                        break;
+                    (evicted ??= new List<SpeechRequest>()).Add(_pendingRequests[oldestSeqIdx]);
+                    _pendingRequests.RemoveAt(oldestSeqIdx);
+                    seqCount--;
+                }
             }
             else if (request.IsManualPreview || mode == "immediate")
             {
-                ClearPendingRequestsLocked();
+                evicted ??= new List<SpeechRequest>();
+                ClearPendingRequestsLocked(evicted);
                 _pendingRequests.Add(request);
                 requestToCancel = _currentRequest;
             }
@@ -420,7 +475,7 @@ public sealed class AlertSpeechService : IDisposable
                 _pendingRequests.Add(request);
                 while (_pendingRequests.Count > MaxSequentialPendingRequests)
                 {
-                    CancelAndDisposeRequest(_pendingRequests[0]);
+                    (evicted ??= new List<SpeechRequest>()).Add(_pendingRequests[0]);
                     _pendingRequests.RemoveAt(0);
                 }
             }
@@ -429,36 +484,49 @@ public sealed class AlertSpeechService : IDisposable
                 // Tactical mode: if critical fuel arrives, discard any pending low-fuel alert
                 if (string.Equals(request.AlertId, "fuel-critical", StringComparison.OrdinalIgnoreCase))
                 {
+                    evicted ??= new List<SpeechRequest>();
                     RemovePendingRequestsLocked(r =>
-                        string.Equals(r.AlertId, "fuel-low", StringComparison.OrdinalIgnoreCase));
+                        !r.IsManualPreview && !r.AppendSequential &&
+                        string.Equals(r.AlertId, "fuel-low", StringComparison.OrdinalIgnoreCase), evicted);
                 }
 
                 // Deduplication by alert type (Latest-Wins): replace any pending item with the same AlertId
                 if (!string.IsNullOrEmpty(request.AlertId))
                 {
+                    evicted ??= new List<SpeechRequest>();
                     RemovePendingRequestsLocked(r =>
-                        !r.IsManualPreview &&
-                        string.Equals(r.AlertId, request.AlertId, StringComparison.OrdinalIgnoreCase));
+                        !r.IsManualPreview && !r.AppendSequential &&
+                        string.Equals(r.AlertId, request.AlertId, StringComparison.OrdinalIgnoreCase), evicted);
                 }
 
                 _pendingRequests.Add(request);
-                // Ordenar por severidad descendente (Critical > Warning > Information) y luego por llegada
+                // Keep Critical tactical alerts first, preserve streamed COVAS/manual FIFO order, then Warning/Info by severity/arrival
                 _pendingRequests.Sort(static (a, b) =>
                 {
-                    int sev = b.Severity.CompareTo(a.Severity);
-                    return sev != 0 ? sev : a.EnqueuedAtUtc.CompareTo(b.EnqueuedAtUtc);
+                    int rankA = GetTacticalQueueRank(a);
+                    int rankB = GetTacticalQueueRank(b);
+                    int cmp = rankA.CompareTo(rankB);
+                    if (cmp != 0)
+                        return cmp;
+                    return a.EnqueuedAtUtc.CompareTo(b.EnqueuedAtUtc);
                 });
 
-                // Cap maximum queue size by discarding lowest-priority / oldest items
-                while (_pendingRequests.Count > MaxTacticalPendingRequests)
+                // Cap tactical alerts only — never evict queued COVAS AppendSequential sentences or manual previews
+                int tacticalCount = _pendingRequests.Count(static r => !r.IsManualPreview && !r.AppendSequential);
+                while (tacticalCount > MaxTacticalPendingRequests)
                 {
-                    int lastIndex = _pendingRequests.Count - 1;
-                    CancelAndDisposeRequest(_pendingRequests[lastIndex]);
-                    _pendingRequests.RemoveAt(lastIndex);
+                    int dropIdx = _pendingRequests.FindLastIndex(static r => !r.IsManualPreview && !r.AppendSequential);
+                    if (dropIdx < 0)
+                        break;
+                    (evicted ??= new List<SpeechRequest>()).Add(_pendingRequests[dropIdx]);
+                    _pendingRequests.RemoveAt(dropIdx);
+                    tacticalCount--;
                 }
 
-                // Interrupt current speech if the new alert has higher severity or escalates from fuel-low to fuel-critical
+                // Interrupt current speech if the new alert has higher severity or escalates from fuel-low to fuel-critical;
+                // only Critical alerts may interrupt streamed COVAS AppendSequential speech.
                 if (_currentRequest is { IsManualPreview: false } current &&
+                    (!current.AppendSequential || request.Severity == AlertSeverity.Critical) &&
                     (request.Severity > current.Severity ||
                      (string.Equals(current.AlertId, "fuel-low", StringComparison.OrdinalIgnoreCase) &&
                       string.Equals(request.AlertId, "fuel-critical", StringComparison.OrdinalIgnoreCase))))
@@ -474,12 +542,26 @@ public sealed class AlertSpeechService : IDisposable
             }
         }
 
+        CancelAndDisposeAll(evicted);
         requestToCancel?.Cancel();
 
         if (startWorker)
         {
             _ = Task.Run(ProcessQueueAsync);
         }
+        else if (request.AppendSequential)
+        {
+            TryPreSynthesizeNextQueued();
+        }
+    }
+
+    private static int GetTacticalQueueRank(SpeechRequest req)
+    {
+        if (req.Severity == AlertSeverity.Critical && !req.IsManualPreview && !req.AppendSequential)
+            return 0;
+        if (req.IsManualPreview || req.AppendSequential)
+            return 1;
+        return req.Severity == AlertSeverity.Warning ? 2 : 3;
     }
 
     private async Task ProcessQueueAsync()
@@ -490,6 +572,7 @@ public sealed class AlertSpeechService : IDisposable
             while (!_disposed)
             {
                 SpeechRequest? next = null;
+                List<SpeechRequest>? expired = null;
                 lock (_queueLock)
                 {
                     while (_pendingRequests.Count > 0)
@@ -502,15 +585,16 @@ public sealed class AlertSpeechService : IDisposable
                             _currentRequest = candidate;
                             break;
                         }
-                        CancelAndDisposeRequest(candidate);
+                        (expired ??= new List<SpeechRequest>()).Add(candidate);
                     }
 
                     if (next is null)
-                    {
                         _currentRequest = null;
-                        break;
-                    }
                 }
+
+                CancelAndDisposeAll(expired);
+                if (next is null)
+                    break;
 
                 try
                 {
@@ -626,9 +710,9 @@ public sealed class AlertSpeechService : IDisposable
         string selectedVoice = _configService.Current.SpeechVoiceName;
         int speechRate = Math.Clamp(_configService.Current.SpeechRate, -5, 5);
 
+        MemoryStream? audioStream = null;
         try
         {
-            using var audioStream = new MemoryStream();
             bool synthesizedWithPiper = false;
 
             if (string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase))
@@ -643,7 +727,7 @@ public sealed class AlertSpeechService : IDisposable
                         request.CancellationToken).ConfigureAwait(false);
                 if (piperWav is { Length: > 44 })
                 {
-                    await audioStream.WriteAsync(piperWav, request.CancellationToken).ConfigureAwait(false);
+                    audioStream = new MemoryStream(piperWav, writable: false);
                     synthesizedWithPiper = true;
                 }
                 else if (!string.IsNullOrWhiteSpace(_piperTts.LastError))
@@ -656,19 +740,24 @@ public sealed class AlertSpeechService : IDisposable
 
             if (!synthesizedWithPiper)
             {
+                audioStream = new MemoryStream();
                 using (var synthesizer = new SpeechSynthesizer())
                 {
+                    var knownVoices = _installedVoicesCache;
+                    if (knownVoices is null)
+                    {
+                        string[] discovered = synthesizer.GetInstalledVoices()
+                            .Where(voice => voice.Enabled)
+                            .Select(voice => voice.VoiceInfo.Name)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToArray();
+                        knownVoices = new HashSet<string>(discovered, StringComparer.OrdinalIgnoreCase);
+                        _installedVoicesCache = knownVoices;
+                    }
+
                     if (!string.IsNullOrWhiteSpace(selectedVoice))
                     {
-                        var knownVoices = _installedVoicesCache;
-                        bool voiceExists = knownVoices != null
-                            ? knownVoices.Contains(selectedVoice)
-                            : synthesizer.GetInstalledVoices().Any(voice =>
-                                voice.Enabled && string.Equals(
-                                    voice.VoiceInfo.Name,
-                                    selectedVoice,
-                                    StringComparison.OrdinalIgnoreCase));
-                        if (!voiceExists)
+                        if (!knownVoices.Contains(selectedVoice))
                         {
                             throw new InvalidOperationException(string.Format(
                                 SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage)["voiceUnavailable"], selectedVoice));
@@ -680,14 +769,46 @@ public sealed class AlertSpeechService : IDisposable
                     if (request.IsCancellationRequested)
                         return;
 
-                    synthesizer.Rate = speechRate;
-                    synthesizer.SetOutputToWaveStream(audioStream);
-                    synthesizer.Speak(request.Text);
-                    synthesizer.SetOutputToNull();
+                    var synthGate = new Lock();
+                    bool synthDisposed = false;
+                    var speakTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    EventHandler<SpeakCompletedEventArgs> onCompleted = (_, e) =>
+                    {
+                        if (e.Error is not null)
+                            speakTcs.TrySetException(e.Error);
+                        else
+                            speakTcs.TrySetResult();
+                    };
+                    synthesizer.SpeakCompleted += onCompleted;
+                    using var cancelReg = request.CancellationToken.Register(() =>
+                    {
+                        lock (synthGate)
+                        {
+                            if (!synthDisposed)
+                            {
+                                try { synthesizer.SpeakAsyncCancelAll(); } catch { }
+                            }
+                        }
+                    });
+
+                    try
+                    {
+                        synthesizer.Rate = speechRate;
+                        synthesizer.SetOutputToWaveStream(audioStream);
+                        synthesizer.SpeakAsync(request.Text);
+                        await speakTcs.Task.WaitAsync(TimeSpan.FromSeconds(45)).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        synthesizer.SpeakCompleted -= onCompleted;
+                        lock (synthGate)
+                            synthDisposed = true;
+                        try { synthesizer.SetOutputToNull(); } catch { }
+                    }
                 }
             }
 
-            if (request.IsCancellationRequested || _disposed || audioStream.Length <= 44)
+            if (request.IsCancellationRequested || _disposed || audioStream is null || audioStream.Length <= 44)
                 return;
 
             audioStream.Position = 0;
@@ -705,20 +826,20 @@ public sealed class AlertSpeechService : IDisposable
                 voiceGain,
                 _configService.Current.AudioRogerBeepEnabled);
 
-            using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80, deviceId: _configService.Current.AudioVoiceOutputDeviceId);
+            using var output = AudioPlaybackHelper.CreateAndInitOutputPlayer(voiceDsp, latencyMs: 80, deviceId: _configService.Current.AudioVoiceOutputDeviceId);
 
             var tcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             output.PlaybackStopped += (_, e) => tcs.TrySetResult(e.Exception);
 
-            object playGate = new();
+            var playGate = new Lock();
             bool playCancelled = false;
-            bool playInitialized = false;
+            bool playStarted = false;
             using var registration = request.CancellationToken.Register(() =>
             {
                 lock (playGate)
                 {
                     playCancelled = true;
-                    if (playInitialized)
+                    if (playStarted)
                     {
                         try { output.Stop(); } catch { }
                     }
@@ -734,8 +855,7 @@ public sealed class AlertSpeechService : IDisposable
                 {
                     if (playCancelled || request.IsCancellationRequested || _disposed)
                         return;
-                    output.Init(voiceDsp);
-                    playInitialized = true;
+                    playStarted = true;
                     output.Play();
                 }
 
@@ -764,6 +884,10 @@ public sealed class AlertSpeechService : IDisposable
                 AppDiagnosticsLogger.Warn("Speech", msg);
                 SpeechFailed?.Invoke(msg);
             }
+        }
+        finally
+        {
+            audioStream?.Dispose();
         }
     }
 }

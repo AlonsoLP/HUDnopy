@@ -26,6 +26,7 @@ namespace HUDnopy.Services;
 public class ConfigService
 {
     private const string DpapiPrefix = "dpapi:";
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
     private static readonly string[] SecretJsonProperties =
     [
         nameof(AppConfig.EdsmApiKey),
@@ -42,7 +43,17 @@ public class ConfigService
     public static readonly object StateSyncRoot = new();
 
     private readonly string _configPath;
-    public AppConfig Current { get; private set; }
+    private readonly Dictionary<string, (string Plaintext, string Cipher)> _secretProtectionCache = new(StringComparer.Ordinal);
+    private volatile AppConfig _current = null!;
+    private IHudThemeApplier? _lastAppliedThemeApplier;
+    private string _lastAppliedAccentHex = "";
+    private string _lastAppliedSecondaryHex = "";
+
+    public AppConfig Current
+    {
+        get => _current;
+        private set => _current = value;
+    }
     public event Action<AppConfig>? ConfigChanged;
 
     /// <summary>
@@ -151,11 +162,16 @@ public class ConfigService
                     {
                         if (!json.Contains("HasCompletedFirstRunWizard", StringComparison.OrdinalIgnoreCase))
                             cfg.HasCompletedFirstRunWizard = true;
-                        UnprotectConfigSecrets(cfg);
+                        bool hadPlaintextSecret = UnprotectConfigSecrets(cfg);
                         NormalizeAndValidate(cfg);
                         if (!string.Equals(path, _configPath, StringComparison.OrdinalIgnoreCase))
                             AppDiagnosticsLogger.Warn("ConfigService", "config.json was unreadable; settings restored from config.json.bak.");
                         Current = cfg;
+                        if (hadPlaintextSecret)
+                        {
+                            try { WriteConfig(); }
+                            catch (Exception migEx) { AppDiagnosticsLogger.Warn("ConfigService", $"Deferred DPAPI secret migration skipped: {migEx.Message}"); }
+                        }
                         return cfg;
                     }
                 }
@@ -207,21 +223,31 @@ public class ConfigService
 
         cfg.SpeechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
         cfg.OverlayOpacity = double.IsFinite(cfg.OverlayOpacity) ? Math.Clamp(cfg.OverlayOpacity, 0.2, 1.0) : 0.84;
+        if (cfg.OverlayLeft is double ol && !double.IsFinite(ol))
+            cfg.OverlayLeft = null;
+        if (cfg.OverlayTop is double ot && !double.IsFinite(ot))
+            cfg.OverlayTop = null;
         cfg.AudioMasterVolumePercent = Math.Clamp(cfg.AudioMasterVolumePercent, 0, 100);
         cfg.AudioVoiceVolumePercent = Math.Clamp(cfg.AudioVoiceVolumePercent, 0, 100);
         cfg.AlertSoundVolumePercent = Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100);
         cfg.RadioVolumePercent = Math.Clamp(cfg.RadioVolumePercent, 0, 100);
         cfg.AiDynamicEventCooldownSeconds = Math.Clamp(cfg.AiDynamicEventCooldownSeconds, 5, 600);
-        if (cfg.WebServerPort is < 1024 or > 65535)
-            cfg.WebServerPort = 5050;
+        if (cfg.FuelLowThresholdPercent < 2)
+            cfg.FuelLowThresholdPercent = 2;
+        if (cfg.FuelCriticalThresholdPercent >= cfg.FuelLowThresholdPercent)
+            cfg.FuelCriticalThresholdPercent = Math.Max(1, cfg.FuelLowThresholdPercent - 1);
+        if (cfg.MissionExpiryWarningHours < 2)
+            cfg.MissionExpiryWarningHours = 2;
+        if (cfg.MissionExpiryCriticalHours >= cfg.MissionExpiryWarningHours)
+            cfg.MissionExpiryCriticalHours = Math.Max(1, cfg.MissionExpiryWarningHours - 1);
         if (cfg.WebAccessMode is not ("local" or "open" or "code" or "vpn"))
             cfg.WebAccessMode = "local";
         if (!LanguageCatalog.TryNormalize(cfg.InterfaceLanguage, out string normLang))
             normLang = "en-GB";
         cfg.InterfaceLanguage = normLang;
-        if (!IsValidHexColor(cfg.ThemeAccentHex))
+        if (!IsValidHexColor(cfg.ThemeAccentHex, allowAlpha: false))
             cfg.ThemeAccentHex = "#FF7100";
-        if (!IsValidHexColor(cfg.ThemeSecondaryHex))
+        if (!IsValidHexColor(cfg.ThemeSecondaryHex, allowAlpha: false))
             cfg.ThemeSecondaryHex = "#FFB300";
     }
 
@@ -259,17 +285,19 @@ public class ConfigService
         }
     }
 
-    private static string UnprotectSecret(string? value)
+    private static (string Plaintext, bool HadPlaintext) UnprotectSecret(string? value)
     {
-        if (string.IsNullOrEmpty(value) || !value.StartsWith(DpapiPrefix, StringComparison.Ordinal))
-            return value ?? "";
+        if (string.IsNullOrEmpty(value))
+            return ("", false);
+        if (!value.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+            return (value, true);
         try
         {
             byte[] encrypted = Convert.FromBase64String(value[DpapiPrefix.Length..]);
             byte[] plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
             try
             {
-                return Encoding.UTF8.GetString(plain);
+                return (Encoding.UTF8.GetString(plain), false);
             }
             finally
             {
@@ -279,17 +307,20 @@ public class ConfigService
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("ConfigService", $"DPAPI decryption failed for a config secret (clearing unreadable secret): {ex.Message}");
-            return "";
+            return ("", false);
         }
     }
 
-    private static void UnprotectConfigSecrets(AppConfig cfg)
+    private static bool UnprotectConfigSecrets(AppConfig cfg)
     {
-        cfg.EdsmApiKey = UnprotectSecret(cfg.EdsmApiKey);
-        cfg.InaraApiKey = UnprotectSecret(cfg.InaraApiKey);
-        cfg.DiscordWebhookUrl = UnprotectSecret(cfg.DiscordWebhookUrl);
-        cfg.AiGeminiApiKey = UnprotectSecret(cfg.AiGeminiApiKey);
-        cfg.AiOpenAiApiKey = UnprotectSecret(cfg.AiOpenAiApiKey);
+        bool hadPlaintext = false;
+        (cfg.EdsmApiKey, bool p1) = UnprotectSecret(cfg.EdsmApiKey);
+        (cfg.InaraApiKey, bool p2) = UnprotectSecret(cfg.InaraApiKey);
+        (cfg.DiscordWebhookUrl, bool p3) = UnprotectSecret(cfg.DiscordWebhookUrl);
+        (cfg.AiGeminiApiKey, bool p4) = UnprotectSecret(cfg.AiGeminiApiKey);
+        (cfg.AiOpenAiApiKey, bool p5) = UnprotectSecret(cfg.AiOpenAiApiKey);
+        hadPlaintext = p1 || p2 || p3 || p4 || p5;
+        return hadPlaintext;
     }
 
     private void RaiseConfigChanged()
@@ -329,7 +360,7 @@ public class ConfigService
     public void SetInterfaceLanguage(string language)
     {
         if (!LanguageCatalog.TryNormalize(language, out string normalized))
-            throw new ArgumentException($"Idioma no compatible: {language}", nameof(language));
+            throw new ArgumentException($"Unsupported language: {language}", nameof(language));
 
         lock (_writeLock)
         {
@@ -513,16 +544,29 @@ public class ConfigService
             }
 
             string jsonToWrite = ProtectSerializedSecrets(rawJson);
-            string tempPath = _configPath + ".tmp";
-            File.WriteAllText(tempPath, jsonToWrite);
-            if (File.Exists(_configPath))
-                File.Replace(tempPath, _configPath, _configPath + ".bak", ignoreMetadataErrors: true);
-            else
-                File.Move(tempPath, _configPath);
+            string tempPath = $"{_configPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough))
+                using (var sw = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+                {
+                    sw.Write(jsonToWrite);
+                    sw.Flush();
+                    fs.Flush(flushToDisk: true);
+                }
+                if (File.Exists(_configPath))
+                    File.Replace(tempPath, _configPath, _configPath + ".bak", ignoreMetadataErrors: true);
+                else
+                    File.Move(tempPath, _configPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
         }
     }
 
-    private static string ProtectSerializedSecrets(string rawJson)
+    private string ProtectSerializedSecrets(string rawJson)
     {
         try
         {
@@ -533,15 +577,32 @@ public class ConfigService
             foreach (string prop in SecretJsonProperties)
             {
                 if (obj[prop] is JsonValue val && val.TryGetValue<string>(out string? secret) &&
-                    !string.IsNullOrEmpty(secret) && !secret.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+                    !string.IsNullOrEmpty(secret))
                 {
-                    obj[prop] = ProtectSecret(secret);
-                    modified = true;
+                    if (!secret.StartsWith(DpapiPrefix, StringComparison.Ordinal))
+                    {
+                        if (_secretProtectionCache.TryGetValue(prop, out var cached) &&
+                            string.Equals(cached.Plaintext, secret, StringComparison.Ordinal))
+                        {
+                            obj[prop] = cached.Cipher;
+                        }
+                        else
+                        {
+                            string cipher = ProtectSecret(secret);
+                            _secretProtectionCache[prop] = (secret, cipher);
+                            obj[prop] = cipher;
+                        }
+                        modified = true;
+                    }
+                }
+                else
+                {
+                    _secretProtectionCache.Remove(prop);
                 }
             }
 
             return modified
-                ? obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true })
+                ? obj.ToJsonString(IndentedJsonOptions)
                 : rawJson;
         }
         catch (CryptographicException)
@@ -557,7 +618,23 @@ public class ConfigService
 
     public void ApplyThemeToApplication()
     {
-        ThemeApplier?.ApplyTheme(Current.ThemeAccentHex, Current.ThemeSecondaryHex);
+        var applier = ThemeApplier;
+        if (applier is null)
+            return;
+
+        string accent = Current.ThemeAccentHex;
+        string secondary = Current.ThemeSecondaryHex;
+        if (ReferenceEquals(_lastAppliedThemeApplier, applier) &&
+            string.Equals(_lastAppliedAccentHex, accent, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastAppliedSecondaryHex, secondary, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        applier.ApplyTheme(accent, secondary);
+        _lastAppliedThemeApplier = applier;
+        _lastAppliedAccentHex = accent;
+        _lastAppliedSecondaryHex = secondary;
     }
 
     /// <summary>

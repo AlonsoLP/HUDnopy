@@ -40,17 +40,29 @@ internal sealed partial class TelemetryStateEngine
     private readonly Dictionary<string, MaterialItem> _materialsInventory = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, MissionItem> _activeMissions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ExplorationBodyItem> _explorationBodies = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<ExplorationBodyNameKey, string> _explorationBodiesByNormName = new();
     private readonly Queue<string> _explorationBodyOrder = new();
     private readonly HashSet<string> _explorationHistoryResolvedSystems = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<string>> _pendingStationsByBodyKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(double Lat, double Lon)> _activeExoSampleCoords = new();
-    private readonly Dictionary<string, long> _unsoldCartographyByBody = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _unsoldExobiologyKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string SystemName, long Credits)> _unsoldCartographyByBody = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string SystemName, string RawSpecies, long Credits)> _unsoldExobiologyByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ShipModuleItem> _shipModulesBySlot = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EngineerProgressItem> _engineersByName = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _miningRefinedByMineral = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int Kills, long Credits)> _combatByFaction = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _sessionVisitedSystems = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly record struct ExplorationBodyNameKey(string SystemName, string BodyName) : IEquatable<ExplorationBodyNameKey>
+    {
+        public bool Equals(ExplorationBodyNameKey other) =>
+            string.Equals(SystemName, other.SystemName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(BodyName, other.BodyName, StringComparison.OrdinalIgnoreCase);
+
+        public override int GetHashCode() => HashCode.Combine(
+            StringComparer.OrdinalIgnoreCase.GetHashCode(SystemName),
+            StringComparer.OrdinalIgnoreCase.GetHashCode(BodyName));
+    }
 
     private DateTimeOffset? _miningSessionStartedUtc;
     private int _asteroidsProspected;
@@ -63,11 +75,19 @@ internal sealed partial class TelemetryStateEngine
     private int _sessionMissionsCompleted;
     private bool _hasMaterialSnapshot;
     private bool? _journalSessionActive;
+    private bool _inSrvJournal;
     private string? _currentSystemAddress;
     private ShipState _state = new();
     private bool _explorationBodiesChanged;
     private bool _materialsChanged;
     private bool _missionsChanged;
+    private bool _miningChanged;
+    private bool _combatChanged;
+    private bool _sessionStatsChanged;
+    private bool _systemNoteDirty = true;
+    private string _lastSyncedNoteSystem = "";
+    private GameJournalEvent? _deferredStartupLoadGame;
+    private GameJournalEvent? _deferredStartupSystemEvent;
     private string _lastModuleLocalizationLang = "";
     private MarketSnapshot? _lastSyncedMarketRef;
     private ColonisationSnapshot? _lastSyncedColonisationRef;
@@ -116,10 +136,24 @@ internal sealed partial class TelemetryStateEngine
         _stateDirty = true;
     }
 
+    public void InvalidateSystemNote() => _systemNoteDirty = true;
+
+    public (GameJournalEvent? LoadGame, GameJournalEvent? SystemEvent) ConsumeDeferredStartupEvents()
+    {
+        var result = (_deferredStartupLoadGame, _deferredStartupSystemEvent);
+        _deferredStartupLoadGame = null;
+        _deferredStartupSystemEvent = null;
+        return result;
+    }
+
     public void ResetOnFolderChanged()
     {
         _journalSessionActive = null;
+        _inSrvJournal = false;
         _currentSystemAddress = null;
+        _systemNoteDirty = true;
+        _deferredStartupLoadGame = null;
+        _deferredStartupSystemEvent = null;
         CarrierJournal.Reset();
     }
 
@@ -128,17 +162,25 @@ internal sealed partial class TelemetryStateEngine
         if (isContinuationPart)
             return;
         _journalSessionActive = null;
+        _inSrvJournal = false;
         _materialsInventory.Clear();
         _hasMaterialSnapshot = false;
         _state.HasMaterialsTelemetry = false;
         _state.SystemAddress = "";
         _materialsChanged = true;
+        _systemNoteDirty = true;
         _currentSystemAddress = null;
     }
 
     public bool FlushPendingJournalBatch()
     {
         bool changed = false;
+        if (_materialsChanged)
+        {
+            SyncMaterialsToState();
+            _materialsChanged = false;
+            changed = true;
+        }
         if (_missionsChanged)
         {
             _state.ActiveMissions = GetActiveMissions();
@@ -151,22 +193,52 @@ internal sealed partial class TelemetryStateEngine
             RebuildExplorationBodiesSnapshot();
             changed = true;
         }
+        if (_miningChanged)
+        {
+            SyncMiningSessionToState();
+            _miningChanged = false;
+            changed = true;
+        }
+        if (_combatChanged)
+        {
+            SyncCombatSessionToState();
+            _combatChanged = false;
+            changed = true;
+        }
+        if (SyncCurrentSystemNote())
+            changed = true;
+        if (_sessionStatsChanged)
+        {
+            SyncSessionStatsToState();
+            _sessionStatsChanged = false;
+            changed = true;
+        }
+        if (changed)
+            _stateDirty = true;
         return changed;
     }
 
     public bool ApplyCarrierExpiryTick(DateTime nowUtc)
     {
-        if (_state.Carrier is not null)
+        if (_state.Carrier is { } current)
         {
-            var nextCarrier = _state.Carrier.Snapshot();
-            if (nextCarrier.ClearExpiredJump(nowUtc))
+            bool hasPendingClear =
+                (current.DepartureTime.HasValue && current.DepartureTime.Value <= nowUtc) ||
+                (!current.DepartureTime.HasValue &&
+                 (!string.IsNullOrWhiteSpace(current.Destination) || !string.IsNullOrWhiteSpace(current.DestinationBody)));
+            if (hasPendingClear)
             {
-                _state.Carrier = nextCarrier;
-                CarrierJournal.SyncFromExternal(nextCarrier);
-                _stateDirty = true;
+                var nextCarrier = current.Snapshot();
+                if (nextCarrier.ClearExpiredJump(nowUtc))
+                {
+                    _state.Carrier = nextCarrier;
+                    CarrierJournal.SyncFromExternal(nextCarrier);
+                    _stateDirty = true;
+                }
             }
+            return _state.Carrier?.DepartureTime is DateTimeOffset dep && dep > nowUtc;
         }
-        return _state.Carrier?.DepartureTime is DateTimeOffset dep && dep > nowUtc;
+        return false;
     }
 
     public void ApplyHistoricalRestoreLine(string eventType, JsonElement root)
@@ -210,7 +282,7 @@ internal sealed partial class TelemetryStateEngine
             var spanshKeys = _explorationBodies.Where(static kv => kv.Value.IsSpanshOnly).Select(static kv => kv.Key).ToList();
             foreach (string key in spanshKeys)
             {
-                _explorationBodies.Remove(key);
+                RemoveExplorationBody(key);
                 changed = true;
             }
             foreach (var b in _explorationBodies.Values)
@@ -230,7 +302,11 @@ internal sealed partial class TelemetryStateEngine
             var edsmBodyKeys = _explorationBodies
                 .Where(static kv => string.Equals(kv.Value.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
                 .Select(static kv => kv.Key).ToList();
-            foreach (string key in edsmBodyKeys) { _explorationBodies.Remove(key); changed = true; }
+            foreach (string key in edsmBodyKeys)
+            {
+                RemoveExplorationBody(key);
+                changed = true;
+            }
             if (edsmBodyKeys.Count > 0) RebuildExplorationBodiesSnapshot();
             var remainingFacs = _state.SystemFactions
                 .Where(static f => !string.Equals(f.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
@@ -273,9 +349,25 @@ internal sealed partial class TelemetryStateEngine
 
     public void SyncWatchedFactionMarkers()
     {
+        if (_state.SystemFactions.Count == 0)
+            return;
+
         var watchedNames = new HashSet<string>(
             _state.WatchedBgsFactions.Select(static f => f.FactionName),
             StringComparer.OrdinalIgnoreCase);
+
+        bool anyDiff = false;
+        foreach (var f in _state.SystemFactions)
+        {
+            if (f.IsWatched != watchedNames.Contains(f.Name))
+            {
+                anyDiff = true;
+                break;
+            }
+        }
+        if (!anyDiff)
+            return;
+
         _state.SystemFactions = _state.SystemFactions
             .Select(f =>
             {
@@ -288,26 +380,45 @@ internal sealed partial class TelemetryStateEngine
 
     public void SyncInaraProfileRows()
     {
-        var updated = _state.CommanderProfile
-            .Where(static p => !string.Equals(p.Category, "Inara", StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        string? wantSquadron = null;
+        string? wantAllegiance = null;
         if (_state.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
         {
             if (!string.IsNullOrWhiteSpace(ip.SquadronName))
-                updated.Add(new ProfileValueItem
-                {
-                    Category = "Inara",
-                    Name = "Squadron",
-                    Value = string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})"
-                });
+                wantSquadron = string.IsNullOrWhiteSpace(ip.SquadronRank) ? ip.SquadronName : $"{ip.SquadronName} ({ip.SquadronRank})";
             if (!string.IsNullOrWhiteSpace(ip.PreferredAllegiance))
-                updated.Add(new ProfileValueItem
-                {
-                    Category = "Inara",
-                    Name = "Allegiance",
-                    Value = ip.PreferredAllegiance
-                });
+                wantAllegiance = ip.PreferredAllegiance;
         }
+
+        string? curSquadron = null;
+        string? curAllegiance = null;
+        int curInaraCount = 0;
+        foreach (var p in _state.CommanderProfile)
+        {
+            if (!string.Equals(p.Category, "Inara", StringComparison.OrdinalIgnoreCase))
+                continue;
+            curInaraCount++;
+            if (string.Equals(p.Name, "Squadron", StringComparison.Ordinal))
+                curSquadron = p.Value;
+            else if (string.Equals(p.Name, "Allegiance", StringComparison.Ordinal))
+                curAllegiance = p.Value;
+        }
+
+        int wantCount = (wantSquadron is not null ? 1 : 0) + (wantAllegiance is not null ? 1 : 0);
+        if (curInaraCount == wantCount &&
+            string.Equals(curSquadron, wantSquadron, StringComparison.Ordinal) &&
+            string.Equals(curAllegiance, wantAllegiance, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var updated = _state.CommanderProfile
+            .Where(static p => !string.Equals(p.Category, "Inara", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (wantSquadron is not null)
+            updated.Add(new ProfileValueItem { Category = "Inara", Name = "Squadron", Value = wantSquadron });
+        if (wantAllegiance is not null)
+            updated.Add(new ProfileValueItem { Category = "Inara", Name = "Allegiance", Value = wantAllegiance });
         _state.CommanderProfile = updated;
     }
 
@@ -372,10 +483,13 @@ internal sealed partial class TelemetryStateEngine
         SyncSessionStatsToState();
     }
 
-    public bool SyncCurrentSystemNote()
+    public bool SyncCurrentSystemNote(bool force = false)
     {
-        string prev = _state.CurrentSystemNote;
         string sys = _state.CurrentSystem ?? "";
+        if (!force && !_systemNoteDirty && string.Equals(_lastSyncedNoteSystem, sys, StringComparison.Ordinal))
+            return false;
+
+        string prev = _state.CurrentSystemNote;
         string? note = null;
         bool found = false;
         if (!string.IsNullOrWhiteSpace(sys))
@@ -386,6 +500,8 @@ internal sealed partial class TelemetryStateEngine
             }
         }
         _state.CurrentSystemNote = found ? (note ?? "") : "";
+        _lastSyncedNoteSystem = sys;
+        _systemNoteDirty = false;
         return !string.Equals(prev, _state.CurrentSystemNote, StringComparison.Ordinal);
     }
 

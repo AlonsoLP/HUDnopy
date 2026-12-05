@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 
@@ -29,14 +30,22 @@ public partial class EliteFileWatcherService
     /// </summary>
     public void SyncEdsmSystemBodies(string systemName, string? systemAddress, IReadOnlyList<SpanshBodySummary> bodies)
     {
-        if (string.IsNullOrWhiteSpace(systemName) || bodies.Count == 0)
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(systemName) || bodies.Count == 0)
             return;
 
+        PendingDispatchBatch? batch = null;
         lock (_refreshLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
             if (_engine.SyncEdsmSystemBodies(systemName, systemAddress, bodies))
-                PublishState();
+            {
+                batch = new PendingDispatchBatch();
+                PreparePublishLocked(batch);
+            }
         }
+        if (batch is not null)
+            DispatchPendingEvents(batch);
     }
 
     /// <summary>
@@ -46,16 +55,27 @@ public partial class EliteFileWatcherService
     /// </summary>
     public void SyncSpanshSystemBodies(SpanshSystemSnapshot? snapshot)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        PendingDispatchBatch? batch = null;
         lock (_refreshLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
             if (_engine.SyncSpanshSystemBodies(snapshot))
-                PublishState();
+            {
+                batch = new PendingDispatchBatch();
+                PreparePublishLocked(batch);
+            }
         }
+        if (batch is not null)
+            DispatchPendingEvents(batch);
     }
 
     private void RestoreExplorationBodyHistory(string folder, string systemAddress)
     {
-        if (!_engine.TryMarkExplorationHistoryRequested(systemAddress))
+        if (Volatile.Read(ref _disposed) != 0 || !_engine.TryMarkExplorationHistoryRequested(systemAddress))
             return;
 
         string excludedJournalFile = _currentJournalFile;
@@ -64,7 +84,7 @@ public partial class EliteFileWatcherService
 
     private void RestoreExplorationBodyHistoryAsync(string folder, string systemAddress, string excludedJournalFile)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
 
         FileInfo[] journals;
@@ -78,11 +98,14 @@ public partial class EliteFileWatcherService
                 .OrderByDescending(static info => info.LastWriteTimeUtc)
                 .ThenByDescending(static info => info.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(40)
-                .OrderBy(static info => info.Name, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(static info => info.LastWriteTimeUtc)
+                .ThenBy(static info => info.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
         catch (Exception ex)
         {
+            lock (_refreshLock)
+                _engine.ClearExplorationHistoryRequested(systemAddress);
             AppDiagnosticsLogger.Warn("FileWatcher.Exploration", $"Could not enumerate journals in '{folder}' for exploration restore: {ex.Message}");
             return;
         }
@@ -90,10 +113,11 @@ public partial class EliteFileWatcherService
         if (journals.Length == 0)
             return;
 
+        bool hadReadError = false;
         var restoredEvents = new List<(string EventType, JsonElement Data)>();
         foreach (var journalInfo in journals)
         {
-            if (_disposed)
+            if (Volatile.Read(ref _disposed) != 0)
                 return;
 
             string journalFile = journalInfo.FullName;
@@ -102,7 +126,7 @@ public partial class EliteFileWatcherService
                 using var stream = new FileStream(journalFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 foreach (var (line, _) in ReadCompleteJournalLines(stream))
                 {
-                    if (_disposed)
+                    if (Volatile.Read(ref _disposed) != 0)
                         return;
                     if (string.IsNullOrWhiteSpace(line) ||
                         !line.Contains("SystemAddress", StringComparison.Ordinal) ||
@@ -132,21 +156,38 @@ public partial class EliteFileWatcherService
             }
             catch (Exception ex)
             {
+                hadReadError = true;
                 AppDiagnosticsLogger.Warn("FileWatcher.Exploration", $"Could not read historical Journal for exploration restore ({Path.GetFileName(journalFile)}): {ex.Message}");
             }
         }
 
-        if (restoredEvents.Count == 0 || _disposed)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
 
+        if (restoredEvents.Count == 0)
+        {
+            if (hadReadError)
+            {
+                lock (_refreshLock)
+                    _engine.ClearExplorationHistoryRequested(systemAddress);
+            }
+            return;
+        }
+
+        PendingDispatchBatch? batch = null;
         lock (_refreshLock)
         {
-            if (_disposed)
+            if (Volatile.Read(ref _disposed) != 0)
                 return;
 
             if (_engine.CompleteExplorationHistoryRestore(systemAddress, restoredEvents))
-                PublishState();
+            {
+                batch = new PendingDispatchBatch();
+                PreparePublishLocked(batch);
+            }
         }
+        if (batch is not null)
+            DispatchPendingEvents(batch);
     }
 
     private static string? GetJournalIdentifier(JsonElement data, params string[] propertyNames)

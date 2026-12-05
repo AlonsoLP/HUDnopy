@@ -8,7 +8,7 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { ensureWebVizBars, escapeHtml, postWebJson, showToast } from './utils.js';
+import { ensureWebVizBars, escapeHtml, formatText, postWebJson, showToast } from './utils.js';
 import { openWebRowDetailFromTr } from './detail-popup.js';
 
 export function updateWebSurfaceGuidance(stateArg) {
@@ -64,9 +64,8 @@ export function updateWebSurfaceGuidance(stateArg) {
     tapeEl.hidden = false;
   }
 
-  guideEl.textContent = `${arrow} ` + (state.flightTranslations?.surfaceGuidanceResult || '{0}° · {1}')
-    .replace('{0}', Math.round(bearing))
-    .replace('{1}', distStr);
+  const normBrg = ((Math.round(bearing) % 360) + 360) % 360;
+  guideEl.textContent = `${arrow} ` + formatText(state.flightTranslations?.surfaceGuidanceResult || '{0}° · {1}', normBrg, distStr);
 }
 
 
@@ -91,28 +90,40 @@ export function targetWebLastExoSample() {
   if (typeof updateWebSurfaceGuidance === 'function') updateWebSurfaceGuidance();
 }
 
+let _bookmarkBusy = false;
+
 export async function saveWebSurfaceBookmark() {
+  if (_bookmarkBusy) return;
   const labelEl = document.getElementById('webBookmarkLabel');
   const label = (labelEl?.value || '').trim();
+  _bookmarkBusy = true;
   try {
     const data = await postWebJson('/api/surface/bookmarks', { action: 'add', label });
-    if (data.success) {
+    if (data && data.success) {
       if (labelEl) labelEl.value = '';
       renderWebSurfaceBookmarks(data.bookmarks || []);
       showToast(state.inputTranslations?.webBookmarkSaved || 'Bookmark saved');
-    } else {
-      showToast(data.message || 'Error');
+    } else if (data && data.message) {
+      showToast(data.message);
     }
   } catch (err) {
     showToast(String(err));
+  } finally {
+    _bookmarkBusy = false;
   }
 }
 
 export async function deleteWebSurfaceBookmark(label) {
+  if (_bookmarkBusy) return;
+  _bookmarkBusy = true;
   try {
     const data = await postWebJson('/api/surface/bookmarks', { action: 'delete', label });
-    if (data.success) renderWebSurfaceBookmarks(data.bookmarks || []);
-  } catch { }
+    if (data && data.success) renderWebSurfaceBookmarks(data.bookmarks || []);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    _bookmarkBusy = false;
+  }
 }
 
 export function navigateWebBookmark(lat, lon) {
@@ -126,7 +137,11 @@ export function navigateWebBookmark(lat, lon) {
 export function renderWebSurfaceBookmarks(bookmarks) {
   const tbody = document.getElementById('webSurfaceBookmarksTableBody');
   if (!tbody) return;
-  tbody.innerHTML = (bookmarks || []).map(b => {
+  const list = Array.isArray(bookmarks) ? bookmarks : [];
+  const sig = list.map(b => `${b.systemName ?? b.SystemName ?? ''}|${b.bodyName ?? b.BodyName ?? ''}|${b.label ?? b.Label ?? ''}|${b.latitude ?? b.Latitude ?? ''}|${b.longitude ?? b.Longitude ?? ''}`).join('\n');
+  if (state.renderSigs.get('webSurfaceBookmarksTableBody') === sig) return;
+  state.renderSigs.set('webSurfaceBookmarksTableBody', sig);
+  tbody.innerHTML = list.map(b => {
     const latRaw = Number(b.latitude ?? b.Latitude);
     const lonRaw = Number(b.longitude ?? b.Longitude);
     const lat = Number.isFinite(latRaw) ? latRaw : 0;
@@ -193,15 +208,25 @@ export function renderWebSegmentedBar(containerId, segments, totalOverride) {
   if (!host) return;
   const valid = (segments || []).filter(s => s && s.value > 0);
   if (!valid.length) {
-    host.hidden = true;
+    if (state.renderSigs.get('seg:' + containerId) !== 'hidden') {
+      state.renderSigs.set('seg:' + containerId, 'hidden');
+      host.hidden = true;
+    }
     return;
   }
   const sum = valid.reduce((acc, s) => acc + s.value, 0);
   const total = totalOverride && totalOverride > sum ? totalOverride : sum;
   if (total <= 0) {
-    host.hidden = true;
+    if (state.renderSigs.get('seg:' + containerId) !== 'hidden') {
+      state.renderSigs.set('seg:' + containerId, 'hidden');
+      host.hidden = true;
+    }
     return;
   }
+  const segSig = `${total}|` + valid.map(s => `${s.label}:${s.value}:${s.color || ''}`).join('|');
+  if (state.renderSigs.get('seg:' + containerId) === segSig) return;
+  state.renderSigs.set('seg:' + containerId, segSig);
+
   const palette = ['var(--hud-accent)', 'var(--hud-secondary)', 'var(--hud-ok)', '#FFCC00', '#BA68C8', 'var(--hud-danger)', 'var(--hud-muted)'];
   const slices = valid.map((s, idx) => {
     const col = s.color || palette[idx % palette.length];
@@ -262,38 +287,47 @@ export function renderWebAvionicsVisuals(payload) {
       [t('annMassLock', 'MASS LCK'), !!s.FsdMassLocked, 'active-warn'],
       [t('annOverheat', 'OVERHEAT'), !!s.OverHeating, 'active-danger']
     ];
-    annHost.innerHTML = tiles.map(([lbl, on, cls]) => `<span class="annunciator-tile ${on ? cls : ''}">${escapeHtml(lbl)}</span>`).join('');
+    const annSig = `${langKey}|` + tiles.map(([lbl, on]) => `${lbl}:${on ? 1 : 0}`).join('|');
+    if (state.renderSigs.get('annunciator') !== annSig) {
+      state.renderSigs.set('annunciator', annSig);
+      annHost.innerHTML = tiles.map(([lbl, on, cls]) => `<span class="annunciator-tile ${on ? cls : ''}">${escapeHtml(lbl)}</span>`).join('');
+    }
   }
 
   const hsiHost = document.getElementById('webSurfaceHsi');
   if (hsiHost) {
     const hasHdg = s.HasLatLong && Number.isFinite(s.Heading);
-    const hdg = hasHdg ? s.Heading : 0;
-    const cx = 64, cy = 64, r = 52;
+    const normHdg = hasHdg ? (((Math.round(s.Heading) % 360) + 360) % 360) : -1;
     const cN = t('compassNorth', 'N'), cE = t('compassEast', 'E'), cS = t('compassSouth', 'S'), cW = t('compassWest', 'W');
-    let ticks = '';
-    for (let deg = 0; deg < 360; deg += 30) {
-      const rad = (deg - hdg - 90) * Math.PI / 180;
-      const maj = deg % 90 === 0;
-      const r1 = r - (maj ? 9 : 5);
-      ticks += `<line x1="${(cx + r1 * Math.cos(rad)).toFixed(1)}" y1="${(cy + r1 * Math.sin(rad)).toFixed(1)}" x2="${(cx + r * Math.cos(rad)).toFixed(1)}" y2="${(cy + r * Math.sin(rad)).toFixed(1)}" stroke="${maj ? 'var(--hud-accent)' : 'rgba(138,150,168,0.5)'}" stroke-width="${maj ? 1.6 : 1}" />`;
-      if (maj) {
-        const card = deg === 0 ? cN : deg === 90 ? cE : deg === 180 ? cS : cW;
-        ticks += `<text x="${(cx + (r - 16) * Math.cos(rad)).toFixed(1)}" y="${(cy + (r - 16) * Math.sin(rad) + 3.5).toFixed(1)}" text-anchor="middle" fill="${deg === 0 ? 'var(--hud-accent)' : 'var(--hud-text)'}" font-family="Consolas,monospace" font-size="9.5" font-weight="700">${escapeHtml(card)}</text>`;
+    const hsiSig = `${langKey}|${normHdg}|${cN}|${cE}|${cS}|${cW}`;
+    if (state.renderSigs.get('hsi') !== hsiSig) {
+      state.renderSigs.set('hsi', hsiSig);
+      const hdg = hasHdg ? normHdg : 0;
+      const cx = 64, cy = 64, r = 52;
+      let ticks = '';
+      for (let deg = 0; deg < 360; deg += 30) {
+        const rad = (deg - hdg - 90) * Math.PI / 180;
+        const maj = deg % 90 === 0;
+        const r1 = r - (maj ? 9 : 5);
+        ticks += `<line x1="${(cx + r1 * Math.cos(rad)).toFixed(1)}" y1="${(cy + r1 * Math.sin(rad)).toFixed(1)}" x2="${(cx + r * Math.cos(rad)).toFixed(1)}" y2="${(cy + r * Math.sin(rad)).toFixed(1)}" stroke="${maj ? 'var(--hud-accent)' : 'rgba(138,150,168,0.5)'}" stroke-width="${maj ? 1.6 : 1}" />`;
+        if (maj) {
+          const card = deg === 0 ? cN : deg === 90 ? cE : deg === 180 ? cS : cW;
+          ticks += `<text x="${(cx + (r - 16) * Math.cos(rad)).toFixed(1)}" y="${(cy + (r - 16) * Math.sin(rad) + 3.5).toFixed(1)}" text-anchor="middle" fill="${deg === 0 ? 'var(--hud-accent)' : 'var(--hud-text)'}" font-family="Consolas,monospace" font-size="9.5" font-weight="700">${escapeHtml(card)}</text>`;
+        }
       }
+      hsiHost.innerHTML = `<svg viewBox="0 0 128 128" width="128" height="128" style="display:block;">` +
+        `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#070A0F" stroke="var(--hud-accent)" stroke-opacity="0.55" stroke-width="1.4" />` +
+        ticks +
+        `<polygon points="${cx},${cy - r - 2} ${cx - 5},${cy - r + 5} ${cx + 5},${cy - r + 5}" fill="var(--hud-secondary)" />` +
+        `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--hud-text)" font-family="Consolas,monospace" font-size="12" font-weight="900">${hasHdg ? String(normHdg).padStart(3, '0') + '°' : '---°'}</text>` +
+        `</svg>`;
     }
-    hsiHost.innerHTML = `<svg viewBox="0 0 128 128" width="128" height="128" style="display:block;">` +
-      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#070A0F" stroke="var(--hud-accent)" stroke-opacity="0.55" stroke-width="1.4" />` +
-      ticks +
-      `<polygon points="${cx},${cy - r - 2} ${cx - 5},${cy - r + 5} ${cx + 5},${cy - r + 5}" fill="var(--hud-secondary)" />` +
-      `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--hud-text)" font-family="Consolas,monospace" font-size="12" font-weight="900">${hasHdg ? String(Math.round(hdg)).padStart(3, '0') + '°' : '---°'}</text>` +
-      `</svg>`;
   }
 
   const stripHost = document.getElementById('webRouteFlightStrip');
   if (stripHost) {
     const route = Array.isArray(s.NavRoute) ? s.NavRoute.slice(0, 14) : [];
-    const stripSig = `${langKey}|` + route.map(r => `${r.Index}:${r.StarClass}:${r.IsCurrentSystem}`).join('|');
+    const stripSig = `${langKey}|` + route.map(r => `${r.Index}:${r.StarSystem || ''}:${r.StarClass}:${r.IsFuelStar}:${r.IsCurrentSystem}`).join('|');
     if (stripSig !== state.lastWebRouteStripSig) {
       state.lastWebRouteStripSig = stripSig;
       if (!route.length) {
@@ -372,7 +406,7 @@ export function renderWebAvionicsVisuals(payload) {
       const barsHost = document.getElementById('webRadioVizBars');
       if (barsHost) {
         for (let i = 0; i < barsHost.children.length; i++)
-          barsHost.children[i].style.height = '4px';
+          barsHost.children[i].style.transform = '';
       }
     }
     radioBeacon.textContent = playing ? (ducked ? t('vizDucked', '● DUCKED') : t('vizOnAir', '● ON AIR')) : t('vizStandby', '● STANDBY');
@@ -391,12 +425,30 @@ export function renderWebAvionicsVisuals(payload) {
 
 export function renderWebExoRadar(exo) {
   const canvas = document.getElementById('webExoRadarCanvas');
-  if (!canvas || !exo) return;
+  if (!canvas || !exo || document.hidden || canvas.offsetParent === null) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const w = canvas.width;
-  const h = canvas.height;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const w = 144;
+  const h = 144;
+  const points = Array.isArray(exo.SamplePoints) ? exo.SamplePoints : [];
+  const accentColor = state.lastThemeAccent || (getComputedStyle(document.documentElement).getPropertyValue('--hud-accent') || '#FF7100').trim() || '#FF7100';
+  const sig = `${dpr}|${accentColor}|${exo.RequiredDistanceMeters ?? 500}|${Math.round(Number(exo.PlayerHeadingDegrees) || 0)}|` +
+    points.map(p => p ? `${p.Index}:${Math.round(Number(p.RelativeX) || 0)},${Math.round(Number(p.RelativeY) || 0)}:${Math.round(Number(p.DistanceMeters) || 0)}` : '').join(';');
+  if (state.renderSigs.get('exoRadar') === sig) return;
+  state.renderSigs.set('exoRadar', sig);
+
+  const backingW = Math.round(w * dpr);
+  const backingH = Math.round(h * dpr);
+  if (canvas.width !== backingW || canvas.height !== backingH) {
+    canvas.width = backingW;
+    canvas.height = backingH;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
   const cx = w / 2;
   const cy = h / 2;
   const maxR = Math.min(cx, cy) - 10;
@@ -404,7 +456,6 @@ export function renderWebExoRadar(exo) {
 
   const rawReq = Number(exo.RequiredDistanceMeters);
   const req = Math.max(50, Number.isFinite(rawReq) && rawReq > 0 ? rawReq : 500);
-  const points = Array.isArray(exo.SamplePoints) ? exo.SamplePoints : [];
   let maxDist = req * 1.65;
   for (const p of points) {
     if (!p) continue;
@@ -448,7 +499,7 @@ export function renderWebExoRadar(exo) {
   const headingRad = ((Number.isFinite(rawHeading) ? rawHeading : 0) * Math.PI) / 180;
   const nx = cx - Math.sin(headingRad) * (maxR - 2);
   const ny = cy - Math.cos(headingRad) * (maxR - 2);
-  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--hud-accent') || '#FF7100';
+  ctx.fillStyle = accentColor;
   ctx.font = 'bold 9px Consolas, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -503,7 +554,10 @@ export function toggleWebSystemMap() {
   if (!body || !btn) return;
   const isNowHidden = !body.hidden;
   body.hidden = isNowHidden;
-  btn.textContent = isNowHidden ? '🗺 2D SYSTEM MAP  ▾' : '🗺 2D SYSTEM MAP  ▴';
+  const curText = btn.textContent || '🗺 2D SYSTEM MAP  ▴';
+  btn.textContent = /[▴▾]\s*$/.test(curText)
+    ? curText.replace(/[▴▾]\s*$/, isNowHidden ? '▾' : '▴')
+    : `${curText.trim()}  ${isNowHidden ? '▾' : '▴'}`;
 }
 
 export function renderWebSystemMap(mapData) {
@@ -616,7 +670,11 @@ export function renderWebSystemMap(mapData) {
 
   // 4. Nodes (Barycentres ×, Asteroid Belts, Stars, Planets, Moons, Sub-moons, and Station badges)
   nodes.forEach((n, idx) => {
-    const g = makeEl('g', { style: 'cursor:pointer;', opacity: n.isSpanshOnly ? '0.52' : '1' });
+    const isInteractive = !n.isBarycentre && !n.isAsteroidBelt;
+    const g = makeEl('g', {
+      opacity: n.isSpanshOnly ? '0.52' : '1',
+      ...(isInteractive ? { style: 'cursor:pointer;', tabindex: '0', role: 'button', 'aria-label': `${n.bodyName || n.shortLabel || ''}` } : {})
+    });
 
     if (n.isBarycentre) {
       const arm = 5.5;
@@ -747,7 +805,13 @@ export function renderWebSystemMap(mapData) {
     tip.textContent = `${n.bodyName || n.shortLabel || ''} (${n.bodyType || ''})${stInfo}`;
     g.appendChild(tip);
 
-    g.addEventListener('click', () => {
+    // Invisible 38px+ touch target around interactive celestial nodes
+    g.appendChild(makeEl('circle', {
+      cx: n.x, cy: n.y, r: Math.max(19, (Number(n.radiusPx) || 6) + 4),
+      fill: 'transparent'
+    }));
+
+    const activateNode = () => {
       const tbody = document.getElementById('explorationBodiesTableBody');
       if (!tbody) return;
       const rows = [...tbody.querySelectorAll('tr')].filter(r => r.children.length > 1);
@@ -762,6 +826,13 @@ export function renderWebSystemMap(mapData) {
         }));
       if (matchTr) {
         openWebRowDetailFromTr(matchTr);
+      }
+    };
+    g.addEventListener('click', activateNode);
+    g.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        activateNode();
       }
     });
 

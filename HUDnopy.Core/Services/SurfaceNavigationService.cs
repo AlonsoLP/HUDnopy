@@ -51,8 +51,8 @@ public static class SurfaceNavigationService
 
         double sinDLat = Math.Sin(dLat / 2.0);
         double sinDLon = Math.Sin(dLon / 2.0);
-        double a = sinDLat * sinDLat + Math.Cos(lat1) * Math.Cos(lat2) * sinDLon * sinDLon;
-        double c = 2.0 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(Math.Max(0.0, 1.0 - a)));
+        double a = Math.Clamp(sinDLat * sinDLat + Math.Cos(lat1) * Math.Cos(lat2) * sinDLon * sinDLon, 0.0, 1.0);
+        double c = 2.0 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1.0 - a));
         return planetRadiusMeters * c;
     }
 

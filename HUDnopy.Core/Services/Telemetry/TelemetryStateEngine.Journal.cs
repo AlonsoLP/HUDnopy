@@ -38,15 +38,23 @@ internal sealed partial class TelemetryStateEngine
 
         _state.MassacreStacks = _state.ActiveMissions
             .Where(static m =>
-                !string.IsNullOrWhiteSpace(m.TargetFaction) ||
-                m.KillCount.HasValue ||
+                (m.KillCount.HasValue && m.KillCount.Value > 0) ||
                 m.Name.Contains("Massacre", StringComparison.OrdinalIgnoreCase) ||
                 m.Name.Contains("Masacre", StringComparison.OrdinalIgnoreCase))
-            .GroupBy(static m => string.IsNullOrWhiteSpace(m.Faction) ? "—" : m.Faction, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(
+                static m => (
+                    Issuing: string.IsNullOrWhiteSpace(m.Faction) ? "—" : m.Faction.Trim(),
+                    Target: string.IsNullOrWhiteSpace(m.TargetFaction) ? "—" : m.TargetFaction.Trim()),
+                EqualityComparer<(string Issuing, string Target)>.Create(
+                    static (a, b) => string.Equals(a.Issuing, b.Issuing, StringComparison.OrdinalIgnoreCase) &&
+                                     string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase),
+                    static x => HashCode.Combine(
+                        StringComparer.OrdinalIgnoreCase.GetHashCode(x.Issuing),
+                        StringComparer.OrdinalIgnoreCase.GetHashCode(x.Target))))
             .Select(g => new MassacreStackItem
             {
-                IssuingFaction = g.Key,
-                TargetFaction = g.Select(static m => m.TargetFaction).FirstOrDefault(static f => !string.IsNullOrWhiteSpace(f)) ?? "—",
+                IssuingFaction = g.Key.Issuing,
+                TargetFaction = g.Key.Target,
                 MissionCount = g.Count(),
                 RequiredKills = g.Sum(static m => m.KillCount ?? m.Count ?? 0),
                 TotalReward = g.Sum(static m => m.Reward ?? 0)
@@ -75,16 +83,28 @@ internal sealed partial class TelemetryStateEngine
                 if (string.IsNullOrWhiteSpace(activeMissionId))
                     continue;
 
-                var mission = new MissionItem { Id = activeMissionId };
-                mission.Name = GetJournalText(missionData, "Name_Localised", "LocalisedName", "Name") ?? "";
-                mission.Faction = GetJournalText(missionData, "Faction") ?? "";
-                mission.TargetFaction = GetJournalText(missionData, "TargetFaction") ?? "";
+                _activeMissions.TryGetValue(activeMissionId, out var existing);
+                var mission = existing?.Snapshot() ?? new MissionItem { Id = activeMissionId, NameIsFallback = true };
+                if (GetJournalText(missionData, "Name_Localised", "LocalisedName", "Name") is string activeName &&
+                    !string.IsNullOrWhiteSpace(activeName))
+                {
+                    mission.Name = activeName;
+                    mission.NameIsFallback = false;
+                }
+                if (GetJournalText(missionData, "Faction") is string activeFaction && !string.IsNullOrWhiteSpace(activeFaction))
+                    mission.Faction = activeFaction;
+                if (GetJournalText(missionData, "TargetFaction") is string activeTarget && !string.IsNullOrWhiteSpace(activeTarget))
+                    mission.TargetFaction = activeTarget;
                 if (TryGetJournalInt(missionData, "KillCount", out int kc))
                     mission.KillCount = kc;
-                mission.DestinationSystem = GetJournalText(missionData, "DestinationSystem") ?? "";
-                mission.DestinationStation = GetJournalText(missionData, "DestinationStation") ?? "";
-                mission.Commodity = GetJournalText(missionData, "Commodity_Localised", "Commodity") ?? "";
-                mission.PassengerMission = GetJournalNullableBool(missionData, "PassengerMission");
+                if (GetJournalText(missionData, "DestinationSystem") is string activeDestSys && !string.IsNullOrWhiteSpace(activeDestSys))
+                    mission.DestinationSystem = activeDestSys;
+                if (GetJournalText(missionData, "DestinationStation") is string activeDestSt && !string.IsNullOrWhiteSpace(activeDestSt))
+                    mission.DestinationStation = activeDestSt;
+                if (GetJournalText(missionData, "Commodity_Localised", "Commodity") is string activeComm && !string.IsNullOrWhiteSpace(activeComm))
+                    mission.Commodity = activeComm;
+                if (GetJournalNullableBool(missionData, "PassengerMission") is bool pMission)
+                    mission.PassengerMission = pMission;
                 if (TryGetJournalInt(missionData, "Count", out int count))
                     mission.Count = count;
                 if (TryGetJournalInt(missionData, "PassengerCount", out int passengers))
@@ -324,7 +344,7 @@ internal sealed partial class TelemetryStateEngine
 
         if (material == null)
         {
-            if (category == null || canonicalCategory == null)
+            if (direction < 0 || category == null || canonicalCategory == null)
                 return;
 
             string id = GetMaterialId(canonicalCategory, name);
@@ -429,6 +449,7 @@ internal sealed partial class TelemetryStateEngine
         switch (normalizedCategory.ToLowerInvariant())
         {
             case "raw":
+            case "elements":
                 displayCategory = "En bruto";
                 canonicalCategory = "raw";
                 return true;
@@ -457,7 +478,7 @@ internal sealed partial class TelemetryStateEngine
             .Select(static mission => mission.Snapshot())
             .ToList();
 
-    private static string? GetJournalText(JsonElement data, params string[] propertyNames)
+    private static string? GetJournalText(JsonElement data, params ReadOnlySpan<string> propertyNames)
     {
         foreach (string propertyName in propertyNames)
         {
@@ -470,7 +491,7 @@ internal sealed partial class TelemetryStateEngine
         return null;
     }
 
-    private static string? GetJournalRawText(JsonElement data, params string[] propertyNames)
+    private static string? GetJournalRawText(JsonElement data, params ReadOnlySpan<string> propertyNames)
     {
         foreach (string propertyName in propertyNames)
         {
@@ -483,7 +504,7 @@ internal sealed partial class TelemetryStateEngine
         return null;
     }
 
-    private static string? GetJournalIdentifier(JsonElement data, params string[] propertyNames)
+    private static string? GetJournalIdentifier(JsonElement data, params ReadOnlySpan<string> propertyNames)
     {
         foreach (string propertyName in propertyNames)
         {
@@ -530,7 +551,7 @@ internal sealed partial class TelemetryStateEngine
             string evt = evtProp.GetString() ?? "";
             UpdateMissionState(evt, root);
             UpdateMaterialState(evt, root);
-            UpdateExplorationBodyState(evt, root, isHistoryRestore: isHistorical);
+            UpdateExplorationBodyState(evt, root, isHistoryRestore: false);
             UpdateCommanderProfile(evt, root);
             UpdateBackpackState(evt, root);
             UpdateColonisationState(evt, root);
@@ -601,11 +622,12 @@ internal sealed partial class TelemetryStateEngine
                         var prevCommanderProfile = _state.CommanderProfile;
                         _currentSystemAddress = null;
                         _explorationBodies.Clear();
+                        _explorationBodiesByNormName.Clear();
                         _explorationBodyOrder.Clear();
                         _explorationHistoryResolvedSystems.Clear();
                         _pendingStationsByBodyKey.Clear();
                         _unsoldCartographyByBody.Clear();
-                        _unsoldExobiologyKeys.Clear();
+                        _unsoldExobiologyByKey.Clear();
                         _activeMissions.Clear();
                         _shipModulesBySlot.Clear();
                         _activeExoSampleCoords.Clear();
@@ -621,6 +643,13 @@ internal sealed partial class TelemetryStateEngine
                         _sessionBodiesScanned = 0;
                         _sessionOrganicsAnalysed = 0;
                         _sessionMissionsCompleted = 0;
+                        _inSrvJournal = false;
+                        _miningChanged = false;
+                        _combatChanged = false;
+                        _sessionStatsChanged = false;
+                        _systemNoteDirty = true;
+                        _deferredStartupLoadGame = null;
+                        _deferredStartupSystemEvent = null;
                         _state = new ShipState
                         {
                             ThemeAccentHex = _state.ThemeAccentHex,
@@ -707,12 +736,40 @@ internal sealed partial class TelemetryStateEngine
 
                 case "Loadout":
                     _state.LastLoadoutJson = line;
+                    long? prevLoadoutShipId = _state.ShipId;
+                    bool hasLoShipId = TryGetJournalLong(root, "ShipID", out long loShipId);
+                    bool shipSwappedInLoadout = hasLoShipId && prevLoadoutShipId.HasValue && prevLoadoutShipId.Value != loShipId;
+                    if (shipSwappedInLoadout)
+                    {
+                        _state.CockpitBreached = false;
+                        _state.IsFsdSupercharged = false;
+                    }
+                    if (hasLoShipId)
+                        _state.ShipId = loShipId;
+                    if (root.TryGetProperty("Ship", out var loShipRaw) && loShipRaw.ValueKind == JsonValueKind.String)
+                    {
+                        string rawShip = loShipRaw.GetString() ?? "";
+                        if (!string.IsNullOrWhiteSpace(rawShip))
+                        {
+                            bool typeChanged = !string.Equals(_state.ShipTypeInternal, rawShip, StringComparison.OrdinalIgnoreCase);
+                            _state.ShipTypeInternal = rawShip;
+                            if (shipSwappedInLoadout || typeChanged || string.IsNullOrWhiteSpace(_state.ShipType))
+                                _state.ShipType = GetJournalText(root, "Ship_Localised", "Ship") ?? _state.ShipType;
+                        }
+                    }
+
                     if (root.TryGetProperty("Modules", out var modulesProp) &&
                         modulesProp.ValueKind == JsonValueKind.Array)
                     {
                         _state.HasLoadoutTelemetry = true;
                         bool hasShield = false;
                         bool hasLimpet = false;
+                        var prevPowerDraw = !shipSwappedInLoadout
+                            ? _shipModulesBySlot.ToDictionary(
+                                static kv => kv.Key,
+                                static kv => (kv.Value.Item, kv.Value.PowerDrawMw),
+                                StringComparer.OrdinalIgnoreCase)
+                            : null;
                         _shipModulesBySlot.Clear();
                         foreach (var module in modulesProp.EnumerateArray())
                         {
@@ -755,6 +812,14 @@ internal sealed partial class TelemetryStateEngine
                                 }.Where(static s => !string.IsNullOrWhiteSpace(s)));
                             }
 
+                            double preservedPower = 0;
+                            if (prevPowerDraw is not null &&
+                                prevPowerDraw.TryGetValue(slot, out var prevSlot) &&
+                                string.Equals(prevSlot.Item, item, StringComparison.OrdinalIgnoreCase))
+                            {
+                                preservedPower = prevSlot.PowerDrawMw;
+                            }
+
                             _shipModulesBySlot[slot] = new ShipModuleItem
                             {
                                 Slot = slot,
@@ -762,6 +827,7 @@ internal sealed partial class TelemetryStateEngine
                                 DisplayName = FormatModuleDisplayName(item),
                                 On = GetJournalNullableBool(module, "On") ?? true,
                                 Priority = (TryGetJournalInt(module, "Priority", out int prio) ? prio : 0) + 1,
+                                PowerDrawMw = preservedPower,
                                 HealthPercent = healthPct,
                                 AmmoInClip = TryGetJournalInt(module, "AmmoInClip", out int clip) ? clip : null,
                                 AmmoInHopper = TryGetJournalInt(module, "AmmoInHopper", out int hopper) ? hopper : null,
@@ -777,10 +843,6 @@ internal sealed partial class TelemetryStateEngine
                         _state.ShipName = loName.GetString() ?? _state.ShipName;
                     if (root.TryGetProperty("ShipIdent", out var loIdent) && loIdent.ValueKind == JsonValueKind.String)
                         _state.ShipIdent = loIdent.GetString() ?? _state.ShipIdent;
-                    if (TryGetJournalLong(root, "ShipID", out long loShipId))
-                        _state.ShipId = loShipId;
-                    if (root.TryGetProperty("Ship", out var loShipRaw) && loShipRaw.ValueKind == JsonValueKind.String)
-                        _state.ShipTypeInternal = loShipRaw.GetString() ?? _state.ShipTypeInternal;
                     if (TryGetJournalInt(root, "CargoCapacity", out int cargoCap))
                         _state.CargoCapacity = cargoCap;
                     if (TryGetJournalDouble(root, "HullHealth", out double hhVal))
@@ -801,19 +863,54 @@ internal sealed partial class TelemetryStateEngine
                     }
                     break;
 
+                case "ShipyardSwap":
+                case "ShipyardNew":
+                    {
+                        string? newRawShip = GetJournalRawText(root, "ShipType");
+                        string? newDispShip = GetJournalText(root, "ShipType_Localised", "ShipType");
+                        if (!string.IsNullOrWhiteSpace(newRawShip))
+                            _state.ShipTypeInternal = newRawShip;
+                        if (!string.IsNullOrWhiteSpace(newDispShip))
+                            _state.ShipType = newDispShip;
+                        if (TryGetJournalLong(root, "ShipID", out long newShipId))
+                            _state.ShipId = newShipId;
+                        _state.CockpitBreached = false;
+                        _state.IsFsdSupercharged = false;
+                    }
+                    break;
+
+                case "LaunchSRV":
+                    _inSrvJournal = true;
+                    break;
+
+                case "DockSRV":
+                    _inSrvJournal = false;
+                    break;
+
                 case "SuitLoadout":
-                    _state.ActiveSuit = GetJournalText(root, "Suit_Localised", "Suit") ?? _state.ActiveSuit;
+                case "SwitchSuitLoadout":
+                    _state.ActiveSuit = GetJournalText(root, "SuitName_Localised", "SuitName", "Suit_Localised", "Suit") ?? _state.ActiveSuit;
                     _state.ActiveSuitLoadout = GetJournalText(root, "LoadoutName_Localised", "LoadoutName", "Name_Localised", "Name") ?? _state.ActiveSuitLoadout;
                     break;
 
                 case "Location":
                 case "FSDJump":
                 case "CarrierJump":
+                    string prevSysName = _state.CurrentSystem;
                     _state.AssignedLandingPad = null;
                     _state.AssignedLandingStation = "";
                     _state.AssignedLandingStationType = "";
+                    _state.CurrentTarget = null;
                     if (root.TryGetProperty("StarSystem", out var sysProp) && sysProp.ValueKind == JsonValueKind.String)
                         _state.CurrentSystem = sysProp.GetString() ?? _state.CurrentSystem;
+                    bool systemChanged = !string.Equals(prevSysName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase);
+                    if (systemChanged)
+                    {
+                        _state.EdsmDiscoveryIntel = null;
+                        _state.SecurityLevel = "";
+                        _state.Economy = "";
+                        _systemNoteDirty = true;
+                    }
                     if (root.TryGetProperty("StarPos", out var spProp) &&
                         spProp.ValueKind == JsonValueKind.Array &&
                         spProp.GetArrayLength() >= 3 &&
@@ -824,10 +921,10 @@ internal sealed partial class TelemetryStateEngine
                     {
                         _state.StarPos = [spX, spY, spZ];
                     }
-                    if (root.TryGetProperty("SystemSecurity_Localised", out var secProp) && secProp.ValueKind == JsonValueKind.String)
-                        _state.SecurityLevel = secProp.GetString() ?? "";
-                    if (root.TryGetProperty("SystemEconomy_Localised", out var ecoProp) && ecoProp.ValueKind == JsonValueKind.String)
-                        _state.Economy = ecoProp.GetString() ?? "";
+                    if (GetJournalText(root, "SystemSecurity_Localised", "SystemSecurity") is string secLevel)
+                        _state.SecurityLevel = secLevel;
+                    if (GetJournalText(root, "SystemEconomy_Localised", "SystemEconomy") is string ecoLevel)
+                        _state.Economy = ecoLevel;
                     if (root.TryGetProperty("SystemAllegiance", out var allProp) && allProp.ValueKind == JsonValueKind.String)
                     {
                         string? allegiance = allProp.GetString();
@@ -840,8 +937,11 @@ internal sealed partial class TelemetryStateEngine
                         _state.StationName = "";
                     else if (root.TryGetProperty("StationName", out var locStProp) && locStProp.ValueKind == JsonValueKind.String)
                         _state.StationName = locStProp.GetString() ?? "";
+                    else if (GetJournalNullableBool(root, "Docked") == false || evt == "CarrierJump")
+                        _state.StationName = "";
                     ParseSystemFactionsAndPowerplay(root);
-                    SyncCurrentSystemNote();
+                    if (!isHistorical)
+                        SyncCurrentSystemNote();
                     if (!string.IsNullOrWhiteSpace(_state.CurrentSystem))
                         _sessionVisitedSystems.Add(_state.CurrentSystem);
                     if (evt is "FSDJump" or "CarrierJump")
@@ -853,10 +953,10 @@ internal sealed partial class TelemetryStateEngine
                         _state.JumpTargetIsScoopable = false;
                         _state.JumpTargetIsHazardous = false;
                         _state.IsFsdSupercharged = false;
-                        UpdateRouteFuelAnalysis();
                         AddLocalizedJournalEntry(evt, "arrival", ts, _state.CurrentSystem);
                     }
-                    SyncSessionStatsToState();
+                    UpdateRouteFuelAnalysis();
+                    _sessionStatsChanged = true;
                     break;
 
                 case "DockingGranted":
@@ -879,6 +979,7 @@ internal sealed partial class TelemetryStateEngine
                 case "Docked":
                     if (root.TryGetProperty("StationName", out var stProp) && stProp.ValueKind == JsonValueKind.String)
                         _state.StationName = stProp.GetString() ?? "";
+                    _state.CurrentTarget = null;
                     _state.AssignedLandingPad = null;
                     _state.AssignedLandingStation = "";
                     _state.AssignedLandingStationType = "";
@@ -933,10 +1034,7 @@ internal sealed partial class TelemetryStateEngine
                     else if (evt == "FSSAllBodiesFound")
                         _state.SystemAllBodiesFound = true;
                     else if (evt is "SellExplorationData" or "MultiSellExplorationData")
-                    {
-                        _unsoldCartographyByBody.Clear();
-                        _state.UnsoldCartographyCredits = 0;
-                    }
+                        ApplyPartialCartographySale(evt, root);
 
                     if (evt != "ScanOrganic" ||
                         root.TryGetProperty("ScanType", out var scanType) &&
@@ -949,27 +1047,28 @@ internal sealed partial class TelemetryStateEngine
                     break;
 
                 case "SellOrganicData":
-                    _unsoldExobiologyKeys.Clear();
-                    _state.UnsoldExobiologyCredits = 0;
+                    ApplyPartialOrganicSale(root);
                     break;
 
                 case "Died":
                     _unsoldCartographyByBody.Clear();
                     _state.UnsoldCartographyCredits = 0;
-                    _unsoldExobiologyKeys.Clear();
+                    _unsoldExobiologyByKey.Clear();
                     _state.UnsoldExobiologyCredits = 0;
                     _activeExoSampleCoords.Clear();
                     _state.ExobiologyTracker = null;
                     _state.CurrentTarget = null;
+                    _inSrvJournal = false;
                     foreach (var key in _combatByFaction.Keys.ToList())
                         _combatByFaction[key] = (_combatByFaction[key].Kills, 0);
-                    SyncCombatSessionToState();
+                    _combatChanged = true;
                     break;
 
                 case "ApproachBody":
                     {
                         string approachBody = ReadJsonString(root, "Body");
                         _state.ApproachBodyName = approachBody;
+                        _state.ApproachBodyGravityG = null;
                         var matched = _explorationBodies.Values.FirstOrDefault(item =>
                             string.Equals(item.BodyName, approachBody, StringComparison.OrdinalIgnoreCase) &&
                             item.SurfaceGravity.HasValue);
@@ -990,18 +1089,29 @@ internal sealed partial class TelemetryStateEngine
                     break;
 
                 case "JetConeDamage":
-                    if (ReadJsonString(root, "Module").Contains("hyperdrive", StringComparison.OrdinalIgnoreCase) &&
-                        _state.FsdHealthPercent.HasValue)
                     {
-                        _state.FsdHealthPercent = Math.Max(0, Math.Round(_state.FsdHealthPercent.Value - 1.5, 1));
+                        string dmgModule = ReadJsonString(root, "Module");
+                        if (dmgModule.Contains("hyperdrive", StringComparison.OrdinalIgnoreCase) &&
+                            _state.FsdHealthPercent.HasValue)
+                        {
+                            _state.FsdHealthPercent = Math.Round(Math.Max(0, _state.FsdHealthPercent.Value - 1.5), 1);
+                        }
+                        if (UpdateModuleHealthBySlotOrItem(dmgModule, deltaPercent: -1.5))
+                            SyncShipModulesToState();
                     }
                     break;
 
                 case "AfmuRepairs":
-                    if (ReadJsonString(root, "Module").Contains("hyperdrive", StringComparison.OrdinalIgnoreCase) &&
-                        TryGetJournalDouble(root, "Health", out double repairedFsd))
                     {
-                        _state.FsdHealthPercent = Math.Round(repairedFsd * 100.0, 1);
+                        string afmuModule = ReadJsonString(root, "Module");
+                        if (TryGetJournalDouble(root, "Health", out double repairedHealth))
+                        {
+                            double pct = Math.Round(repairedHealth * 100.0, 1);
+                            if (afmuModule.Contains("hyperdrive", StringComparison.OrdinalIgnoreCase))
+                                _state.FsdHealthPercent = pct;
+                            if (UpdateModuleHealthBySlotOrItem(afmuModule, exactHealthPercent: pct))
+                                SyncShipModulesToState();
+                        }
                     }
                     break;
 
@@ -1078,13 +1188,14 @@ internal sealed partial class TelemetryStateEngine
                             foreach (var key in _combatByFaction.Keys.ToList())
                                 _combatByFaction[key] = (_combatByFaction[key].Kills, 0);
                         }
-                        SyncCombatSessionToState();
+                        _combatChanged = true;
                     }
                     break;
 
                 case "HullDamage":
                     // Ignore damage reported for fighters, SRVs, or NPC pilots; only the commander's own ship hull is tracked.
                     bool hullFromOtherCraft =
+                        _inSrvJournal ||
                         _state.InSRV ||
                         (root.TryGetProperty("Fighter", out var fighterProp) && fighterProp.ValueKind == JsonValueKind.True) ||
                         (root.TryGetProperty("PlayerPilot", out var pilotProp) && pilotProp.ValueKind == JsonValueKind.False);
@@ -1105,11 +1216,37 @@ internal sealed partial class TelemetryStateEngine
                     _state.HasHullTelemetry = true;
                     _state.CockpitBreached = false;
                     _state.FsdHealthPercent = 100;
+                    if (evt == "Resurrect")
+                        _inSrvJournal = false;
+                    if (_shipModulesBySlot.Count > 0)
+                    {
+                        foreach (var mod in _shipModulesBySlot.Values)
+                            mod.HealthPercent = 100;
+                        SyncShipModulesToState();
+                    }
                     break;
 
                 case "Repair":
                     if (JournalEventHelpers.IsLifeSupportRepair(root))
                         _state.CockpitBreached = false;
+                    else
+                    {
+                        string repItem = ReadJsonString(root, "Item");
+                        string repMod = ReadJsonString(root, "Module");
+                        string repTarget = !string.IsNullOrWhiteSpace(repMod) ? repMod : repItem;
+                        if (string.Equals(repTarget, "Hull", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _state.HullHealth = 100;
+                            _state.HasHullTelemetry = true;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(repTarget))
+                        {
+                            if (repTarget.Contains("hyperdrive", StringComparison.OrdinalIgnoreCase))
+                                _state.FsdHealthPercent = 100;
+                            if (UpdateModuleHealthBySlotOrItem(repTarget, exactHealthPercent: 100))
+                                SyncShipModulesToState();
+                        }
+                    }
                     break;
 
                 case "CockpitBreached":
@@ -1130,21 +1267,34 @@ internal sealed partial class TelemetryStateEngine
                     break;
             }
 
-            CarrierJournal.Apply(_state, evt, root);
-            if (!isHistorical && evt.StartsWith("Carrier", StringComparison.Ordinal))
+            if (CarrierJournal.Apply(_state, evt, root) && !isHistorical)
                 _state.LastCarrierJournalUtc = eventTimestamp.ToUniversalTime();
-            if (_materialsChanged)
-            {
-                SyncMaterialsToState();
-                _materialsChanged = false;
-            }
             if (_configService.Current.CaptureUnhandledEvents && !IsJournalEventHandled(evt, root))
                 _callbacks.RecordUnhandledMessage("Journal", evt, ts, line, occurrenceKey);
-            if (flushBatch)
-                FlushPendingJournalBatch();
+
             _stateDirty = true;
-            _callbacks.SyncPublishedSnapshot(_state.Snapshot());
-            _callbacks.PublishJournalEvent(new GameJournalEvent(evt, eventTimestamp, root.Clone(), isHistorical));
+            if (isHistorical)
+            {
+                if (evt == "LoadGame")
+                    _deferredStartupLoadGame = new GameJournalEvent(evt, eventTimestamp, root.Clone(), IsHistorical: true);
+                else if (evt is "Location" or "FSDJump" or "CarrierJump")
+                    _deferredStartupSystemEvent = new GameJournalEvent(evt, eventTimestamp, root.Clone(), IsHistorical: true);
+
+                if (flushBatch)
+                {
+                    FlushPendingJournalBatch();
+                    _callbacks.SyncPublishedSnapshot(_state.Snapshot());
+                    var (lg, sysEvt) = ConsumeDeferredStartupEvents();
+                    if (lg is not null) _callbacks.PublishJournalEvent(lg);
+                    if (sysEvt is not null) _callbacks.PublishJournalEvent(sysEvt);
+                }
+            }
+            else
+            {
+                FlushPendingJournalBatch();
+                _callbacks.SyncPublishedSnapshot(_state.Snapshot());
+                _callbacks.PublishJournalEvent(new GameJournalEvent(evt, eventTimestamp, root.Clone(), IsHistorical: false));
+            }
         }
         catch
         {
@@ -1169,10 +1319,15 @@ internal sealed partial class TelemetryStateEngine
             .ToList();
         if (eventType == "Statistics")
         {
+            int statsAdded = 0;
             foreach (var category in data.EnumerateObject())
             {
                 if (category.Name is not ("event" or "timestamp"))
-                    AddProfileValues(values, categoryDisplay, category.Name, category.Value);
+                {
+                    AddProfileValues(values, categoryDisplay, category.Name, category.Value, ref statsAdded, maxStatistics: 250);
+                    if (statsAdded >= 250)
+                        break;
+                }
             }
         }
         else
@@ -1193,24 +1348,26 @@ internal sealed partial class TelemetryStateEngine
             }
         }
 
-        _state.CommanderProfile = values.TakeLast(300).ToList();
+        _state.CommanderProfile = values;
     }
 
     private static void AddProfileValues(
         List<ProfileValueItem> values,
         string category,
         string path,
-        JsonElement value)
+        JsonElement value,
+        ref int statsAdded,
+        int maxStatistics)
     {
-        if (values.Count >= 300)
+        if (statsAdded >= maxStatistics)
             return;
 
         if (value.ValueKind == JsonValueKind.Object)
         {
             foreach (var property in value.EnumerateObject())
             {
-                AddProfileValues(values, category, $"{path} / {property.Name}", property.Value);
-                if (values.Count >= 300)
+                AddProfileValues(values, category, $"{path} / {property.Name}", property.Value, ref statsAdded, maxStatistics);
+                if (statsAdded >= maxStatistics)
                     return;
             }
         }
@@ -1219,8 +1376,8 @@ internal sealed partial class TelemetryStateEngine
             int index = 0;
             foreach (var item in value.EnumerateArray())
             {
-                AddProfileValues(values, category, $"{path} [{index++}]", item);
-                if (values.Count >= 300)
+                AddProfileValues(values, category, $"{path} [{index++}]", item, ref statsAdded, maxStatistics);
+                if (statsAdded >= maxStatistics)
                     return;
             }
         }
@@ -1235,6 +1392,7 @@ internal sealed partial class TelemetryStateEngine
                 IsNumber = value.ValueKind == JsonValueKind.Number,
                 BooleanValue = value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null
             });
+            statsAdded++;
         }
     }
 
@@ -1262,7 +1420,13 @@ internal sealed partial class TelemetryStateEngine
 
         var changed = new Dictionary<string, BackpackItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in _state.BackpackInventory)
-            changed[$"{item.Type}:{item.Name}"] = item.Snapshot();
+        {
+            string key = $"{item.Type}:{item.Name}";
+            if (changed.TryGetValue(key, out var existing))
+                existing.Count += item.Count;
+            else
+                changed[key] = item.Snapshot();
+        }
         ApplyBackpackChange(changed, data, "Added", 1);
         ApplyBackpackChange(changed, data, "Removed", -1);
         _state.BackpackInventory = changed.Values
@@ -1411,6 +1575,103 @@ internal sealed partial class TelemetryStateEngine
         _state.RecentEvents = next;
     }
 
+    private void ApplyPartialCartographySale(string eventType, JsonElement root)
+    {
+        HashSet<string>? soldSystems = null;
+        if (eventType == "SellExplorationData" &&
+            root.TryGetProperty("Systems", out var systemsProp) &&
+            systemsProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var s in systemsProp.EnumerateArray())
+            {
+                if (s.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(s.GetString()))
+                    (soldSystems ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(s.GetString()!.Trim());
+            }
+        }
+        else if (eventType == "MultiSellExplorationData" &&
+                 root.TryGetProperty("Discovered", out var discProp) &&
+                 discProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var d in discProp.EnumerateArray())
+            {
+                string? sys = d.ValueKind == JsonValueKind.Object ? GetJournalRawText(d, "SystemName")
+                    : (d.ValueKind == JsonValueKind.String ? d.GetString() : null);
+                if (!string.IsNullOrWhiteSpace(sys))
+                    (soldSystems ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(sys.Trim());
+            }
+        }
+
+        if (soldSystems is null || soldSystems.Count == 0)
+        {
+            _unsoldCartographyByBody.Clear();
+            _state.UnsoldCartographyCredits = 0;
+            return;
+        }
+
+        foreach (string key in _unsoldCartographyByBody
+            .Where(kv => soldSystems.Contains(kv.Value.SystemName))
+            .Select(static kv => kv.Key)
+            .ToList())
+        {
+            _unsoldCartographyByBody.Remove(key);
+        }
+        _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Sum(static v => v.Credits);
+    }
+
+    private void ApplyPartialOrganicSale(JsonElement root)
+    {
+        if (!root.TryGetProperty("BioData", out var bioProp) ||
+            bioProp.ValueKind != JsonValueKind.Array ||
+            bioProp.GetArrayLength() == 0)
+        {
+            _unsoldExobiologyByKey.Clear();
+            _state.UnsoldExobiologyCredits = 0;
+            return;
+        }
+
+        foreach (var bio in bioProp.EnumerateArray())
+        {
+            string? soldSpecies = GetJournalRawText(bio, "Species", "Genus");
+            if (string.IsNullOrWhiteSpace(soldSpecies))
+                continue;
+            string? matchKey = _unsoldExobiologyByKey
+                .FirstOrDefault(kv => string.Equals(kv.Value.RawSpecies, soldSpecies, StringComparison.OrdinalIgnoreCase))
+                .Key;
+            if (matchKey is not null)
+                _unsoldExobiologyByKey.Remove(matchKey);
+        }
+        _state.UnsoldExobiologyCredits = _unsoldExobiologyByKey.Values.Sum(static v => v.Credits);
+    }
+
+    private bool UpdateModuleHealthBySlotOrItem(
+        string moduleRaw,
+        double? deltaPercent = null,
+        double? exactHealthPercent = null)
+    {
+        if (string.IsNullOrWhiteSpace(moduleRaw) || _shipModulesBySlot.Count == 0)
+            return false;
+
+        string clean = moduleRaw.Trim();
+        if (clean.StartsWith('$'))
+            clean = clean[1..];
+        if (clean.EndsWith("_name;", StringComparison.OrdinalIgnoreCase))
+            clean = clean[..^6];
+
+        bool updated = false;
+        foreach (var mod in _shipModulesBySlot.Values)
+        {
+            if (string.Equals(mod.Slot, clean, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(mod.Item, clean, StringComparison.OrdinalIgnoreCase) ||
+                mod.Item.Contains(clean, StringComparison.OrdinalIgnoreCase))
+            {
+                double nextHealth = exactHealthPercent ?? (mod.HealthPercent + (deltaPercent ?? 0));
+                mod.HealthPercent = Math.Clamp(Math.Round(nextHealth, 1), 0, 100);
+                updated = true;
+            }
+        }
+        return updated;
+    }
+
     private void UpdateRouteFuelAnalysis()
     {
         var route = _state.NavRoute;
@@ -1421,8 +1682,33 @@ internal sealed partial class TelemetryStateEngine
             return;
         }
 
-        int currentIdx = route.FindIndex(w =>
-            w.IsCurrentSystem || string.Equals(w.StarSystem, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase));
+        int currentIdx = !string.IsNullOrWhiteSpace(_state.CurrentSystem)
+            ? route.FindIndex(w => string.Equals(w.StarSystem, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+            : route.FindIndex(static w => w.IsCurrentSystem);
+
+        bool flagsNeedSync = false;
+        for (int i = 0; i < route.Count; i++)
+        {
+            if (route[i].IsCurrentSystem != (i == currentIdx))
+            {
+                flagsNeedSync = true;
+                break;
+            }
+        }
+
+        if (flagsNeedSync)
+        {
+            var nextRoute = new List<RouteWaypoint>(route.Count);
+            for (int i = 0; i < route.Count; i++)
+            {
+                var wp = route[i].Snapshot();
+                wp.IsCurrentSystem = (i == currentIdx);
+                nextRoute.Add(wp);
+            }
+            route = nextRoute;
+            _state.NavRoute = route;
+        }
+
         int startIdx = currentIdx >= 0 ? currentIdx + 1 : 0;
         if (startIdx >= route.Count)
         {
@@ -1543,7 +1829,7 @@ internal sealed partial class TelemetryStateEngine
             Remaining = TryGetJournalDouble(data, "Remaining", out double rem) ? Math.Round(rem, 1) : 100,
             Materials = materials.OrderByDescending(static m => m.Proportion).ToList()
         };
-        SyncMiningSessionToState();
+        _miningChanged = true;
     }
 
     private void ParseMiningRefined(JsonElement data, DateTimeOffset eventTimestamp)
@@ -1554,7 +1840,7 @@ internal sealed partial class TelemetryStateEngine
 
         _miningSessionStartedUtc ??= eventTimestamp.ToUniversalTime();
         _miningRefinedByMineral[mineral] = _miningRefinedByMineral.TryGetValue(mineral, out int current) ? current + 1 : 1;
-        SyncMiningSessionToState();
+        _miningChanged = true;
     }
 
     private void SyncMiningSessionToState()
@@ -1698,7 +1984,7 @@ internal sealed partial class TelemetryStateEngine
             _combatByFaction[faction] = (cur.Kills + 1, cur.Credits + amount);
         }
 
-        SyncCombatSessionToState();
+        _combatChanged = true;
     }
 
     private void SyncCombatSessionToState()
@@ -1805,9 +2091,15 @@ internal sealed partial class TelemetryStateEngine
             case "LoadGame":
             case "Shutdown":
             case "Loadout":
+            case "ShipyardSwap":
+            case "ShipyardNew":
+            case "LaunchSRV":
+            case "DockSRV":
             case "SuitLoadout":
+            case "SwitchSuitLoadout":
             case "Location":
             case "FSDJump":
+            case "SupercruiseExit":
             case "Docked":
             case "Undocked":
             case "Missions":
@@ -1905,7 +2197,14 @@ internal sealed partial class TelemetryStateEngine
                     string.Equals(jtProp.GetString(), "Hyperspace", StringComparison.OrdinalIgnoreCase);
 
             case "Repair":
-                return JournalEventHelpers.IsLifeSupportRepair(root);
+                {
+                    if (JournalEventHelpers.IsLifeSupportRepair(root))
+                        return true;
+                    string rTarget = ReadJsonString(root, "Module");
+                    if (string.IsNullOrWhiteSpace(rTarget))
+                        rTarget = ReadJsonString(root, "Item");
+                    return !string.IsNullOrWhiteSpace(rTarget);
+                }
 
             default:
                 return false;

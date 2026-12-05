@@ -30,6 +30,8 @@ public sealed partial class AlertService : IDisposable
     private readonly Lock _alertsLock = new();
     private readonly Lock _evalLock = new();
     private List<Action>? _activeEvalDispatches;
+    private bool _pendingAlertsChanged;
+    private int _activeOrDismissedCount;
     private readonly List<AlertNotification> _alerts = new();
     private readonly Dictionary<string, AlertNotification> _activeAlerts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _dismissedConditions = new(StringComparer.OrdinalIgnoreCase);
@@ -55,6 +57,8 @@ public sealed partial class AlertService : IDisposable
     private bool _galnetSeeded;
     private bool _wasCargoFullActive;
     private bool _wasFuelScoopFullActive;
+    private bool _wasScoopingFuel;
+    private DateTimeOffset _lastScoopingFuelUtc = DateTimeOffset.MinValue;
     private bool _wasSilentRunningActive;
     private bool _wasFlightAssistOffActive;
     private bool _wasCarrierTritiumLowActive;
@@ -66,12 +70,19 @@ public sealed partial class AlertService : IDisposable
     private bool _hadActiveRoute;
     private volatile bool _inCombatNow;
     private bool _hasIllicitCargoOrPassengers;
+    private string _pledgedPower = "";
+    private DateTimeOffset _lastHeatWarningAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastEmergencyDropAlertUtc = DateTimeOffset.MinValue;
     private string _lastFirstDiscoverySystem = "";
     private DateTimeOffset? _lastCarrierDepartureNotified5m;
     private DateTimeOffset? _lastCarrierDepartureNotified1m;
+    private DateTimeOffset _lastMissionExpiryEvalUtc = DateTimeOffset.MinValue;
+    private IReadOnlyList<MissionItem>? _lastMissionsRef;
+    private int _lastMissionsCount = -1;
+    private readonly HashSet<string> _scratchMissionConditions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _scratchRemovedConditions = new();
     private readonly List<(string ItemName, string StationName, DateTimeOffset ArrivalUtc)> _pendingTransfers = new();
     private readonly Dictionary<string, int> _warnedDamagedModuleLevel = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _warnedFullMaterials = new(StringComparer.OrdinalIgnoreCase);
@@ -141,32 +152,53 @@ public sealed partial class AlertService : IDisposable
 
     private void DispatchOrQueue(Action callback)
     {
-        if (_evalLock.IsHeldByCurrentThread && _activeEvalDispatches is { } queue)
+        if (_evalLock.IsHeldByCurrentThread)
         {
-            queue.Add(callback);
+            (_activeEvalDispatches ??= new List<Action>()).Add(callback);
             return;
         }
         callback();
     }
 
-    private void RunSynchronizedEvaluation(Action evaluate)
+    private void QueueAlertsChanged()
     {
-        List<Action> pending = new();
+        if (_evalLock.IsHeldByCurrentThread)
+        {
+            _pendingAlertsChanged = true;
+            return;
+        }
+        AlertsChanged?.Invoke();
+    }
+
+    private void RunSynchronizedEvaluation<TState>(TState state, Action<TState> evaluate)
+    {
+        List<Action>? pending = null;
+        bool pendingAlertsChanged = false;
         lock (_evalLock)
         {
-            _activeEvalDispatches = pending;
+            _activeEvalDispatches = null;
+            _pendingAlertsChanged = false;
             try
             {
-                evaluate();
+                evaluate(state);
             }
             finally
             {
+                pending = _activeEvalDispatches;
                 _activeEvalDispatches = null;
+                pendingAlertsChanged = _pendingAlertsChanged;
+                _pendingAlertsChanged = false;
             }
         }
 
-        foreach (var dispatch in pending)
-            dispatch();
+        if (pending is not null)
+        {
+            foreach (var dispatch in pending)
+                dispatch();
+        }
+
+        if (pendingAlertsChanged)
+            AlertsChanged?.Invoke();
     }
 
     private void NormalizePreferences()
@@ -266,11 +298,12 @@ public sealed partial class AlertService : IDisposable
                 removed = _activeAlerts.Remove(match.Key);
                 if (removed && ShouldSuppressDismissedCondition(match.Key, match.Value.AlertId))
                     _dismissedConditions.Add(match.Key);
+                Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
             }
         }
 
         if (removed)
-            DispatchOrQueue(() => AlertsChanged?.Invoke());
+            QueueAlertsChanged();
         return removed;
     }
 
@@ -295,8 +328,9 @@ public sealed partial class AlertService : IDisposable
                 if (ShouldSuppressDismissedCondition(entry.Key, entry.Value.AlertId))
                     _dismissedConditions.Add(entry.Key);
             }
+            Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
         }
-        DispatchOrQueue(() => AlertsChanged?.Invoke());
+        QueueAlertsChanged();
         return count;
     }
 
@@ -370,6 +404,8 @@ public sealed partial class AlertService : IDisposable
         _wasOdysseySuitShieldsUp = false;
         _wasCargoFullActive = false;
         _wasFuelScoopFullActive = false;
+        _wasScoopingFuel = false;
+        _lastScoopingFuelUtc = DateTimeOffset.MinValue;
         _wasSilentRunningActive = false;
         _wasFlightAssistOffActive = false;
         _wasCarrierTritiumLowActive = false;
@@ -379,6 +415,8 @@ public sealed partial class AlertService : IDisposable
         _lastWantedTargetKey = "";
         _lastRouteFinalSystem = "";
         _hadActiveRoute = false;
+        _pledgedPower = "";
+        _lastHeatWarningAlertUtc = DateTimeOffset.MinValue;
         _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
         _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
         _lastEmergencyDropAlertUtc = DateTimeOffset.MinValue;
@@ -386,6 +424,9 @@ public sealed partial class AlertService : IDisposable
         _lastFirstDiscoverySystem = "";
         _lastCarrierDepartureNotified5m = null;
         _lastCarrierDepartureNotified1m = null;
+        _lastMissionExpiryEvalUtc = DateTimeOffset.MinValue;
+        _lastMissionsRef = null;
+        _lastMissionsCount = -1;
         _lastCgState.Clear();
         _warnedDamagedModuleLevel.Clear();
         _warnedFullMaterials.Clear();
@@ -467,6 +508,23 @@ public sealed partial class AlertService : IDisposable
             SetCondition(alertId, true, title, message, severity, localization);
     }
 
+    private void ClearConditionIfActive(string conditionKey)
+    {
+        if (Volatile.Read(ref _activeOrDismissedCount) == 0)
+            return;
+
+        bool changed;
+        lock (_alertsLock)
+        {
+            changed = _activeAlerts.Remove(conditionKey);
+            _dismissedConditions.Remove(conditionKey);
+            Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
+        }
+
+        if (changed)
+            QueueAlertsChanged();
+    }
+
     private void SetCondition(string alertId, bool isActive, string title, string message, AlertSeverity severity, AlertLocalization? localization = null)
         => SetCondition(alertId, isActive, title, message, severity, alertId, true, localization);
 
@@ -478,24 +536,25 @@ public sealed partial class AlertService : IDisposable
         AlertSeverity severity,
         string conditionKey,
         bool notify,
-        AlertLocalization? localization = null)
+        AlertLocalization? localization = null,
+        bool forceRenotify = false)
     {
+        if (!isActive)
+        {
+            ClearConditionIfActive(conditionKey);
+            return;
+        }
+
         AlertNotification? notification = null;
         bool changed = false;
 
         lock (_alertsLock)
         {
-            bool wasActive = _activeAlerts.TryGetValue(conditionKey, out var existing);
-            if (!isActive)
-            {
-                changed = _activeAlerts.Remove(conditionKey);
-                _dismissedConditions.Remove(conditionKey);
-            }
-            else if (_dismissedConditions.Contains(conditionKey))
-            {
+            if (_dismissedConditions.Contains(conditionKey))
                 return;
-            }
-            else if (!wasActive || existing!.Severity != severity)
+
+            bool wasActive = _activeAlerts.TryGetValue(conditionKey, out var existing);
+            if (!wasActive || existing!.Severity != severity || forceRenotify)
             {
                 notification = new AlertNotification(
                     Guid.NewGuid().ToString("N"),
@@ -505,6 +564,7 @@ public sealed partial class AlertService : IDisposable
                     severity,
                     DateTimeOffset.Now) { Localization = localization };
                 _activeAlerts[conditionKey] = notification;
+                Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
                 changed = true;
             }
             else if (existing.Title != title || existing.Message != message)
@@ -515,12 +575,12 @@ public sealed partial class AlertService : IDisposable
         }
 
         if (notification != null && notify)
-            Notify(notification);
+            Notify(notification, forceAlertsChanged: changed);
         else if (changed)
-            DispatchOrQueue(() => AlertsChanged?.Invoke());
+            QueueAlertsChanged();
     }
 
-    private void Notify(AlertNotification alert)
+    private void Notify(AlertNotification alert, bool forceAlertsChanged = false)
     {
         if (_configService.Current.SuppressInfoAlertsInCombat &&
             _inCombatNow &&
@@ -544,10 +604,10 @@ public sealed partial class AlertService : IDisposable
         }
         var translated = CoreAlertTranslations.Translate(alert, _configService.Current.InterfaceLanguage);
 
-        bool useBanner = false;
+        bool alertsStateChanged = forceAlertsChanged;
         if (preference.VisualEnabled)
         {
-            useBanner = string.Equals(
+            bool useBanner = string.Equals(
                 AlertChannelPreferences.NormalizeVisualStyle(preference.VisualStyle),
                 "banner",
                 StringComparison.Ordinal);
@@ -561,9 +621,13 @@ public sealed partial class AlertService : IDisposable
                 if (useBanner &&
                     !_dismissedConditions.Contains(alert.AlertId) &&
                     !_activeAlerts.Values.Any(a => string.Equals(a.Id, alert.Id, StringComparison.Ordinal)))
+                {
                     _activeAlerts[alert.AlertId] = alert;
+                    Volatile.Write(ref _activeOrDismissedCount, _activeAlerts.Count + _dismissedConditions.Count);
+                }
             }
 
+            alertsStateChanged = true;
             if (!useBanner)
                 DispatchOrQueue(() => AlertRaised?.Invoke(translated));
         }
@@ -571,7 +635,8 @@ public sealed partial class AlertService : IDisposable
         if (preference.SoundEnabled || preference.VoiceEnabled)
             DispatchOrQueue(() => AlertTriggered?.Invoke(translated, preference));
 
-        DispatchOrQueue(() => AlertsChanged?.Invoke());
+        if (alertsStateChanged)
+            QueueAlertsChanged();
     }
 
     private void ClearAllActiveAlerts()
@@ -582,9 +647,10 @@ public sealed partial class AlertService : IDisposable
             changed = _activeAlerts.Count > 0;
             _activeAlerts.Clear();
             _dismissedConditions.Clear();
+            Volatile.Write(ref _activeOrDismissedCount, 0);
         }
 
         if (changed)
-            DispatchOrQueue(() => AlertsChanged?.Invoke());
+            QueueAlertsChanged();
     }
 }

@@ -10,6 +10,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using HUDnopy.Localization;
 
 namespace HUDnopy.Models;
@@ -76,6 +77,7 @@ public sealed class CarrierState
 
 internal static class CarrierJournal
 {
+    private static readonly Lock CarriersLock = new();
     private static readonly Dictionary<long, CarrierState> CarriersById = new();
 
     private static string? Text(JsonElement data, string key) =>
@@ -94,85 +96,99 @@ internal static class CarrierJournal
         data.TryGetProperty(key, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? value.GetBoolean() : null;
 
-    public static void Reset() => CarriersById.Clear();
+    public static void Reset()
+    {
+        lock (CarriersLock)
+            CarriersById.Clear();
+    }
 
     public static void SyncFromExternal(CarrierState? carrier)
     {
         if (carrier is null || carrier.Id <= 0)
             return;
-        CarriersById[carrier.Id] = carrier.Snapshot();
+        lock (CarriersLock)
+            CarriersById[carrier.Id] = carrier.Snapshot();
     }
 
-    public static CarrierState? GetMostRecent() =>
-        CarriersById.Values
-            .OrderByDescending(static c => c.UpdatedAt ?? DateTimeOffset.MinValue)
-            .FirstOrDefault()
-            ?.Snapshot();
+    public static CarrierState? GetMostRecent()
+    {
+        lock (CarriersLock)
+        {
+            return CarriersById.Values
+                .OrderByDescending(static c => c.UpdatedAt ?? DateTimeOffset.MinValue)
+                .FirstOrDefault()
+                ?.Snapshot();
+        }
+    }
 
-    public static void Apply(ShipState state, string type, JsonElement data)
+    public static bool Apply(ShipState state, string type, JsonElement data)
     {
         if (type is not ("CarrierBuy" or "CarrierStats" or "CarrierLocation" or "CarrierJumpRequest" or
             "CarrierJumpCancelled" or "CarrierJump" or "CarrierFinance" or "CarrierBankTransfer" or
             "CarrierDepositFuel" or "CarrierDockingPermission" or "CarrierNameChanged" or
             "CarrierDecommission" or "CarrierCancelDecommission"))
-            return;
+            return false;
 
         // Ignore Squadron Carriers (or any non-personal carrier type) so they never overwrite the commander's personal Fleet Carrier
         string? carrierType = Text(data, "CarrierType");
         if (!string.IsNullOrWhiteSpace(carrierType) &&
             !string.Equals(carrierType, "FleetCarrier", StringComparison.OrdinalIgnoreCase))
-            return;
+            return false;
 
         long? id = Long(data, type == "CarrierJump" ? "MarketID" : "CarrierID");
-        if (!id.HasValue) return;
+        if (!id.HasValue) return false;
 
-        if (!CarriersById.TryGetValue(id.Value, out var existing))
+        CarrierState existing;
+        lock (CarriersLock)
         {
-            string? evtCallsign = Text(data, "Callsign");
-            if (state.Carrier is not null &&
-                (state.Carrier.Id == id.Value ||
-                 state.Carrier.Id <= 0 ||
-                 (!string.IsNullOrWhiteSpace(evtCallsign) &&
-                  string.Equals(state.Carrier.Callsign, evtCallsign, StringComparison.OrdinalIgnoreCase))))
+            if (!CarriersById.TryGetValue(id.Value, out var stored))
             {
-                existing = state.Carrier.Snapshot();
-                existing.Id = id.Value;
+                string? evtCallsign = Text(data, "Callsign");
+                if (state.Carrier is not null &&
+                    (state.Carrier.Id == id.Value ||
+                     state.Carrier.Id <= 0 ||
+                     (!string.IsNullOrWhiteSpace(evtCallsign) &&
+                      string.Equals(state.Carrier.Callsign, evtCallsign, StringComparison.OrdinalIgnoreCase))))
+                {
+                    existing = state.Carrier.Snapshot();
+                    existing.Id = id.Value;
+                }
+                else
+                {
+                    if (type is not ("CarrierBuy" or "CarrierStats" or "CarrierLocation"))
+                        return false;
+                    // Never allow a bare CarrierLocation for a different/unknown ID to wipe an already populated Fleet Carrier
+                    if (type == "CarrierLocation" && state.Carrier is not null &&
+                        (!string.IsNullOrWhiteSpace(state.Carrier.Name) ||
+                         !string.IsNullOrWhiteSpace(state.Carrier.Callsign) ||
+                         state.Carrier.Fuel.HasValue ||
+                         state.Carrier.Balance.HasValue))
+                        return false;
+                    existing = new CarrierState { Id = id.Value };
+                }
             }
             else
             {
-                if (type is not ("CarrierBuy" or "CarrierStats" or "CarrierLocation"))
-                    return;
-                // Never allow a bare CarrierLocation for a different/unknown ID to wipe an already populated Fleet Carrier
-                if (type == "CarrierLocation" && state.Carrier is not null &&
-                    (!string.IsNullOrWhiteSpace(state.Carrier.Name) ||
-                     !string.IsNullOrWhiteSpace(state.Carrier.Callsign) ||
-                     state.Carrier.Fuel.HasValue ||
-                     state.Carrier.Balance.HasValue))
-                    return;
-                existing = new CarrierState { Id = id.Value };
-            }
-        }
-        else
-        {
-            existing = existing.Snapshot();
-            // If Frontier cAPI already populated richer fields on state.Carrier for this same carrier, preserve them
-            if (state.Carrier is not null &&
-                (state.Carrier.Id == id.Value ||
-                 (!string.IsNullOrWhiteSpace(existing.Callsign) &&
-                  string.Equals(state.Carrier.Callsign, existing.Callsign, StringComparison.OrdinalIgnoreCase))))
-            {
-                if (string.IsNullOrWhiteSpace(existing.Name)) existing.Name = state.Carrier.Name;
-                if (string.IsNullOrWhiteSpace(existing.Callsign)) existing.Callsign = state.Carrier.Callsign;
-                existing.Fuel ??= state.Carrier.Fuel;
-                existing.Balance ??= state.Carrier.Balance;
-                existing.Reserve ??= state.Carrier.Reserve;
-                existing.Available ??= state.Carrier.Available;
-                existing.ReservePercent ??= state.Carrier.ReservePercent;
-                existing.TaxRate ??= state.Carrier.TaxRate;
-                existing.WeeklyUpkeep ??= state.Carrier.WeeklyUpkeep;
-                existing.Capacity ??= state.Carrier.Capacity;
-                existing.FreeSpace ??= state.Carrier.FreeSpace;
-                existing.Cargo ??= state.Carrier.Cargo;
+                existing = stored.Snapshot();
+                // If Frontier cAPI already populated richer fields on state.Carrier for this same carrier, preserve them
+                if (state.Carrier is not null &&
+                    (state.Carrier.Id == id.Value ||
+                     (!string.IsNullOrWhiteSpace(existing.Callsign) &&
+                      string.Equals(state.Carrier.Callsign, existing.Callsign, StringComparison.OrdinalIgnoreCase))))
+                {
+                    if (string.IsNullOrWhiteSpace(existing.Name)) existing.Name = state.Carrier.Name;
+                    if (string.IsNullOrWhiteSpace(existing.Callsign)) existing.Callsign = state.Carrier.Callsign;
+                    existing.Fuel ??= state.Carrier.Fuel;
+                    existing.Balance ??= state.Carrier.Balance;
+                    existing.Reserve ??= state.Carrier.Reserve;
+                    existing.Available ??= state.Carrier.Available;
+                    existing.ReservePercent ??= state.Carrier.ReservePercent;
+                    existing.TaxRate ??= state.Carrier.TaxRate;
+                    existing.WeeklyUpkeep ??= state.Carrier.WeeklyUpkeep;
+                    existing.Capacity ??= state.Carrier.Capacity;
+                    existing.FreeSpace ??= state.Carrier.FreeSpace;
+                    existing.Cargo ??= state.Carrier.Cargo;
+                }
             }
         }
 
@@ -186,10 +202,14 @@ internal static class CarrierJournal
             existing.System = state.CurrentSystem;
         }
 
-        state.Carrier = existing;
-        var carrier = state.Carrier;
-        carrier.UpdatedAt = DateTimeOffset.TryParse(Text(data, "timestamp"), out var timestamp)
-            ? timestamp : carrier.UpdatedAt;
+        var carrier = existing;
+        carrier.UpdatedAt = DateTimeOffset.TryParse(
+            Text(data, "timestamp"),
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var timestamp)
+            ? timestamp
+            : carrier.UpdatedAt;
         carrier.Name = Text(data, "Name") ?? carrier.Name;
         carrier.Callsign = Text(data, "Callsign") ?? carrier.Callsign;
 
@@ -213,7 +233,12 @@ internal static class CarrierJournal
         if (type == "CarrierJumpRequest")
         {
             DateTimeOffset? departure = DateTimeOffset.TryParse(
-                Text(data, "DepartureTime") ?? Text(data, "JumpTime"), out var parsedDep) ? parsedDep : null;
+                Text(data, "DepartureTime") ?? Text(data, "JumpTime"),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var parsedDep)
+                ? parsedDep
+                : null;
             if (departure.HasValue && departure.Value > DateTimeOffset.UtcNow)
             {
                 carrier.Destination = Text(data, "SystemName") ?? "";
@@ -253,23 +278,20 @@ internal static class CarrierJournal
             carrier.PendingDecommission = Boolean(data, "PendingDecommission") ?? carrier.PendingDecommission;
             if (data.TryGetProperty("SpaceUsage", out var space) && space.ValueKind == JsonValueKind.Object)
             {
-                carrier.Capacity = Long(space, "TotalCapacity");
-                carrier.FreeSpace = Long(space, "FreeSpace");
-                carrier.Cargo = Long(space, "Cargo");
+                carrier.Capacity = Long(space, "TotalCapacity") ?? carrier.Capacity;
+                carrier.FreeSpace = Long(space, "FreeSpace") ?? carrier.FreeSpace;
+                carrier.Cargo = Long(space, "Cargo") ?? carrier.Cargo;
             }
         }
         if (type == "CarrierDepositFuel")
             carrier.Fuel = Long(data, "Total") ?? carrier.Fuel;
         if (type == "CarrierDecommission") carrier.PendingDecommission = true;
         if (type == "CarrierCancelDecommission") carrier.PendingDecommission = false;
+
         JsonElement finance = data;
-        if (type == "CarrierStats" &&
-            (!data.TryGetProperty("Finance", out finance) || finance.ValueKind != JsonValueKind.Object))
-        {
-            CarriersById[carrier.Id] = carrier.Snapshot();
-            return;
-        }
-        if (type is "CarrierStats" or "CarrierFinance" or "CarrierBankTransfer")
+        bool hasFinance = type != "CarrierStats" ||
+            (data.TryGetProperty("Finance", out finance) && finance.ValueKind == JsonValueKind.Object);
+        if (hasFinance && type is "CarrierStats" or "CarrierFinance" or "CarrierBankTransfer")
         {
             carrier.Balance = Long(finance, "CarrierBalance") ?? carrier.Balance;
             carrier.Reserve = Long(finance, "ReserveBalance") ?? carrier.Reserve;
@@ -287,7 +309,10 @@ internal static class CarrierJournal
             carrier.System = state.CurrentSystem;
         }
 
-        CarriersById[carrier.Id] = carrier.Snapshot();
+        state.Carrier = carrier;
+        lock (CarriersLock)
+            CarriersById[carrier.Id] = carrier.Snapshot();
+        return true;
     }
 }
 

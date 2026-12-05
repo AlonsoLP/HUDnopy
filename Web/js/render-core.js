@@ -8,13 +8,144 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, escapeHtml, filterCategoryKey, formatCount, formatText, marketCategoryKey, renderTableRows, safeHttpsUrl, statusHealthClass, updateFilterCategories, updateSectionTabs } from './utils.js';
+import { copyWebQuickText, escapeHtml, filterCategoryKey, formatCount, formatText, isValidCssHexColor, marketCategoryKey, postWebJson, renderTableRows, safeHttpsUrl, statusHealthClass, updateFilterCategories, updateSectionTabs } from './utils.js';
 import { sendCmd } from './ws.js';
 import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
 import { refreshWebMicButtonsState, renderWebCovasProposalPopup } from './covas.js';
 import { closeWebIssuesOverlay, closeWebServiceHealthOverlay, refreshWebJournalFiles, refreshWebServicesHealth, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
 import { closeWebRowDetail, openWebHeaderModuleDetail, openWebStandaloneDetail, refreshWebRowDetailCovasButtonState } from './detail-popup.js';
 import { buildAvionicsArcPath, renderWebAvionicsVisuals, renderWebExoRadar, renderWebSurfaceBookmarks, renderWebSystemMap, updateWebSurfaceGuidance } from './avionics-maps.js';
+
+function renderMemoized(key, sig, fn) {
+  if (state.renderSigs.get(key) === sig) return false;
+  state.renderSigs.set(key, sig);
+  fn();
+  return true;
+}
+
+function applyNavigationMenuPosition(position) {
+  const workspace = document.getElementById('workspace');
+  if (!workspace) return;
+  const allowedPositions = ['left', 'right', 'top', 'bottom'];
+  const safePosition = allowedPositions.includes(position) ? position : 'left';
+  workspace.classList.remove(...allowedPositions.map(value => `layout-${value}`));
+  workspace.classList.add(`layout-${safePosition}`);
+}
+
+function showAlertToast(alert) {
+  state.alertToastId = alert.Id;
+  document.getElementById('alertToastTitle').textContent = alert.Title || state.inputTranslations.alertFallback;
+  document.getElementById('alertToastMessage').textContent = alert.Message || '';
+  const toast = document.getElementById('alertToast');
+  const severity = ['information', 'warning', 'critical'][alert.Severity] || 'information';
+  toast.className = `alert-${severity}`;
+  toast.classList.add('show');
+  clearTimeout(state.alertToastTimer);
+  state.alertToastTimer = setTimeout(() => { toast.classList.remove('show'); state.alertToastId = null; }, state.webAlertToastDurationMs);
+}
+
+function renderAlerts(payload) {
+  const alerts = payload.alerts || [];
+  const activeAlerts = payload.activeAlerts || [];
+  const bannerAlertIds = new Set(payload.bannerAlertIds || []);
+  const toastSec = Number(payload.alertToastDurationSeconds);
+  state.webAlertToastDurationMs = (Number.isFinite(toastSec) ? Math.min(15, Math.max(3, toastSec)) : 10) * 1000;
+
+  const activeBanner = document.getElementById('activeAlertBanner');
+  if (activeAlerts.length > 0) {
+    const current = activeAlerts[0];
+    state.activeAlertBannerTopId = current.Id || null;
+    const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
+    activeBanner.className = `alert-${severityName}`;
+    const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
+    const template = activeAlerts.length === 1 ? state.coreAlertTranslations.activeOne : state.coreAlertTranslations.activeMany;
+    document.getElementById('activeAlertBannerTitle').textContent = formatText(template, ...args);
+    document.getElementById('activeAlertBannerMessage').textContent = current.Message || '';
+    activeBanner.hidden = false;
+  } else {
+    state.activeAlertBannerTopId = null;
+    activeBanner.hidden = true;
+  }
+
+  const currentToast = alerts.find(alert => alert.Id === state.alertToastId);
+  if (currentToast && document.getElementById('alertToast').classList.contains('show')) {
+    document.getElementById('alertToastTitle').textContent = currentToast.Title || state.inputTranslations.alertFallback;
+    document.getElementById('alertToastMessage').textContent = currentToast.Message;
+  }
+
+  const listSig = `${state.sectionLanguage || ''}|${alerts.length}|` +
+    alerts.slice(0, 8).map(a => `${a.Id}:${a.Severity}:${a.Title}:${a.Message}`).join('|');
+  renderMemoized('alertList', listSig, () => {
+    const list = document.getElementById('alertList');
+    list.replaceChildren();
+    if (alerts.length === 0) {
+      list.textContent = state.dashboardTranslations.noAlerts;
+      return;
+    }
+    alerts.slice(0, 8).forEach(alert => {
+      const item = document.createElement('div');
+      const severity = ['information', 'warning', 'critical'][alert.Severity] || 'information';
+      item.className = `alert-item alert-${severity}`;
+      const heading = document.createElement('div');
+      heading.className = 'alert-item-title';
+      heading.textContent = alert.Title || state.inputTranslations.alertFallback;
+      const time = document.createElement('span');
+      time.className = 'alert-time';
+      time.textContent = new Date(alert.Timestamp).toLocaleTimeString(state.sectionLanguage || undefined);
+      heading.append(time);
+      const message = document.createElement('div');
+      message.className = 'alert-item-message';
+      message.textContent = alert.Message || '';
+      item.append(heading, message);
+      list.append(item);
+    });
+  });
+
+  alerts.slice(0, 8).forEach(alert => {
+    if (!state.seenAlertIds.has(alert.Id)) {
+      state.seenAlertIds.add(alert.Id);
+      if (state.hasAlertSnapshot && alerts[0].Id === alert.Id && !bannerAlertIds.has(alert.AlertId))
+        showAlertToast(alert);
+    }
+  });
+  state.hasAlertSnapshot = true;
+}
+
+function renderCarrierTritium(s) {
+  const routeLyEl = document.getElementById('webCarrierRouteLy');
+  const tritEl = document.getElementById('webCarrierTritiumResult');
+  if (!tritEl || !state.flightTranslations) return;
+  const routeLy = parseFloat(routeLyEl?.value);
+  if (Number.isFinite(routeLy) && routeLy > 0) {
+    const clampedRouteLy = Math.min(routeLy, 100000);
+    const cap = s?.Carrier?.Capacity || 0, free = s?.Carrier?.FreeSpace || 0;
+    const usedCapacity = cap > 0 ? Math.max(0, cap - free) : (s?.Carrier?.Cargo || 0);
+    const fuel = Math.max(0, s?.Carrier?.Fuel || 0);
+    const initialExtraMass = usedCapacity + fuel;
+    const jumps = Math.ceil(clampedRouteLy / 500);
+    let rem = clampedRouteLy, totalT = 0, simFuel = fuel;
+    for (let i = 0; i < jumps; i++) {
+      const leg = Math.min(500, rem);
+      rem -= leg;
+      const stepCost = Math.round(5 + (leg / 8) * (1 + (usedCapacity + simFuel) / 25000));
+      totalT += stepCost;
+      simFuel = Math.max(0, simFuel - stepCost);
+    }
+    let depotJumps = 0, depotFuel = fuel;
+    while (depotFuel > 0) {
+      const legCost = Math.round(5 + (500 / 8) * (1 + (usedCapacity + depotFuel) / 25000));
+      if (depotFuel < legCost) break;
+      depotFuel -= legCost;
+      depotJumps++;
+    }
+    tritEl.textContent = formatText(
+      state.flightTranslations.tritiumResult,
+      jumps, formatCount(totalT), formatCount(fuel), depotJumps, formatCount(initialExtraMass)
+    );
+  } else {
+    tritEl.textContent = state.flightTranslations.tritiumPrompt;
+  }
+}
 export function renderSpansh(view) {
   if (!view) {
     console.error('Falta la presentación de Spansh recibida del servidor.');
@@ -267,11 +398,7 @@ export function renderHeaderModules(modules) {
 export function dismissActiveAlertBanner() {
   if (!state.activeAlertBannerTopId) return;
   const id = state.activeAlertBannerTopId;
-  fetch('/api/alerts/dismiss', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id })
-  }).catch(() => {});
+  postWebJson('/api/alerts/dismiss', { id }).catch(() => {});
 }
 
 export function renderState(payload) {
@@ -439,6 +566,11 @@ export function renderState(payload) {
       updateSectionTabs();
     }
   }
+  if (!state.sectionLanguage || !state.dashboardTranslations || !state.operationsTranslations ||
+      !state.flightTranslations || !state.coreAlertTranslations || !state.explorationTranslations ||
+      !state.materialTranslations || !state.deckTranslations) {
+    return;
+  }
   applyNavigationMenuPosition(payload.navigationMenuPosition);
   document.body.classList.toggle('hide-nav-labels', payload.hideNavigationMenuText === true);
   renderAlerts(payload);
@@ -448,19 +580,23 @@ export function renderState(payload) {
   renderCarrier(payload.carrierView);
   const s = payload.state;
   if (!s) return;
+  const langKey = state.sectionLanguage;
   const operations = state.operationsTranslations;
   const view = payload.operationsView;
   if (!view) {
     console.error('Falta la presentación de operaciones recibida del servidor.');
     return;
   }
-  const formatOperation = (key, ...args) =>
-    operations[key].replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)]));
+  const formatOperation = (key, ...args) => formatText(operations[key], ...args);
 
-  if (s.ThemeAccentHex) {
-    document.documentElement.style.setProperty('--hud-accent', s.ThemeAccentHex);
-    const themeMeta = document.getElementById('pwaThemeColor');
-    if (themeMeta) themeMeta.setAttribute('content', s.ThemeAccentHex);
+  if (isValidCssHexColor(s.ThemeAccentHex)) {
+    const cleanAccent = s.ThemeAccentHex.trim();
+    if (cleanAccent !== state.lastThemeAccent) {
+      state.lastThemeAccent = cleanAccent;
+      document.documentElement.style.setProperty('--hud-accent', cleanAccent);
+      const themeMeta = document.getElementById('pwaThemeColor');
+      if (themeMeta) themeMeta.setAttribute('content', cleanAccent);
+    }
   }
   renderWebCockpitRadio(payload.radioStatus, payload.radioStations, payload.radioPresets, payload.radioOptions, payload.flightTranslations);
   renderWebAudioMixer(payload.audioMixer, payload.radioStatus, payload.radioStations);
@@ -480,14 +616,17 @@ export function renderState(payload) {
   document.getElementById('passengerStatus').textContent = passengers.length
     ? formatOperation('passengersCount', passengers.length)
     : operations.passengersEmpty;
-  renderTableRows('passengerTableBody', passengers, [
-    (_, index) => view.passengerTypes[index],
-    item => item.Count == null ? '—' : formatCount(item.Count),
-    item => item.DestinationSystem,
-    item => item.DestinationStation,
-    (_, index) => view.passengerExpiries[index],
-    item => item.MissionId
-  ], operations.passengersEmpty);
+  const passSig = `${langKey}|${passengers.length}|` + passengers.map((p, i) => `${p.MissionId}:${p.Count}:${view.passengerTypes?.[i]}:${view.passengerExpiries?.[i]}`).join('|');
+  renderMemoized('passengerTableBody', passSig, () => {
+    renderTableRows('passengerTableBody', passengers, [
+      (_, index) => view.passengerTypes[index],
+      item => item.Count == null ? '—' : formatCount(item.Count),
+      item => item.DestinationSystem,
+      item => item.DestinationStation,
+      (_, index) => view.passengerExpiries[index],
+      item => item.MissionId
+    ], operations.passengersEmpty);
+  });
 
   const backpack = s.BackpackInventory || [];
   document.getElementById('backpackStatus').textContent = backpack.length
@@ -498,29 +637,41 @@ export function renderState(payload) {
   renderMarket(payload);
 
   document.getElementById('outfittingStatus').textContent = view.outfittingStatus;
-  renderTableRows('outfittingTableBody', s.Outfitting?.Items || [], [
-    item => item.Id,
-    item => item.DisplayName,
-    item => `${formatCount(item.BuyPrice)} CR`
-  ], operations.outfittingEmpty);
+  const outfitItems = s.Outfitting?.Items || [];
+  const outfitSig = `${langKey}|${s.Outfitting?.Timestamp || ''}|${s.Outfitting?.StationName || ''}|${outfitItems.length}|${operations.outfittingEmpty}`;
+  renderMemoized('outfittingTableBody', outfitSig, () => {
+    renderTableRows('outfittingTableBody', outfitItems, [
+      item => item.Id,
+      item => item.DisplayName,
+      item => `${formatCount(item.BuyPrice)} CR`
+    ], operations.outfittingEmpty);
+  });
 
   document.getElementById('shipyardStatus').textContent = view.shipyardStatus;
-  renderTableRows('shipyardTableBody', s.Shipyard?.Items || [], [
-    item => item.DisplayName,
-    item => `${formatCount(item.ShipPrice)} CR`
-  ], operations.shipyardEmpty);
+  const shipyardItems = s.Shipyard?.Items || [];
+  const shipyardSig = `${langKey}|${s.Shipyard?.Timestamp || ''}|${s.Shipyard?.StationName || ''}|${shipyardItems.length}|${operations.shipyardEmpty}`;
+  renderMemoized('shipyardTableBody', shipyardSig, () => {
+    renderTableRows('shipyardTableBody', shipyardItems, [
+      item => item.DisplayName,
+      item => `${formatCount(item.ShipPrice)} CR`
+    ], operations.shipyardEmpty);
+  });
 
   renderProfile(payload);
 
   const colonisation = s.Colonisation || {};
   document.getElementById('colonisationStatus').textContent = view.constructionStatus;
   document.getElementById('colonisationProgress').textContent = view.constructionProgress;
-  renderTableRows('colonisationTableBody', colonisation.Resources || [], [
-    item => item.DisplayName,
-    item => formatCount(item.RequiredAmount),
-    item => formatCount(item.ProvidedAmount),
-    item => `${formatCount(item.Payment)} CR`
-  ], operations.resourcesEmpty);
+  const colResList = colonisation.Resources || [];
+  const colSig = `${langKey}|${operations.resourcesEmpty}|` + colResList.map(r => `${r.DisplayName}:${r.RequiredAmount}:${r.ProvidedAmount}:${r.Payment}`).join('|');
+  renderMemoized('colonisationTableBody', colSig, () => {
+    renderTableRows('colonisationTableBody', colResList, [
+      item => item.DisplayName,
+      item => formatCount(item.RequiredAmount),
+      item => formatCount(item.ProvidedAmount),
+      item => `${formatCount(item.Payment)} CR`
+    ], operations.resourcesEmpty);
+  });
 
   // Full v0.2.0 Desktop <-> Web parity rendering
   if (payload.appVersion) {
@@ -557,16 +708,16 @@ export function renderState(payload) {
       const diffMin = Math.max(0, Math.floor((Date.now() - tickDate.getTime()) / 60000));
       const elapsed = diffMin >= 60 ? `${Math.floor(diffMin / 60)}h ${String(diffMin % 60).padStart(2, '0')}m` : `${diffMin}m`;
       const utcStr = tickDate.toISOString().slice(0, 16).replace('T', ' ');
-      const localStr = tickDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const localStr = tickDate.toLocaleTimeString(state.sectionLanguage || undefined, { hour: '2-digit', minute: '2-digit' });
       tickShort = `${localStr} (${elapsed})`;
       tickFull = (state.flightTranslations && state.flightTranslations.bgsTickInfo)
-        ? state.flightTranslations.bgsTickInfo.replace('{0}', utcStr).replace('{1}', localStr).replace('{2}', elapsed)
+        ? formatText(state.flightTranslations.bgsTickInfo, utcStr, localStr, elapsed)
         : `${utcStr} UTC (${localStr} · ${elapsed})`;
     }
   }
   if (gsLine) {
     gsLine.textContent = (state.flightTranslations && state.flightTranslations.galaxyServerStatus)
-      ? state.flightTranslations.galaxyServerStatus.replace('{0}', serverMsg).replace('{1}', tickShort)
+      ? formatText(state.flightTranslations.galaxyServerStatus, serverMsg, tickShort)
       : `Elite Servers: ${serverMsg} · BGS Tick: ${tickShort}`;
   }
   if (bgsLine) bgsLine.textContent = tickFull;
@@ -614,7 +765,7 @@ export function renderState(payload) {
       const wksTyp = Math.floor(bal / 15000000);
       const mosTyp = (wksTyp / 4.345).toFixed(1);
       fcRunway.textContent = (state.flightTranslations && state.flightTranslations.carrierUpkeepRunway)
-        ? state.flightTranslations.carrierUpkeepRunway.replace('{0}', formatCount(wksBase)).replace('{1}', formatCount(wksTyp)).replace('{2}', mosTyp)
+        ? formatText(state.flightTranslations.carrierUpkeepRunway, formatCount(wksBase), formatCount(wksTyp), mosTyp)
         : `~${wksBase} wks (5M/wk) · ~${wksTyp} wks / ${mosTyp} mos (15M/wk)`;
     } else {
       fcRunway.textContent = '';
@@ -625,15 +776,18 @@ export function renderState(payload) {
   if (fcCargoSec) {
     fcCargoSec.hidden = unifiedCarrier.length === 0;
     if (unifiedCarrier.length > 0) {
-      renderTableRows('webCarrierCargoTableBody', unifiedCarrier, [
-        item => item.Commodity,
-        item => item.StockDisplay || '—',
-        item => item.MarketSummary || '—',
-        item => item.OrderType || '—',
-        item => item.OrderQuantityDisplay || '—',
-        item => item.OriginSystem || '—',
-        item => item.DataSource || 'Cargo'
-      ], '');
+      const fcCargoSig = `${langKey}|` + unifiedCarrier.map(c => `${c.Commodity}:${c.StockDisplay}:${c.MarketSummary}:${c.OrderQuantityDisplay}`).join('|');
+      renderMemoized('webCarrierCargoTableBody', fcCargoSig, () => {
+        renderTableRows('webCarrierCargoTableBody', unifiedCarrier, [
+          item => item.Commodity,
+          item => item.StockDisplay || '—',
+          item => item.MarketSummary || '—',
+          item => item.OrderType || '—',
+          item => item.OrderQuantityDisplay || '—',
+          item => item.OriginSystem || '—',
+          item => item.DataSource || 'Cargo'
+        ], '');
+      });
     }
   }
   const fcServicesSec = document.getElementById('webCarrierServicesSection');
@@ -656,12 +810,12 @@ export function renderState(payload) {
     } else {
       edsmBadge.textContent = '';
     }
+    const safeInara = safeHttpsUrl(inaraUrl);
     if (inaraLink) {
-      const safeInara = safeHttpsUrl(inaraUrl);
       inaraLink.href = safeInara || '#';
       inaraLink.hidden = !safeInara;
     }
-    edsmCard.hidden = !edsmBadge.textContent && !inaraUrl;
+    edsmCard.hidden = !edsmBadge.textContent && !safeInara;
   }
   const galpediaCard = document.getElementById('webGalpediaCard');
   if (galpediaCard) {
@@ -710,7 +864,7 @@ export function renderState(payload) {
       }
       if (totalSell > 0) {
         notes.push((operations && operations.cargoMarketSummary)
-          ? operations.cargoMarketSummary.replace('{0}', formatCount(totalSell)).replace('{1}', formatCount(totalProfit)).replace('{2}', '')
+          ? formatText(operations.cargoMarketSummary, formatCount(totalSell), formatCount(totalProfit), '')
           : `${formatCount(totalSell)} CR (+${formatCount(totalProfit)} CR)`);
       }
     }
@@ -721,7 +875,7 @@ export function renderState(payload) {
         .map(c => `${c.Name} (${c.Count} t)`);
       if (matches.length > 0) {
         notes.push((operations && operations.cargoColonisationMatches)
-          ? operations.cargoColonisationMatches.replace('{0}', matches.join(', '))
+          ? formatText(operations.cargoColonisationMatches, matches.join(', '))
           : `★ ${matches.join(', ')}`);
       }
     }
@@ -756,7 +910,7 @@ export function renderState(payload) {
       const parts = [...bySys.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 5)
         .map(([sys, v]) => `${sys} (${v.count} · ${v.cr >= 1e6 ? (v.cr / 1e6).toFixed(1) + 'M CR' : formatCount(v.cr) + ' CR'}${v.tons > 0 ? ' · ' + v.tons + ' t' : ''})`);
       mGroupEl.textContent = (operations && operations.missionsBySystem)
-        ? operations.missionsBySystem.replace('{0}', parts.join('  |  '))
+        ? formatText(operations.missionsBySystem, parts.join('  |  '))
         : parts.join('  |  ');
       mGroupEl.hidden = false;
     } else {
@@ -770,7 +924,7 @@ export function renderState(payload) {
     }
     if (missing.length > 0) {
       mWarnEl.textContent = (operations && operations.missionsMissingCargo)
-        ? operations.missionsMissingCargo.replace('{0}', missing.slice(0, 4).join(', '))
+        ? formatText(operations.missionsMissingCargo, missing.slice(0, 4).join(', '))
         : `⚠ ${missing.slice(0, 4).join(', ')}`;
       mWarnEl.hidden = false;
     } else {
@@ -781,16 +935,25 @@ export function renderState(payload) {
   // Engineering Wishlist (live + interactive blueprint planner)
   const wishRows = Array.isArray(payload.engineeringWishlist) ? payload.engineeringWishlist : [];
   const bpSel = document.getElementById('webEngineeringBlueprint');
-  if (bpSel && Array.isArray(payload.engineeringCatalog) && bpSel.options.length === 0) {
-    bpSel.innerHTML = payload.engineeringCatalog.map(b => `<option value="${escapeHtml(b.Id || b.id || '')}">${escapeHtml(b.DisplayName || b.displayName || '')}</option>`).join('');
+  if (bpSel && Array.isArray(payload.engineeringCatalog)) {
+    const bpSig = `${langKey}|` + payload.engineeringCatalog.map(b => `${b.Id || b.id || ''}:${b.DisplayName || b.displayName || ''}`).join('|');
+    if (bpSig !== state.renderSigs.get('webEngineeringBlueprint')) {
+      state.renderSigs.set('webEngineeringBlueprint', bpSig);
+      const prevVal = bpSel.value;
+      bpSel.innerHTML = payload.engineeringCatalog.map(b => `<option value="${escapeHtml(b.Id || b.id || '')}">${escapeHtml(b.DisplayName || b.displayName || '')}</option>`).join('');
+      if (prevVal && [...bpSel.options].some(o => o.value === prevVal)) bpSel.value = prevVal;
+    }
   }
-  renderTableRows('webWishlistTableBody', wishRows, [
-    r => r.MaterialName,
-    r => r.Category,
-    r => formatCount(r.Required),
-    r => formatCount(r.Owned),
-    r => r.StatusDisplay
-  ], '');
+  const wishSig = `${langKey}|` + wishRows.map(r => `${r.MaterialName}:${r.Required}:${r.Owned}:${r.StatusDisplay}`).join('|');
+  renderMemoized('webWishlistTableBody', wishSig, () => {
+    renderTableRows('webWishlistTableBody', wishRows, [
+      r => r.MaterialName,
+      r => r.Category,
+      r => formatCount(r.Required),
+      r => formatCount(r.Owned),
+      r => r.StatusDisplay
+    ], '');
+  });
 
   // Mining filter sync
   const mTargetsEl = document.getElementById('webMiningTargets');
@@ -825,13 +988,16 @@ export function renderState(payload) {
   if (storedSec) {
     storedSec.hidden = ships.length === 0;
     if (ships.length > 0) {
-      renderTableRows('webStoredShipsTableBody', ships, [
-        x => x.ShipType,
-        x => x.ShipName || '---',
-        x => x.StarSystem || '---',
-        x => x.StationName || '---',
-        x => x.ValueDisplay || `${formatCount(x.Value)} CR`
-      ], '');
+      const shipsSig = `${langKey}|` + ships.map(x => `${x.ShipType}:${x.ShipName || ''}:${x.StarSystem || ''}:${x.StationName || ''}:${x.ValueDisplay || x.Value}`).join('|');
+      renderMemoized('webStoredShipsTableBody', shipsSig, () => {
+        renderTableRows('webStoredShipsTableBody', ships, [
+          x => x.ShipType,
+          x => x.ShipName || '---',
+          x => x.StarSystem || '---',
+          x => x.StationName || '---',
+          x => x.ValueDisplay || `${formatCount(x.Value)} CR`
+        ], '');
+      });
     }
   }
   const storedModsSec = document.getElementById('webStoredModulesSection');
@@ -839,26 +1005,32 @@ export function renderState(payload) {
   if (storedModsSec) {
     storedModsSec.hidden = storedMods.length === 0;
     if (storedMods.length > 0) {
-      renderTableRows('webStoredModulesTableBody', storedMods, [
-        m => m.DisplayName || m.Name,
-        m => m.Engineering || '—',
-        m => m.StarSystem || '---',
-        m => m.StationName || '---',
-        m => m.PriceDisplay || '—'
-      ], '');
+      const modsSig = `${langKey}|` + storedMods.map(m => `${m.DisplayName || m.Name}:${m.Engineering || ''}:${m.StarSystem || ''}:${m.StationName || ''}:${m.PriceDisplay || ''}`).join('|');
+      renderMemoized('webStoredModulesTableBody', modsSig, () => {
+        renderTableRows('webStoredModulesTableBody', storedMods, [
+          m => m.DisplayName || m.Name,
+          m => m.Engineering || '—',
+          m => m.StarSystem || '---',
+          m => m.StationName || '---',
+          m => m.PriceDisplay || '—'
+        ], '');
+      });
     }
   }
   const cgSec = document.getElementById('webCommunityGoalsSection');
   if (cgSec) {
     cgSec.hidden = cgs.length === 0;
     if (cgs.length > 0) {
-      renderTableRows('webCommunityGoalsTableBody', cgs, [
-        g => g.Title,
-        g => g.StarSystem || '---',
-        g => g.StationName || '---',
-        g => g.ProgressDisplay || formatCount(g.CurrentTotal),
-        g => g.ExpiryDisplay || '---'
-      ], '');
+      const cgsSig = `${langKey}|` + cgs.map(g => `${g.Title}:${g.StarSystem || ''}:${g.ProgressDisplay || g.CurrentTotal}:${g.ExpiryDisplay || ''}`).join('|');
+      renderMemoized('webCommunityGoalsTableBody', cgsSig, () => {
+        renderTableRows('webCommunityGoalsTableBody', cgs, [
+          g => g.Title,
+          g => g.StarSystem || '---',
+          g => g.StationName || '---',
+          g => g.ProgressDisplay || formatCount(g.CurrentTotal),
+          g => g.ExpiryDisplay || '---'
+        ], '');
+      });
     }
   }
   const capiCard = document.getElementById('webCapiSummaryCard');
@@ -886,126 +1058,49 @@ export function renderState(payload) {
     state.selectedGalnetIndex = 0;
   }
   if (galnetTbody) {
-    galnetTbody.innerHTML = '';
-    if (articles.length === 0) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 2;
-      td.style.color = 'var(--hud-muted)';
-      td.textContent = '---';
-      tr.appendChild(td);
-      galnetTbody.appendChild(tr);
-      if (galnetBodyEl) galnetBodyEl.textContent = '';
-    } else {
-      articles.forEach((art, idx) => {
+    const galnetArticlesSig = `${langKey}|` + articles.map(a => `${a.Date || ''}:${a.Title || ''}:${(a.Body || '').length}`).join('|');
+    const fullGalnetSig = `${galnetArticlesSig}|${state.selectedGalnetIndex}`;
+    renderMemoized('webGalnetTableBody', fullGalnetSig, () => {
+      galnetTbody.replaceChildren();
+      if (articles.length === 0) {
         const tr = document.createElement('tr');
-        tr.style.cursor = 'pointer';
-        tr.dataset.body = art.Body || '';
-        tr.dataset.title = art.Title || '';
-        tr.classList.toggle('current-system', idx === state.selectedGalnetIndex);
-        tr.onclick = () => {
-          state.selectedGalnetIndex = idx;
-          galnetTbody.querySelectorAll('tr').forEach((row, rowIdx) => row.classList.toggle('current-system', rowIdx === idx));
-          if (galnetBodyEl) galnetBodyEl.textContent = `${art.Title}\n(${art.Date})\n\n${art.Body || ''}`;
-        };
-        const tdDate = document.createElement('td');
-        tdDate.textContent = art.Date || '';
-        const tdTitle = document.createElement('td');
-        tdTitle.textContent = art.Title || '';
-        tr.appendChild(tdDate);
-        tr.appendChild(tdTitle);
+        const td = document.createElement('td');
+        td.colSpan = 2;
+        td.style.color = 'var(--hud-muted)';
+        td.textContent = '---';
+        tr.appendChild(td);
         galnetTbody.appendChild(tr);
-        if (idx === state.selectedGalnetIndex && galnetBodyEl) {
-          galnetBodyEl.textContent = `${art.Title}\n(${art.Date})\n\n${art.Body || ''}`;
-        }
-      });
-    }
-  }
-
-  function renderAlerts(payload) {
-    const alerts = payload.alerts || [];
-    const activeAlerts = payload.activeAlerts || [];
-    const bannerAlertIds = new Set(payload.bannerAlertIds || []);
-    const toastSec = Number(payload.alertToastDurationSeconds);
-    state.webAlertToastDurationMs = (Number.isFinite(toastSec) ? Math.min(15, Math.max(3, toastSec)) : 10) * 1000;
-
-    const activeBanner = document.getElementById('activeAlertBanner');
-    if (activeAlerts.length > 0) {
-      const current = activeAlerts[0];
-      state.activeAlertBannerTopId = current.Id || null;
-      const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
-      activeBanner.className = `alert-${severityName}`;
-      const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
-      const template = activeAlerts.length === 1 ? state.coreAlertTranslations.activeOne : state.coreAlertTranslations.activeMany;
-      document.getElementById('activeAlertBannerTitle').textContent = template.replace(/\{(\d+)\}/g, (_, index) => args[Number(index)]);
-      document.getElementById('activeAlertBannerMessage').textContent = current.Message || '';
-      activeBanner.hidden = false;
-    } else {
-      state.activeAlertBannerTopId = null;
-      activeBanner.hidden = true;
-    }
-
-    const list = document.getElementById('alertList');
-    list.replaceChildren();
-    const currentToast = alerts.find(alert => alert.Id === state.alertToastId);
-    if (currentToast && document.getElementById('alertToast').classList.contains('show')) {
-      document.getElementById('alertToastTitle').textContent = currentToast.Title || state.inputTranslations.alertFallback;
-      document.getElementById('alertToastMessage').textContent = currentToast.Message;
-    }
-    if (alerts.length === 0) {
-      list.textContent = state.dashboardTranslations.noAlerts;
-      state.hasAlertSnapshot = true;
-      return;
-    }
-
-    alerts.slice(0, 8).forEach(alert => {
-      const item = document.createElement('div');
-      const severity = ['information', 'warning', 'critical'][alert.Severity] || 'information';
-      item.className = `alert-item alert-${severity}`;
-      const heading = document.createElement('div');
-      heading.className = 'alert-item-title';
-      heading.textContent = alert.Title || state.inputTranslations.alertFallback;
-      const time = document.createElement('span');
-      time.className = 'alert-time';
-      time.textContent = new Date(alert.Timestamp).toLocaleTimeString(state.sectionLanguage);
-      heading.append(time);
-      const message = document.createElement('div');
-      message.className = 'alert-item-message';
-      message.textContent = alert.Message || '';
-      item.append(heading, message);
-      list.append(item);
-
-      if (!state.seenAlertIds.has(alert.Id)) {
-        state.seenAlertIds.add(alert.Id);
-        if (state.hasAlertSnapshot && alerts[0].Id === alert.Id && !bannerAlertIds.has(alert.AlertId))
-          showAlertToast(alert);
+        if (galnetBodyEl) galnetBodyEl.textContent = '';
+      } else {
+        articles.forEach((art, idx) => {
+          const tr = document.createElement('tr');
+          tr.style.cursor = 'pointer';
+          tr.dataset.body = art.Body || '';
+          tr.dataset.title = art.Title || '';
+          tr.classList.toggle('current-system', idx === state.selectedGalnetIndex);
+          tr.onclick = () => {
+            state.selectedGalnetIndex = idx;
+            state.renderSigs.set('webGalnetTableBody', `${galnetArticlesSig}|${idx}`);
+            galnetTbody.querySelectorAll('tr').forEach((row, rowIdx) => row.classList.toggle('current-system', rowIdx === idx));
+            if (galnetBodyEl) galnetBodyEl.textContent = `${art.Title}\n(${art.Date})\n\n${art.Body || ''}`;
+          };
+          const tdDate = document.createElement('td');
+          tdDate.textContent = art.Date || '';
+          const tdTitle = document.createElement('td');
+          tdTitle.textContent = art.Title || '';
+          tr.appendChild(tdDate);
+          tr.appendChild(tdTitle);
+          galnetTbody.appendChild(tr);
+          if (idx === state.selectedGalnetIndex && galnetBodyEl) {
+            galnetBodyEl.textContent = `${art.Title}\n(${art.Date})\n\n${art.Body || ''}`;
+          }
+        });
       }
     });
-    state.hasAlertSnapshot = true;
   }
 
-  function showAlertToast(alert) {
-    state.alertToastId = alert.Id;
-    document.getElementById('alertToastTitle').textContent = alert.Title || state.inputTranslations.alertFallback;
-    document.getElementById('alertToastMessage').textContent = alert.Message || '';
-    const toast = document.getElementById('alertToast');
-    const severity = ['information', 'warning', 'critical'][alert.Severity] || 'information';
-    toast.className = `alert-${severity}`;
-    toast.classList.add('show');
-    clearTimeout(state.alertToastTimer);
-    state.alertToastTimer = setTimeout(() => { toast.classList.remove('show'); state.alertToastId = null; }, state.webAlertToastDurationMs);
-  }
-
-  if (s.ThemeSecondaryHex) {
-    document.documentElement.style.setProperty('--hud-secondary', s.ThemeSecondaryHex);
-  }
-
-  function applyNavigationMenuPosition(position) {
-    const workspace = document.getElementById('workspace');
-    const allowedPositions = ['left', 'right', 'top', 'bottom'];
-    const safePosition = allowedPositions.includes(position) ? position : 'left';
-    workspace.classList.remove(...allowedPositions.map(value => `layout-${value}`));
-    workspace.classList.add(`layout-${safePosition}`);
+  if (isValidCssHexColor(s.ThemeSecondaryHex)) {
+    document.documentElement.style.setProperty('--hud-secondary', s.ThemeSecondaryHex.trim());
   }
 
   const hasSessionData = s.CommanderName && s.CommanderName !== 'CMDR DESCONOCIDO';
@@ -1053,24 +1148,21 @@ export function renderState(payload) {
       : s.JumpTargetIsScoopable
         ? state.flightTranslations.copilotJumpScoopable
         : state.flightTranslations.copilotJumpNonScoopable;
-    copilotItems.push(state.flightTranslations.copilotJumpTarget
-      .replace('{0}', s.JumpTargetSystem)
-      .replace('{1}', s.JumpTargetStarClass || '')
-      .replace('{2}', starNote));
+    copilotItems.push(formatText(state.flightTranslations.copilotJumpTarget, s.JumpTargetSystem, s.JumpTargetStarClass || '', starNote));
   }
   if (typeof s.ApproachBodyGravityG === 'number' && s.ApproachBodyGravityG >= 1.5) {
-    copilotItems.push(state.flightTranslations.copilotHighGravity.replace('{0}', oneDecimal(s.ApproachBodyGravityG)));
+    copilotItems.push(formatText(state.flightTranslations.copilotHighGravity, oneDecimal(s.ApproachBodyGravityG)));
   }
   if (s.HasLimpetController) {
     copilotItems.push(s.LimpetCount === 0
       ? state.flightTranslations.copilotNoLimpets
-      : state.flightTranslations.copilotLimpets.replace('{0}', s.LimpetCount));
+      : formatText(state.flightTranslations.copilotLimpets, s.LimpetCount));
   }
   if (typeof s.FsdHealthPercent === 'number') {
     if (s.FsdHealthPercent < 80)
-      copilotItems.push(state.flightTranslations.copilotFsdWear.replace('{0}', Math.round(s.FsdHealthPercent)));
+      copilotItems.push(formatText(state.flightTranslations.copilotFsdWear, Math.round(s.FsdHealthPercent)));
     else if (s.IsFsdSupercharged)
-      copilotItems.push(state.flightTranslations.copilotFsdSupercharged.replace('{0}', Math.round(s.FsdHealthPercent)));
+      copilotItems.push(formatText(state.flightTranslations.copilotFsdSupercharged, Math.round(s.FsdHealthPercent)));
   }
   if (s.SupercruiseOverdriveActive) copilotItems.push(state.flightTranslations.copilotScoActive);
   if (!s.Docked && !s.Landed && !s.Supercruise && s.HasStatusTelemetry) {
@@ -1078,7 +1170,7 @@ export function renderState(payload) {
     if (s.LandingGearDown) blockers.push(state.flightTranslations.gear);
     if (s.CargoScoopDeployed) blockers.push(state.flightTranslations.scoop);
     if (s.HardpointsDeployed) blockers.push(state.flightTranslations.hardpoints);
-    if (blockers.length > 0) copilotItems.push(state.flightTranslations.copilotBlockers.replace('{0}', blockers.join(', ')));
+    if (blockers.length > 0) copilotItems.push(formatText(state.flightTranslations.copilotBlockers, blockers.join(', ')));
   }
   document.getElementById('copilotTacticalStatus').textContent = copilotItems.length > 0
     ? copilotItems.join('  ·  ')
@@ -1091,17 +1183,17 @@ export function renderState(payload) {
     const pilotPart = target.PilotName ? ` · ${target.PilotName}${rankPart}` : '';
     document.getElementById('webTargetHeader').textContent = `${target.Ship}${pilotPart}`;
     const legal = target.IsWanted ? state.flightTranslations.targetWanted : (target.LegalStatus || state.flightTranslations.targetClean);
-    const bountyPart = target.Bounty > 0 ? ` · ${state.flightTranslations.targetBounty.replace('{0}', formatCount(target.Bounty))}` : '';
+    const bountyPart = target.Bounty > 0 ? ` · ${formatText(state.flightTranslations.targetBounty, formatCount(target.Bounty))}` : '';
     const factionPart = target.Faction ? ` · ${target.Faction}` : '';
     const stEl = document.getElementById('webTargetStatus');
     stEl.textContent = `${legal}${bountyPart}${factionPart}`;
     stEl.style.color = target.IsWanted ? 'var(--hud-danger)' : 'var(--hud-text)';
     const shTxt = target.ShieldHealth != null ? `${oneDecimal(target.ShieldHealth)}%` : '—';
     const huTxt = target.HullHealth != null ? `${oneDecimal(target.HullHealth)}%` : '—';
-    let vitals = state.flightTranslations.targetShieldHull.replace('{0}', shTxt).replace('{1}', huTxt);
+    let vitals = formatText(state.flightTranslations.targetShieldHull, shTxt, huTxt);
     if (target.Subsystem) {
       const subH = target.SubsystemHealth != null ? `${oneDecimal(target.SubsystemHealth)}%` : '—';
-      vitals += ` · ${state.flightTranslations.targetSubsystem.replace('{0}', target.Subsystem).replace('{1}', subH)}`;
+      vitals += ` · ${formatText(state.flightTranslations.targetSubsystem, target.Subsystem, subH)}`;
     }
     document.getElementById('webTargetVitals').textContent = vitals;
     targetBox.hidden = false;
@@ -1135,15 +1227,18 @@ export function renderState(payload) {
   document.getElementById('modulesPowerSummary').textContent = shipModules.length === 0
     ? state.flightTranslations.modulesWaiting
     : (byPrio.length > 0
-      ? state.flightTranslations.modulesPowerSummary.replace('{0}', totalPower.toFixed(2)).replace('{1}', byPrio.join(' · '))
-      : state.flightTranslations.modulesCount.replace('{0}', shipModules.length));
+      ? formatText(state.flightTranslations.modulesPowerSummary, totalPower.toFixed(2), byPrio.join(' · '))
+      : formatText(state.flightTranslations.modulesCount, shipModules.length));
   const ammoList = shipModules.filter(m => m.AmmoInClip != null || m.AmmoInHopper != null).slice(0, 8).map(m => `${m.DisplayName}: ${m.AmmoDisplay}`);
   document.getElementById('modulesAmmoSummary').textContent = ammoList.length > 0
-    ? state.flightTranslations.modulesAmmoSummary.replace('{0}', ammoList.join(' · '))
+    ? formatText(state.flightTranslations.modulesAmmoSummary, ammoList.join(' · '))
     : '';
-  renderTableRows('shipModulesTableBody', shipModules, [
-    m => m.Slot, m => m.DisplayName, m => m.HealthDisplay, m => m.PriorityDisplay, m => m.PowerDisplay, m => m.AmmoDisplay, m => m.Engineering || '—'
-  ], state.flightTranslations.modulesWaiting);
+  const modsSig = `${langKey}|${state.flightTranslations.modulesWaiting}|` + shipModules.map(m => `${m.Slot}:${m.DisplayName}:${m.HealthDisplay}:${m.PriorityDisplay}:${m.PowerDisplay}:${m.AmmoDisplay}:${m.Engineering || ''}`).join('|');
+  renderMemoized('shipModulesTableBody', modsSig, () => {
+    renderTableRows('shipModulesTableBody', shipModules, [
+      m => m.Slot, m => m.DisplayName, m => m.HealthDisplay, m => m.PriorityDisplay, m => m.PowerDisplay, m => m.AmmoDisplay, m => m.Engineering || '—'
+    ], state.flightTranslations.modulesWaiting);
+  });
 
   const shipLocker = s.ShipLockerInventory || [];
   document.getElementById('shipLockerStatus').textContent = shipLocker.length === 0
@@ -1155,9 +1250,12 @@ export function renderState(payload) {
   document.getElementById('engineersStatus').textContent = engineers.length === 0
     ? operations.engineersWaiting
     : formatOperation('engineersCount', engineers.length);
-  renderTableRows('engineersTableBody', engineers, [
-    e => e.Name, e => e.Progress || '—', e => e.RankDisplay || '—'
-  ], operations.engineersWaiting);
+  const engSig = `${langKey}|${operations.engineersWaiting}|` + engineers.map(e => `${e.Name}:${e.Progress || ''}:${e.RankDisplay || ''}`).join('|');
+  renderMemoized('engineersTableBody', engSig, () => {
+    renderTableRows('engineersTableBody', engineers, [
+      e => e.Name, e => e.Progress || '—', e => e.RankDisplay || '—'
+    ], operations.engineersWaiting);
+  });
 
   const asteroid = s.LastProspectedAsteroid;
   document.getElementById('webProspectorSummary').textContent = asteroid
@@ -1166,23 +1264,30 @@ export function renderState(payload) {
   const mining = s.MiningSession || {};
   const nonLimpet = Math.max(0, (s.CargoUsed || 0) - (s.LimpetCount || 0));
   const fillPct = s.CargoCapacity > 0 ? Math.min(100, Math.round(nonLimpet * 100 / s.CargoCapacity)) : 0;
-  document.getElementById('webMiningSessionStats').textContent = operations.miningSessionSummary
-    .replace('{0}', mining.TotalRefinedTons || 0)
-    .replace('{1}', oneDecimal(mining.TonsPerHour || 0))
-    .replace('{2}', mining.AsteroidsProspected || 0)
-    .replace('{3}', fillPct);
-  renderTableRows('miningRefinedTableBody', mining.RefinedByMineral || [], [
-    m => m.Mineral, m => formatCount(m.Tons)
-  ], operations.prospectorWaiting);
+  document.getElementById('webMiningSessionStats').textContent = formatText(
+    operations.miningSessionSummary,
+    mining.TotalRefinedTons || 0, oneDecimal(mining.TonsPerHour || 0), mining.AsteroidsProspected || 0, fillPct
+  );
+  const refinedRows = mining.RefinedByMineral || [];
+  const miningSig = `${langKey}|${operations.prospectorWaiting}|` + refinedRows.map(m => `${m.Mineral}:${m.Tons}`).join('|');
+  renderMemoized('miningRefinedTableBody', miningSig, () => {
+    renderTableRows('miningRefinedTableBody', refinedRows, [
+      m => m.Mineral, m => formatCount(m.Tons)
+    ], operations.prospectorWaiting);
+  });
 
   const combat = s.CombatSession || {};
-  document.getElementById('webCombatSessionStats').textContent = operations.combatSessionSummary
-    .replace('{0}', formatCount(combat.TotalKills || 0))
-    .replace('{1}', formatCount(combat.PendingCredits || 0))
-    .replace('{2}', formatCount(combat.CreditsPerHour || 0));
-  renderTableRows('combatFactionsTableBody', combat.ByFaction || [], [
-    f => f.Faction, f => formatCount(f.Kills), f => `${formatCount(f.PendingCredits)} CR`
-  ], operations.massacreEmpty);
+  document.getElementById('webCombatSessionStats').textContent = formatText(
+    operations.combatSessionSummary,
+    formatCount(combat.TotalKills || 0), formatCount(combat.PendingCredits || 0), formatCount(combat.CreditsPerHour || 0)
+  );
+  const combatFactions = combat.ByFaction || [];
+  const combatFacSig = `${langKey}|${operations.massacreEmpty}|` + combatFactions.map(f => `${f.Faction}:${f.Kills}:${f.PendingCredits}`).join('|');
+  renderMemoized('combatFactionsTableBody', combatFacSig, () => {
+    renderTableRows('combatFactionsTableBody', combatFactions, [
+      f => f.Faction, f => formatCount(f.Kills), f => `${formatCount(f.PendingCredits)} CR`
+    ], operations.massacreEmpty);
+  });
   const stacks = s.MassacreStacks || [];
   if (stacks.length === 0) {
     document.getElementById('webMassacreSummary').textContent = operations.massacreEmpty;
@@ -1195,27 +1300,32 @@ export function renderState(payload) {
     });
     const effKills = Object.values(byTarget).reduce((a, b) => a + b, 0);
     const totalR = stacks.reduce((a, m) => a + (m.TotalReward || 0), 0);
-    document.getElementById('webMassacreSummary').textContent = operations.massacreSummary
-      .replace('{0}', formatCount(totalM))
-      .replace('{1}', formatCount(effKills))
-      .replace('{2}', formatCount(totalR));
+    document.getElementById('webMassacreSummary').textContent = formatText(
+      operations.massacreSummary,
+      formatCount(totalM), formatCount(effKills), formatCount(totalR)
+    );
   }
-  renderTableRows('massacreStacksTableBody', stacks, [
-    m => m.IssuingFaction, m => m.TargetFaction, m => formatCount(m.MissionCount), m => formatCount(m.RequiredKills), m => `${formatCount(m.TotalReward)} CR`
-  ], operations.massacreEmpty);
+  const stacksSig = `${langKey}|${operations.massacreEmpty}|` + stacks.map(m => `${m.IssuingFaction}:${m.TargetFaction}:${m.MissionCount}:${m.RequiredKills}:${m.TotalReward}`).join('|');
+  renderMemoized('massacreStacksTableBody', stacksSig, () => {
+    renderTableRows('massacreStacksTableBody', stacks, [
+      m => m.IssuingFaction, m => m.TargetFaction, m => formatCount(m.MissionCount), m => formatCount(m.RequiredKills), m => `${formatCount(m.TotalReward)} CR`
+    ], operations.massacreEmpty);
+  });
 
   const sess = s.SessionStats || {};
   const netSign = (sess.NetCredits || 0) >= 0 ? '+' : '';
   const dashT = payload.dashboardTranslations || {};
   if (dashT.sessionStatsSummary) {
-    document.getElementById('webSessionStatsSummary').textContent = dashT.sessionStatsSummary
-      .replace('{0}', `${netSign}${formatCount(sess.NetCredits || 0)}`)
-      .replace('{1}', formatCount(sess.CreditsPerHour || 0))
-      .replace('{2}', formatCount(sess.SystemsVisited || 0))
-      .replace('{3}', oneDecimal(sess.TotalDistanceLy || 0))
-      .replace('{4}', formatCount(sess.BodiesScanned || 0))
-      .replace('{5}', formatCount(sess.OrganicsAnalysed || 0))
-      .replace('{6}', formatCount(sess.MissionsCompleted || 0));
+    document.getElementById('webSessionStatsSummary').textContent = formatText(
+      dashT.sessionStatsSummary,
+      `${netSign}${formatCount(sess.NetCredits || 0)}`,
+      formatCount(sess.CreditsPerHour || 0),
+      formatCount(sess.SystemsVisited || 0),
+      oneDecimal(sess.TotalDistanceLy || 0),
+      formatCount(sess.BodiesScanned || 0),
+      formatCount(sess.OrganicsAnalysed || 0),
+      formatCount(sess.MissionsCompleted || 0)
+    );
   }
 
   const noteCard = document.getElementById('webSystemNoteCard');
@@ -1224,75 +1334,55 @@ export function renderState(payload) {
   }
 
   document.getElementById('webPowerplaySummary').textContent = s.PowerplaySummary
-    ? state.flightTranslations.bgsPowerplay.replace('{0}', s.PowerplaySummary)
+    ? formatText(state.flightTranslations.bgsPowerplay, s.PowerplaySummary)
     : state.flightTranslations.bgsNoPowerplay;
   const unifiedFactions = Array.isArray(payload.unifiedFactions) ? payload.unifiedFactions : (s.SystemFactions || []);
-  renderTableRows('webSystemFactionsTableBody', unifiedFactions, [
-    f => f.DisplayName || f.Name,
-    f => f.InfluenceDisplay,
-    f => f.FactionState || '—',
-    f => f.SystemName || s.CurrentSystem || '—',
-    f => f.Government || '—',
-    f => f.ReputationDisplay || '—',
-    f => f.ActiveStates || '—',
-    f => f.PendingStates || '—',
-    f => f.DataSource || 'Journal'
-  ], state.flightTranslations.bgsNoPowerplay);
+  const bgsSig = `${langKey}|${s.CurrentSystem || ''}|${state.flightTranslations.bgsNoPowerplay}|` + unifiedFactions.map(f => `${f.DisplayName || f.Name}:${f.InfluenceDisplay}:${f.FactionState}:${f.ReputationDisplay}:${f.DataSource}`).join('|');
+  renderMemoized('webSystemFactionsTableBody', bgsSig, () => {
+    renderTableRows('webSystemFactionsTableBody', unifiedFactions, [
+      f => f.DisplayName || f.Name,
+      f => f.InfluenceDisplay,
+      f => f.FactionState || '—',
+      f => f.SystemName || s.CurrentSystem || '—',
+      f => f.Government || '—',
+      f => f.ReputationDisplay || '—',
+      f => f.ActiveStates || '—',
+      f => f.PendingStates || '—',
+      f => f.DataSource || 'Journal'
+    ], state.flightTranslations.bgsNoPowerplay);
+  });
 
   const routeLyEl = document.getElementById('webCarrierRouteLy');
   if (routeLyEl && !routeLyEl.dataset.tritiumBound) {
     routeLyEl.dataset.tritiumBound = '1';
-    routeLyEl.addEventListener('input', () => { if (state.lastPayload) renderState(state.lastPayload); });
+    routeLyEl.addEventListener('input', () => {
+      if (state.lastPayload?.state) renderCarrierTritium(state.lastPayload.state);
+    });
   }
-  const routeLy = parseFloat(routeLyEl?.value);
-  const tritEl = document.getElementById('webCarrierTritiumResult');
-  if (Number.isFinite(routeLy) && routeLy > 0) {
-    const clampedRouteLy = Math.min(routeLy, 100000);
-    const cap = s.Carrier?.Capacity || 0, free = s.Carrier?.FreeSpace || 0;
-    const usedCapacity = cap > 0 ? Math.max(0, cap - free) : (s.Carrier?.Cargo || 0);
-    const fuel = Math.max(0, s.Carrier?.Fuel || 0);
-    const initialExtraMass = usedCapacity + fuel;
-    const jumps = Math.ceil(clampedRouteLy / 500);
-    let rem = clampedRouteLy, totalT = 0, simFuel = fuel;
-    for (let i = 0; i < jumps; i++) {
-      const leg = Math.min(500, rem);
-      rem -= leg;
-      const stepCost = Math.round(5 + (leg / 8) * (1 + (usedCapacity + simFuel) / 25000));
-      totalT += stepCost;
-      simFuel = Math.max(0, simFuel - stepCost);
-    }
-    let depotJumps = 0, depotFuel = fuel;
-    while (depotFuel > 0) {
-      const legCost = Math.round(5 + (500 / 8) * (1 + (usedCapacity + depotFuel) / 25000));
-      if (depotFuel < legCost) break;
-      depotFuel -= legCost;
-      depotJumps++;
-    }
-    tritEl.textContent = state.flightTranslations.tritiumResult
-      .replace('{0}', jumps)
-      .replace('{1}', formatCount(totalT))
-      .replace('{2}', formatCount(fuel))
-      .replace('{3}', depotJumps)
-      .replace('{4}', formatCount(initialExtraMass));
-  } else {
-    tritEl.textContent = state.flightTranslations.tritiumPrompt;
-  }
+  renderCarrierTritium(s);
 
   const fcMats = s.CarrierMaterials || [];
   document.getElementById('webCarrierMaterialsStatus').textContent = fcMats.length === 0
     ? state.flightTranslations.fcMaterialsWaiting
-    : state.flightTranslations.fcMaterialsCount.replace('{0}', s.CarrierMaterialsStation || 'Carrier').replace('{1}', fcMats.length);
-  renderTableRows('webCarrierMaterialsTableBody', fcMats, [
-    m => m.DisplayName, m => `${formatCount(m.Price)} CR`, m => formatCount(m.Stock), m => formatCount(m.Demand)
-  ], state.flightTranslations.fcMaterialsWaiting);
+    : formatText(state.flightTranslations.fcMaterialsCount, s.CarrierMaterialsStation || 'Carrier', fcMats.length);
+  const fcMatsSig = `${langKey}|${state.flightTranslations.fcMaterialsWaiting}|` + fcMats.map(m => `${m.DisplayName}:${m.Price}:${m.Stock}:${m.Demand}`).join('|');
+  renderMemoized('webCarrierMaterialsTableBody', fcMatsSig, () => {
+    renderTableRows('webCarrierMaterialsTableBody', fcMats, [
+      m => m.DisplayName, m => `${formatCount(m.Price)} CR`, m => formatCount(m.Stock), m => formatCount(m.Demand)
+    ], state.flightTranslations.fcMaterialsWaiting);
+  });
 
   document.getElementById('surfaceLiveCoords').textContent = s.HasLatLong
     ? `${s.BodyName || s.CurrentSystem || '---'} · LAT: ${Number(s.Latitude).toFixed(4)}° · LON: ${Number(s.Longitude).toFixed(4)}° · ALT: ${oneDecimal(s.Altitude)} m · ${state.flightTranslations.heading}: ${Math.round(s.Heading)}°`
     : state.flightTranslations.noSurface;
   updateWebSurfaceGuidance(s);
-  renderTableRows('surfaceEventsTableBody', s.RecentSurfaceEvents || [], [
-    e => e.Timestamp, e => e.EventType, e => e.BodyName || '—', e => e.Details || '—', e => e.CoordinatesDisplay || '—'
-  ], state.flightTranslations.noSurface);
+  const surfEvents = s.RecentSurfaceEvents || [];
+  const surfSig = `${langKey}|${state.flightTranslations.noSurface}|` + surfEvents.map(e => `${e.Timestamp}:${e.EventType}:${e.BodyName || ''}:${e.CoordinatesDisplay || ''}`).join('|');
+  renderMemoized('surfaceEventsTableBody', surfSig, () => {
+    renderTableRows('surfaceEventsTableBody', surfEvents, [
+      e => e.Timestamp, e => e.EventType, e => e.BodyName || '—', e => e.Details || '—', e => e.CoordinatesDisplay || '—'
+    ], state.flightTranslations.noSurface);
+  });
 
   const matrixKey = `${state.sectionLanguage}:${s.RawFlags}`;
   if (matrixKey !== state.lastStatusMatrixKey) {
@@ -1335,87 +1425,99 @@ export function renderState(payload) {
     : state.flightTranslations.noSurface;
 
   const route = s.NavRoute || [];
-  let routeLabel = route.length > 0 ? state.flightTranslations.remaining.replace('{0}', Math.max(0, route.length - 1)) : state.flightTranslations.noRoute;
+  let routeLabel = route.length > 0 ? formatText(state.flightTranslations.remaining, Math.max(0, route.length - 1)) : state.flightTranslations.noRoute;
   if (route.length > 1) {
     if (s.RouteHasNoFuelStar)
       routeLabel += '  ·  ⚠ ' + state.flightTranslations.routeNoFuelStar;
     else if (typeof s.JumpsToNextFuelStar === 'number' && s.JumpsToNextFuelStar > 1)
-      routeLabel += '  ·  ' + state.flightTranslations.routeNextFuelStar.replace('{0}', s.JumpsToNextFuelStar);
+      routeLabel += '  ·  ' + formatText(state.flightTranslations.routeNextFuelStar, s.JumpsToNextFuelStar);
   }
   document.getElementById('routeCount').textContent = routeLabel;
-  renderTableRows('routeTableBody', route, [
-    r => r.Index, r => r.StarSystem, r => r.StarClass, r => r.IsFuelStar ? '✓' : '✕',
-    r => `${oneDecimal(r.StepDistanceLy)} ${text.lightYears}`,
-    r => `${oneDecimal(r.DistanceFromStartLy)} ${text.lightYears}`
-  ], state.flightTranslations.noRouteFile);
-  route.forEach((r, index) => {
-    const row = document.getElementById('routeTableBody').rows[index];
-    row.classList.toggle('current-system', !!r.IsCurrentSystem);
-    [0, 2, 3].forEach(column => row.cells[column].classList.add('route-centered'));
-    const indicator = document.createElement('span');
-    indicator.className = `route-fuel-indicator ${r.IsFuelStar ? 'route-fuel-yes' : 'route-fuel-no'}`;
-    indicator.textContent = r.IsFuelStar ? '✓' : '✕';
-    row.cells[3].replaceChildren(indicator);
+  const routeSig = `${langKey}|${state.flightTranslations.noRouteFile}|` + route.map(r => `${r.Index}:${r.StarSystem}:${r.StarClass}:${r.IsFuelStar}:${r.StepDistanceLy}:${r.IsCurrentSystem}`).join('|');
+  renderMemoized('routeTableBody', routeSig, () => {
+    renderTableRows('routeTableBody', route, [
+      r => r.Index, r => r.StarSystem, r => r.StarClass, r => r.IsFuelStar ? '✓' : '✕',
+      r => `${oneDecimal(r.StepDistanceLy)} ${text.lightYears}`,
+      r => `${oneDecimal(r.DistanceFromStartLy)} ${text.lightYears}`
+    ], state.flightTranslations.noRouteFile);
+    route.forEach((r, index) => {
+      const row = document.getElementById('routeTableBody').rows[index];
+      row.classList.toggle('current-system', !!r.IsCurrentSystem);
+      [0, 2, 3].forEach(column => row.cells[column].classList.add('route-centered'));
+      const indicator = document.createElement('span');
+      indicator.className = `route-fuel-indicator ${r.IsFuelStar ? 'route-fuel-yes' : 'route-fuel-no'}`;
+      indicator.textContent = r.IsFuelStar ? '✓' : '✕';
+      row.cells[3].replaceChildren(indicator);
+    });
+    if (route.length === 0) {
+      const emptyCell = document.querySelector('#routeTableBody td');
+      if (emptyCell) emptyCell.style.color = 'var(--hud-muted)';
+    }
   });
-  if (route.length === 0)
-    document.querySelector('#routeTableBody td').style.color = 'var(--hud-muted)';
 
   // Bodega
   const cargo = s.CargoInventory || [];
-  renderTableRows('cargoTableBody', cargo, [
-    item => item.DisplayName,
-    item => `${formatCount(item.Count)} T`,
-    (_, index) => view.cargoStates[index]
-  ], operations.cargoEmpty);
-  cargo.forEach((item, index) => {
-    const row = document.getElementById('cargoTableBody').rows[index];
-    if (!row) return;
-    row.cells[1].style.fontWeight = '700';
-    row.cells[1].style.color = 'var(--hud-accent)';
-    if (item.Stolen > 0) row.cells[2].style.color = 'var(--hud-danger)';
+  const cargoSig = `${langKey}|${operations.cargoEmpty}|` + cargo.map((c, idx) => `${c.DisplayName}:${c.Count}:${c.Stolen}:${view.cargoStates?.[idx] || ''}`).join('|');
+  renderMemoized('cargoTableBody', cargoSig, () => {
+    renderTableRows('cargoTableBody', cargo, [
+      item => item.DisplayName,
+      item => `${formatCount(item.Count)} T`,
+      (_, index) => view.cargoStates[index]
+    ], operations.cargoEmpty);
+    cargo.forEach((item, index) => {
+      const row = document.getElementById('cargoTableBody').rows[index];
+      if (!row) return;
+      row.cells[1].style.fontWeight = '700';
+      row.cells[1].style.color = 'var(--hud-accent)';
+      if (item.Stolen > 0) row.cells[2].style.color = 'var(--hud-danger)';
+    });
   });
 
   renderMaterials(s);
 
-  const missionsBody = document.getElementById('missionsTableBody');
-  missionsBody.replaceChildren();
   const missions = s.ActiveMissions || [];
   document.getElementById('missionsStatus').textContent = missions.length === 0
     ? operations.missionsEmpty
     : formatOperation('missionsWeb', missions.length, payload.missionExpiryWarningHours ?? 24, payload.missionExpiryCriticalHours ?? 1);
-  if (missions.length === 0) {
-    const row = document.createElement('tr');
-    const cell = document.createElement('td');
-    cell.colSpan = 6;
-    cell.textContent = operations.missionsNone;
-    row.append(cell);
-    missionsBody.append(row);
-  } else {
-    missions.forEach((mission, index) => {
+  const missionsSig = `${langKey}|${payload.missionExpiryWarningHours ?? 24}|${payload.missionExpiryCriticalHours ?? 1}|${operations.missionsNone}|` +
+    missions.map((m, idx) => `${m.MissionId || m.Name}:${view.missions?.[idx]?.remaining || ''}:${m.ObjectiveDisplay || ''}`).join('|');
+  renderMemoized('missionsTableBody', missionsSig, () => {
+    const missionsBody = document.getElementById('missionsTableBody');
+    missionsBody.replaceChildren();
+    if (missions.length === 0) {
       const row = document.createElement('tr');
-      const mv = (view.missions && view.missions[index]) || {};
-      const expiry = mission.Expiry ? new Date(mission.Expiry) : null;
-      const remainingMs = expiry ? expiry.getTime() - Date.now() : null;
-      const values = [
-        mv.name || mission.LocalisedName || mission.Name || '',
-        mission.DestinationSystem,
-        mission.DestinationStation,
-        mission.ObjectiveDisplay,
-        mv.expiry || '',
-        mv.remaining || ''
-      ];
-      values.forEach(value => {
-        const cell = document.createElement('td');
-        cell.textContent = value ?? '';
-        row.append(cell);
-      });
-      if (remainingMs !== null && remainingMs <= (payload.missionExpiryCriticalHours ?? 1) * 3600000)
-        row.style.color = 'var(--hud-danger)';
-      else if (remainingMs !== null && remainingMs <= (payload.missionExpiryWarningHours ?? 24) * 3600000)
-        row.style.color = 'var(--hud-secondary)';
+      const cell = document.createElement('td');
+      cell.colSpan = 6;
+      cell.textContent = operations.missionsNone;
+      row.append(cell);
       missionsBody.append(row);
-    });
-  }
+    } else {
+      missions.forEach((mission, index) => {
+        const row = document.createElement('tr');
+        const mv = (view.missions && view.missions[index]) || {};
+        const expiry = mission.Expiry ? new Date(mission.Expiry) : null;
+        const remainingMs = expiry ? expiry.getTime() - Date.now() : null;
+        const values = [
+          mv.name || mission.LocalisedName || mission.Name || '',
+          mission.DestinationSystem,
+          mission.DestinationStation,
+          mission.ObjectiveDisplay,
+          mv.expiry || '',
+          mv.remaining || ''
+        ];
+        values.forEach(value => {
+          const cell = document.createElement('td');
+          cell.textContent = value ?? '';
+          row.append(cell);
+        });
+        if (remainingMs !== null && remainingMs <= (payload.missionExpiryCriticalHours ?? 1) * 3600000)
+          row.style.color = 'var(--hud-danger)';
+        else if (remainingMs !== null && remainingMs <= (payload.missionExpiryWarningHours ?? 24) * 3600000)
+          row.style.color = 'var(--hud-secondary)';
+        missionsBody.append(row);
+      });
+    }
+  });
 
   // Diario
   const events = view.journalEvents;
@@ -1423,18 +1525,18 @@ export function renderState(payload) {
   const exploration = state.explorationTranslations;
   document.getElementById('explorationBodiesStatus').textContent = explorationBodies.length === 0
     ? exploration.empty
-    : exploration.bodyCount.replace('{0}', explorationBodies.length).replace('{1}', explorationBodies[0].SystemName);
+    : formatText(exploration.bodyCount, explorationBodies.length, explorationBodies[0].SystemName);
   const portfolioEl = document.getElementById('explorationPortfolio');
   const summaryParts = [];
   if (typeof s.SystemTotalBodies === 'number' && s.SystemTotalBodies > 0) {
     summaryParts.push(s.SystemAllBodiesFound
-      ? exploration.fssProgressComplete.replace('{0}', s.SystemTotalBodies)
-      : exploration.fssProgress.replace('{0}', s.SystemScannedBodies || 0).replace('{1}', s.SystemTotalBodies));
+      ? formatText(exploration.fssProgressComplete, s.SystemTotalBodies)
+      : formatText(exploration.fssProgress, s.SystemScannedBodies || 0, s.SystemTotalBodies));
   }
   if ((s.UnsoldCartographyCredits || 0) > 0 || (s.UnsoldExobiologyCredits || 0) > 0) {
     summaryParts.push(exploration.unsoldPortfolio
-      .replace('{0:N0}', Number(s.UnsoldCartographyCredits || 0).toLocaleString(state.sectionLanguage))
-      .replace('{1:N0}', Number(s.UnsoldExobiologyCredits || 0).toLocaleString(state.sectionLanguage)));
+      .replace('{0:N0}', () => Number(s.UnsoldCartographyCredits || 0).toLocaleString(state.sectionLanguage))
+      .replace('{1:N0}', () => Number(s.UnsoldExobiologyCredits || 0).toLocaleString(state.sectionLanguage)));
   }
   portfolioEl.textContent = summaryParts.join('  ·  ');
   portfolioEl.hidden = summaryParts.length === 0;
@@ -1445,12 +1547,12 @@ export function renderState(payload) {
     const pct = exo.RequiredDistanceMeters > 0
       ? Math.max(0, Math.min(100, (exo.CurrentDistanceMeters / exo.RequiredDistanceMeters) * 100))
       : 0;
-    document.getElementById('exoTrackerTitle').textContent = exploration.exoTrackerTitle
-      .replace('{0}', exo.Species || exploration.organicSpeciesFallback)
-      .replace('{1}', exo.SamplesCollected);
+    document.getElementById('exoTrackerTitle').textContent = formatText(
+      exploration.exoTrackerTitle, exo.Species || exploration.organicSpeciesFallback, exo.SamplesCollected
+    );
     document.getElementById('exoTrackerDist').textContent = (exo.CanSampleNext ? exploration.exoTrackerReady : exploration.exoTrackerDistance)
-      .replace('{0:N0}', Math.round(exo.CurrentDistanceMeters || 0).toLocaleString(state.sectionLanguage))
-      .replace('{1:N0}', Number(exo.RequiredDistanceMeters || 500).toLocaleString(state.sectionLanguage));
+      .replace('{0:N0}', () => Math.round(exo.CurrentDistanceMeters || 0).toLocaleString(state.sectionLanguage))
+      .replace('{1:N0}', () => Number(exo.RequiredDistanceMeters || 500).toLocaleString(state.sectionLanguage));
     document.getElementById('exoTrackerBar').style.width = pct + '%';
     exoCard.hidden = false;
     renderWebExoRadar(exo);
@@ -1458,67 +1560,72 @@ export function renderState(payload) {
     exoCard.hidden = true;
   }
   renderWebSystemMap(payload.systemMap);
-  const explorationBodiesBody = document.getElementById('explorationBodiesTableBody');
-  explorationBodiesBody.replaceChildren();
-  if (explorationBodies.length === 0) {
-    const row = document.createElement('tr');
-    const cell = document.createElement('td');
-    cell.colSpan = 18;
-    cell.textContent = exploration.emptyTable;
-    row.append(cell);
-    explorationBodiesBody.append(row);
-  } else {
-    explorationBodies.forEach((body, index) => {
+  const bodiesSig = `${langKey}|${exploration.emptyTable}|` + explorationBodies.map((b, i) =>
+    `${b.BodyName}:${b.HierarchyName || ''}:${b.WasDiscovered}:${b.WasMapped}:${b.AnalysedSpeciesDisplay || ''}:${b.DataSource || ''}:${view.explorationBodies?.[i]?.Estimate || ''}:${b.BiologicalSignalCount || 0}`
+  ).join('|');
+  renderMemoized('explorationBodiesTableBody', bodiesSig, () => {
+    const explorationBodiesBody = document.getElementById('explorationBodiesTableBody');
+    explorationBodiesBody.replaceChildren();
+    if (explorationBodies.length === 0) {
       const row = document.createElement('tr');
-      const presentation = (view.explorationBodies && view.explorationBodies[index]) || {};
-      [
-        body.HierarchyName || body.BodyName,
-        body.BodyType,
-        presentation.Radius,
-        presentation.Gravity,
-        presentation.Temperature,
-        body.AtmosphereDisplay,
-        presentation.Materials,
-        presentation.Composition,
-        presentation.AtmosphereComposition,
-        presentation.Orbital,
-        body.RingsDisplay,
-        presentation.Interest,
-        body.GenusesDisplay,
-        body.AnalysedSpeciesDisplay
-      ].forEach(value => {
-        const cell = document.createElement('td');
-        cell.textContent = value || '—';
-        row.append(cell);
-      });
-      [
-        body.WasDiscovered,
-        body.WasMapped
-      ].forEach((value, index) => {
-        const cell = document.createElement('td');
-        const indicator = document.createElement('span');
-        indicator.className = 'exploration-status';
-        indicator.textContent = value === true ? '✓' : value === false ? '✗' : '—';
-        indicator.style.color = value === true
-          ? 'var(--hud-ok)'
-          : value === false
-            ? 'var(--hud-danger)'
-            : 'var(--hud-muted)';
-        indicator.title = index === 0 ? presentation.Discovery : presentation.Mapping;
-        cell.append(indicator);
-        row.append(cell);
-      });
-      const estimateCell = document.createElement('td');
-      estimateCell.textContent = presentation.Estimate;
-      row.append(estimateCell);
-      const sourceCell = document.createElement('td');
-      sourceCell.textContent = body.DataSource || 'Local';
-      if (body.DataSource === 'Spansh') sourceCell.style.color = 'var(--hud-muted)';
-      else if (body.DataSource === 'Local+Spansh') sourceCell.style.color = 'var(--hud-ok)';
-      row.append(sourceCell);
+      const cell = document.createElement('td');
+      cell.colSpan = 18;
+      cell.textContent = exploration.emptyTable;
+      row.append(cell);
       explorationBodiesBody.append(row);
-    });
-  }
+    } else {
+      explorationBodies.forEach((body, index) => {
+        const row = document.createElement('tr');
+        const presentation = (view.explorationBodies && view.explorationBodies[index]) || {};
+        [
+          body.HierarchyName || body.BodyName,
+          body.BodyType,
+          presentation.Radius,
+          presentation.Gravity,
+          presentation.Temperature,
+          body.AtmosphereDisplay,
+          presentation.Materials,
+          presentation.Composition,
+          presentation.AtmosphereComposition,
+          presentation.Orbital,
+          body.RingsDisplay,
+          presentation.Interest,
+          body.GenusesDisplay,
+          body.AnalysedSpeciesDisplay
+        ].forEach(value => {
+          const cell = document.createElement('td');
+          cell.textContent = value || '—';
+          row.append(cell);
+        });
+        [
+          body.WasDiscovered,
+          body.WasMapped
+        ].forEach((value, idx) => {
+          const cell = document.createElement('td');
+          const indicator = document.createElement('span');
+          indicator.className = 'exploration-status';
+          indicator.textContent = value === true ? '✓' : value === false ? '✗' : '—';
+          indicator.style.color = value === true
+            ? 'var(--hud-ok)'
+            : value === false
+              ? 'var(--hud-danger)'
+              : 'var(--hud-muted)';
+          indicator.title = idx === 0 ? presentation.Discovery : presentation.Mapping;
+          cell.append(indicator);
+          row.append(cell);
+        });
+        const estimateCell = document.createElement('td');
+        estimateCell.textContent = presentation.Estimate;
+        row.append(estimateCell);
+        const sourceCell = document.createElement('td');
+        sourceCell.textContent = body.DataSource || 'Local';
+        if (body.DataSource === 'Spansh') sourceCell.style.color = 'var(--hud-muted)';
+        else if (body.DataSource === 'Local+Spansh') sourceCell.style.color = 'var(--hud-ok)';
+        row.append(sourceCell);
+        explorationBodiesBody.append(row);
+      });
+    }
+  });
 
   const explorationEvents = new Set([
     'FSSDiscoveryScan',
@@ -1531,23 +1638,34 @@ export function renderState(payload) {
   ]);
   const milestones = events.filter(ev => explorationEvents.has(ev.EventType));
   const eventColumns = [ev => ev.Timestamp, ev => ev.EventType, ev => ev.Summary];
-  renderTableRows('explorationTableBody', milestones, eventColumns, exploration.milestonesEmpty);
-  if (!state.webViewingHistoricalJournal) {
-    state.webCurrentJournalEvents = events;
-    renderTableRows('journalTableBody', events, eventColumns, exploration.journalEmpty);
-  }
-  if (!state.webJournalFilesLoaded) {
-    state.webJournalFilesLoaded = true;
-    refreshWebJournalFiles();
-  }
-  for (const id of ['explorationTableBody', 'journalTableBody']) {
-    for (const row of document.getElementById(id).rows) {
+  const milestonesSig = `${langKey}|${exploration.milestonesEmpty}|` + milestones.map(e => `${e.Timestamp}:${e.EventType}:${e.Summary}`).join('|');
+  renderMemoized('explorationTableBody', milestonesSig, () => {
+    renderTableRows('explorationTableBody', milestones, eventColumns, exploration.milestonesEmpty);
+    for (const row of document.getElementById('explorationTableBody').rows) {
       if (row.cells.length !== 3) continue;
       row.cells[0].style.fontFamily = 'Consolas,monospace';
       row.cells[0].style.color = 'var(--hud-muted)';
       row.cells[1].style.color = 'var(--hud-accent)';
       row.cells[1].style.fontWeight = '700';
     }
+  });
+  if (!state.webViewingHistoricalJournal) {
+    state.webCurrentJournalEvents = events;
+    const journalSig = `${langKey}|${exploration.journalEmpty}|` + events.map(e => `${e.Timestamp}:${e.EventType}:${e.Summary}`).join('|');
+    renderMemoized('journalTableBody', journalSig, () => {
+      renderTableRows('journalTableBody', events, eventColumns, exploration.journalEmpty);
+      for (const row of document.getElementById('journalTableBody').rows) {
+        if (row.cells.length !== 3) continue;
+        row.cells[0].style.fontFamily = 'Consolas,monospace';
+        row.cells[0].style.color = 'var(--hud-muted)';
+        row.cells[1].style.color = 'var(--hud-accent)';
+        row.cells[1].style.fontWeight = '700';
+      }
+    });
+  }
+  if (!state.webJournalFilesLoaded) {
+    state.webJournalFilesLoaded = true;
+    refreshWebJournalFiles();
   }
 
   const autoCtxEl = document.getElementById('webAutoContextDeck');
@@ -1583,20 +1701,25 @@ export function renderMarket(payload) {
     (!search || [item.Name, item.DisplayName].some(value => (value || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) &&
     (!category || marketCategoryKey(item) === category));
   document.getElementById('marketFilterStatus').textContent =
-    state.operationsTranslations.filterCount.replace('{0}', filtered.length).replace('{1}', items.length);
-  renderTableRows('marketTableBody', filtered, [
-    row => row.item.DisplayName,
-    row => row.item.DisplayCategory,
-    row => `${formatCount(row.item.BuyPrice)} CR`,
-    row => `${formatCount(row.item.SellPrice)} CR`,
-    row => `${formatCount(row.item.MeanPrice)} CR`,
-    row => formatCount(row.item.Stock),
-    row => row.item.StockBracket > 0 ? row.item.StockBracket : '—',
-    row => formatCount(row.item.Demand),
-    row => row.item.DemandBracket > 0 ? row.item.DemandBracket : '—',
-    row => row.item.ColonisationNeeded > 0 ? `🏗 ${formatCount(row.item.ColonisationNeeded)} t` : '—',
-    row => payload.operationsView.marketFlags[row.index]
-  ], items.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.marketEmpty);
+    formatText(state.operationsTranslations.filterCount, filtered.length, items.length);
+  const marketEmptyText = items.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.marketEmpty;
+  const marketSig = `${state.sectionLanguage}|${search}|${category}|${marketEmptyText}|` +
+    filtered.map(({ item, index }) => `${item.Name}:${item.BuyPrice}:${item.SellPrice}:${item.Stock}:${item.ColonisationNeeded}:${payload.operationsView.marketFlags?.[index] || ''}`).join('|');
+  renderMemoized('marketTableBody', marketSig, () => {
+    renderTableRows('marketTableBody', filtered, [
+      row => row.item.DisplayName,
+      row => row.item.DisplayCategory,
+      row => `${formatCount(row.item.BuyPrice)} CR`,
+      row => `${formatCount(row.item.SellPrice)} CR`,
+      row => `${formatCount(row.item.MeanPrice)} CR`,
+      row => formatCount(row.item.Stock),
+      row => row.item.StockBracket > 0 ? row.item.StockBracket : '—',
+      row => formatCount(row.item.Demand),
+      row => row.item.DemandBracket > 0 ? row.item.DemandBracket : '—',
+      row => row.item.ColonisationNeeded > 0 ? `🏗 ${formatCount(row.item.ColonisationNeeded)} t` : '—',
+      row => payload.operationsView.marketFlags[row.index]
+    ], marketEmptyText);
+  });
 }
 
 export function renderProfile(payload) {
@@ -1623,7 +1746,7 @@ export function renderProfile(payload) {
   }
   const rows = payload.operationsView.profile;
   document.getElementById('profileStatus').textContent = rows.length
-    ? state.operationsTranslations.profileCount.replace('{0}', rows.length) : state.operationsTranslations.profileWaiting;
+    ? formatText(state.operationsTranslations.profileCount, rows.length) : state.operationsTranslations.profileWaiting;
   updateFilterCategories('profileCategoryFilter', rows.map(row => [filterCategoryKey(row.CategoryId), row.Category]));
   const search = document.getElementById('profileSearch').value.trim().toLocaleLowerCase(state.sectionLanguage);
   const category = document.getElementById('profileCategoryFilter').value;
@@ -1632,23 +1755,27 @@ export function renderProfile(payload) {
       .some(value => (value || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) &&
     (!category || filterCategoryKey(row.CategoryId) === category));
   document.getElementById('profileFilterStatus').textContent =
-    state.operationsTranslations.filterCount.replace('{0}', filtered.length).replace('{1}', rows.length);
-  renderTableRows('commanderProfileTableBody', filtered, [
-    item => item.Category, item => item.Name, item => item.Value
-  ], rows.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.profileEmpty);
+    formatText(state.operationsTranslations.filterCount, filtered.length, rows.length);
+  const profEmptyText = rows.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.profileEmpty;
+  const profSig = `${state.sectionLanguage}|${search}|${category}|${profEmptyText}|` +
+    filtered.map(r => `${r.Category}:${r.Name}:${r.Value}`).join('|');
+  renderMemoized('commanderProfileTableBody', profSig, () => {
+    renderTableRows('commanderProfileTableBody', filtered, [
+      item => item.Category, item => item.Name, item => item.Value
+    ], profEmptyText);
+  });
 }
 
 export function renderMaterials(telemetryState) {
   const body = document.getElementById('materialsTableBody');
   const materials = telemetryState.MaterialsInventory || [];
-  body.replaceChildren();
 
   const text = state.materialTranslations;
   document.getElementById('materialsStatus').textContent = !telemetryState.HasMaterialsTelemetry
     ? text.waiting
     : materials.length === 0
       ? text.empty
-      : text.inventory.replace('{0}', materials.length);
+      : formatText(text.inventory, materials.length);
 
   const search = document.getElementById('materialSearch').value.trim().toLocaleLowerCase();
   const category = document.getElementById('materialCategoryFilter').value;
@@ -1667,62 +1794,113 @@ export function renderMaterials(telemetryState) {
   });
 
   document.getElementById('materialsFilterStatus').textContent =
-    text.filtered.replace('{0}', filtered.length).replace('{1}', materials.length);
+    formatText(text.filtered, filtered.length, materials.length);
 
-  if (!telemetryState.HasMaterialsTelemetry || materials.length === 0 || filtered.length === 0) {
-    const row = document.createElement('tr');
-    const cell = document.createElement('td');
-    cell.colSpan = 5;
-    cell.textContent = !telemetryState.HasMaterialsTelemetry
-      ? text.unavailable
-      : materials.length === 0
-        ? text.emptyInventory
-        : text.noMatches;
-    row.append(cell);
-    body.append(row);
-    return;
-  }
-
-  const categoryNames = new Map([
-    ['En bruto', text.raw], ['Manufacturados', text.manufactured], ['Datos codificados', text.encoded]
-  ]);
-  filtered.forEach(material => {
-    const row = document.createElement('tr');
-    row.style.cursor = 'pointer';
-    if (state.webSelectedMaterialId && material.Id === state.webSelectedMaterialId)
-      row.classList.add('current-system');
-    row.addEventListener('click', () => {
-      state.webSelectedMaterialId = material.Id;
-      body.querySelectorAll('tr').forEach(r => r.classList.remove('current-system'));
-      row.classList.add('current-system');
-    });
-    const values = [
-      material.DisplayName,
-      categoryNames.get(material.Category) ?? material.Category,
-      [text.unclassified, text.veryCommon, text.common, text.standard, text.rare, text.veryRare][material.Grade] ?? text.unclassified,
-      material.CountWithCapacityDisplay || material.Count,
-      material.WishlistDisplay || '—'
-    ];
-    values.forEach(value => {
+  const matsSigBase = `${state.sectionLanguage}|${!!telemetryState.HasMaterialsTelemetry}|${search}|${category}|${rarity}|` +
+    filtered.map(m => `${m.Id}:${m.CountWithCapacityDisplay || m.Count}:${m.WishlistDisplay || ''}`).join('|');
+  const matsSig = `${matsSigBase}|sel:${state.webSelectedMaterialId || ''}`;
+  renderMemoized('materialsTableBody', matsSig, () => {
+    body.replaceChildren();
+    if (!telemetryState.HasMaterialsTelemetry || materials.length === 0 || filtered.length === 0) {
+      const row = document.createElement('tr');
       const cell = document.createElement('td');
-      cell.textContent = value ?? '';
+      cell.colSpan = 5;
+      cell.textContent = !telemetryState.HasMaterialsTelemetry
+        ? text.unavailable
+        : materials.length === 0
+          ? text.emptyInventory
+          : text.noMatches;
       row.append(cell);
+      body.append(row);
+      return;
+    }
+
+    const categoryNames = new Map([
+      ['En bruto', text.raw], ['Manufacturados', text.manufactured], ['Datos codificados', text.encoded]
+    ]);
+    filtered.forEach(material => {
+      const row = document.createElement('tr');
+      row.style.cursor = 'pointer';
+      if (state.webSelectedMaterialId && material.Id === state.webSelectedMaterialId)
+        row.classList.add('current-system');
+      row.addEventListener('click', () => {
+        state.webSelectedMaterialId = material.Id;
+        state.renderSigs.set('materialsTableBody', `${matsSigBase}|sel:${material.Id}`);
+        body.querySelectorAll('tr').forEach(r => r.classList.remove('current-system'));
+        row.classList.add('current-system');
+      });
+      const values = [
+        material.DisplayName,
+        categoryNames.get(material.Category) ?? material.Category,
+        [text.unclassified, text.veryCommon, text.common, text.standard, text.rare, text.veryRare][material.Grade] ?? text.unclassified,
+        material.CountWithCapacityDisplay || material.Count,
+        material.WishlistDisplay || '—'
+      ];
+      values.forEach(value => {
+        const cell = document.createElement('td');
+        cell.textContent = value ?? '';
+        row.append(cell);
+      });
+      body.append(row);
     });
-    body.append(row);
   });
 }
 
-
+function patchDeckButtonVisuals(button, b) {
+  button._deckBtn = b;
+  const confirmPending = (state.webDeckConfirmPending.get(b.Id) || 0) > Date.now();
+  const safeAccent = isValidCssHexColor(b.AccentHex) ? b.AccentHex.trim() : '';
+  if (confirmPending) {
+    button.style.borderColor = '#EF4444';
+    button.style.background = '';
+    button.style.borderWidth = '2px';
+  } else if (b.IsActive) {
+    button.style.borderColor = '#22C55E';
+    button.style.background = 'rgba(34,197,94,0.22)';
+    button.style.borderWidth = '2px';
+  } else if (safeAccent) {
+    button.style.borderColor = safeAccent;
+    button.style.background = '';
+    button.style.borderWidth = '2px';
+  } else {
+    button.style.borderColor = '';
+    button.style.background = '';
+    button.style.borderWidth = '';
+  }
+  const bindSpan = button.querySelector('.deck-bind');
+  if (bindSpan) {
+    bindSpan.textContent = b.IsActive ? `● ON · ${b.FormattedBind}` : b.FormattedBind;
+    bindSpan.style.color = b.IsActive ? '#22C55E' : '';
+  }
+}
 
 export function renderCustomDeckTabs(tabs) {
   const search = document.getElementById('deckSearch').value.trim().toLocaleLowerCase();
-  const renderKey = JSON.stringify([state.sectionLanguage, 'customTabs', tabs, search]);
-  if (renderKey === state.lastDeckRenderKey) return;
-  state.lastDeckRenderKey = renderKey;
-
+  const layoutKey = JSON.stringify([
+    state.sectionLanguage,
+    'customTabs',
+    search,
+    (tabs || []).map(t => [
+      t.Id, t.Name, t.Icon, !!t.IsFavoritesTab,
+      (t.Buttons || []).map(b => [b.Id, b.Label, b.Icon, b.ActionId, b.FormattedBind, b.AccentHex, !!b.IsFavorite, !!b.RequireConfirmation, b.SizeScale])
+    ])
+  ]);
   const container = document.getElementById('deckContainer');
+  if (layoutKey === state.lastDeckRenderKey) {
+    const activeById = new Map();
+    for (const tab of (tabs || [])) {
+      for (const b of (tab.Buttons || [])) activeById.set(b.Id, b);
+    }
+    container.querySelectorAll('button[data-deck-btn-id]').forEach(button => {
+      const b = activeById.get(button.dataset.deckBtnId);
+      if (b) patchDeckButtonVisuals(button, b);
+    });
+    return;
+  }
+  state.lastDeckRenderKey = layoutKey;
+
   container.replaceChildren();
-  state.webDeckConfirmPending.clear();
+  const visibleConfirmIds = new Set();
   let renderedCount = 0;
 
   for (const tab of tabs) {
@@ -1744,23 +1922,17 @@ export function renderCustomDeckTabs(tabs) {
     grid.style.gap = '8px';
 
     for (const b of items) {
+      visibleConfirmIds.add(b.Id);
       const scale = Math.max(0.5, Math.min(4.0, Number(b.SizeScale || 1.0)));
       const btnW = Math.max(88, Math.min(680, Math.round(156 * scale)));
       const btnH = Math.max(72, Math.min(185, Math.round(88 * (0.70 + scale * 0.30))));
 
       const button = document.createElement('button');
       button.className = 'deck-button';
+      button.dataset.deckBtnId = b.Id;
       button.style.flex = `0 1 ${btnW}px`;
       button.style.minWidth = `${Math.min(btnW, 130)}px`;
       button.style.minHeight = `${btnH}px`;
-      if (b.IsActive) {
-        button.style.borderColor = '#22C55E';
-        button.style.background = 'rgba(34,197,94,0.22)';
-        button.style.borderWidth = '2px';
-      } else if (b.AccentHex) {
-        button.style.borderColor = b.AccentHex;
-        button.style.borderWidth = '2px';
-      }
 
       const iconSpan = document.createElement('span');
       iconSpan.className = 'deck-icon';
@@ -1770,38 +1942,43 @@ export function renderCustomDeckTabs(tabs) {
       titleSpan.textContent = b.Label || b.ActionId;
       const bindSpan = document.createElement('span');
       bindSpan.className = 'deck-bind';
-      bindSpan.textContent = b.IsActive ? `● ON · ${b.FormattedBind}` : b.FormattedBind;
-      if (b.IsActive) bindSpan.style.color = '#22C55E';
       button.append(iconSpan, titleSpan, bindSpan);
+      patchDeckButtonVisuals(button, b);
 
       button.addEventListener('click', () => {
-        if (b.RequireConfirmation) {
+        const curBtn = button._deckBtn || b;
+        if (curBtn.RequireConfirmation) {
           const now = Date.now();
-          const exp = state.webDeckConfirmPending.get(b.Id) || 0;
+          const exp = state.webDeckConfirmPending.get(curBtn.Id) || 0;
           if (now > exp) {
-            state.webDeckConfirmPending.set(b.Id, now + 2500);
+            state.webDeckConfirmPending.set(curBtn.Id, now + 2500);
             titleSpan.textContent = state.deckTranslations.confirmTapAgain || '⚠ TAP AGAIN';
             button.style.borderColor = '#EF4444';
             setTimeout(() => {
-              if ((state.webDeckConfirmPending.get(b.Id) || 0) <= Date.now()) {
-                state.webDeckConfirmPending.delete(b.Id);
-                titleSpan.textContent = b.Label || b.ActionId;
-                button.style.borderColor = b.IsActive ? '#22C55E' : (b.AccentHex || '');
+              if ((state.webDeckConfirmPending.get(curBtn.Id) || 0) <= Date.now()) {
+                state.webDeckConfirmPending.delete(curBtn.Id);
+                const latest = button._deckBtn || curBtn;
+                titleSpan.textContent = latest.Label || latest.ActionId;
+                patchDeckButtonVisuals(button, latest);
               }
             }, 2600);
             return;
           }
-          state.webDeckConfirmPending.delete(b.Id);
-          titleSpan.textContent = b.Label || b.ActionId;
-          button.style.borderColor = b.IsActive ? '#22C55E' : (b.AccentHex || '');
+          state.webDeckConfirmPending.delete(curBtn.Id);
+          titleSpan.textContent = curBtn.Label || curBtn.ActionId;
+          patchDeckButtonVisuals(button, curBtn);
         }
-        sendCmd(b.ActionId);
+        sendCmd(curBtn.ActionId);
       });
       grid.append(button);
     }
 
     section.append(title, grid);
     container.append(section);
+  }
+
+  for (const key of state.webDeckConfirmPending.keys()) {
+    if (!visibleConfirmIds.has(key)) state.webDeckConfirmPending.delete(key);
   }
 
   if (renderedCount === 0) {
@@ -1817,7 +1994,9 @@ export function renderCustomDeckTabs(tabs) {
     card.append(title, message);
     container.append(card);
   }
-  updateSectionTabs();
+  if (document.getElementById('tab-deck')?.classList.contains('active')) {
+    updateSectionTabs();
+  }
 }
 
 

@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 
 namespace HUDnopy.Models;
@@ -19,82 +20,101 @@ public static class MaterialMetadataCatalog
 {
     // Grade values follow EDCD/EDDI's Journal material definitions (MIT):
     // https://github.com/EDCD/EDDI/blob/develop/DataDefinitions/Material.cs
-    private static readonly Dictionary<string, int> Grades = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenDictionary<string, int> RawGrades = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
     {
-        ["raw:carbon"] = 1, ["raw:iron"] = 1, ["raw:lead"] = 1, ["raw:nickel"] = 1,
-        ["raw:phosphorus"] = 1, ["raw:rhenium"] = 1, ["raw:sulphur"] = 1,
-        ["raw:arsenic"] = 2, ["raw:chromium"] = 2, ["raw:germanium"] = 2, ["raw:manganese"] = 2,
-        ["raw:vanadium"] = 2, ["raw:zinc"] = 2, ["raw:zirconium"] = 2,
-        ["raw:boron"] = 3, ["raw:cadmium"] = 3, ["raw:mercury"] = 3, ["raw:molybdenum"] = 3,
-        ["raw:niobium"] = 3, ["raw:tin"] = 3, ["raw:tungsten"] = 3,
-        ["raw:ruthenium"] = 4, ["raw:selenium"] = 4, ["raw:technetium"] = 4,
-        ["raw:tellurium"] = 4, ["raw:yttrium"] = 4, ["raw:antimony"] = 4, ["raw:polonium"] = 4,
+        ["carbon"] = 1, ["iron"] = 1, ["lead"] = 1, ["nickel"] = 1,
+        ["phosphorus"] = 1, ["rhenium"] = 1, ["sulphur"] = 1,
+        ["arsenic"] = 2, ["chromium"] = 2, ["germanium"] = 2, ["manganese"] = 2,
+        ["vanadium"] = 2, ["zinc"] = 2, ["zirconium"] = 2,
+        ["boron"] = 3, ["cadmium"] = 3, ["mercury"] = 3, ["molybdenum"] = 3,
+        ["niobium"] = 3, ["tin"] = 3, ["tungsten"] = 3,
+        ["ruthenium"] = 4, ["selenium"] = 4, ["technetium"] = 4,
+        ["tellurium"] = 4, ["yttrium"] = 4, ["antimony"] = 4, ["polonium"] = 4
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
-        ["encoded:bulkscandata"] = 1, ["encoded:disruptedwakeechoes"] = 1,
-        ["encoded:shieldcyclerecordings"] = 1, ["encoded:scrambledemissiondata"] = 1,
-        ["encoded:legacyfirmware"] = 1, ["encoded:encryptedfiles"] = 1,
-        ["encoded:fsdtelemetry"] = 2, ["encoded:shieldsoakanalysis"] = 2,
-        ["encoded:archivedemissiondata"] = 2, ["encoded:consumerfirmware"] = 2,
-        ["encoded:encryptioncodes"] = 2, ["encoded:scanarchives"] = 2,
-        ["encoded:tg_structuraldata"] = 2,
-        ["encoded:scandatabanks"] = 3, ["encoded:industrialfirmware"] = 3,
-        ["encoded:symmetrickeys"] = 3, ["encoded:wakesolutions"] = 3,
-        ["encoded:emissiondata"] = 3, ["encoded:shielddensityreports"] = 3,
-        ["encoded:tg_compositiondata"] = 3, ["encoded:tg_shutdowndata"] = 3, ["encoded:unknownshipsignature"] = 3,
-        ["encoded:shieldpatternanalysis"] = 4, ["encoded:encryptionarchives"] = 4,
-        ["encoded:decodedemissiondata"] = 4, ["encoded:encodedscandata"] = 4,
-        ["encoded:hyperspacetrajectories"] = 4, ["encoded:securityfirmware"] = 4,
-        ["encoded:ancienthistoricaldata"] = 4, ["encoded:ancientculturaldata"] = 4,
-        ["encoded:ancientbiologicaldata"] = 4, ["encoded:ancientlanguagedata"] = 4,
-        ["encoded:ancienttechnologicaldata"] = 4, ["encoded:tg_shipflightdata"] = 4,
-        ["encoded:tg_shipsystemsdata"] = 4, ["encoded:tg_residuedata"] = 4,
-        ["encoded:unknownwakedata"] = 4, ["encoded:guardian_weaponblueprint"] = 4,
-        ["encoded:guardian_moduleblueprint"] = 4,
-        ["encoded:compactemissionsdata"] = 5, ["encoded:adaptiveencryptors"] = 5,
-        ["encoded:classifiedscandata"] = 5, ["encoded:dataminedwake"] = 5,
-        ["encoded:embeddedfirmware"] = 5, ["encoded:shieldfrequencydata"] = 5,
-        ["encoded:guardian_vesselblueprint"] = 5,
+    private static readonly FrozenDictionary<string, int> EncodedGrades = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["bulkscandata"] = 1, ["disruptedwakeechoes"] = 1,
+        ["shieldcyclerecordings"] = 1, ["scrambledemissiondata"] = 1,
+        ["legacyfirmware"] = 1, ["encryptedfiles"] = 1,
+        ["fsdtelemetry"] = 2, ["shieldsoakanalysis"] = 2,
+        ["archivedemissiondata"] = 2, ["consumerfirmware"] = 2,
+        ["encryptioncodes"] = 2, ["scanarchives"] = 2,
+        ["tg_structuraldata"] = 2,
+        ["scandatabanks"] = 3, ["industrialfirmware"] = 3,
+        ["symmetrickeys"] = 3, ["wakesolutions"] = 3,
+        ["emissiondata"] = 3, ["shielddensityreports"] = 3,
+        ["tg_compositiondata"] = 3, ["tg_shutdowndata"] = 3, ["unknownshipsignature"] = 3,
+        ["shieldpatternanalysis"] = 4, ["encryptionarchives"] = 4,
+        ["decodedemissiondata"] = 4, ["encodedscandata"] = 4,
+        ["hyperspacetrajectories"] = 4, ["securityfirmware"] = 4,
+        ["ancienthistoricaldata"] = 4, ["ancientculturaldata"] = 4,
+        ["ancientbiologicaldata"] = 4, ["ancientlanguagedata"] = 4,
+        ["ancienttechnologicaldata"] = 4, ["tg_shipflightdata"] = 4,
+        ["tg_shipsystemsdata"] = 4, ["tg_residuedata"] = 4,
+        ["unknownwakedata"] = 4, ["guardian_weaponblueprint"] = 4,
+        ["guardian_moduleblueprint"] = 4,
+        ["compactemissionsdata"] = 5, ["adaptiveencryptors"] = 5,
+        ["classifiedscandata"] = 5, ["dataminedwake"] = 5,
+        ["embeddedfirmware"] = 5, ["shieldfrequencydata"] = 5,
+        ["guardian_vesselblueprint"] = 5
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
-        ["manufactured:basicconductors"] = 1, ["manufactured:chemicalstorageunits"] = 1,
-        ["manufactured:compactcomposites"] = 1, ["manufactured:crystalshards"] = 1,
-        ["manufactured:gridresistors"] = 1, ["manufactured:heatconductionwiring"] = 1,
-        ["manufactured:mechanicalscrap"] = 1, ["manufactured:salvagedalloys"] = 1,
-        ["manufactured:temperedalloys"] = 1, ["manufactured:wornshieldemitters"] = 1,
-        ["manufactured:guardian_powercell"] = 1, ["manufactured:guardian_sentinel_wreckagecomponents"] = 1,
-        ["manufactured:chemicalprocessors"] = 2, ["manufactured:conductivecomponents"] = 2,
-        ["manufactured:filamentcomposites"] = 2, ["manufactured:uncutfocuscrystals"] = 2,
-        ["manufactured:galvanisingalloys"] = 2, ["manufactured:heatdispersionplate"] = 2,
-        ["manufactured:heatresistantceramics"] = 2, ["manufactured:hybridcapacitors"] = 2,
-        ["manufactured:mechanicalequipment"] = 2, ["manufactured:shieldemitters"] = 2,
-        ["manufactured:tg_causticshard"] = 2, ["manufactured:guardian_powerconduit"] = 2,
-        ["manufactured:unknowncorechip"] = 2, ["manufactured:unknowncarapace"] = 2,
-        ["manufactured:chemicaldistillery"] = 3, ["manufactured:conductiveceramics"] = 3,
-        ["manufactured:electrochemicalarrays"] = 3, ["manufactured:focuscrystals"] = 3,
-        ["manufactured:heatexchangers"] = 3, ["manufactured:highdensitycomposites"] = 3,
-        ["manufactured:mechanicalcomponents"] = 3, ["manufactured:phasealloys"] = 3,
-        ["manufactured:precipitatedalloys"] = 3, ["manufactured:shieldingsensors"] = 3,
-        ["manufactured:tg_causticgeneratorparts"] = 3,
-        ["manufactured:guardian_sentinel_weaponparts"] = 3, ["manufactured:guardian_techcomponent"] = 3,
-        ["manufactured:tg_biomechanicalconduits"] = 3,
-        ["manufactured:unknownenergycell"] = 3, ["manufactured:tg_wreckagecomponents"] = 3,
-        ["manufactured:chemicalmanipulators"] = 4, ["manufactured:compoundshielding"] = 4,
-        ["manufactured:conductivepolymers"] = 4, ["manufactured:configurablecomponents"] = 4,
-        ["manufactured:heatvanes"] = 4, ["manufactured:polymercapacitors"] = 4,
-        ["manufactured:fedproprietarycomposites"] = 4, ["manufactured:protolightalloys"] = 4,
-        ["manufactured:refinedfocuscrystals"] = 4, ["manufactured:thermicalloys"] = 4,
-        ["manufactured:tg_causticcrystal"] = 4, ["manufactured:unknowntechnologycomponents"] = 4,
-        ["manufactured:tg_weaponparts"] = 4,
-        ["manufactured:biotechconductors"] = 5, ["manufactured:fedcorecomposites"] = 5,
-        ["manufactured:exquisitefocuscrystals"] = 5, ["manufactured:imperialshielding"] = 5,
-        ["manufactured:improvisedcomponents"] = 5, ["manufactured:militarygradealloys"] = 5,
-        ["manufactured:militarysupercapacitors"] = 5, ["manufactured:pharmaceuticalisolators"] = 5,
-        ["manufactured:protoheatradiators"] = 5, ["manufactured:protoradiolicalloys"] = 5,
-        ["manufactured:tg_propulsionelement"] = 5, ["manufactured:unknownenergysource"] = 5,
-        ["manufactured:unknownorganiccircuitry"] = 5
-    };
+    private static readonly FrozenDictionary<string, int> ManufacturedGrades = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["basicconductors"] = 1, ["chemicalstorageunits"] = 1,
+        ["compactcomposites"] = 1, ["crystalshards"] = 1,
+        ["gridresistors"] = 1, ["heatconductionwiring"] = 1,
+        ["mechanicalscrap"] = 1, ["salvagedalloys"] = 1,
+        ["temperedalloys"] = 1, ["wornshieldemitters"] = 1,
+        ["guardian_powercell"] = 1, ["guardian_sentinel_wreckagecomponents"] = 1,
+        ["chemicalprocessors"] = 2, ["conductivecomponents"] = 2,
+        ["filamentcomposites"] = 2, ["uncutfocuscrystals"] = 2,
+        ["galvanisingalloys"] = 2, ["heatdispersionplate"] = 2,
+        ["heatresistantceramics"] = 2, ["hybridcapacitors"] = 2,
+        ["mechanicalequipment"] = 2, ["shieldemitters"] = 2,
+        ["tg_causticshard"] = 2, ["guardian_powerconduit"] = 2,
+        ["unknowncorechip"] = 2, ["unknowncarapace"] = 2,
+        ["chemicaldistillery"] = 3, ["conductiveceramics"] = 3,
+        ["electrochemicalarrays"] = 3, ["focuscrystals"] = 3,
+        ["heatexchangers"] = 3, ["highdensitycomposites"] = 3,
+        ["mechanicalcomponents"] = 3, ["phasealloys"] = 3,
+        ["precipitatedalloys"] = 3, ["shieldingsensors"] = 3,
+        ["tg_causticgeneratorparts"] = 3,
+        ["guardian_sentinel_weaponparts"] = 3, ["guardian_techcomponent"] = 3,
+        ["tg_biomechanicalconduits"] = 3,
+        ["unknownenergycell"] = 3, ["tg_wreckagecomponents"] = 3,
+        ["chemicalmanipulators"] = 4, ["compoundshielding"] = 4,
+        ["conductivepolymers"] = 4, ["configurablecomponents"] = 4,
+        ["heatvanes"] = 4, ["polymercapacitors"] = 4,
+        ["fedproprietarycomposites"] = 4, ["protolightalloys"] = 4,
+        ["refinedfocuscrystals"] = 4, ["thermicalloys"] = 4,
+        ["tg_causticcrystal"] = 4, ["unknowntechnologycomponents"] = 4,
+        ["tg_weaponparts"] = 4,
+        ["biotechconductors"] = 5, ["fedcorecomposites"] = 5,
+        ["exquisitefocuscrystals"] = 5, ["imperialshielding"] = 5,
+        ["improvisedcomponents"] = 5, ["militarygradealloys"] = 5,
+        ["militarysupercapacitors"] = 5, ["pharmaceuticalisolators"] = 5,
+        ["protoheatradiators"] = 5, ["protoradiolicalloys"] = 5,
+        ["tg_propulsionelement"] = 5, ["unknownenergysource"] = 5,
+        ["unknownorganiccircuitry"] = 5
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
-    public static bool TryGetGrade(string category, string name, out int grade) =>
-        Grades.TryGetValue($"{category}:{name}", out grade);
+    public static bool TryGetGrade(string category, string name, out int grade)
+    {
+        grade = 0;
+        if (string.IsNullOrEmpty(name))
+            return false;
+
+        FrozenDictionary<string, int>? dict = category?.ToLowerInvariant() switch
+        {
+            "raw" or "elements" => RawGrades,
+            "encoded" => EncodedGrades,
+            "manufactured" => ManufacturedGrades,
+            _ => null
+        };
+        return dict is not null && dict.TryGetValue(name, out grade);
+    }
 
     public static int GetMaxCapacity(int? grade) => grade switch
     {

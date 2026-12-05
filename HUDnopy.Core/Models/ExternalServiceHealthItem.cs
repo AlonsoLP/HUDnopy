@@ -59,10 +59,11 @@ public static class ExternalServiceHealthEvaluator
         // 1. Frontier cAPI
         if (cfg.EnableFrontierCapi)
         {
-            string st = frontierCapi?.IsConnected == true ? "ok"
-                : HasError(frontierCapi?.LastStatus) ? "error" : "warn";
-            string detail = !string.IsNullOrWhiteSpace(frontierCapi?.LastStatus)
-                ? frontierCapi!.LastStatus
+            string capiRaw = frontierCapi?.LastStatus ?? "";
+            string st = HasError(capiRaw) ? "error"
+                : (frontierCapi?.IsConnected == true ? "ok" : "warn");
+            string detail = !string.IsNullOrWhiteSpace(capiRaw)
+                ? capiRaw
                 : (frontierCapi?.IsConnected == true ? T("svcHealthConnected", "Connected") : T("svcHealthAwaitingSignIn", "Awaiting sign-in"));
             items.Add(new("capi", "cAPI", true, st, detail));
         }
@@ -83,10 +84,14 @@ public static class ExternalServiceHealthEvaluator
         // 3. EDSM
         if (cfg.EnableEdsmSync)
         {
+            string edsmSt = communitySync?.LastEdsmStatus ?? "";
             string syncSt = communitySync?.LastSyncStatus ?? "";
             bool hasIntel = state.EdsmDiscoveryIntel is not null;
-            string st = HasError(syncSt) && syncSt.Contains("EDSM", StringComparison.OrdinalIgnoreCase) ? "error"
-                : (hasIntel || syncSt.Contains("EDSM OK", StringComparison.OrdinalIgnoreCase) ? "ok" : "warn");
+            bool edsmError = !string.IsNullOrWhiteSpace(edsmSt)
+                ? HasError(edsmSt)
+                : (HasError(syncSt) && syncSt.Contains("EDSM", StringComparison.OrdinalIgnoreCase) && !syncSt.Contains("Inara", StringComparison.OrdinalIgnoreCase));
+            string st = edsmError ? "error"
+                : (hasIntel || edsmSt.Contains("OK", StringComparison.OrdinalIgnoreCase) || syncSt.Contains("EDSM OK", StringComparison.OrdinalIgnoreCase) ? "ok" : "warn");
             string detail = hasIntel ? F("svcHealthBodiesCount", "{0} ({1} bodies)", state.EdsmDiscoveryIntel!.SystemName, state.EdsmDiscoveryIntel.KnownBodiesCount)
                 : (string.IsNullOrWhiteSpace(cfg.EdsmApiKey) ? T("svcHealthReadOnlyNoKey", "Read-only (no API key)") : ready);
             items.Add(new("edsm", "EDSM", true, st, detail));
@@ -96,11 +101,15 @@ public static class ExternalServiceHealthEvaluator
         // 4. Inara
         if (cfg.EnableInaraSync)
         {
+            string inaraSt = communitySync?.LastInaraStatus ?? "";
             string syncSt = communitySync?.LastSyncStatus ?? "";
             int sent = communitySync?.InaraUploadedCount ?? 0;
             bool hasProfile = state.InaraProfile is not null;
-            string st = HasError(syncSt) && syncSt.Contains("Inara", StringComparison.OrdinalIgnoreCase) ? "error"
-                : (sent > 0 || hasProfile || syncSt.Contains("Inara OK", StringComparison.OrdinalIgnoreCase) ? "ok" : "warn");
+            bool inaraError = !string.IsNullOrWhiteSpace(inaraSt)
+                ? HasError(inaraSt)
+                : (HasError(syncSt) && syncSt.Contains("Inara", StringComparison.OrdinalIgnoreCase) && !syncSt.Contains("EDSM", StringComparison.OrdinalIgnoreCase));
+            string st = inaraError ? "error"
+                : (sent > 0 || hasProfile || inaraSt.Contains("OK", StringComparison.OrdinalIgnoreCase) || syncSt.Contains("Inara OK", StringComparison.OrdinalIgnoreCase) ? "ok" : "warn");
             string detail = sent > 0 ? F("svcHealthSentCount", "{0} sent", sent)
                 : hasProfile ? $"CMDR {state.InaraProfile!.CommanderName}"
                 : (string.IsNullOrWhiteSpace(cfg.InaraApiKey) ? T("svcHealthReadOnlyNoKey", "Read-only (no API key)") : ready);
@@ -150,11 +159,12 @@ public static class ExternalServiceHealthEvaluator
         // 8. EDAstro DSSA / Canonn
         if (cfg.EnableEdastroDssa || cfg.EnableCanonnUpload)
         {
+            string raw = edastroCanonn?.LastStatus ?? "";
             int dssa = state.NearestDssaCarriers.Count;
             int canonn = edastroCanonn?.CanonnUploadedCount ?? 0;
-            string st = (dssa > 0 || canonn > 0) ? "ok" : "warn";
+            string st = HasError(raw) ? "error" : ((dssa > 0 || canonn > 0) ? "ok" : "warn");
             string detail = dssa > 0 ? F("svcHealthDssaCached", "DSSA: {0} cached", dssa)
-                : (canonn > 0 ? F("svcHealthCanonnSent", "Canonn: {0} sent", canonn) : ready);
+                : (canonn > 0 ? F("svcHealthCanonnSent", "Canonn: {0} sent", canonn) : (!string.IsNullOrWhiteSpace(raw) ? raw : ready));
             items.Add(new("dssa", "DSSA", true, st, detail));
         }
         else items.Add(new("dssa", "DSSA", false, "off", disabled));
@@ -194,5 +204,6 @@ public static class ExternalServiceHealthEvaluator
          text.Contains("fail", StringComparison.OrdinalIgnoreCase) ||
          text.Contains("HTTP 4", StringComparison.OrdinalIgnoreCase) ||
          text.Contains("HTTP 5", StringComparison.OrdinalIgnoreCase) ||
-         text.Contains("expir", StringComparison.OrdinalIgnoreCase));
+         text.Contains("expir", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains("caducad", StringComparison.OrdinalIgnoreCase));
 }

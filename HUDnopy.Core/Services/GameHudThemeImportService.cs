@@ -12,7 +12,9 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace HUDnopy.Services;
@@ -41,7 +43,7 @@ public static class GameHudThemeImportService
         {
             try
             {
-                string xml = File.ReadAllText(overrideXmlPath);
+                string xml = ReadBoundedTextFile(overrideXmlPath, 256 * 1024);
                 if (TryParseGraphicsOverrideXml(xml, out accentHex, out secondaryHex))
                 {
                     // If the XML evaluates to the default identity orange matrix, prefer EDHM UI if present
@@ -60,9 +62,9 @@ public static class GameHudThemeImportService
                     fallbackSecondary = secondaryHex;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Continue to EDHM fallback
+                AppDiagnosticsLogger.Warn("ThemeImport", $"Failed reading GraphicsConfigurationOverride.xml: {ex.Message}");
             }
         }
 
@@ -81,16 +83,16 @@ public static class GameHudThemeImportService
                 continue;
             try
             {
-                string json = File.ReadAllText(path);
+                string json = ReadBoundedTextFile(path, 2 * 1024 * 1024);
                 if (TryParseEdhmThemeJson(json, out accentHex, out secondaryHex))
                 {
                     sourceLabel = "EDHM UI";
                     return true;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore malformed EDHM file
+                AppDiagnosticsLogger.Warn("ThemeImport", $"Failed reading EDHM theme '{Path.GetFileName(path)}': {ex.Message}");
             }
         }
 
@@ -121,17 +123,32 @@ public static class GameHudThemeImportService
 
         try
         {
-            var doc = XDocument.Parse(xmlContent);
-            var guiColourNode = doc.Descendants("GUIColour").FirstOrDefault();
-            var guiNode = guiColourNode?.Element("Default")
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 262_144
+            };
+            using var sr = new StringReader(xmlContent);
+            using var xr = XmlReader.Create(sr, settings);
+            var doc = XDocument.Load(xr);
+
+            static XElement? FindDescendantIgnoreCase(XContainer container, string localName) =>
+                container.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase));
+
+            static XElement? FindElementIgnoreCase(XContainer container, string localName) =>
+                container.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase));
+
+            var guiColourNode = FindDescendantIgnoreCase(doc, "GUIColour");
+            var guiNode = (guiColourNode is not null ? FindElementIgnoreCase(guiColourNode, "Default") : null)
                           ?? guiColourNode
-                          ?? doc.Descendants("Default").FirstOrDefault();
+                          ?? FindDescendantIgnoreCase(doc, "Default");
             if (guiNode is null)
                 return false;
 
-            if (!TryParseVector3(guiNode.Element("MatrixRed")?.Value, out var mR) ||
-                !TryParseVector3(guiNode.Element("MatrixGreen")?.Value, out var mG) ||
-                !TryParseVector3(guiNode.Element("MatrixBlue")?.Value, out var mB))
+            if (!TryParseVector3(FindElementIgnoreCase(guiNode, "MatrixRed")?.Value, out var mR) ||
+                !TryParseVector3(FindElementIgnoreCase(guiNode, "MatrixGreen")?.Value, out var mG) ||
+                !TryParseVector3(FindElementIgnoreCase(guiNode, "MatrixBlue")?.Value, out var mB))
             {
                 return false;
             }
@@ -140,10 +157,20 @@ public static class GameHudThemeImportService
             secondaryHex = ApplyColorMatrix(1.0, 0.702, 0.0, mR, mG, mB);   // #FFB300
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            AppDiagnosticsLogger.Warn("ThemeImport", $"Failed parsing GraphicsConfigurationOverride XML: {ex.Message}");
             return false;
         }
+    }
+
+    private static string ReadBoundedTextFile(string path, int maxBytes)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (fs.Length > maxBytes)
+            throw new IOException($"File exceeds maximum allowed size ({maxBytes} bytes).");
+        using var sr = new StreamReader(fs, Encoding.UTF8);
+        return sr.ReadToEnd();
     }
 
     /// <summary>
@@ -164,14 +191,17 @@ public static class GameHudThemeImportService
                 return false;
 
             string? foundSecondary = FindHexByKeyHint(doc.RootElement, "secondary", "highlight", "radar", "amber");
-            accentHex = foundPrimary;
-            secondaryHex = !string.IsNullOrWhiteSpace(foundSecondary) && !string.Equals(foundSecondary, foundPrimary, StringComparison.OrdinalIgnoreCase)
-                ? foundSecondary
-                : LightenHex(foundPrimary, 0.28);
+            accentHex = EnsureMinimumLuminance(foundPrimary);
+            secondaryHex = !string.IsNullOrWhiteSpace(foundSecondary)
+                ? EnsureMinimumLuminance(foundSecondary)
+                : "";
+            if (string.IsNullOrWhiteSpace(secondaryHex) || string.Equals(secondaryHex, accentHex, StringComparison.OrdinalIgnoreCase))
+                secondaryHex = LightenHex(accentHex, 0.28);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            AppDiagnosticsLogger.Warn("ThemeImport", $"Failed parsing EDHM theme JSON: {ex.Message}");
             return false;
         }
     }
@@ -182,7 +212,7 @@ public static class GameHudThemeImportService
         if (string.IsNullOrWhiteSpace(raw))
             return false;
 
-        string[] parts = raw.Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] parts = raw.Split([',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length < 3)
             return false;
 
@@ -197,21 +227,8 @@ public static class GameHudThemeImportService
         return false;
     }
 
-    private static string ApplyColorMatrix(
-        double r, double g, double b,
-        (double X, double Y, double Z) mR,
-        (double X, double Y, double Z) mG,
-        (double X, double Y, double Z) mB)
+    private static string EnsureMinimumLuminance(double clR, double clG, double clB)
     {
-        // Elite Dangerous row-vector color matrix: [R', G', B'] = [R, G, B] * [mR; mG; mB]
-        double outR = r * mR.X + g * mG.X + b * mB.X;
-        double outG = r * mR.Y + g * mG.Y + b * mB.Y;
-        double outB = r * mR.Z + g * mG.Z + b * mB.Z;
-
-        double clR = Math.Clamp(outR, 0.0, 1.0);
-        double clG = Math.Clamp(outG, 0.0, 1.0);
-        double clB = Math.Clamp(outB, 0.0, 1.0);
-
         // Enforce minimum perceptual luminance so extreme matrices stay legible on HUD elements
         double lum = 0.2126 * clR + 0.7152 * clG + 0.0722 * clB;
         if (lum < 0.14)
@@ -237,7 +254,42 @@ public static class GameHudThemeImportService
         return $"#{cr:X2}{cg:X2}{cb:X2}";
     }
 
+    private static string EnsureMinimumLuminance(string hex)
+    {
+        if (!IsValidHex6(hex))
+            return hex;
+        double r = Convert.ToInt32(hex.Substring(1, 2), 16) / 255.0;
+        double g = Convert.ToInt32(hex.Substring(3, 2), 16) / 255.0;
+        double b = Convert.ToInt32(hex.Substring(5, 2), 16) / 255.0;
+        return EnsureMinimumLuminance(r, g, b);
+    }
+
+    private static string ApplyColorMatrix(
+        double r, double g, double b,
+        (double X, double Y, double Z) mR,
+        (double X, double Y, double Z) mG,
+        (double X, double Y, double Z) mB)
+    {
+        // Elite Dangerous row-vector color matrix: [R', G', B'] = [R, G, B] * [mR; mG; mB]
+        double outR = r * mR.X + g * mG.X + b * mB.X;
+        double outG = r * mR.Y + g * mG.Y + b * mB.Y;
+        double outB = r * mR.Z + g * mG.Z + b * mB.Z;
+
+        double clR = Math.Clamp(outR, 0.0, 1.0);
+        double clG = Math.Clamp(outG, 0.0, 1.0);
+        double clB = Math.Clamp(outB, 0.0, 1.0);
+        return EnsureMinimumLuminance(clR, clG, clB);
+    }
+
     private static string? FindHexByKeyHint(JsonElement el, params string[] hints)
+    {
+        int bestPriority = int.MaxValue;
+        string? bestHex = null;
+        SearchBestHex(el, hints, ref bestPriority, ref bestHex);
+        return bestHex;
+    }
+
+    private static void SearchBestHex(JsonElement el, string[] hints, ref int bestPriority, ref string? bestHex)
     {
         if (el.ValueKind == JsonValueKind.Object)
         {
@@ -245,15 +297,31 @@ public static class GameHudThemeImportService
             {
                 if (prop.Value.ValueKind == JsonValueKind.String)
                 {
-                    string val = (prop.Value.GetString() ?? "").Trim();
-                    if (IsValidHex6(val) && hints.Any(h => prop.Name.Contains(h, StringComparison.OrdinalIgnoreCase)))
-                        return val.ToUpperInvariant();
+                    if (IsBackgroundLikeKey(prop.Name))
+                        continue;
+                    if (!TryNormalizeHex6Or8(prop.Value.GetString(), out string? normalizedHex))
+                        continue;
+
+                    for (int p = 0; p < hints.Length; p++)
+                    {
+                        if (prop.Name.Contains(hints[p], StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (p < bestPriority)
+                            {
+                                bestPriority = p;
+                                bestHex = normalizedHex;
+                                if (bestPriority == 0)
+                                    return;
+                            }
+                            break;
+                        }
+                    }
                 }
                 else if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 {
-                    string? nested = FindHexByKeyHint(prop.Value, hints);
-                    if (nested is not null)
-                        return nested;
+                    SearchBestHex(prop.Value, hints, ref bestPriority, ref bestHex);
+                    if (bestPriority == 0)
+                        return;
                 }
             }
         }
@@ -261,12 +329,29 @@ public static class GameHudThemeImportService
         {
             foreach (var item in el.EnumerateArray())
             {
-                string? nested = FindHexByKeyHint(item, hints);
-                if (nested is not null)
-                    return nested;
+                SearchBestHex(item, hints, ref bestPriority, ref bestHex);
+                if (bestPriority == 0)
+                    return;
             }
         }
-        return null;
+    }
+
+    private static bool IsBackgroundLikeKey(string name) =>
+        name.Contains("bg", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("back", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("dark", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("shadow", StringComparison.OrdinalIgnoreCase);
+
+    private static bool TryNormalizeHex6Or8(string? raw, out string? normalizedHex)
+    {
+        normalizedHex = null;
+        if (!ConfigService.IsValidHexColor(raw, allowAlpha: true))
+            return false;
+        string trimmed = raw!.Trim();
+        normalizedHex = trimmed.Length == 9
+            ? "#" + trimmed[3..].ToUpperInvariant()
+            : trimmed.ToUpperInvariant();
+        return true;
     }
 
     private static bool IsValidHex6(string value) => ConfigService.IsValidHexColor(value, allowAlpha: false);

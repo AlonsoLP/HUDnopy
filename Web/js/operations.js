@@ -8,8 +8,37 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { escapeHtml, formatCount, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
+import { formatCount, formatText, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
 
+const _opsInFlight = new Set();
+
+function confirmTwoTapReset(key, promptText) {
+  const now = Date.now();
+  const until = state.webResetConfirmPending.get(key) || 0;
+  if (until > now) {
+    state.webResetConfirmPending.delete(key);
+    return true;
+  }
+  state.webResetConfirmPending.set(key, now + 2500);
+  showToast(`⚠ ${promptText || (state.deckTranslations?.tapAgainConfirm || 'Tap again to confirm')}`);
+  return false;
+}
+
+export function initOperationsListeners() {
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    closeWebServiceHealthOverlay();
+    closeWebIssuesOverlay();
+  });
+  for (const [id, closeFn] of [['webServiceHealthOverlay', closeWebServiceHealthOverlay], ['webIssuesOverlay', closeWebIssuesOverlay]]) {
+    const ov = document.getElementById(id);
+    if (ov) {
+      ov.addEventListener('click', e => {
+        if (e.target === ov) closeFn();
+      });
+    }
+  }
+}
 
 export async function lookupWebGalpedia() {
   const inp = document.getElementById('webGalpediaInput');
@@ -17,8 +46,9 @@ export async function lookupWebGalpedia() {
   const sumEl = document.getElementById('webGalpediaSummary');
   const fl = (state.lastPayload && state.lastPayload.flightTranslations) || {};
   const mySeq = ++state.galpediaLookupSeq;
+  state.webGalpediaManualPending = Date.now() + 30000;
   if (sumEl) {
-    sumEl.textContent = (fl.galpediaLoading || 'Searching Galpedia for {0}...').replace('{0}', station || '...');
+    sumEl.textContent = formatText(fl.galpediaLoading || 'Searching Galpedia for {0}...', station || '...');
   }
   try {
     const resp = await fetch('/api/galpedia/lookup', {
@@ -29,28 +59,26 @@ export async function lookupWebGalpedia() {
     const data = await safeReadJson(resp);
     if (mySeq !== state.galpediaLookupSeq) return;
     if (resp.ok && data && data.entry && state.lastPayload) {
+      state.webGalpediaManualPending = 0;
       state.lastPayload.galpedia = { isLoading: false, entry: data.entry };
-      renderWebGalpedia(state.lastPayload);
+      renderWebGalpedia(state.lastPayload, true);
     } else if (sumEl) {
-      sumEl.textContent = (data && data.message) || (fl.galpediaNotFound || 'No historical biography or lore entry found for {0}.').replace('{0}', station || '...');
+      state.webGalpediaManualPending = Date.now() + 8000;
+      sumEl.textContent = (data && data.message) || formatText(fl.galpediaNotFound || 'No historical biography or lore entry found for {0}.', station || '...');
     }
   } catch (err) {
     if (mySeq !== state.galpediaLookupSeq) return;
+    state.webGalpediaManualPending = Date.now() + 8000;
     if (sumEl) sumEl.textContent = `⚠ ${err?.message || err}`;
   }
 }
 
 export async function speakWebGalpedia(stop) {
-  try {
-    await fetch('/api/galpedia/speak', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stop: !!stop })
-    });
-  } catch { }
+  return postWebJson('/api/galpedia/speak', { stop: !!stop });
 }
 
-export function renderWebGalpedia(payload) {
+export function renderWebGalpedia(payload, forceManual = false) {
+  if (!forceManual && Number(state.webGalpediaManualPending) > Date.now()) return;
   const headEl = document.getElementById('webGalpediaHeading');
   const sumEl = document.getElementById('webGalpediaSummary');
   const wikiLink = document.getElementById('webGalpediaWikiLink');
@@ -67,7 +95,7 @@ export function renderWebGalpedia(payload) {
   }
   if (g && g.isLoading) {
     headEl.hidden = true;
-    sumEl.textContent = (fl.galpediaLoading || 'Searching Galpedia for {0}...').replace('{0}', curStation || '...');
+    sumEl.textContent = formatText(fl.galpediaLoading || 'Searching Galpedia for {0}...', curStation || '...');
     if (wikiLink) wikiLink.hidden = true;
     return;
   }
@@ -79,7 +107,7 @@ export function renderWebGalpedia(payload) {
   }
   if (!entry.Found) {
     headEl.hidden = true;
-    sumEl.textContent = (fl.galpediaNotFound || 'No historical biography or lore entry found for {0}.').replace('{0}', entry.StationName);
+    sumEl.textContent = formatText(fl.galpediaNotFound || 'No historical biography or lore entry found for {0}.', entry.StationName);
     if (wikiLink) wikiLink.hidden = true;
     return;
   }
@@ -89,14 +117,14 @@ export function renderWebGalpedia(payload) {
   headEl.hidden = false;
   sumEl.textContent = entry.Summary || '';
   if (wikiLink) {
-    const safeWikiUrl = /^https:\/\//i.test(entry.ArticleUrl || '') ? entry.ArticleUrl : '';
+    const safeWikiUrl = safeHttpsUrl(entry.ArticleUrl || '');
     wikiLink.href = safeWikiUrl || '#';
     wikiLink.hidden = !safeWikiUrl;
   }
 }
 
 export async function refreshWebGalaxyStatus() {
-  try { await fetch('/api/galaxy-status/refresh', { method: 'POST' }); } catch { }
+  return postWebJson('/api/galaxy-status/refresh', {});
 }
 
 
@@ -104,7 +132,7 @@ export async function searchWebSpanshService(serviceKey) {
   await runWebTableQuery(
     `/api/spansh/nearest?service=${encodeURIComponent(serviceKey)}`,
     'webSpanshServiceStatus', 'webSpanshServiceTableBody', 'Spansh...', 'results',
-    r => `<tr><td>${escapeHtml(r.systemName || '')}</td><td>${escapeHtml(r.stationName || '')}</td><td>${escapeHtml(r.distanceDisplay || '')}</td><td>${escapeHtml(r.landingPad || '')}</td></tr>`
+    [r => r.systemName || '', r => r.stationName || '', r => r.distanceDisplay || '', r => r.landingPad || '']
   );
 }
 
@@ -113,7 +141,7 @@ export async function searchWebSpanshBodies() {
   await runWebTableQuery(
     `/api/spansh/bodies?query=${encodeURIComponent(q)}`,
     'webDeepSearchStatus', 'webDeepSearchTableBody', 'Spansh Bodies...', 'results',
-    r => `<tr><td>${escapeHtml(r.bodyName || '')}</td><td>${escapeHtml(r.systemName || '')}</td><td>${escapeHtml(r.distanceDisplay || '')}</td><td>${escapeHtml(r.materialsSummary || r.subType || '')}</td></tr>`
+    [r => r.bodyName || '', r => r.systemName || '', r => r.distanceDisplay || '', r => r.materialsSummary || r.subType || '']
   );
 }
 
@@ -123,7 +151,7 @@ export async function searchWebSpanshCarriers(service) {
   await runWebTableQuery(
     `/api/spansh/carriers?service=${encodeURIComponent(chosen)}`,
     'webDeepSearchStatus', 'webDeepSearchTableBody', 'Spansh Carriers...', 'results',
-    r => `<tr><td>${escapeHtml(r.callsign || '')}</td><td>${escapeHtml(r.systemName || '')}</td><td>${escapeHtml(r.distanceDisplay || '')}</td><td>${escapeHtml(r.servicesSummary || '')}</td></tr>`
+    [r => r.callsign || '', r => r.systemName || '', r => r.distanceDisplay || '', r => r.servicesSummary || '']
   );
 }
 
@@ -134,7 +162,7 @@ export async function searchWebSpanshItem() {
   await runWebTableQuery(
     `/api/spansh/item?query=${encodeURIComponent(query)}&isShip=${isShip}&lyr=${lyr}`,
     'webSpanshServiceStatus', 'webSpanshServiceTableBody', 'Spansh...', 'results',
-    r => `<tr><td>${escapeHtml(r.systemName || '')}</td><td>${escapeHtml(r.stationName || '')}</td><td>${escapeHtml(r.distanceDisplay || '')}</td><td>${escapeHtml(r.landingPad || '')}</td></tr>`
+    [r => r.systemName || '', r => r.stationName || '', r => r.distanceDisplay || '', r => r.landingPad || '']
   );
 }
 
@@ -145,7 +173,7 @@ export async function plotWebSpanshRoute() {
   const data = await runWebTableQuery(
     `/api/spansh/route?mode=${encodeURIComponent(mode)}&to=${encodeURIComponent(dest)}&range=${encodeURIComponent(range)}`,
     'webSpanshRouteStatus', 'webSpanshRouteTableBody', 'Spansh Route...', 'waypoints',
-    w => `<tr><td>${escapeHtml(String(w.index || ''))}</td><td>${escapeHtml(w.systemName || '')}</td><td>${escapeHtml(w.distanceDisplay || '')}</td><td>${escapeHtml(w.details || '')}</td></tr>`
+    [w => String(w.index || ''), w => w.systemName || '', w => w.distanceDisplay || '', w => w.details || '']
   );
   if (data && Array.isArray(data.waypoints) && data.waypoints.length > 0 &&
       document.getElementById('webSpanshAutoCopy')?.checked && navigator.clipboard) {
@@ -158,7 +186,7 @@ export async function plotWebSpanshTrade() {
   await runWebTableQuery(
     '/api/spansh/trade',
     'webSpanshTradeStatus', 'webSpanshTradeTableBody', 'Spansh Trade...', 'hops',
-    h => `<tr><td>${escapeHtml(String(h.hop || ''))}</td><td>${escapeHtml(h.routeDisplay || '')}</td><td>${escapeHtml(h.commodity || '')}</td><td>${escapeHtml(h.profitDisplay || '')}</td><td>${escapeHtml(h.distanceDisplay || '')}</td></tr>`
+    [h => String(h.hop || ''), h => h.routeDisplay || '', h => h.commodity || '', h => h.profitDisplay || '', h => h.distanceDisplay || '']
   );
 }
 
@@ -167,7 +195,7 @@ export async function searchWebSpanshMining() {
   await runWebTableQuery(
     `/api/spansh/mining?mineral=${encodeURIComponent(mineral)}`,
     'webSpanshMiningStatus', 'webSpanshMiningTableBody', 'Spansh Mining...', 'results',
-    r => `<tr><td>${escapeHtml(r.systemName || '')}</td><td>${escapeHtml(r.ringName || '')}</td><td>${escapeHtml(r.ringType || '')}</td><td>${escapeHtml(r.distanceDisplay || '')}</td><td>${escapeHtml(r.signals || '')}</td></tr>`
+    [r => r.systemName || '', r => r.ringName || '', r => r.ringType || '', r => r.distanceDisplay || '', r => r.signals || '']
   );
 }
 
@@ -175,14 +203,16 @@ export async function searchWebColonisationSupplier() {
   await runWebTableQuery(
     '/api/spansh/colonisation',
     'webColonisationSupplierStatus', 'webColonisationSupplierTableBody', 'Spansh Colonisation...', 'results',
-    r => `<tr><td>${escapeHtml(r.systemName || '')}</td><td>${escapeHtml(r.stationName || '')}</td><td>${escapeHtml(r.distanceDisplay || '')}</td><td>${escapeHtml(r.landingPad || '')}</td></tr>`,
+    [r => r.systemName || '', r => r.stationName || '', r => r.distanceDisplay || '', r => r.landingPad || ''],
     data => `${data.commodity ? data.commodity + ' — ' : ''}${data.message || ''}`
   );
 }
 
 export async function fetchWebEdsmIntel() {
+  if (_opsInFlight.has('edsmIntel')) return;
   const el = document.getElementById('webEdsmTrafficText');
   if (!el) return;
+  _opsInFlight.add('edsmIntel');
   el.hidden = false;
   el.textContent = 'EDSM...';
   try {
@@ -205,6 +235,8 @@ export async function fetchWebEdsmIntel() {
     }
   } catch (err) {
     el.textContent = String(err);
+  } finally {
+    _opsInFlight.delete('edsmIntel');
   }
 }
 
@@ -243,10 +275,11 @@ export async function refreshWebServicesHealth() {
   const btn = document.getElementById('btnWebRefreshServicesHealth');
   if (btn) btn.disabled = true;
   try {
-    await postWebJson('/api/services/refresh', {});
-    showToast('✓');
+    const res = await postWebJson('/api/services/refresh', {});
+    if (res && res.success !== false && res.ok !== false) showToast('✓');
   } catch (err) {
     console.error('Error refreshing external services:', err);
+    showToast(`⚠ ${String(err)}`);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -266,11 +299,15 @@ export function closeWebIssuesOverlay() {
 
 
 export async function toggleSelectedWebMaterialWishlist() {
+  if (_opsInFlight.has('wishlistToggle')) return;
   const materialId = state.webSelectedMaterialId;
   if (!materialId) {
     showToast(state.materialTranslations?.wishlistToggle || 'Select a material row first');
     return;
   }
+  const btn = document.getElementById('btnWebToggleWishlist');
+  _opsInFlight.add('wishlistToggle');
+  if (btn) btn.disabled = true;
   const target = Number(document.getElementById('webWishlistTarget')?.value || 50) || 50;
   try {
     const resp = await fetch('/api/materials/wishlist/toggle', {
@@ -282,6 +319,9 @@ export async function toggleSelectedWebMaterialWishlist() {
     if (!resp.ok) showToast(`⚠ HTTP ${resp.status}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
+  } finally {
+    _opsInFlight.delete('wishlistToggle');
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -309,22 +349,36 @@ export function importWebSpanshCsv(input) {
     return;
   }
   const reader = new FileReader();
+  reader.onerror = () => {
+    showToast('⚠ Error reading CSV file');
+  };
   reader.onload = () => {
     const lines = String(reader.result || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const tbody = document.getElementById('webSpanshRouteTableBody');
     const status = document.getElementById('webSpanshRouteStatus');
-    if (!tbody || lines.length < 2) return;
+    if (!tbody || lines.length < 2) {
+      if (lines.length < 2) showToast('⚠ CSV is empty or has no data rows');
+      return;
+    }
     const rows = [];
-    const maxRows = Math.min(lines.length, 5001);
+    const maxDisplay = 1000;
+    const totalDataLines = lines.length - 1;
+    const maxRows = Math.min(lines.length, maxDisplay + 1);
     for (let i = 1; i < maxRows; i++) {
       const cols = parseCsvRow(lines[i]);
       if (!cols[0]) continue;
       rows.push({ index: i, systemName: cols[0], distanceDisplay: cols[1] ? `${cols[1]} LY` : '—', details: cols.slice(2).filter(Boolean).join(' · ') });
     }
-    tbody.innerHTML = rows.map(w => `<tr><td>${escapeHtml(String(w.index))}</td><td>${escapeHtml(w.systemName)}</td><td>${escapeHtml(w.distanceDisplay)}</td><td>${escapeHtml(w.details)}</td></tr>`).join('');
+    renderTableRows('webSpanshRouteTableBody', rows, [
+      w => String(w.index),
+      w => w.systemName,
+      w => w.distanceDisplay,
+      w => w.details
+    ], '');
     const wrap = tbody.closest('.table-scroll');
     if (wrap) wrap.hidden = rows.length === 0;
-    if (status) status.textContent = `${file.name} (${rows.length})`;
+    const truncNote = totalDataLines > maxDisplay ? ` (showing first ${maxDisplay} of ${totalDataLines})` : '';
+    if (status) status.textContent = `${file.name} (${rows.length})${truncNote}`;
     if (rows.length > 0 && document.getElementById('webSpanshAutoCopy')?.checked && navigator.clipboard) {
       navigator.clipboard.writeText(rows[0].systemName).catch(() => { });
     }
@@ -334,6 +388,7 @@ export function importWebSpanshCsv(input) {
 }
 
 export async function resetWebSessionStats() {
+  if (!confirmTwoTapReset('session', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
     const resp = await fetch('/api/session/reset', { method: 'POST' });
     if (resp.status === 401) { location.replace('/login'); return; }
@@ -352,15 +407,18 @@ export async function refreshWebJournalFiles() {
     const resp = await fetch('/api/journal/files');
     const data = await safeReadJson(resp);
     if (!resp.ok || !data) return;
+    if (document.activeElement === sel) return;
+    const liveLabel = state.operationsTranslations?.journalLiveSession || 'Live session';
+    const nextOpts = [['', liveLabel], ...(data.files || []).map(f => [f.name, f.label])];
+    if (sel.options.length === nextOpts.length &&
+        nextOpts.every(([v, l], idx) => sel.options[idx].value === v && sel.options[idx].textContent === l)) {
+      return;
+    }
     sel.replaceChildren();
-    const liveOpt = document.createElement('option');
-    liveOpt.value = '';
-    liveOpt.textContent = state.operationsTranslations?.journalLiveSession || 'Live session';
-    sel.append(liveOpt);
-    for (const f of (data.files || [])) {
+    for (const [val, lbl] of nextOpts) {
       const opt = document.createElement('option');
-      opt.value = f.name;
-      opt.textContent = f.label;
+      opt.value = val;
+      opt.textContent = lbl;
       sel.append(opt);
     }
     if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
@@ -390,8 +448,17 @@ export async function onWebJournalHistoryChange() {
         row.cells[1].style.color = 'var(--hud-accent)';
         row.cells[1].style.fontWeight = '700';
       }
+    } else {
+      state.webViewingHistoricalJournal = false;
+      sel.value = '';
+      showToast(`⚠ ${(data && data.message) || ('HTTP ' + resp.status)}`);
     }
-  } catch { }
+  } catch (err) {
+    if (mySeq !== state.webJournalHistorySeq) return;
+    state.webViewingHistoricalJournal = false;
+    sel.value = '';
+    showToast(`⚠ ${String(err)}`);
+  }
 }
 
 export function exportWebJournal(format) {
@@ -426,9 +493,11 @@ export function exportWebExpeditionMarkdown() {
 }
 
 export async function analyzeWebExpedition() {
+  if (_opsInFlight.has('expeditionAnalyze')) return;
   const el = document.getElementById('webExpeditionSummary');
   const mdBtn = document.getElementById('btnWebExportExpeditionMd');
   if (!el) return;
+  _opsInFlight.add('expeditionAnalyze');
   el.hidden = false;
   el.textContent = state.inputTranslations?.webAnalyzingJournals || 'Analyzing journals...';
   try {
@@ -446,10 +515,13 @@ export async function analyzeWebExpedition() {
     }
   } catch (err) {
     el.textContent = String(err);
+  } finally {
+    _opsInFlight.delete('expeditionAnalyze');
   }
 }
 
 export async function resetWebCombatSession() {
+  if (!confirmTwoTapReset('combat', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
     const resp = await fetch('/api/combat/reset', { method: 'POST' });
     if (resp.status === 401) { location.replace('/login'); return; }
@@ -461,6 +533,7 @@ export async function resetWebCombatSession() {
 }
 
 export async function resetWebMiningSession() {
+  if (!confirmTwoTapReset('mining', state.dashboardTranslations?.sessionResetConfirm)) return;
   try {
     const resp = await fetch('/api/mining/reset', { method: 'POST' });
     if (resp.status === 401) { location.replace('/login'); return; }
@@ -473,7 +546,8 @@ export async function resetWebMiningSession() {
 
 export async function saveWebMiningFilter() {
   const targets = document.getElementById('webMiningTargets')?.value || '';
-  const minPercent = parseInt(document.getElementById('webMiningMinPercent')?.value || '25', 10) || 25;
+  const parsedMin = parseInt(document.getElementById('webMiningMinPercent')?.value ?? '25', 10);
+  const minPercent = Number.isFinite(parsedMin) ? Math.max(0, Math.min(100, parsedMin)) : 25;
   try {
     const res = await postWebJson('/api/mining/filter', { targets, minPercent });
     if (res && res.success !== false)
@@ -484,16 +558,22 @@ export async function saveWebMiningFilter() {
 }
 
 export async function updateWebWishlist(action) {
+  const mySeq = ++state.webWishlistUpdateSeq;
   const bpId = document.getElementById('webEngineeringBlueprint')?.value || '';
-  const data = await postWebJson('/api/wishlist/update', { action, blueprintId: bpId });
-  if (data.success && Array.isArray(data.rows)) {
-    renderTableRows('webWishlistTableBody', data.rows, [
-      r => r.materialName ?? r.MaterialName,
-      r => r.category ?? r.Category,
-      r => formatCount(r.required ?? r.Required),
-      r => formatCount(r.owned ?? r.Owned),
-      r => r.statusDisplay ?? r.StatusDisplay
-    ], '');
+  try {
+    const data = await postWebJson('/api/wishlist/update', { action, blueprintId: bpId });
+    if (mySeq !== state.webWishlistUpdateSeq) return;
+    if (data && data.success && Array.isArray(data.rows)) {
+      renderTableRows('webWishlistTableBody', data.rows, [
+        r => r.materialName ?? r.MaterialName,
+        r => r.category ?? r.Category,
+        r => formatCount(r.required ?? r.Required),
+        r => formatCount(r.owned ?? r.Owned),
+        r => r.statusDisplay ?? r.StatusDisplay
+      ], '');
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
   }
 }
 
@@ -532,7 +612,7 @@ export async function fetchWebNearestDssa() {
   await runWebTableQuery(
     '/api/dssa/nearest',
     'webDeepSearchStatus', 'webDeepSearchTableBody', 'EDAstro DSSA...', 'carriers',
-    c => `<tr><td>${escapeHtml((c.callsign || '') + ' ' + (c.name || ''))}</td><td>${escapeHtml(c.systemName || '')}</td><td>${escapeHtml(c.distanceDisplay || '')}</td><td>${escapeHtml(c.region || '')}</td></tr>`
+    [c => `${c.callsign || ''} ${c.name || ''}`.trim(), c => c.systemName || '', c => c.distanceDisplay || '', c => c.region || '']
   );
 }
 
@@ -542,12 +622,16 @@ export async function searchWebArdentMarket() {
   await runWebTableQuery(
     `/api/ardent/market?commodity=${encodeURIComponent(commodity)}&mode=${encodeURIComponent(mode)}`,
     'webArdentStatus', 'webArdentTableBody', 'Ardent Insight...', 'offers',
-    o => `<tr><td>${escapeHtml(o.systemName || '')}</td><td>${escapeHtml(o.stationName || '')}</td><td>${escapeHtml(o.priceDisplay || '')}</td><td>${escapeHtml(o.quantityDisplay || '')}</td><td>${escapeHtml(o.maxLandingPad || '')}</td><td>${escapeHtml(o.distanceDisplay || '')}</td></tr>`
+    [o => o.systemName || '', o => o.stationName || '', o => o.priceDisplay || '', o => o.quantityDisplay || '', o => o.maxLandingPad || '', o => o.distanceDisplay || '']
   );
 }
 
 export async function refreshWebEliteBgs() {
+  if (_opsInFlight.has('eliteBgs')) return;
   const status = document.getElementById('webEliteBgsStatus');
+  const btn = document.getElementById('btnWebRefreshEliteBgs');
+  _opsInFlight.add('eliteBgs');
+  if (btn) btn.disabled = true;
   if (status) { status.hidden = false; status.textContent = 'EliteBGS...'; }
   try {
     const resp = await fetch('/api/bgs/refresh', { method: 'POST' });
@@ -558,6 +642,9 @@ export async function refreshWebEliteBgs() {
     }
   } catch (err) {
     if (status) { status.hidden = false; status.textContent = String(err); }
+  } finally {
+    _opsInFlight.delete('eliteBgs');
+    if (btn) btn.disabled = false;
   }
 }
 

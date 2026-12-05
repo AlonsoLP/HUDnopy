@@ -10,7 +10,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <link rel="icon" href="/favicon.ico" type="image/x-icon" />
 <link rel="manifest" href="/manifest.json" />
 <link rel="apple-touch-icon" href="/icon.svg" />
@@ -159,7 +159,7 @@
             <a id="webEdsyLink" class="hud-mini-btn" style="text-decoration:none;margin-left:0;" target="_blank" rel="noopener noreferrer" data-flight-key="exportEdsy">🔗 Abrir en EDSY</a>
             <a id="webCoriolisLink" class="hud-mini-btn" style="text-decoration:none;margin-left:0;" target="_blank" rel="noopener noreferrer" data-flight-key="exportCoriolis">🔗 Abrir en Coriolis</a>
           </div>
-          <div class="table-scroll"><table class="hud-table">
+          <div class="table-scroll"><table class="hud-table tbl-ship-modules">
             <thead><tr><th data-translation-key="slot">Ranura</th><th data-translation-key="module">Módulo</th><th data-translation-key="healthCol">Salud</th><th data-translation-key="priority">Prioridad</th><th data-translation-key="powerDraw">Energía</th><th data-translation-key="ammo">Munición</th><th data-translation-key="engineering">Ingeniería</th></tr></thead>
             <tbody id="shipModulesTableBody"></tbody>
           </table></div>
@@ -188,7 +188,7 @@
             <div>
               <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-operations-key="massacreTitle">Apilamiento de misiones de masacre</span></h4>
               <p id="webMassacreSummary" style="color:var(--hud-muted);margin-bottom:8px;"></p>
-              <div class="table-scroll"><table class="hud-table">
+              <div class="table-scroll"><table class="hud-table tbl-massacre-stacks">
                 <thead><tr><th data-translation-key="issuingFaction">Facción emisora</th><th data-translation-key="targetFaction">Facción objetivo</th><th data-translation-key="missionsCol">Misiones</th><th data-translation-key="kills">Bajas</th><th data-translation-key="reward">Recompensa</th></tr></thead>
                 <tbody id="massacreStacksTableBody"></tbody>
               </table></div>
@@ -256,7 +256,7 @@
               <div id="webEdsmDiscoveryCard" class="hud-card" style="margin-top:12px;" hidden>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                   <p id="webEdsmDiscoveryBadge" style="color:var(--hud-ok);font-weight:700;margin:0;"></p>
-                  <a id="webInaraSystemLink" href="#" target="_blank" rel="noopener" class="deck-button" style="min-height:38px;padding:4px 10px;text-decoration:none;display:inline-flex;align-items:center;" hidden>🌐 Inara</a>
+                  <a id="webInaraSystemLink" href="#" target="_blank" rel="noopener noreferrer" class="deck-button" style="min-height:38px;padding:4px 10px;text-decoration:none;display:inline-flex;align-items:center;" hidden>🌐 Inara</a>
                 </div>
               </div>
               <div id="webGalpediaCard" class="hud-card" style="margin-top:12px;">
@@ -264,8 +264,8 @@
                   <h3 style="margin:0;" data-flight-key="galpediaTitle">Galpedia — Historia de la estación</h3>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
                     <button class="deck-button icon-action-btn" data-action="speak-galpedia" data-arg="false" data-flight-tooltip-key="galpediaSpeakTooltip" title="Leer historia en voz alta">🔊</button>
-                    <a id="webGalpediaWikiLink" href="#" target="_blank" rel="noopener" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaWikiTooltip" title="Abrir artículo completo" hidden>📖</a>
-                    <a id="webGalpediaInaraLink" href="https://inara.cz/elite/stations/" target="_blank" rel="noopener" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaInaraTooltip" title="Abrir estación en Inara">🌐</a>
+                    <a id="webGalpediaWikiLink" href="#" target="_blank" rel="noopener noreferrer" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaWikiTooltip" title="Abrir artículo completo" hidden>📖</a>
+                    <a id="webGalpediaInaraLink" href="https://inara.cz/elite/stations/" target="_blank" rel="noopener noreferrer" class="deck-button icon-action-btn" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center;" data-flight-tooltip-key="galpediaInaraTooltip" title="Abrir estación en Inara">🌐</a>
                   </div>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -286,7 +286,7 @@
                 <p id="webBgsTickInfo" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:4px;"></p>
                 <p id="webEliteBgsStatus" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:6px;" hidden></p>
                 <div id="webBgsStackedBar" class="seg-bar-host" hidden></div>
-                <div class="table-scroll"><table class="hud-table">
+                <div class="table-scroll"><table class="hud-table tbl-system-factions">
                   <thead><tr><th data-translation-key="faction">Facción</th><th data-translation-key="influence">Influencia</th><th data-translation-key="status">Estado</th><th class="col-detail-only" data-translation-key="system">Sistema</th><th class="col-detail-only" data-translation-key="government">Gobierno</th><th class="col-detail-only" data-translation-key="reputation">Reputación</th><th class="col-detail-only" data-flight-key="bgsActiveStates">Activos</th><th class="col-detail-only" data-flight-key="bgsPendingStates">Pendientes</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
                   <tbody id="webSystemFactionsTableBody"></tbody>
                 </table></div>
@@ -298,7 +298,7 @@
                 <p id="spanshUpdated" style="color:var(--hud-muted);"></p>
                 <p id="spanshSourceNote" style="color:var(--hud-muted);font-size:0.78rem;"></p>
                 <h4 id="spanshStationsTitle" style="margin-top:10px;"></h4>
-                <div class="table-scroll"><table class="hud-table spansh-table">
+                <div class="table-scroll"><table class="hud-table spansh-table tbl-spansh-stations">
                   <thead><tr><th data-spansh-key="station"></th><th data-spansh-key="type"></th><th class="col-detail-only" data-spansh-key="stationBody"></th><th data-spansh-key="arrival"></th><th class="col-detail-only" data-spansh-key="controllingFaction"></th><th class="col-detail-only" data-translation-key="economy">Economía</th><th class="col-detail-only" data-translation-key="details">Servicios</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
                   <tbody id="spanshStationsTableBody"></tbody>
                 </table></div>
@@ -310,7 +310,7 @@
         <div class="hud-card wide-card module-section" data-section-title="Ruta" data-section-key="route">
           <h3><span data-flight-key="routeTitle">RUTA DE NAVEGACIÓN ACTIVA (NavRoute.json)</span><span id="routeCount">Sin ruta activa</span></h3>
           <div id="webRouteFlightStrip" class="route-flight-strip" hidden></div>
-          <div class="table-scroll"><table class="hud-table">
+          <div class="table-scroll"><table class="hud-table tbl-route">
             <thead>
               <tr><th class="route-centered">#</th><th data-translation-key="starSystem">SISTEMA ESTELAR</th><th data-translation-key="starClass" class="route-centered">CLASE</th><th data-translation-key="scoopable" class="route-centered">REPOSTABLE</th><th data-translation-key="jumpDistance">SALTO (AL)</th><th data-translation-key="totalDistance">TOTAL (AL)</th></tr>
             </thead>
@@ -372,7 +372,7 @@
               </div>
             </div>
           </div>
-          <div class="table-scroll"><table class="hud-table">
+          <div class="table-scroll"><table class="hud-table tbl-exploration-bodies">
             <thead><tr><th data-translation-key="body">Cuerpo</th><th data-translation-key="type">Tipo</th><th data-translation-key="radius">Radio</th><th data-translation-key="surfaceGravity">Gravedad superficial</th><th data-translation-key="surfaceTemperature">Temperatura superficial</th><th data-translation-key="atmosphere">Atmósfera</th><th data-translation-key="materials">Materiales</th><th data-translation-key="composition">Composición</th><th data-translation-key="atmosphereComposition">Composición atmosférica</th><th data-translation-key="orbitalData">Datos orbitales</th><th data-translation-key="rings">Anillos</th><th data-translation-key="interest">Interés registrado</th><th data-translation-key="biologicalGenera">Géneros biológicos</th><th data-translation-key="analysedSpecies">Especies analizadas</th><th data-translation-key="discovered">Descubierto</th><th data-translation-key="mapped">Cartografiado</th><th data-translation-key="estimatedSale">Est. venta</th><th data-translation-key="source">Origen</th></tr></thead>
             <tbody id="explorationBodiesTableBody"></tbody>
           </table></div>
@@ -405,7 +405,7 @@
             </div>
             <div>
               <h4 style="color:var(--hud-accent);margin-bottom:6px;" data-flight-key="surfaceEventsTitle">Asentamientos, aterrizajes y despegues</h4>
-              <div class="table-scroll"><table class="hud-table">
+              <div class="table-scroll"><table class="hud-table tbl-surface-events">
                 <thead><tr><th data-translation-key="time">Hora</th><th data-translation-key="event">Evento</th><th data-translation-key="body">Cuerpo</th><th data-translation-key="details">Detalles</th><th data-translation-key="coordinates">Coordenadas</th></tr></thead>
                 <tbody id="surfaceEventsTableBody"></tbody>
               </table></div>
@@ -432,7 +432,7 @@
           </div>
           <div id="webCarrierCargoSection" style="margin-top:14px;" hidden>
             <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-flight-key="carrierCargoTitle">Bodega y Mercado del portanaves (Frontier cAPI)</span></h4>
-            <div class="table-scroll"><table class="hud-table">
+            <div class="table-scroll"><table class="hud-table tbl-carrier-cargo">
               <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="stock">Stock</th><th data-translation-key="price">Mercado</th><th class="col-detail-only" data-translation-key="type">Tipo</th><th class="col-detail-only" data-translation-key="quantity">Cantidad</th><th class="col-detail-only" data-translation-key="originSystem">Sistema de origen</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
               <tbody id="webCarrierCargoTableBody"></tbody>
             </table></div>
@@ -465,7 +465,7 @@
             <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-spansh-item" data-flight-key="spanshSearchItem">🔍 Buscar</button>
           </div>
           <p id="webSpanshServiceStatus" style="color:var(--hud-muted);margin-bottom:8px;"></p>
-          <div class="table-scroll" hidden><table class="hud-table">
+          <div class="table-scroll" hidden><table class="hud-table tbl-spansh-service">
             <thead><tr><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="distance">Distancia</th><th data-translation-key="landingPad">Pad</th></tr></thead>
             <tbody id="webSpanshServiceTableBody"></tbody>
           </table></div>
@@ -495,19 +495,19 @@
     </section>
 
     <section id="tab-operations" class="tab-view">
-      <div class="hud-card operations-section module-section" data-section-title="Misiones" data-section-key="missions">
+      <div class="hud-card operations-section module-section active" data-section-title="Misiones" data-section-key="missions">
         <h3><span data-operations-key="missionsTitle">Misiones activas</span></h3>
         <p id="missionsStatus" style="color:var(--hud-muted);margin-bottom:6px;">Esperando misiones del Journal.</p>
         <p id="webMissionsGrouped" style="color:var(--hud-secondary);font-weight:600;margin-bottom:4px;" hidden></p>
         <p id="webMissionsCargoWarning" style="color:#FFB020;font-weight:700;margin-bottom:8px;" hidden></p>
         <div id="webCommunityGoalsSection" style="margin-bottom:14px;" hidden>
           <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-operations-key="communityGoalsTitle">Objetivos comunitarios activos</span></h4>
-          <div class="table-scroll"><table class="hud-table">
+          <div class="table-scroll"><table class="hud-table tbl-community-goals">
             <thead><tr><th data-translation-key="goalTitle">Objetivo comunitario</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="progress">Progreso</th><th data-translation-key="expires">Vence</th></tr></thead>
             <tbody id="webCommunityGoalsTableBody"></tbody>
           </table></div>
         </div>
-        <div class="table-scroll"><table class="hud-table">
+        <div class="table-scroll"><table class="hud-table tbl-missions">
           <thead><tr><th data-translation-key="mission">Misión</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="objective">Objetivo</th><th data-translation-key="expires">Vence</th><th data-translation-key="remaining">Restante</th></tr></thead>
           <tbody id="missionsTableBody"></tbody>
         </table></div>
@@ -515,7 +515,7 @@
         <div class="hud-card operations-section module-section" data-section-title="Pasajeros" data-section-key="passengers">
           <h3><span data-operations-key="passengersTitle">Pasajeros</span></h3>
           <p id="passengerStatus" style="color:var(--hud-muted);margin-bottom:10px;">No hay pasajeros registrados.</p>
-          <div class="table-scroll"><table class="hud-table">
+          <div class="table-scroll"><table class="hud-table tbl-passengers">
             <thead><tr><th data-translation-key="mission">Misión</th><th data-translation-key="passengers">Pasajeros</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="expires">Vence</th><th data-translation-key="missionId">ID de misión</th></tr></thead>
             <tbody id="passengerTableBody"></tbody>
           </table></div>
@@ -556,7 +556,7 @@
                 <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-spansh-mining" data-operations-key="spanshMiningBtn">⛏ Buscar anillos</button>
               </div>
               <p id="webSpanshMiningStatus" style="color:var(--hud-muted);margin-bottom:6px;"></p>
-              <div class="table-scroll" hidden><table class="hud-table">
+              <div class="table-scroll" hidden><table class="hud-table tbl-spansh-mining">
                 <thead><tr><th data-translation-key="system">Sistema</th><th data-translation-key="ring">Anillo</th><th data-translation-key="type">Tipo</th><th data-translation-key="distance">Distancia</th><th data-translation-key="hotspots">Hotspots</th></tr></thead>
                 <tbody id="webSpanshMiningTableBody"></tbody>
               </table></div>
@@ -573,7 +573,7 @@
           </div>
           <div style="margin-bottom:12px;">
             <p id="webColonisationSupplierStatus" style="color:var(--hud-secondary);margin-bottom:6px;"></p>
-            <div class="table-scroll" hidden><table class="hud-table">
+            <div class="table-scroll" hidden><table class="hud-table tbl-colonisation-supplier">
               <thead><tr><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="distance">Distancia</th><th data-translation-key="landingPad">Pad</th></tr></thead>
               <tbody id="webColonisationSupplierTableBody"></tbody>
             </table></div>
@@ -621,7 +621,7 @@
           </div>
         </div>
         <p id="materialsFilterStatus" style="color:var(--hud-muted);font-size:0.78rem;margin-bottom:8px;"></p>
-        <div class="table-scroll"><table class="hud-table">
+        <div class="table-scroll"><table class="hud-table tbl-materials">
           <thead><tr><th data-translation-key="material">Material</th><th data-translation-key="category">Categoría</th><th data-translation-key="rarity">Rareza</th><th data-translation-key="current">Actual</th><th data-translation-key="wishlist">Seguimiento</th></tr></thead>
           <tbody id="materialsTableBody"></tbody>
         </table></div>
@@ -638,7 +638,7 @@
                 <button class="deck-button icon-action-btn" data-action="update-wishlist" data-arg="clear" data-operations-tooltip-key="wishlistClearBtn" title="Limpiar">🗑</button>
                 <button class="deck-button icon-action-btn" data-action="find-wishlist-trader" data-operations-tooltip-key="wishlistFindTraderBtn" title="Material Trader">🔍</button>
               </div>
-              <div class="table-scroll"><table class="hud-table">
+              <div class="table-scroll"><table class="hud-table tbl-wishlist">
                 <thead><tr><th data-translation-key="material">Material</th><th data-translation-key="category">Categoría</th><th data-translation-key="required">Necesario</th><th data-translation-key="current">Actual</th><th data-translation-key="status">Estado</th></tr></thead>
                 <tbody id="webWishlistTableBody"></tbody>
               </table></div>
@@ -661,7 +661,7 @@
               <option value="locker" data-operations-key="onFootFilterLocker">Taquilla</option>
             </select>
           </div>
-          <div class="table-scroll"><table class="hud-table">
+          <div class="table-scroll"><table class="hud-table tbl-backpack">
             <thead><tr><th data-translation-key="item">Objeto</th><th data-translation-key="quantity">Mochila</th><th data-translation-key="stock">Taquilla</th><th class="col-detail-only" data-translation-key="type">Tipo</th><th class="col-detail-only" data-translation-key="totalDistance">Total</th><th class="col-detail-only" data-translation-key="details">Ubicación</th><th class="col-detail-only" data-translation-key="source">Origen</th></tr></thead>
             <tbody id="backpackTableBody"></tbody>
           </table></div>
@@ -675,7 +675,7 @@
           </div>
           <p id="marketFilterStatus" style="color:var(--hud-muted);font-size:0.78rem;margin-bottom:6px;"></p>
           <p id="webMarketColonisationSummary" style="color:var(--hud-secondary);font-weight:700;font-size:0.84rem;margin-bottom:8px;" hidden></p>
-          <div class="table-scroll"><table class="hud-table">
+          <div class="table-scroll"><table class="hud-table tbl-market">
             <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="category">Categoría</th><th data-translation-key="buy">Compra</th><th data-translation-key="sell">Venta</th><th data-translation-key="meanPrice">Precio medio</th><th data-translation-key="stock">Stock</th><th data-translation-key="stockLevel">Nivel de stock</th><th data-translation-key="demand">Demanda</th><th data-translation-key="demandLevel">Nivel de demanda</th><th data-translation-key="colonisation">Colonización</th><th data-translation-key="type">Tipo</th></tr></thead>
             <tbody id="marketTableBody"></tbody>
           </table></div>
@@ -685,7 +685,7 @@
               <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="plot-spansh-trade" data-operations-key="spanshTradeBtn">💰 Buscar ruta comercial</button>
             </div>
             <p id="webSpanshTradeStatus" style="color:var(--hud-muted);margin-bottom:6px;"></p>
-            <div class="table-scroll" hidden><table class="hud-table">
+            <div class="table-scroll" hidden><table class="hud-table tbl-spansh-trade">
               <thead><tr><th>#</th><th data-translation-key="tradeRoute">Ruta</th><th data-translation-key="commodity">Mercancía</th><th data-translation-key="profit">Beneficio</th><th data-translation-key="distance">Distancia</th></tr></thead>
               <tbody id="webSpanshTradeTableBody"></tbody>
             </table></div>
@@ -698,7 +698,7 @@
               <button class="deck-button" style="min-height:38px;padding:0 12px;" data-action="search-ardent-market" data-operations-key="ardentSearchBtn">🔍 Consultar Ardent</button>
             </div>
             <p id="webArdentStatus" style="color:var(--hud-muted);margin-bottom:6px;"></p>
-            <div class="table-scroll" hidden><table class="hud-table">
+            <div class="table-scroll" hidden><table class="hud-table tbl-ardent">
               <thead><tr><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="price">Precio</th><th data-translation-key="quantity">Cantidad</th><th data-translation-key="landingPad">Pad</th><th data-translation-key="distance">Distancia</th></tr></thead>
               <tbody id="webArdentTableBody"></tbody>
             </table></div>
@@ -709,7 +709,7 @@
           <p id="outfittingStatus" style="color:var(--hud-muted);margin-bottom:10px;">No hay datos de equipamiento disponibles.</p>
           <div id="webStoredModulesSection" style="margin-bottom:14px;" hidden>
             <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-operations-key="storedModulesTitle">Módulos almacenados</span></h4>
-            <div class="table-scroll"><table class="hud-table">
+            <div class="table-scroll"><table class="hud-table tbl-stored-modules">
               <thead><tr><th data-translation-key="equipment">Equipamiento</th><th data-translation-key="engineering">Ingeniería</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="price">Precio</th></tr></thead>
               <tbody id="webStoredModulesTableBody"></tbody>
             </table></div>
@@ -724,7 +724,7 @@
           <p id="shipyardStatus" style="color:var(--hud-muted);margin-bottom:10px;">No hay datos de astillero disponibles.</p>
           <div id="webStoredShipsSection" style="margin-bottom:14px;" hidden>
             <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-operations-key="storedShipsTitle">Flota de naves almacenadas</span></h4>
-            <div class="table-scroll"><table class="hud-table">
+            <div class="table-scroll"><table class="hud-table tbl-stored-ships">
               <thead><tr><th data-translation-key="ship">Nave</th><th data-translation-key="shipName">Nombre</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="value">Valor</th></tr></thead>
               <tbody id="webStoredShipsTableBody"></tbody>
             </table></div>
@@ -737,7 +737,7 @@
     </section>
 
     <section id="tab-activity" class="tab-view">
-        <div class="hud-card module-section" data-section-title="Copiloto IA" data-section-key="ai-copilot">
+        <div class="hud-card module-section active" data-section-title="Copiloto IA" data-section-key="ai-copilot">
           <h3><span data-operations-key="aiCopilotTitle">Copiloto IA Conversacional (COVAS)</span></h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
             <button class="deck-button icon-action-btn" data-action="speak-galnet" data-arg="true" data-operations-tooltip-key="galnetStop" title="Detener voz">⏹</button>
@@ -789,7 +789,7 @@
             <button id="btnWebMuteRadio" type="button" class="deck-button icon-action-btn" data-action="toggle-audio-mute" data-arg="radio">🔊</button>
             <span style="font-size:0.86rem;color:var(--hud-muted);">Vol:</span>
             <button id="btnWebRadioVolMinus" type="button" class="deck-button icon-action-btn" data-action="radio-vol-step" data-delta="-5">−</button>
-            <input id="webRadioVolume" type="range" min="0" max="100" step="5" value="45" data-change-action="set-radio-volume" style="flex:1;min-width:110px;" />
+            <input id="webRadioVolume" type="range" min="0" max="100" step="5" value="45" data-input-action="preview-radio-volume" data-change-action="set-radio-volume" style="flex:1;min-width:110px;" />
             <button id="btnWebRadioVolPlus" type="button" class="deck-button icon-action-btn" data-action="radio-vol-step" data-delta="5">+</button>
             <span id="webRadioVolumeVal" style="min-width:44px;text-align:right;font-weight:700;color:var(--hud-accent);">45 %</span>
           </div>
@@ -826,7 +826,7 @@
           </div>
           <audio id="webLocalRadioAudio" preload="none" style="display:none;"></audio>
         </div>
-      <div class="hud-card module-section active" data-section-title="Hitos de exploración" data-section-key="exploration-milestones">
+      <div class="hud-card module-section" data-section-title="Hitos de exploración" data-section-key="exploration-milestones">
         <h3><span data-operations-key="milestonesTitle">Hitos de exploración</span></h3>
         <div class="table-scroll"><table class="hud-table">
           <thead><tr><th data-translation-key="time">Hora</th><th data-translation-key="milestone">Hito</th><th data-translation-key="journalDetail">Detalle del Journal</th></tr></thead>
@@ -854,7 +854,7 @@
           <p id="profileStatus" style="color:var(--hud-muted);margin-bottom:10px;">Esperando eventos de perfil del Journal.</p>
           <div id="webInaraProfileCard" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px;margin-bottom:10px;border:1px solid var(--hud-border);background:rgba(8,10,14,0.6);" hidden>
             <span id="webInaraProfileText" style="color:var(--hud-secondary);font-weight:600;font-size:0.86rem;"></span>
-            <a id="webInaraProfileLink" href="#" target="_blank" rel="noopener" class="deck-button" style="min-height:38px;padding:6px 12px;text-decoration:none;display:inline-flex;align-items:center;">🌐 Inara</a>
+            <a id="webInaraProfileLink" href="#" target="_blank" rel="noopener noreferrer" class="deck-button" style="min-height:38px;padding:6px 12px;text-decoration:none;display:inline-flex;align-items:center;">🌐 Inara</a>
           </div>
           <div class="material-filters">
             <input id="profileSearch" type="search" />

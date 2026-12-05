@@ -26,13 +26,14 @@ public sealed record LandingPadInfo(
     /// <summary>
     /// Formats a localized directional summary (clock position, depth row, and pad size).
     /// </summary>
-    public string FormatGuidance(string language)
+    public string FormatGuidance(string? language)
     {
-        bool isEs = language.StartsWith("es", StringComparison.OrdinalIgnoreCase);
-        bool isFr = language.StartsWith("fr", StringComparison.OrdinalIgnoreCase);
-        bool isDe = language.StartsWith("de", StringComparison.OrdinalIgnoreCase);
-        bool isRu = language.StartsWith("ru", StringComparison.OrdinalIgnoreCase);
-        bool isPt = language.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
+        string lang = language ?? "";
+        bool isEs = lang.StartsWith("es", StringComparison.OrdinalIgnoreCase);
+        bool isFr = lang.StartsWith("fr", StringComparison.OrdinalIgnoreCase);
+        bool isDe = lang.StartsWith("de", StringComparison.OrdinalIgnoreCase);
+        bool isRu = lang.StartsWith("ru", StringComparison.OrdinalIgnoreCase);
+        bool isPt = lang.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
 
         if (!IsStandardStarport)
         {

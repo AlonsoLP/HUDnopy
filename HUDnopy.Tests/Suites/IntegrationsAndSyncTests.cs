@@ -317,6 +317,11 @@ internal static partial class Program
             var hub = new GameEventHub();
             using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
             using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CurrentSystem = "Hyades Sector DR-V c2-23";
+                s.StarPos = [10, 20, 30];
+            });
 
             // 1. ApproachSettlement with forbidden personal fields + Latitude/Longitude (must preserve Lat/Lon, strip personal keys)
             using var approachDoc = JsonDocument.Parse(
@@ -906,10 +911,221 @@ internal static partial class Program
             Assert(UpdateCheckService.SanitizeReleaseUrl("https://github.com/attacker/malware/releases/latest") == "https://github.com/AlonsoLP/HUDnopy/releases/latest" &&
                    UpdateCheckService.SanitizeReleaseUrl("https://github.com/AlonsoLP/HUDnopy/releases/tag/v1.0.0") == "https://github.com/AlonsoLP/HUDnopy/releases/tag/v1.0.0",
                 "UpdateCheckService.SanitizeReleaseUrl must restrict release links to /AlonsoLP/HUDnopy/releases/.");
+
+            await TestBlock4IntegrationsHardeningAsync();
         }
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestBlock4IntegrationsHardeningAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var prevFactory = HttpClientHeaderDefaults.TestHttpHandlerFactory;
+
+        try
+        {
+            // 1. FrontierCapiService: SellOrganicData BioData Value + Bonus sum
+            string orgLine = """{"event":"SellOrganicData","BioData":[{"Value":1000000,"Bonus":4000000}]}""";
+            var (orgLines, orgSummary) = FrontierCapiService.SummarizeJournalLines(orgLine, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+            string expectedFiveMillion = (5_000_000L).ToString("N0");
+            Assert(orgLines == 1 && orgSummary.Contains(expectedFiveMillion, StringComparison.Ordinal),
+                $"SellOrganicData must sum BioData Value + Bonus (5,000,000), got '{orgSummary}'.");
+
+            // 2. EDDN schemas & sanitization: fssdiscoveryscan SystemName + no Progress; dockinggranted omits SystemAddress
+            var msgFss = new Dictionary<string, object?> { ["event"] = "FSSDiscoveryScan" };
+            CommunitySyncService.AugmentEddnJournalMessage(msgFss, "https://eddn.edcd.io/schemas/fssdiscoveryscan/1",
+                new ShipState { CurrentSystem = "Sol", StarPos = [0, 0, 0] });
+            Assert(msgFss.TryGetValue("SystemName", out var fssSys) && string.Equals(fssSys?.ToString(), "Sol", StringComparison.Ordinal) &&
+                   !msgFss.ContainsKey("StarSystem"),
+                "fssdiscoveryscan/1 must set SystemName (not StarSystem) when system is valid.");
+
+            using (var progDoc = JsonDocument.Parse("""{"event":"FSSDiscoveryScan","Progress":0.75,"BodyCount":10}"""))
+            {
+                var cleanedFss = CommunitySyncHelpers.SanitizeElementToDictionary(progDoc.RootElement);
+                Assert(!cleanedFss.ContainsKey("Progress") && cleanedFss.ContainsKey("BodyCount"),
+                    "SanitizeElementToDictionary must strip personal/progress field 'Progress' from EDDN payloads.");
+            }
+
+            var msgDock = new Dictionary<string, object?> { ["event"] = "DockingGranted" };
+            CommunitySyncService.AugmentEddnJournalMessage(msgDock, "https://eddn.edcd.io/schemas/dockinggranted/1",
+                new ShipState { CurrentSystem = "Sol", SystemAddress = "10477373803", StarPos = [0, 0, 0] });
+            Assert(!msgDock.ContainsKey("SystemAddress"),
+                "dockinggranted/1 must not inject disallowed SystemAddress.");
+
+            // 3. EDSM & Inara & Ardent HTTP tests
+            var cfgPath = Path.Combine(tempDir, "cfg_b4.json");
+            var cfg = new ConfigService(cfgPath);
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            var bindings = new BindingsService(cfg);
+            var inputSim = new InputSimulatorService(bindings, cfg);
+            var hub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub);
+
+            int edsmHttpHits = 0;
+            int edsmCommentMsgNum = 203;
+            int ardentHttpHits = 0;
+            string inaraPostedBody = "";
+            HttpClientHeaderDefaults.TestHttpHandlerFactory = () => new LambdaHttpMessageHandler(req =>
+            {
+                string u = req.RequestUri!.AbsoluteUri;
+                if (u.Contains("edsm.net", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref edsmHttpHits);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($"{{\"msgnum\":{edsmCommentMsgNum}}}", Encoding.UTF8, "application/json")
+                    };
+                }
+                if (u.Contains("inara.cz", StringComparison.OrdinalIgnoreCase))
+                {
+                    inaraPostedBody = req.Content is not null ? req.Content.ReadAsStringAsync().GetAwaiter().GetResult() : "";
+                    if (inaraPostedBody.Contains("getCommanderProfile", StringComparison.Ordinal))
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent("""{"header":{"eventStatus":200},"events":[{"eventStatus":200,"eventData":{"commanderName":"OtherCmdr","userID":999,"inaraURL":"https://inara.cz/elite/cmdr/999/"}}]}""", Encoding.UTF8, "application/json")
+                        };
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"header":{"eventStatus":200},"events":[{"eventStatus":200},{"eventStatus":200}]}""", Encoding.UTF8, "application/json")
+                    };
+                }
+                if (u.Contains("ardent-insight.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref ardentHttpHits);
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]", Encoding.UTF8, "application/json") };
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            cfg.Current.EdsmCommanderName = "AlonsoLP";
+            cfg.Current.EdsmApiKey = "secret-edsm-key";
+            cfg.Current.InaraCommanderName = "AlonsoLP";
+            cfg.Current.InaraApiKey = "secret-inara-key";
+            cfg.Current.EnableEdsmSync = false;
+            using (var edsmHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
+            {
+                var edsm = new EdsmSyncClient(edsmHttp, cfg, watcher, () => false, () => CancellationToken.None, (_, _) => { });
+                var noOptCoords = await edsm.FetchSystemCoordinatesAsync("Sol");
+                Assert(noOptCoords is null && Volatile.Read(ref edsmHttpHits) == 0,
+                    "EdsmSyncClient.FetchSystemCoordinatesAsync must return null with 0 HTTP calls when EnableEdsmSync is false.");
+
+                cfg.Current.EnableEdsmSync = true;
+                bool commentFail = await edsm.SetSystemCommentAsync("Sol", "Test Note");
+                Assert(!commentFail, "EdsmSyncClient.SetSystemCommentAsync must return false when msgnum != 100.");
+                edsmCommentMsgNum = 100;
+                bool commentOk = await edsm.SetSystemCommentAsync("Sol", "Test Note");
+                Assert(commentOk, "EdsmSyncClient.SetSystemCommentAsync must return true when msgnum == 100.");
+            }
+
+            cfg.Current.EnableInaraSync = true;
+            var ownProfile = new InaraCommanderProfile
+            {
+                CommanderName = "AlonsoLP",
+                SquadronName = "Own Squad",
+                InaraUrl = "https://inara.cz/elite/cmdr/1/"
+            };
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CommanderName = "AlonsoLP";
+                s.CurrentSystem = "Sol";
+                s.StarPos = [0, 0, 0];
+                s.InaraProfile = ownProfile;
+            });
+            using (var inaraHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5)))
+            {
+                var inara = new InaraSyncClient(inaraHttp, cfg, watcher, () => false, () => CancellationToken.None, (_, _) => { });
+                var (profOk, thirdPartyProf, _) = await inara.FetchCommanderProfileAsync("OtherCmdr");
+                Assert(profOk && thirdPartyProf?.CommanderName == "OtherCmdr" && watcher.State.InaraProfile?.CommanderName == "AlonsoLP",
+                    "FetchCommanderProfileAsync for a third-party commander must NOT overwrite active commander's InaraProfile.");
+
+                using var engDoc = JsonDocument.Parse("""{"event":"EngineerProgress","Engineer":"Felicity Farseer","Rank":5,"Progress":"Unlocked"}""");
+                using var cjDoc = JsonDocument.Parse("""{"event":"CarrierJump","StarSystem":"Colonia","StarPos":[-9530.5,-910.28125,19808.125]}""");
+                inara.EnqueueEvents(new GameJournalEvent("EngineerProgress", DateTimeOffset.UtcNow, engDoc.RootElement.Clone()), watcher.State);
+                inara.EnqueueEvents(new GameJournalEvent("CarrierJump", DateTimeOffset.UtcNow, cjDoc.RootElement.Clone()), watcher.State);
+                string? flushStatus = await inara.FlushQueueAsync(cfg.Current, watcher.State, true, CancellationToken.None);
+                Assert(!string.IsNullOrWhiteSpace(flushStatus) &&
+                       inaraPostedBody.Contains("setCommanderRankEngineer", StringComparison.Ordinal) &&
+                       inaraPostedBody.Contains("addCommanderTravelCarrierJump", StringComparison.Ordinal),
+                    $"Inara flush must serialize flat live EngineerProgress and CarrierJump events, got body '{inaraPostedBody}'.");
+            }
+
+            // 4. SpanshSystemDataService: has_neutron + CSV arrival/fuel/quoted fields
+            using (var neutronDoc = JsonDocument.Parse("""{"result":[{"system":"Jackson's Lighthouse","jumps":1,"distance":45.2,"has_neutron":true}]}"""))
+            {
+                var wp = SpanshSystemDataService.ParseSpanshRouteResult("neutron", neutronDoc.RootElement);
+                Assert(wp.Count == 1 && wp[0].IsNeutron,
+                    "ParseSpanshRouteResult must treat 'has_neutron: true' as a neutron boost waypoint.");
+            }
+            string csvPath = Path.Combine(tempDir, "spansh_b4.csv");
+            await File.WriteAllTextAsync(csvPath,
+                "\"System Name\",\"Distance To Arrival\",\"Fuel Used\",\"Fuel Left\",\"Neutron\"\n" +
+                "\"\"\"Alpha\"\" Station\",1250.5,8.2,32.0,Yes\n");
+            var csvWaypoints = SpanshSystemDataService.ParseSpanshCsvRoute(csvPath);
+            Assert(csvWaypoints.Count == 1 &&
+                   csvWaypoints[0].SystemName == "\"Alpha\" Station" &&
+                   csvWaypoints[0].DistanceDisplay.EndsWith("LS", StringComparison.Ordinal) &&
+                   csvWaypoints[0].IsNeutron,
+                "ParseSpanshCsvRoute must parse RFC-4180 quotes, LS Distance To Arrival, fuel columns, and Neutron flag.");
+
+            // 5. ArdentMarketService: traversal token block after whitespace stripping
+            Assert(!ArdentMarketService.IsSafePathToken(". .") && !ArdentMarketService.IsSafePathToken("foo/bar"),
+                "ArdentMarketService.IsSafePathToken must block '. .' and slashes.");
+            cfg.Current.EnableArdentMarketApi = true;
+            using (var ardent = new ArdentMarketService(cfg, watcher))
+            {
+                var (travOk, _, _) = await ardent.SearchCommodityAsync(". .", "sell", "Sol");
+                Assert(!travOk && Volatile.Read(ref ardentHttpHits) == 0,
+                    "ArdentMarketService must reject '. .' locally with 0 HTTP calls.");
+            }
+
+            // 6. UpdateCheckService: long pre-release numbers & /releases/download/ rejection
+            Assert(UpdateCheckService.IsNewerVersion("1.0.0-beta.2026010101", "1.0.0-beta.2026120501"),
+                "UpdateCheckService must compare large numeric pre-release identifiers using 64-bit integers.");
+            Assert(UpdateCheckService.SanitizeReleaseUrl("https://github.com/AlonsoLP/HUDnopy/releases/download/v1.0.0/app.exe") == "https://github.com/AlonsoLP/HUDnopy/releases/latest" &&
+                   UpdateCheckService.SanitizeReleaseUrl("https://github.com/AlonsoLP/HUDnopy/releases/tag/v1.0.0#evil") == "https://github.com/AlonsoLP/HUDnopy/releases/latest",
+                "UpdateCheckService.SanitizeReleaseUrl must reject /releases/download/ assets and URI fragments.");
+
+            // 7. GalnetService: double-encoded tags + spaced </script > / </style >
+            Assert(GalnetService.CleanPlainText("&lt;script&gt;alert(1)&lt;/script&gt;GalNet &amp; Co") == "GalNet & Co" &&
+                   GalnetService.CleanHtml("<script>bad()</script ><style>css</style ><p>Clean Text</p>&lt;img src=x onerror=alert(1)&gt;") == "Clean Text",
+                "GalnetService must strip spaced closing script/style tags and double-encoded HTML tags.");
+
+            // 8. GalpediaService: Dispose mid-lookup must clear IsLoading
+            using var slowHttp = new HttpClient(new CancellingSlowHttpHandler());
+            string galCache = Path.Combine(tempDir, "galpedia_b4.json");
+            var gal = new GalpediaService(slowHttp, galCache, () => true);
+            var lookupTask = gal.LookupStationAsync("Kepler Orbital", "en-GB");
+            await Task.Delay(30);
+            gal.Dispose();
+            try { await lookupTask; } catch { }
+            Assert(!gal.IsLoading, "GalpediaService.IsLoading must be false after mid-flight Dispose().");
+
+            // 9. EliteBgsWatchlistService: conflict dedup key ignores non-conflict state churn
+            var bgsItemA = new EliteBgsFactionWatchItem { FactionName = "Dark Wheel", SystemName = "Shinrarta", State = "War", ActiveStates = "Boom, War" };
+            var bgsItemB = new EliteBgsFactionWatchItem { FactionName = "Dark Wheel", SystemName = "Shinrarta", State = "War", ActiveStates = "Expansion, War" };
+            Assert(EliteBgsWatchlistService.BuildConflictKey(bgsItemA) == EliteBgsWatchlistService.BuildConflictKey(bgsItemB),
+                "EliteBgsWatchlistService.BuildConflictKey must ignore non-conflict state churn while conflict persists.");
+        }
+        finally
+        {
+            HttpClientHeaderDefaults.TestHttpHandlerFactory = prevFactory;
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class CancellingSlowHttpHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.OK);
         }
     }
 }

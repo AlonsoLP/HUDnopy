@@ -12,7 +12,19 @@ import { copyWebQuickText, postWebJson, showToast } from './utils.js';
 import { triggerWebHaptic } from './audio-radio.js';
 
 export async function refreshWebGalnet() {
-  try { await fetch('/api/galnet/refresh', { method: 'POST' }); } catch { }
+  return postWebJson('/api/galnet/refresh', {});
+}
+
+function setWebAiControlsBusy(busy) {
+  state.webAiBusy = !!busy;
+  const sendBtn = document.getElementById('btnWebAiSend');
+  const visionBtn = document.getElementById('btnWebAiVision');
+  if (sendBtn) sendBtn.disabled = state.webAiBusy;
+  if (visionBtn) visionBtn.disabled = state.webAiBusy;
+  document.querySelectorAll('#tab-activity [data-action="ai-quick"]').forEach(b => {
+    if (b.dataset.arg !== 'clear') b.disabled = state.webAiBusy;
+  });
+  hooks.onCovasBusyChange?.();
 }
 
 
@@ -30,17 +42,48 @@ export function appendWebAiChatBubble(who, msg) {
   const body = document.createElement('div');
   body.textContent = String(msg).trim();
   bubble.append(meta, body);
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchMoved = false;
   let lastTap = 0;
+  let lastTouchCopyAt = 0;
   const copyThisBubble = () => copyWebQuickText(body.textContent || '');
-  bubble.ondblclick = copyThisBubble;
+  bubble.ondblclick = () => {
+    if (Date.now() - lastTouchCopyAt < 500) return;
+    copyThisBubble();
+  };
+  bubble.addEventListener('touchstart', ev => {
+    const pt = ev.touches && ev.touches[0];
+    touchMoved = false;
+    if (pt) { touchStartX = pt.clientX; touchStartY = pt.clientY; }
+  }, { passive: true });
+  bubble.addEventListener('touchmove', ev => {
+    const pt = ev.touches && ev.touches[0];
+    if (pt && (Math.abs(pt.clientX - touchStartX) > 10 || Math.abs(pt.clientY - touchStartY) > 10)) {
+      touchMoved = true;
+    }
+  }, { passive: true });
+  bubble.addEventListener('touchcancel', () => { lastTap = 0; touchMoved = true; }, { passive: true });
   bubble.addEventListener('touchend', () => {
+    if (touchMoved) { lastTap = 0; return; }
     const now = Date.now();
-    if (now - lastTap <= 360) { lastTap = 0; copyThisBubble(); }
-    else { lastTap = now; }
+    if (now - lastTap <= 360) {
+      lastTap = 0;
+      lastTouchCopyAt = now;
+      copyThisBubble();
+    } else {
+      lastTap = now;
+    }
   }, { passive: true });
   log.append(bubble);
+  while (log.children.length > 200 && log.firstElementChild) {
+    log.firstElementChild.remove();
+  }
   log.scrollTop = log.scrollHeight;
   state.webAiChatExportLines.push(`[${ts}] ${who}: ${String(msg).trim()}`);
+  if (state.webAiChatExportLines.length > 500) {
+    state.webAiChatExportLines.splice(0, state.webAiChatExportLines.length - 500);
+  }
 }
 
 export function copyWebAiChat() {
@@ -65,56 +108,45 @@ export async function sendWebAiVision() {
   const input = document.getElementById('webAiPrompt');
   const prompt = (input?.value || '').trim();
   if (input) input.value = '';
-  const append = (who, msg) => appendWebAiChatBubble(who, msg);
-  append('CMDR', prompt ? `👁 ${prompt}` : '👁');
-  const btn = document.getElementById('btnWebAiVision');
-  const sendBtn = document.getElementById('btnWebAiSend');
-  state.webAiBusy = true;
-  if (btn) btn.disabled = true;
-  if (sendBtn) sendBtn.disabled = true;
-  hooks.onCovasBusyChange?.();
+  const chatEpoch = state.webAiChatEpoch;
+  appendWebAiChatBubble('CMDR', prompt ? `👁 ${prompt}` : '👁');
+  setWebAiControlsBusy(true);
   try {
     const data = await postWebJson('/api/ai/vision', { prompt });
-    append('COVAS', data.reply || '---');
+    if (chatEpoch === state.webAiChatEpoch && typeof data?.reply === 'string' && data.reply.trim()) {
+      appendWebAiChatBubble('COVAS', data.reply);
+    }
   } catch (err) {
-    append('COVAS', String(err));
+    if (chatEpoch === state.webAiChatEpoch) appendWebAiChatBubble('COVAS', String(err));
   } finally {
-    state.webAiBusy = false;
-    if (btn) btn.disabled = false;
-    if (sendBtn) sendBtn.disabled = false;
-    hooks.onCovasBusyChange?.();
+    setWebAiControlsBusy(false);
   }
 }
 
 export async function sendWebAiPrompt(overrideText, options) {
   if (state.webAiBusy) return;
   const input = document.getElementById('webAiPrompt');
-  const prompt = (overrideText ?? input.value).trim();
+  const prompt = (overrideText ?? input?.value ?? '').trim();
   if (!prompt) return;
-  if (overrideText === undefined || overrideText === null) {
+  if ((overrideText === undefined || overrideText === null) && input) {
     input.value = '';
   }
-  const append = (who, msg) => appendWebAiChatBubble(who, msg);
-  append('CMDR', prompt);
-  const btn = document.getElementById('btnWebAiSend');
-  state.webAiBusy = true;
-  hooks.onCovasBusyChange?.();
-  if (btn) btn.disabled = true;
+  const chatEpoch = state.webAiChatEpoch;
+  appendWebAiChatBubble('CMDR', prompt);
+  setWebAiControlsBusy(true);
   try {
     const isHandsFree = !!(options && options.isHandsFree);
     const data = await postWebJson('/api/ai/ask', { prompt, isHandsFree });
-    if (typeof data.reply === 'string' && data.reply.trim()) {
-      append('COVAS', data.reply);
+    if (chatEpoch === state.webAiChatEpoch && typeof data?.reply === 'string' && data.reply.trim()) {
+      appendWebAiChatBubble('COVAS', data.reply);
     }
-    if (Array.isArray(data.proposals)) {
+    if (Array.isArray(data?.proposals)) {
       renderWebCovasProposalPopup({ pendingAiProposals: data.proposals });
     }
   } catch (err) {
-    append('COVAS', String(err));
+    if (chatEpoch === state.webAiChatEpoch) appendWebAiChatBubble('COVAS', String(err));
   } finally {
-    state.webAiBusy = false;
-    if (btn) btn.disabled = false;
-    hooks.onCovasBusyChange?.();
+    setWebAiControlsBusy(false);
   }
 }
 
@@ -134,7 +166,9 @@ export function refreshWebMicButtonsState() {
   if (disableForNoMic) {
     if (state.webAiHandsFreeActive) {
       state.webAiHandsFreeActive = false;
-      if (state.webAiRecognition) { try { state.webAiRecognition.stop(); } catch { } }
+      if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
+      detachWebAiRecognition();
+      setWebAiVisualizerListening(false);
       if (hfBtn) {
         hfBtn.textContent = '🎙';
         hfBtn.style.background = '';
@@ -177,12 +211,21 @@ export async function checkWebMicrophoneAvailability() {
 
 
 export function initMicrophoneDeviceListener() {
-
-if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
-  navigator.mediaDevices.addEventListener('devicechange', () => { checkWebMicrophoneAvailability(); });
-}
-
-
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+    navigator.mediaDevices.addEventListener('devicechange', () => { checkWebMicrophoneAvailability(); });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state.webAiHandsFreeActive) {
+      if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
+      detachWebAiRecognition();
+    } else if (!document.hidden && state.webAiHandsFreeActive && !state.webAiRecognition) {
+      startWebAiHandsFreeLoop();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
+    detachWebAiRecognition();
+  });
 }
 
 export function detachWebAiRecognition() {
@@ -242,8 +285,10 @@ export function scheduleWebAiHandsFreeRestart(delayMs) {
   }, delayMs);
 }
 
+let hfConsecutiveErrors = 0;
+
 export function startWebAiHandsFreeLoop() {
-  if (!state.webAiHandsFreeActive || state.webAiRecognition) return;
+  if (!state.webAiHandsFreeActive || state.webAiRecognition || document.hidden) return;
   if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return;
@@ -254,6 +299,7 @@ export function startWebAiHandsFreeLoop() {
   let hadRecoverableError = false;
   rec.onresult = e => {
     if (state.webAiRecognition !== rec) return;
+    hfConsecutiveErrors = 0;
     const transcript = e.results?.[0]?.[0]?.transcript || '';
     if (!transcript) return;
     const requireWake = !!(state.lastPayload && state.lastPayload.aiRequireWakeWord);
@@ -268,6 +314,10 @@ export function startWebAiHandsFreeLoop() {
       const explicitProposalCmd = !!state.activeWebCovasProposalId && /^((tout|alle)\s+)?(confirmar|confirma|aceptar|acepta|aplicar|aplica|cancelar|cancela|descartar|descarta|rechazar|confirm|accept|apply|cancel|dismiss|reject|confirmer|accepter|appliquer|annuler|bestatigen|akzeptieren|anwenden|abbrechen|verwerfen|aceitar|подтвердить|применить|отменить|отклонить)(\s+(todo|todos|todas|all|tudo|все))?$/.test(nt);
       if (!hasWake && !explicitProposalCmd) return;
     }
+    if (state.webAiBusy) {
+      showToast('⏳ COVAS is still answering...');
+      return;
+    }
     if (requireWake && followUpEnabled) {
       state.webWakeWordFollowUpUntilMs = Date.now() + followUpSeconds * 1000;
     } else {
@@ -278,20 +328,33 @@ export function startWebAiHandsFreeLoop() {
   rec.onend = () => {
     if (state.webAiRecognition !== rec) return;
     state.webAiRecognition = null;
-    if (state.webAiHandsFreeActive && !hadRecoverableError && !state.webAiHandsFreeRestartTimer)
+    if (state.webAiHandsFreeActive && !hadRecoverableError && !document.hidden && !state.webAiHandsFreeRestartTimer) {
+      hfConsecutiveErrors = 0;
       scheduleWebAiHandsFreeRestart(400);
+    }
   };
   rec.onerror = ev => {
     if (state.webAiRecognition !== rec) return;
     state.webAiRecognition = null;
     const errCode = ev && ev.error ? String(ev.error) : '';
-    if (errCode === 'not-allowed' || errCode === 'service-not-allowed' || errCode === 'audio-capture') {
+    if (errCode === 'not-allowed' || errCode === 'service-not-allowed' || errCode === 'audio-capture' || errCode === 'language-not-supported') {
+      hfConsecutiveErrors = 0;
       if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
       showToast(`⚠ ${errCode}`);
       return;
     }
     hadRecoverableError = true;
-    if (state.webAiHandsFreeActive) scheduleWebAiHandsFreeRestart(1000);
+    hfConsecutiveErrors++;
+    if (hfConsecutiveErrors > 5) {
+      hfConsecutiveErrors = 0;
+      if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
+      showToast(`⚠ Hands-free paused (${errCode || 'speech error'})`);
+      return;
+    }
+    if (state.webAiHandsFreeActive && !document.hidden) {
+      const backoff = Math.min(16000, 1000 * (2 ** (hfConsecutiveErrors - 1)));
+      scheduleWebAiHandsFreeRestart(backoff);
+    }
   };
   try {
     rec.start();
@@ -307,6 +370,14 @@ export function setWebAiVisualizerListening(active) {
   const aiBeacon = document.getElementById('webAiVizBeacon');
   const aiSub = document.getElementById('webAiVizSub');
   if (!aiBox || !aiBeacon || !aiSub) return;
+  clearTimeout(state.webAiVizIdleTimer);
+  state.webAiVizIdleTimer = null;
+  aiBox.classList.remove('live-fft');
+  const aiBars = document.getElementById('webAiVizBars');
+  if (aiBars) {
+    for (let i = 0; i < aiBars.children.length; i++)
+      aiBars.children[i].style.transform = '';
+  }
   const fl = (state.lastPayload && (state.lastPayload.flightTranslations || state.lastPayload.flight)) || {};
   if (active) {
     aiBox.classList.add('active');
@@ -347,18 +418,21 @@ export function toggleWebAiVoice() {
     if (btn) btn.textContent = '🎤';
     if (!state.webAiHandsFreeActive) setWebAiVisualizerListening(false);
   };
-  rec.onerror = () => {
+  rec.onerror = ev => {
     if (state.webAiRecognition !== rec) return;
     state.webAiRecognition = null;
     if (btn) btn.textContent = '🎤';
     if (!state.webAiHandsFreeActive) setWebAiVisualizerListening(false);
+    const code = ev && ev.error ? String(ev.error) : '';
+    if (code && code !== 'aborted') showToast(`⚠ ${code}`);
   };
   try {
     rec.start();
-  } catch {
+  } catch (err) {
     if (state.webAiRecognition === rec) state.webAiRecognition = null;
     if (btn) btn.textContent = '🎤';
     if (!state.webAiHandsFreeActive) setWebAiVisualizerListening(false);
+    showToast(`⚠ ${err?.message || 'Speech recognition failed'}`);
   }
 }
 
@@ -366,6 +440,7 @@ export function toggleWebAiVoice() {
 export async function runWebAiQuick(action) {
   const log = document.getElementById('webAiChatLog');
   if (action === 'clear') {
+    state.webAiChatEpoch++;
     try {
       await postWebJson('/api/ai/quick', { action: 'clear' });
       state.webAiChatExportLines.length = 0;
@@ -376,23 +451,18 @@ export async function runWebAiQuick(action) {
     return;
   }
   if (state.webAiBusy) return;
-  state.webAiBusy = true;
-  const sendBtn = document.getElementById('btnWebAiSend');
-  const visionBtn = document.getElementById('btnWebAiVision');
-  if (sendBtn) sendBtn.disabled = true;
-  if (visionBtn) visionBtn.disabled = true;
-  hooks.onCovasBusyChange?.();
+  const chatEpoch = state.webAiChatEpoch;
+  setWebAiControlsBusy(true);
   try {
     appendWebAiChatBubble('CMDR', `⚡ ${action}`);
     const data = await postWebJson('/api/ai/quick', { action });
-    appendWebAiChatBubble('COVAS', data.reply || '---');
+    if (chatEpoch === state.webAiChatEpoch && typeof data?.reply === 'string' && data.reply.trim()) {
+      appendWebAiChatBubble('COVAS', data.reply);
+    }
   } catch (err) {
-    appendWebAiChatBubble('COVAS', `⚠ ${err}`);
+    if (chatEpoch === state.webAiChatEpoch) appendWebAiChatBubble('COVAS', `⚠ ${err}`);
   } finally {
-    state.webAiBusy = false;
-    if (sendBtn) sendBtn.disabled = false;
-    if (visionBtn) visionBtn.disabled = false;
-    hooks.onCovasBusyChange?.();
+    setWebAiControlsBusy(false);
   }
 }
 
@@ -402,9 +472,17 @@ export async function speakWebGalnet(stop) {
   } catch { }
 }
 
+function setWebCovasProposalButtonsDisabled(disabled) {
+  const allBtn = document.getElementById('btnWebApplyAllCovasProposals');
+  const applyBtn = document.getElementById('btnWebApplyCovasProposal');
+  const dismissBtn = document.querySelector('#webCovasProposalPopup [data-action="dismiss-covas-proposal"]');
+  if (allBtn) allBtn.disabled = !!disabled;
+  if (applyBtn) applyBtn.disabled = !!disabled;
+  if (dismissBtn) dismissBtn.disabled = !!disabled;
+}
 
-
-export function renderWebCovasProposalPopup(payload) {
+export function renderWebCovasProposalPopup(payload, forceUpdate = false) {
+  if (state.webCovasProposalBusy && !forceUpdate) return;
   const popup = document.getElementById('webCovasProposalPopup');
   const tagEl = document.getElementById('webCovasProposalTag');
   const qEl = document.getElementById('webCovasProposalQuestion');
@@ -426,48 +504,57 @@ export function renderWebCovasProposalPopup(payload) {
 }
 
 export async function applyAllWebCovasProposals() {
-  const btn = document.getElementById('btnWebApplyAllCovasProposals');
-  if (btn) btn.disabled = true;
+  if (state.webCovasProposalBusy) return;
+  state.webCovasProposalBusy = true;
+  setWebCovasProposalButtonsDisabled(true);
   try {
     const res = await postWebJson('/api/ai/config-proposal/apply-all', {});
     triggerWebHaptic(res.success ? 'confirm' : 'warn');
     showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
-    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] });
+    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] }, true);
   } catch (err) {
     showToast(`⚠ ${err}`);
   } finally {
-    if (btn) btn.disabled = false;
+    state.webCovasProposalBusy = false;
+    setWebCovasProposalButtonsDisabled(false);
   }
 }
 
 export async function applyWebCovasProposalPopup() {
-  if (!state.activeWebCovasProposalId) return;
+  if (state.webCovasProposalBusy || !state.activeWebCovasProposalId) return;
   const id = state.activeWebCovasProposalId;
-  const btn = document.getElementById('btnWebApplyCovasProposal');
-  if (btn) btn.disabled = true;
+  state.webCovasProposalBusy = true;
+  setWebCovasProposalButtonsDisabled(true);
   try {
     const res = await postWebJson('/api/ai/config-proposal/apply', { id });
     triggerWebHaptic(res.success ? 'confirm' : 'warn');
     showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
-    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] });
+    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] }, true);
   } catch (err) {
     showToast(`⚠ ${err}`);
   } finally {
-    if (btn) btn.disabled = false;
+    state.webCovasProposalBusy = false;
+    setWebCovasProposalButtonsDisabled(false);
   }
 }
 
 export async function dismissWebCovasProposalPopup() {
+  if (state.webCovasProposalBusy) return;
   const id = state.activeWebCovasProposalId;
   if (!id) {
-    renderWebCovasProposalPopup({ pendingAiProposals: [] });
+    renderWebCovasProposalPopup({ pendingAiProposals: [] }, true);
     return;
   }
+  state.webCovasProposalBusy = true;
+  setWebCovasProposalButtonsDisabled(true);
   try {
     const res = await postWebJson('/api/ai/config-proposal/dismiss', { id });
-    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] });
-  } catch {
-    renderWebCovasProposalPopup({ pendingAiProposals: [] });
+    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] }, true);
+  } catch (err) {
+    showToast(`⚠ ${err}`);
+  } finally {
+    state.webCovasProposalBusy = false;
+    setWebCovasProposalButtonsDisabled(false);
   }
 }
 

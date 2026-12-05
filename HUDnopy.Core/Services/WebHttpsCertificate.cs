@@ -135,7 +135,9 @@ internal static class WebHttpsCertificate
             using var key = RSA.Create(2048);
             var request = new CertificateRequest("CN=HUDnopy", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(
+                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+                true));
             request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
                 new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
             var names = new SubjectAlternativeNameBuilder();
@@ -153,9 +155,17 @@ internal static class WebHttpsCertificate
                 try
                 {
                     byte[] protectedBytes = ProtectedData.Protect(serialized, null, DataProtectionScope.CurrentUser);
-                    string tempPath = path + ".tmp";
-                    File.WriteAllBytes(tempPath, protectedBytes);
-                    File.Move(tempPath, path, overwrite: true);
+                    string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+                    try
+                    {
+                        File.WriteAllBytes(tempPath, protectedBytes);
+                        File.Move(tempPath, path, overwrite: true);
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                        throw;
+                    }
                 }
                 finally
                 {

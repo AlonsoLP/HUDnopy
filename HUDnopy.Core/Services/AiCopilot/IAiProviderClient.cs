@@ -60,7 +60,8 @@ internal interface IAiProviderClient : IDisposable
     (bool Success, string Transcript) TranscribeWithWindowsSpeech(
         byte[] wavBytes,
         string language,
-        AppConfig? cfg = null);
+        AppConfig? cfg = null,
+        CancellationToken ct = default);
 
     /// <summary>Fetches available chat/generateContent model identifiers from the selected provider.</summary>
     Task<(bool Success, List<string> Models, string Message)> FetchAvailableModelsAsync(

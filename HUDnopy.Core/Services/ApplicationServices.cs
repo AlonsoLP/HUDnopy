@@ -18,7 +18,9 @@ namespace HUDnopy.Services;
 /// </summary>
 public sealed class ApplicationServices : IDisposable
 {
+    private static int _activeWebServerCount;
     private int _disposed;
+    private bool _ownsActiveWebServerSlot;
     private readonly Action<bool>? _onSpeakingStateChanged;
     private readonly Action? _onGalnetArticlesUpdated;
 
@@ -66,7 +68,7 @@ public sealed class ApplicationServices : IDisposable
             Bindings = new BindingsService(Configuration);
             InputSimulator = new InputSimulatorService(Bindings, Configuration);
             GameEvents = new GameEventHub();
-            ShipState = new EliteFileWatcherService(Configuration, InputSimulator, GameEvents);
+            ShipState = new EliteFileWatcherService(Configuration, InputSimulator, GameEvents, autoStart: false);
             Alerts = new AlertService(Configuration, ShipState, GameEvents);
             AlertSounds = new AlertSoundService(Alerts, Configuration);
             PiperTts = new PiperTtsService();
@@ -100,9 +102,12 @@ public sealed class ApplicationServices : IDisposable
                 CockpitRadio = CockpitRadio,
                 Galpedia = Galpedia
             };
+            Interlocked.Increment(ref _activeWebServerCount);
+            _ownsActiveWebServerSlot = true;
             AiCopilot.WebHudStatusProvider = () => WebServer.IsRunning
                 ? $"Web HUD active on port {WebServer.CurrentPort}. URLs: {string.Join(", ", WebServer.GetAccessUrls())}."
                 : $"Web HUD is stopped ({WebServer.StatusMessage}).";
+            ShipState.Start();
         }
         catch
         {
@@ -123,23 +128,28 @@ public sealed class ApplicationServices : IDisposable
         if (Galnet is not null && _onGalnetArticlesUpdated is not null)
             Galnet.ArticlesUpdated -= _onGalnetArticlesUpdated;
 
-        // Dispose WebServer first so in-flight HTTP/WS handlers cannot hit disposed dependencies.
+        // Strict reverse-dependency shutdown order: external surface -> consumers -> integrations -> telemetry -> audio/input
         SafeDispose(WebServer);
-        WebHttpsCertificate.DisposeCachedCertificate();
-        // Stop telemetry before tearing down consumers so late updates cannot race with disposal or re-trigger audio.
-        SafeDispose(ShipState);
-        SafeDispose(Alerts);
+        if (_ownsActiveWebServerSlot)
+        {
+            _ownsActiveWebServerSlot = false;
+            if (Interlocked.Decrement(ref _activeWebServerCount) <= 0)
+                WebHttpsCertificate.DisposeCachedCertificate();
+        }
         SafeDispose(AiCopilot);
-        SafeDispose(SpanshSystemData);
+        SafeDispose(Discord);
         SafeDispose(CommunitySync);
+        SafeDispose(SpanshSystemData);
         SafeDispose(FrontierCapi);
-        SafeDispose(GalaxyStatus);
-        SafeDispose(Galnet);
-        SafeDispose(Galpedia);
         SafeDispose(EliteBgsWatchlist);
         SafeDispose(ArdentMarket);
         SafeDispose(EdastroCanonn);
-        SafeDispose(Discord);
+        SafeDispose(Galnet);
+        SafeDispose(Galpedia);
+        SafeDispose(GalaxyStatus);
+        SafeDispose(ShipState);
+        SafeDispose(Alerts);
+        SafeDispose(InputSimulator as IDisposable);
         SafeDispose(AlertSounds);
         SafeDispose(AlertSpeech);
         SafeDispose(CockpitRadio);

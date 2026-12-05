@@ -44,7 +44,9 @@ public partial class WebServerService
         PrecompressedAsset webUiHtml,
         PrecompressedAsset webUiCss,
         PrecompressedAsset webUiJs,
-        FrozenDictionary<string, PrecompressedAsset> webUiJsModules)
+        FrozenDictionary<string, PrecompressedAsset> webUiJsModules,
+        PrecompressedAsset? webUiSwJs,
+        PrecompressedAsset? webUiIconSvg)
     {
             app.MapGet("/login", async context =>
             {
@@ -118,30 +120,36 @@ public partial class WebServerService
             string webDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Web");
             app.MapGet("/manifest.json", async context =>
             {
-                if (_cachedManifestTemplate is null)
+                string? template = Volatile.Read(ref _cachedManifestTemplate);
+                if (template is null)
                 {
                     string path = Path.Combine(webDir, "manifest.json");
                     if (!File.Exists(path)) { context.Response.StatusCode = 404; return; }
-                    _cachedManifestTemplate = await File.ReadAllTextAsync(path, context.RequestAborted);
+                    template = await File.ReadAllTextAsync(path, context.RequestAborted);
+                    Volatile.Write(ref _cachedManifestTemplate, template);
                 }
                 context.Response.ContentType = "application/manifest+json; charset=utf-8";
-                string text = _cachedManifestTemplate.Replace("#FF7100", _configService.Current.ThemeAccentHex ?? "#FF7100", StringComparison.OrdinalIgnoreCase);
+                string text = template.Replace("#FF7100", _configService.Current.ThemeAccentHex ?? "#FF7100", StringComparison.OrdinalIgnoreCase);
                 await context.Response.WriteAsync(text, context.RequestAborted);
             });
-            app.MapGet("/sw.js", async context =>
+            app.MapGet("/sw.js", context =>
             {
-                string path = Path.Combine(webDir, "sw.js");
-                if (!File.Exists(path)) { context.Response.StatusCode = 404; return; }
-                context.Response.ContentType = "application/javascript; charset=utf-8";
+                if (webUiSwJs is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return Task.CompletedTask;
+                }
                 context.Response.Headers["Service-Worker-Allowed"] = "/";
-                await context.Response.SendFileAsync(path, context.RequestAborted);
+                return webUiSwJs.WriteAsync(context);
             });
-            app.MapGet("/icon.svg", async context =>
+            app.MapGet("/icon.svg", context =>
             {
-                string path = Path.Combine(webDir, "icon.svg");
-                if (!File.Exists(path)) { context.Response.StatusCode = 404; return; }
-                context.Response.ContentType = "image/svg+xml; charset=utf-8";
-                await context.Response.SendFileAsync(path, context.RequestAborted);
+                if (webUiIconSvg is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return Task.CompletedTask;
+                }
+                return webUiIconSvg.WriteAsync(context);
             });
 
             app.MapPost("/api/radio", async (HttpContext context) =>
@@ -179,37 +187,37 @@ public partial class WebServerService
                 if (action == "play")
                 {
                     var (ok, msg) = await radio.PlayAsync(stationId);
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "next")
                 {
                     var (ok, msg) = await radio.PlayNextAsync();
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "prev")
                 {
                     var (ok, msg) = await radio.PlayPreviousAsync();
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = ok, message = msg, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "favorite")
                 {
                     bool isFav = radio.ToggleFavorite(stationId);
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, isFavorite = isFav, status = radio.GetStatus(), presets = radio.GetPresetStations() }, camelCase: true);
                 }
                 else if (action == "dsp" && !string.IsNullOrWhiteSpace(dspMode))
                 {
                     radio.SetDspMode(dspMode);
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "sleep" && sleepMinutes.HasValue)
                 {
                     radio.SetSleepTimerMinutes(sleepMinutes.Value);
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "options")
@@ -220,20 +228,20 @@ public partial class WebServerService
                     if (optWitchspace.HasValue) _configService.Current.RadioWitchspaceStaticEnabled = optWitchspace.Value;
                     _configService.Save();
                     radio.RefreshDuckingState();
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "volume" && volume.HasValue)
                 {
                     radio.SetVolumePercent(volume.Value);
                     _configService.Save();
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else
                 {
                     radio.Stop();
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
             });
@@ -262,7 +270,7 @@ public partial class WebServerService
                 if (GetOptionalBool(root, "deckClick") is bool dc) cfg.AudioDeckClickEnabled = dc;
                 _configService.Save();
                 CockpitRadio?.RefreshMixerGain();
-                await BroadcastStateAsync();
+                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = true }, camelCase: true);
             });
 
@@ -279,7 +287,7 @@ public partial class WebServerService
                     var radioRes = await CockpitRadio.TryHandleDeckActionAsync(actionId);
                     if (radioRes.Handled)
                     {
-                        await BroadcastStateAsync();
+                        _ = BroadcastStateAsync();
                         await WriteJsonAsync(context, new { success = radioRes.Success, message = radioRes.Message });
                         return;
                     }
@@ -362,47 +370,64 @@ public partial class WebServerService
 
             app.MapPost("/api/services/refresh", async (HttpContext context) =>
             {
-                var cfg = _configService.Current;
-                var s = _fileWatcher.State;
-                var tasks = new List<Task>();
-
-                if (cfg.EnableFrontierCapi && _frontierCapi is not null && _frontierCapi.IsConnected)
-                    tasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: s.Docked));
-
-                if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
-                    tasks.Add(_eliteBgsWatchlist.RefreshAsync());
-
-                if (cfg.EnableEdsmSync && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
+                if (Interlocked.CompareExchange(ref _servicesRefreshBusy, 1, 0) != 0)
                 {
-                    tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem));
-                    tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem));
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, busy = true, message = "External services sync already in progress." });
+                    return;
                 }
-
-                if (cfg.EnableInaraSync && _communitySync is not null)
+                try
                 {
-                    tasks.Add(_communitySync.FetchInaraCommanderProfileAsync());
-                    if (s.CommunityGoals.Count == 0)
-                        tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync());
-                    if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
-                        tasks.Add(_communitySync.SyncCommanderAsync());
+                    var cfg = _configService.Current;
+                    var s = _fileWatcher.State;
+                    var ct = context.RequestAborted;
+                    var tasks = new List<Task>();
+
+                    if (cfg.EnableFrontierCapi && _frontierCapi is not null && _frontierCapi.IsConnected)
+                        tasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: s.Docked, ct: ct));
+
+                    if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
+                        tasks.Add(_eliteBgsWatchlist.RefreshAsync(ct));
+
+                    if (cfg.EnableEdsmSync && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
+                    {
+                        tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem, ct));
+                        tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem, ct));
+                    }
+
+                    if (cfg.EnableInaraSync && _communitySync is not null)
+                    {
+                        tasks.Add(_communitySync.FetchInaraCommanderProfileAsync(ct: ct));
+                        if (s.CommunityGoals.Count == 0)
+                            tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync(ct));
+                        if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
+                            tasks.Add(_communitySync.SyncCommanderAsync(ct));
+                    }
+
+                    if (cfg.EnableEdastroDssa && _edastroCanonn is not null)
+                        tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos, ct: ct));
+
+                    if (cfg.EnableDiscord && _discord is not null)
+                        tasks.Add(_discord.RefreshPresenceAsync(ct));
+
+                    tasks.Add(_galnetService.RefreshAsync(cfg.InterfaceLanguage, ct));
+
+                    if (tasks.Count > 0)
+                    {
+                        try { await Task.WhenAll(tasks); } catch { }
+                    }
+
+                    int failedCount = tasks.Count(static t => t.IsFaulted);
+                    SetStatusBarMessage(
+                        failedCount == 0 ? "✓ External services synced." : $"⚠ External services synced ({failedCount} failed).",
+                        notifyDesktop: true);
+                    _ = BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = failedCount == 0, failedCount });
                 }
-
-                if (cfg.EnableEdastroDssa && _edastroCanonn is not null)
-                    tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos));
-
-                if (cfg.EnableDiscord && _discord is not null)
-                    tasks.Add(_discord.RefreshPresenceAsync());
-
-                tasks.Add(_galnetService.RefreshAsync(cfg.InterfaceLanguage));
-
-                if (tasks.Count > 0)
+                finally
                 {
-                    try { await Task.WhenAll(tasks); } catch { }
+                    Interlocked.Exchange(ref _servicesRefreshBusy, 0);
                 }
-
-                SetStatusBarMessage("✓ External services synced.", notifyDesktop: true);
-                await BroadcastStateAsync();
-                await WriteJsonAsync(context, new { success = true });
             });
 
             app.MapGet("/api/edsm/intel", async (HttpContext context) =>
@@ -642,20 +667,24 @@ public partial class WebServerService
 
             app.MapPost("/api/galnet/speak", async (HttpContext context) =>
             {
+                bool stop;
+                int index;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    stop = GetOptionalBool(doc.RootElement, "stop") == true;
+                    index = JsonElementExtensions.GetInt(doc.RootElement, "index") ?? 0;
+                }
+
                 if (_alertSpeech is null)
                 {
                     await WriteJsonAsync(context, new { success = false, message = "Speech service unavailable." });
                     return;
-                }
-                bool stop = false;
-                int index = 0;
-                using (var doc = await TryReadJsonBodyAsync(context))
-                {
-                    if (doc is not null)
-                    {
-                        stop = GetOptionalBool(doc.RootElement, "stop") == true;
-                        index = JsonElementExtensions.GetInt(doc.RootElement, "index") ?? 0;
-                    }
                 }
 
                 if (stop)
@@ -678,13 +707,26 @@ public partial class WebServerService
 
             app.MapPost("/api/expedition/analyze", async (HttpContext context) =>
             {
-                var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: context.RequestAborted);
-                await WriteJsonAsync(context, new
+                if (Interlocked.CompareExchange(ref _expeditionAnalyzeBusy, 1, 0) != 0)
                 {
-                    success = true,
-                    stats,
-                    markdown = stats.ToMarkdownReport(_fileWatcher.State.CommanderName)
-                }, camelCase: true);
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, busy = true, message = "Expedition analysis already in progress." });
+                    return;
+                }
+                try
+                {
+                    var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: context.RequestAborted);
+                    await WriteJsonAsync(context, new
+                    {
+                        success = true,
+                        stats,
+                        markdown = stats.ToMarkdownReport(_fileWatcher.State.CommanderName)
+                    }, camelCase: true);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _expeditionAnalyzeBusy, 0);
+                }
             });
 
             app.MapPost("/api/session/reset", async (HttpContext context) =>
@@ -737,15 +779,26 @@ public partial class WebServerService
                     return;
                 }
 
-                string fullPath = Path.Combine(_configService.Current.JournalFolderPath, fileName);
-                if (!File.Exists(fullPath))
+                string folder = _configService.Current.JournalFolderPath;
+                if (string.IsNullOrWhiteSpace(folder))
+                {
+                    context.Response.StatusCode = 404;
+                    await WriteJsonAsync(context, new { success = false, message = "Journal folder unavailable." });
+                    return;
+                }
+
+                string folderFull = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string fullPath = Path.GetFullPath(Path.Combine(folderFull, fileName));
+                if (!fullPath.StartsWith(folderFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(fullPath))
                 {
                     context.Response.StatusCode = 404;
                     await WriteJsonAsync(context, new { success = false, message = "Journal file not found." });
                     return;
                 }
 
-                var entries = EliteFileWatcherService.LoadHistoricalJournal(fullPath)
+                var rawEntries = await Task.Run(() => EliteFileWatcherService.LoadHistoricalJournal(fullPath), context.RequestAborted);
+                var entries = rawEntries
                     .Select(entry => JournalTranslations.Present(entry, language))
                     .ToList();
                 await WriteJsonAsync(context, new { success = true, events = entries });
@@ -767,18 +820,24 @@ public partial class WebServerService
             {
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
-                    if (doc is not null)
+                    if (doc is null)
                     {
-                        string? targets = JsonElementExtensions.GetStr(doc.RootElement, "targets");
-                        if (targets is not null)
-                            _configService.Current.MiningTargetMinerals = targets.Trim();
-                        int? minPct = JsonElementExtensions.GetInt(doc.RootElement, "minPercent");
-                        if (minPct is not null)
-                            _configService.Current.MiningMinPercent = Math.Clamp(minPct.Value, 1, 100);
-                        _configService.Save();
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
                     }
+                    string? targets = JsonElementExtensions.GetStr(doc.RootElement, "targets");
+                    if (targets is not null)
+                    {
+                        string trimmedTargets = targets.Trim();
+                        _configService.Current.MiningTargetMinerals = trimmedTargets.Length > 256 ? trimmedTargets[..256] : trimmedTargets;
+                    }
+                    int? minPct = JsonElementExtensions.GetInt(doc.RootElement, "minPercent");
+                    if (minPct is not null)
+                        _configService.Current.MiningMinPercent = Math.Clamp(minPct.Value, 1, 100);
+                    _configService.Save();
                 }
-                await BroadcastStateAsync();
+                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
@@ -811,7 +870,7 @@ public partial class WebServerService
                 }
 
                 target = Math.Clamp(target, 1, 300);
-                var item = _fileWatcher.State.MaterialsInventory.FirstOrDefault(m =>
+                var existingItem = _fileWatcher.State.MaterialsInventory.FirstOrDefault(m =>
                     string.Equals(m.Id, materialId, StringComparison.OrdinalIgnoreCase));
                 lock (ConfigService.StateSyncRoot)
                 {
@@ -819,17 +878,16 @@ public partial class WebServerService
                     if (wishlist.ContainsKey(materialId))
                     {
                         wishlist.Remove(materialId);
-                        if (item is not null) item.WishlistTarget = 0;
                     }
                     else if (wishlist.Count < 256)
                     {
-                        int clamped = item is not null ? Math.Min(target, item.MaxCapacity) : target;
+                        int clamped = existingItem is not null ? Math.Min(target, existingItem.MaxCapacity) : target;
                         wishlist[materialId] = clamped;
-                        if (item is not null) item.WishlistTarget = clamped;
                     }
                 }
                 _configService.Save();
-                await BroadcastStateAsync();
+                _fileWatcher.SyncMaterialsWishlist();
+                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = true });
             });
 
@@ -849,7 +907,7 @@ public partial class WebServerService
                 bool enabled = enabledOpt.Value;
                 _configService.Current.AutoContextDeck = enabled;
                 _configService.Save();
-                await BroadcastStateAsync();
+                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = true, enabled });
             });
 
@@ -894,7 +952,7 @@ public partial class WebServerService
                 }
                 if (wishlistChanged)
                     _configService.Save();
-                await BroadcastStateAsync();
+                _ = BroadcastStateAsync();
                 var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, _fileWatcher.State);
                 await WriteJsonAsync(context, new { success = true, rows }, camelCase: true);
             });
@@ -944,7 +1002,7 @@ public partial class WebServerService
                     isHandsFree: isHandsFree);
                 var proposals = _aiCopilot.GetPendingConfigProposals();
                 if (proposals.Count > 0)
-                    await BroadcastStateAsync();
+                    _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new
                 {
                     success,
@@ -965,7 +1023,7 @@ public partial class WebServerService
                 }
                 string id = JsonElementExtensions.GetStr(doc.RootElement, "id") ?? "";
                 var (ok, msg) = _aiCopilot.ApplyConfigProposal(id);
-                await BroadcastStateAsync();
+                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new
                 {
                     success = ok,
@@ -977,7 +1035,7 @@ public partial class WebServerService
             app.MapPost("/api/ai/config-proposal/apply-all", async (HttpContext context) =>
             {
                 var (count, msg) = _aiCopilot.ApplyAllConfigProposals();
-                await BroadcastStateAsync();
+                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new
                 {
                     success = count > 0,
@@ -998,7 +1056,7 @@ public partial class WebServerService
                 }
                 string id = JsonElementExtensions.GetStr(doc.RootElement, "id") ?? "";
                 bool ok = _aiCopilot.DismissConfigProposal(id);
-                await BroadcastStateAsync();
+                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new
                 {
                     success = ok,

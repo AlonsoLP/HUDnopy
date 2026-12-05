@@ -16,6 +16,10 @@ export async function sendCmd(actionId) {
   triggerWebHaptic(String(actionId || '').startsWith('Macro:') ? 'confirm' : 'tap');
   try {
     const res = await fetch('/api/command/' + encodeURIComponent(actionId), { method: 'POST' });
+    if (res.status === 401) {
+      location.replace('/login');
+      return;
+    }
     const data = await safeReadJson(res);
     if (!data) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -92,11 +96,15 @@ export function scheduleWsReconnect() {
 
 export function connectWs() {
   clearWsReconnectTimer();
-  if (state.activeWs) {
-    try { state.activeWs.close(); } catch { }
-    state.activeWs = null;
-  }
   const myEpoch = ++state.wsEpoch;
+  if (state.activeWs) {
+    const oldWs = state.activeWs;
+    state.activeWs = null;
+    oldWs.onopen = null;
+    oldWs.onmessage = null;
+    oldWs.onclose = null;
+    try { oldWs.close(); } catch { }
+  }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
   state.activeWs = ws;
@@ -110,9 +118,11 @@ export function connectWs() {
     state.wsBackoffMs = 1500;
     state.connectionKey = 'connected';
     setConnBadgeReconnectable(false);
-    badge.textContent = (state.inputTranslations && state.inputTranslations[state.connectionKey]) || 'WEB CONNECTED';
-    badge.style.color = 'var(--hud-accent)';
-    badge.style.borderColor = 'var(--hud-accent)';
+    if (badge) {
+      badge.textContent = (state.inputTranslations && state.inputTranslations[state.connectionKey]) || 'WEB CONNECTED';
+      badge.style.color = 'var(--hud-accent)';
+      badge.style.borderColor = 'var(--hud-accent)';
+    }
   };
   ws.onmessage = (ev) => {
     if (myEpoch !== state.wsEpoch) return;
@@ -126,6 +136,7 @@ export function connectWs() {
         applyWebLiveSpectrum('webAiVisualizer', 'webAiVizBars', data.bands);
         return;
       }
+      state.wsStateReceived = true;
       hooks.onWsState?.(data);
     } catch (e) {
       console.error('Invalid state update:', e);
@@ -136,38 +147,58 @@ export function connectWs() {
   ws.onclose = (ev) => {
     if (state.activeWs === ws) state.activeWs = null;
     if (myEpoch !== state.wsEpoch) return;
-    badge.style.color = 'var(--hud-danger)';
-    badge.style.borderColor = 'var(--hud-danger)';
+    if (state.connectionKey === 'blocked') return;
+    if (badge) {
+      badge.style.color = 'var(--hud-danger)';
+      badge.style.borderColor = 'var(--hud-danger)';
+    }
     // Code 1008 (PolicyViolation) means the desktop host explicitly disconnected or blocked this client:
     // stop auto-reconnecting so the disconnect button actually keeps the client offline until manual reconnect.
     if (ev && ev.code === 1008) {
       state.connectionKey = 'disconnected';
-      badge.textContent = (state.inputTranslations && state.inputTranslations.disconnected) || 'DISCONNECTED ↻';
+      if (badge) badge.textContent = (state.inputTranslations && state.inputTranslations.disconnected) || 'DISCONNECTED ↻';
       setConnBadgeReconnectable(true);
-      fetch('/api/state', { cache: 'no-store' }).then(response => {
-        if (myEpoch !== state.wsEpoch) return;
-        if (response.status === 401)
-          location.replace('/login');
-        else if (response.status === 403)
-          markWebWsBlocked();
-      }, () => {});
+      probeAuthState(myEpoch, false);
       return;
     }
-    setConnBadgeReconnectable(false);
+    setConnBadgeReconnectable(true);
     state.connectionKey = 'reconnecting';
-    badge.textContent = (state.inputTranslations && state.inputTranslations[state.connectionKey]) || 'RECONNECTING';
-    fetch('/api/state', { cache: 'no-store' }).then(response => {
-      if (myEpoch !== state.wsEpoch) return;
-      if (response.status === 401)
-        location.replace('/login');
-      else if (response.status === 403)
-        markWebWsBlocked();
-      else
-        scheduleWsReconnect();
-    }, () => {
-      if (myEpoch === state.wsEpoch) scheduleWsReconnect();
-    });
+    if (badge) badge.textContent = (state.inputTranslations && state.inputTranslations[state.connectionKey]) || 'RECONNECTING';
+    probeAuthState(myEpoch, true);
   };
+}
+
+function probeAuthState(epoch, shouldReconnect) {
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), 4000) : null;
+  fetch('/api/state', { cache: 'no-store', signal: ac ? ac.signal : undefined }).then(response => {
+    if (timer) clearTimeout(timer);
+    if (epoch !== state.wsEpoch) return;
+    if (response.status === 401)
+      location.replace('/login');
+    else if (response.status === 403)
+      markWebWsBlocked();
+    else if (shouldReconnect)
+      scheduleWsReconnect();
+  }, () => {
+    if (timer) clearTimeout(timer);
+    if (shouldReconnect && epoch === state.wsEpoch)
+      scheduleWsReconnect();
+  });
+}
+
+export function initWsConnectivityListeners() {
+  const triggerFastReconnect = () => {
+    if (state.connectionKey === 'blocked' || state.connectionKey === 'disconnected') return;
+    if (!state.activeWs || state.activeWs.readyState >= WebSocket.CLOSING) {
+      state.wsBackoffMs = 1500;
+      connectWs();
+    }
+  };
+  window.addEventListener('online', triggerFastReconnect);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) triggerFastReconnect();
+  });
 }
 
 
@@ -187,7 +218,10 @@ fetch('/api/state', { cache: 'no-store' })
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
   })
-  .then(data => { if (data) hooks.onWsState?.(data); })
+  .then(data => {
+    if (data && !state.wsStateReceived)
+      hooks.onWsState?.(data);
+  })
   .catch(error => {
     console.error('Unable to load state:', error);
     reportWebClientError(error && error.message ? error.message : String(error), 'fetch(/api/state)', error && error.stack ? error.stack : '');

@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -37,6 +38,28 @@ internal sealed class AiPromptBuilder
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    private static readonly ConditionalWeakTable<IReadOnlyList<StoredShipItem>, List<NormalizedStoredShipEntry>> StoredShipsNormCache = new();
+    private static readonly ConditionalWeakTable<IReadOnlyList<MaterialItem>, List<NormalizedNameEntry>> MaterialsNormCache = new();
+    private static readonly ConditionalWeakTable<IReadOnlyList<BackpackItem>, List<NormalizedNameEntry>> BackpackNormCache = new();
+    private static readonly ConditionalWeakTable<IReadOnlyList<MarketCommodityItem>, List<NormalizedNameEntry>> MarketNormCache = new();
+    private static readonly ConditionalWeakTable<IReadOnlyList<SystemFactionItem>, List<string>> FactionsNormCache = new();
+    private static readonly ConditionalWeakTable<IReadOnlyList<EngineerProgressItem>, List<(string NormFull, string[] NormTokens)>> EngineersNormCache = new();
+    private static readonly ConditionalWeakTable<IReadOnlyList<PassengerItem>, List<(string NormType, string NormDest)>> PassengersNormCache = new();
+
+    private sealed record NormalizedStoredShipEntry(
+        string ShipType,
+        string NormType,
+        string[] NormTypeTokens,
+        string ShipName,
+        string NormName,
+        string StarSystem,
+        string NormSystem);
+
+    private sealed record NormalizedNameEntry(
+        string RawName,
+        string DisplayName,
+        string NormDisplay);
+
     private static readonly (string Alias, string Canonical)[] MarketCommoditySpanishAliases =
     {
         ("platino", "platinum"), ("platine", "platinum"), ("platin", "platinum"), ("платин", "platinum"),
@@ -46,7 +69,7 @@ internal sealed class AiPromptBuilder
         ("acero", "steel"), ("acier", "steel"), ("stahl", "steel"), ("aco", "steel"), ("стал", "steel"),
         ("titanio", "titanium"), ("titane", "titanium"), ("titan", "titanium"), ("титан", "titanium"),
         ("aluminio", "aluminium"), ("алюмин", "aluminium"),
-        ("cobre", "copper"), ("cuivre", "copper"), ("kupfer", "copper"), ("мед", "copper"),
+        ("cobre", "copper"), ("cuivre", "copper"), ("kupfer", "copper"), ("медь", "copper"), ("меди", "copper"),
         ("paladio", "palladium"), ("паллади", "palladium"),
         ("osmio", "osmium"), ("осми", "osmium"),
         ("diamante", "diamond"), ("diamant", "diamond"), ("алмаз", "diamond"),
@@ -192,9 +215,13 @@ internal sealed class AiPromptBuilder
         string? extSummary = _queryExecutor.GetRecentExternalQuerySummary();
         if (!string.IsNullOrWhiteSpace(extSummary))
         {
-            sb.AppendLine();
-            sb.AppendLine("=== ÚLTIMA CONSULTA EXTERNA (REFERENCIA PARA SEGUIMIENTO) ===");
-            sb.AppendLine(extSummary);
+            string cleanExtSummary = AiTextUtilities.StripInternalTags(extSummary);
+            if (!string.IsNullOrWhiteSpace(cleanExtSummary))
+            {
+                sb.AppendLine();
+                sb.AppendLine("=== ÚLTIMA CONSULTA EXTERNA (REFERENCIA PARA SEGUIMIENTO) ===");
+                sb.AppendLine(cleanExtSummary);
+            }
         }
 
         return sb.ToString();
@@ -348,15 +375,19 @@ internal sealed class AiPromptBuilder
         if (s.AssignedLandingPad is int padNum && padNum > 0)
             root["pad"] = LandingPadLocatorService.Resolve(padNum, s.AssignedLandingStationType).FormatGuidance(cfg.InterfaceLanguage);
 
-        var damaged = s.ShipModules.Where(static m => m.HealthPercent is > 0 and < 85).OrderBy(static m => m.HealthPercent).Take(4)
+        var damaged = s.ShipModules.Where(static m => m.HealthPercent is >= 0 and < 85).OrderBy(static m => m.HealthPercent).Take(4)
             .Select(static m => $"{m.DisplayName}:{m.HealthPercent:0}%").ToList();
         if (damaged.Count > 0) root["dmg"] = damaged;
 
         if (s.ExobiologyTracker is { } exo)
             root["exo"] = $"{exo.Species}@{exo.BodyName} ({exo.SamplesCollected}/3, {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters}m)";
 
-        if (s.CurrentTarget is { } t && !string.IsNullOrWhiteSpace(t.Ship))
-            root["target"] = $"{t.Ship} ({t.PilotName},{t.LegalStatus},{t.Bounty:N0}CR,S:{t.ShieldHealth}% H:{t.HullHealth}%)";
+        if (s.CurrentTarget is { } t && (!string.IsNullOrWhiteSpace(t.Ship) || !string.IsNullOrWhiteSpace(t.PilotName)))
+        {
+            string shd = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value:0}%" : "?";
+            string hull = t.HullHealth.HasValue ? $"{t.HullHealth.Value:0}%" : "?";
+            root["target"] = $"{(string.IsNullOrWhiteSpace(t.Ship) ? "?" : t.Ship)} ({(string.IsNullOrWhiteSpace(t.PilotName) ? "?" : t.PilotName)},{t.LegalStatus},{t.Bounty:N0}CR,S:{shd} H:{hull})";
+        }
 
         if (wantMarketCargo)
         {
@@ -420,7 +451,7 @@ internal sealed class AiPromptBuilder
             if (s.UnsoldCartographyCredits > 0 || s.UnsoldExobiologyCredits > 0)
                 root["unsold"] = $"carto:{s.UnsoldCartographyCredits:N0}CR, exo:{s.UnsoldExobiologyCredits:N0}CR";
             var unmapped = s.ExplorationBodies
-                .Where(static b => b.WasMapped != true && ((b.EstimatedCredits ?? 0) >= 500_000 || b.IsVirginBioLandable))
+                .Where(static b => !b.HasCompletedMapping && b.WasMapped != true && ((b.EstimatedCredits ?? 0) >= 500_000 || b.IsVirginBioLandable))
                 .OrderByDescending(static b => b.EstimatedCredits ?? 0)
                 .Take(4)
                 .Select(static b => $"{b.BodyName}({b.BodyType}{(b.BiologicalSignalCount > 0 ? $",{b.BiologicalSignalCount}bio" : "")})").ToList();
@@ -524,146 +555,164 @@ internal sealed class AiPromptBuilder
         if (wantsMaterialSection)
         {
             if (AiTextUtilities.ContainsAny(p, "menos", "escas", "faltan", "bajo", "minimo", "poco", "lowest", "least", "low", "moins", "manque", "wenig", "niedrig", "мало", "не хват", "pouco", "falta"))
-                chunks.Add(_queryExecutor.QueryMaterialInventory("lowest" + matFilter));
+                chunks.Add(_queryExecutor.QueryMaterialInventory("lowest" + matFilter, s));
             else if (AiTextUtilities.ContainsAny(p, "lleno", "100", "completo", "tope", "mas tengo", "maximo", "sobra", "trader", "full", "highest", "most", "plein", "voll", "полн", "cheio", "max"))
-                chunks.Add(_queryExecutor.QueryMaterialInventory("full" + matFilter));
+                chunks.Add(_queryExecutor.QueryMaterialInventory("full" + matFilter, s));
             else if (!string.IsNullOrEmpty(matFilter))
-                chunks.Add(_queryExecutor.QueryMaterialInventory(matFilter.TrimStart(':')));
+                chunks.Add(_queryExecutor.QueryMaterialInventory(matFilter.TrimStart(':'), s));
             else if (AiTextUtilities.ContainsAny(p, "resumen", "cuantos", "inventario", "summary", "como ando", "como voy", "resume", "inventaire", "ubersicht", "inventar", "инвентар", "сводк", "resumo"))
-                chunks.Add(_queryExecutor.QueryMaterialInventory("summary"));
+                chunks.Add(_queryExecutor.QueryMaterialInventory("summary", s));
         }
 
         // Direct lookup when the user names a specific material (ES/EN aliases or exact inventory name)
         string? directMaterialQuery = FindMentionedMaterialName(s, p);
         if (!string.IsNullOrEmpty(directMaterialQuery))
-            chunks.Add(_queryExecutor.QueryMaterialInventory(directMaterialQuery));
+            chunks.Add(_queryExecutor.QueryMaterialInventory(directMaterialQuery, s));
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
         // 2. Missions urgency / rewards / massacre / cargo
         if (AiTextUtilities.ContainsAny(p, "mision", "mission", "auftrag", "auftrage", "мисси", "missao", "missoes", "masacre", "massacre", "massaker", "резн", "caduc", "vence", "expir", "ablauf", "истек"))
         {
             if (AiTextUtilities.ContainsAny(p, "caduc", "vence", "urgente", "antes", "expir", "urgent", "ablauf", "dringend", "истек", "срочн"))
-                chunks.Add(_queryExecutor.QueryMissionsReport("urgent"));
+                chunks.Add(_queryExecutor.QueryMissionsReport("urgent", s));
             else if (AiTextUtilities.ContainsAny(p, "masacre", "massacre", "massaker", "резн", "bajas", "kill"))
-                chunks.Add(_queryExecutor.QueryMissionsReport("massacre"));
+                chunks.Add(_queryExecutor.QueryMissionsReport("massacre", s));
             else if (AiTextUtilities.ContainsAny(p, "recompensa", "dinero", "pagan", "creditos", "reward", "recompense", "belohnung", "наград", "credit"))
-                chunks.Add(_queryExecutor.QueryMissionsReport("rewards"));
+                chunks.Add(_queryExecutor.QueryMissionsReport("rewards", s));
             else if (AiTextUtilities.ContainsAny(p, "carga", "bodega", "falta", "cargo", "cargaison", "fracht", "груз"))
-                chunks.Add(_queryExecutor.QueryMissionsReport("cargo"));
+                chunks.Add(_queryExecutor.QueryMissionsReport("cargo", s));
             else
-                chunks.Add(_queryExecutor.QueryMissionsReport("summary"));
+                chunks.Add(_queryExecutor.QueryMissionsReport("summary", s));
         }
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
         // 3. Colonisation trips & progress
         if (s.Colonisation.Resources.Count > 0 &&
             (AiTextUtilities.ContainsAny(p, "coloniz", "colonis", "kolonis", "колониз", "obra", "construccion", "construction", "bau", "строительств", "construcao", "acarrear", "estacion nueva") ||
              (AiTextUtilities.ContainsAny(p, "acero", "aluminio", "titanio", "steel", "aluminium", "titanium", "acier", "titane", "stahl", "titan", "aco", "сталь", "алюмин", "титан") && AiTextUtilities.ContainsAny(p, "falta", "entreg", "pendient", "estacion", "need", "deliver", "reste", "livrer", "fehlen", "liefern", "нужн", "достав", "entregar"))))
-            chunks.Add(_queryExecutor.QueryOperationalReport("colonisation"));
+            chunks.Add(_queryExecutor.QueryOperationalReport("colonisation", s));
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
         // 4. Exploration gravity / bio / route / factions
         if (AiTextUtilities.ContainsAny(p, "gravedad", "gravity", "gravite", "schwerkraft", "gravitation", "гравитац", "gravidade", "2g", "alta gravedad"))
-            chunks.Add(_queryExecutor.QueryExplorationReport("gravity"));
+            chunks.Add(_queryExecutor.QueryExplorationReport("gravity", s));
         if (AiTextUtilities.ContainsAny(p, "exobio", "biolog", "plantas", "especies", "plants", "species", "plantes", "especes", "pflanzen", "arten", "биолог", "растен", "виды"))
-            chunks.Add(_queryExecutor.QueryExplorationReport("bio"));
+            chunks.Add(_queryExecutor.QueryExplorationReport("bio", s));
         if (AiTextUtilities.ContainsAny(p, "ruta", "route", "маршрут", "rota") && AiTextUtilities.ContainsAny(p, "salto", "jump", "saut", "sprung", "прыж", "repost", "fuel", "estrella", "star", "etoile", "stern", "звезд", "informe", "como", "parada", "destino", "final", "trazada", "how", "next", "prochain", "nachst", "следующ"))
-            chunks.Add(_queryExecutor.QueryExplorationReport("route"));
-        bool mentionsSystemFaction = s.SystemFactions.Any(f =>
-            !string.IsNullOrWhiteSpace(f.Name) && f.Name.Length >= 5 &&
-            p.Contains(AiTextUtilities.NormalizeVoiceMatchText(f.Name, null), StringComparison.OrdinalIgnoreCase));
+            chunks.Add(_queryExecutor.QueryExplorationReport("route", s));
+        var normFactions = GetNormalizedFactions(s.SystemFactions);
+        bool mentionsSystemFaction = normFactions.Any(nf => p.Contains(nf, StringComparison.OrdinalIgnoreCase));
         if (mentionsSystemFaction || AiTextUtilities.ContainsAny(p, "faccion", "faction", "fraktion", "facao", "фракц", "bgs", "influencia", "influence", "einfluss", "влиян", "politico", "politic", "politique", "politik", "политик", "controla", "control"))
-            chunks.Add(_queryExecutor.QueryExplorationReport("factions"));
+            chunks.Add(_queryExecutor.QueryExplorationReport("factions", s));
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
         // 5. Profile ranks & engineers (also match direct engineer names)
         if (AiTextUtilities.ContainsAny(p, "rango", "rank", "rang", "ранг", "perfil", "profile", "profil", "профил", "elite", "rear admiral", "duke", "federacion", "imperio", "federation", "empire", "foderation", "imperium", "федерац", "импери", "hoja de servicio", "galones", "armada", "mercenario"))
-            chunks.Add(_queryExecutor.QueryProfileReport("ranks"));
+            chunks.Add(_queryExecutor.QueryProfileReport("ranks", s));
         if (AiTextUtilities.ContainsAny(p, "escuadron", "squadron", "escadron", "geschwader", "эскадриль", "esquadrao", "inara") && s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
             chunks.Add($"Inara: {ip.CommanderName} | Escuadrón: {(string.IsNullOrWhiteSpace(ip.SquadronName) ? "ninguno" : $"{ip.SquadronName} ({ip.SquadronRank})")} | Lealtad: {ip.PreferredAllegiance}");
-        bool mentionsEngineerName = s.Engineers.Any(e =>
-            !string.IsNullOrWhiteSpace(e.Name) &&
-            (p.Contains(AiTextUtilities.NormalizeVoiceMatchText(e.Name, null), StringComparison.OrdinalIgnoreCase) ||
-             e.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                   .Any(tok => tok.Length >= 5 && p.Contains(AiTextUtilities.NormalizeVoiceMatchText(tok, null), StringComparison.OrdinalIgnoreCase))));
+        var normEngineers = GetNormalizedEngineers(s.Engineers);
+        bool mentionsEngineerName = normEngineers.Any(e =>
+            (!string.IsNullOrEmpty(e.NormFull) && p.Contains(e.NormFull, StringComparison.OrdinalIgnoreCase)) ||
+            e.NormTokens.Any(tok => p.Contains(tok, StringComparison.OrdinalIgnoreCase)));
         if (mentionsEngineerName || (AiTextUtilities.ContainsAny(p, "ingeniero", "engineer", "ingenieur", "инженер", "engenheir") && AiTextUtilities.ContainsAny(p, "grado", "grade", "niveau", "stufe", "grau", "уров", "desbloque", "unlock", "deblo", "freischalt", "открыт", "falta", "subir", "pendiente", "tengo", "progreso", "progress", "lista", "list", "liste", "список", "estado", "status", "resumen", "cuales", "todos", "all", "tous", "alle", "все")))
-            chunks.Add(_queryExecutor.QueryProfileReport("engineers"));
+            chunks.Add(_queryExecutor.QueryProfileReport("engineers", s));
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
         // 6. Fleet & Carrier reports (prioritize exact ship name, ship type, or stored system before generic fleet dump)
-        var matchedStoredShip = s.StoredShips.FirstOrDefault(sh =>
-            !string.IsNullOrWhiteSpace(sh.ShipName) &&
-            sh.ShipName.Length >= 3 &&
-            p.Contains(AiTextUtilities.NormalizeVoiceMatchText(sh.ShipName, null), StringComparison.OrdinalIgnoreCase));
+        var normShips = GetNormalizedStoredShips(s.StoredShips);
+        var matchedStoredShip = normShips.FirstOrDefault(sh =>
+            sh.NormName.Length >= 3 && p.Contains(sh.NormName, StringComparison.OrdinalIgnoreCase));
         if (matchedStoredShip is not null)
         {
-            chunks.Add(_queryExecutor.QueryFleetReport($"ships:{matchedStoredShip.ShipName}"));
+            chunks.Add(_queryExecutor.QueryFleetReport($"ships:{matchedStoredShip.ShipName}", s));
         }
-        else if (!string.IsNullOrWhiteSpace(s.ShipName) &&
-                 s.ShipName.Length >= 3 &&
-                 p.Contains(AiTextUtilities.NormalizeVoiceMatchText(s.ShipName, null), StringComparison.OrdinalIgnoreCase))
+        else if (!string.IsNullOrWhiteSpace(s.ShipName))
         {
-            chunks.Add(_queryExecutor.QueryFleetReport($"ships:{s.ShipName}"));
+            string normActiveShip = AiTextUtilities.NormalizeVoiceMatchText(s.ShipName, null);
+            if (normActiveShip.Length >= 3 && p.Contains(normActiveShip, StringComparison.OrdinalIgnoreCase))
+                chunks.Add(_queryExecutor.QueryFleetReport($"ships:{s.ShipName}", s));
+            else if (FindMentionedStoredShipFilter(s, p) is { } shipFilter)
+                chunks.Add(_queryExecutor.QueryFleetReport($"ships:{shipFilter}", s));
+            else if (AiTextUtilities.ContainsAny(p, "flota", "fleet", "flotte", "флот", "almacenad", "aparcad", "donde tengo", "cuantas naves", "stored", "stocke", "gelagert", "хранил", "armazen", "garaje", "hangar"))
+                chunks.Add(_queryExecutor.QueryFleetReport("ships", s));
         }
         else if (FindMentionedStoredShipFilter(s, p) is { } shipFilter)
         {
-            chunks.Add(_queryExecutor.QueryFleetReport($"ships:{shipFilter}"));
+            chunks.Add(_queryExecutor.QueryFleetReport($"ships:{shipFilter}", s));
         }
         else if (AiTextUtilities.ContainsAny(p, "flota", "fleet", "flotte", "флот", "almacenad", "aparcad", "donde tengo", "cuantas naves", "stored", "stocke", "gelagert", "хранил", "armazen", "garaje", "hangar"))
         {
-            chunks.Add(_queryExecutor.QueryFleetReport("ships"));
+            chunks.Add(_queryExecutor.QueryFleetReport("ships", s));
         }
+        string normCarrierName = string.IsNullOrWhiteSpace(s.Carrier?.Name) ? "" : AiTextUtilities.NormalizeVoiceMatchText(s.Carrier.Name, null);
         bool mentionsCarrier = AiTextUtilities.ContainsAny(p, "portanaves", "carrier", "porte-vaisseau", "flottentrager", "авианосец", "флотоносец", "porta-naves") ||
-            (!string.IsNullOrWhiteSpace(s.Carrier?.Name) && s.Carrier.Name.Length >= 3 &&
-             p.Contains(AiTextUtilities.NormalizeVoiceMatchText(s.Carrier.Name, null), StringComparison.OrdinalIgnoreCase));
+            (normCarrierName.Length >= 3 && p.Contains(normCarrierName, StringComparison.OrdinalIgnoreCase));
         if (AiTextUtilities.ContainsAny(p, "modulos almacenados", "modulo guardado", "donde guarde", "stored modules", "modules stockes", "gelagerte module", "сохраненные модули", "modulos armazenados"))
-            chunks.Add(_queryExecutor.QueryFleetReport("modules"));
+            chunks.Add(_queryExecutor.QueryFleetReport("modules", s));
         if (AiTextUtilities.ContainsAny(p, "ordenes de mercado", "ordenes del portanaves", "carrier orders", "ordres du marche", "marktorders", "рыночные ордера", "ordens de mercado") ||
             (mentionsCarrier && AiTextUtilities.ContainsAny(p, "orden", "order", "ordre", "ордер", "ordem", "compra", "venta", "mercad", "market", "marche", "markt", "рынок")))
-            chunks.Add(_queryExecutor.QueryFleetReport("orders"));
+            chunks.Add(_queryExecutor.QueryFleetReport("orders", s));
         if (AiTextUtilities.ContainsAny(p, "servicios del portanaves", "servicios activos", "carrier services", "services du porte", "tragerdienste", "службы флотоносца", "servicos do porta"))
-            chunks.Add(_queryExecutor.QueryFleetReport("services"));
+            chunks.Add(_queryExecutor.QueryFleetReport("services", s));
         if (AiTextUtilities.ContainsAny(p, "bartender", "barman", "бармен"))
-            chunks.Add(_queryExecutor.QueryFleetReport("bartender"));
+            chunks.Add(_queryExecutor.QueryFleetReport("bartender", s));
         if (mentionsCarrier && AiTextUtilities.ContainsAny(p, "bodega", "carga", "mercancia", "cargo", "cargaison", "soute", "fracht", "laderaum", "груз", "трюм", "almacen", "porao"))
-            chunks.Add(_queryExecutor.QueryFleetReport("cargo"));
+            chunks.Add(_queryExecutor.QueryFleetReport("cargo", s));
         if (mentionsCarrier && AiTextUtilities.ContainsAny(p, "mantenimiento", "upkeep", "entretien", "unterhalt", "содержан", "manutencao", "semanas", "weeks", "semaines", "wochen", "недел", "autonomia", "saldo", "balance", "finanz", "informe", "status", "espacio", "libre", "salto", "jump", "destino"))
-            chunks.Add(_queryExecutor.QueryFleetReport("carrier"));
+            chunks.Add(_queryExecutor.QueryFleetReport("carrier", s));
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
         // 7. Local Station Shipyard / Outfitting / Market / Cargo Profit
         if (AiTextUtilities.ContainsAny(p, "astillero", "shipyard", "chantier", "werft", "верф", "estaleiro", "naves disponibles", "que naves", "comprar nave", "venden naves"))
-            chunks.Add(_queryExecutor.QueryStationSnapshot("shipyard"));
+            chunks.Add(_queryExecutor.QueryStationSnapshot("shipyard", s));
         if (AiTextUtilities.ContainsAny(p, "equipamiento", "outfitting", "equipement", "ausrustung", "снаряжен", "equipamento"))
-            chunks.Add(_queryExecutor.QueryStationSnapshot("outfitting"));
+            chunks.Add(_queryExecutor.QueryStationSnapshot("outfitting", s));
         if (s.Market?.Available == true && s.Market.Items.Count > 0 &&
             AiTextUtilities.ContainsAny(p, "mercado", "market", "marche", "markt", "рынок", "рынк", "demanda", "demand", "precio", "price", "prix", "preis", "цен", "preco", "stock", "estacion", "station", "станц", "pagan", "suelto", "vender", "sell", "vendre", "verkauf", "прод"))
         {
             string? marketItem = FindMentionedMarketCommodity(s, p);
             if (!string.IsNullOrEmpty(marketItem))
-                chunks.Add(_queryExecutor.QueryStationSnapshot($"market|{marketItem}"));
+                chunks.Add(_queryExecutor.QueryStationSnapshot($"market|{marketItem}", s));
         }
         if (AiTextUtilities.ContainsAny(p, "vale mi carga", "vender mi carga", "beneficio de la carga", "cargo profit", "valor de la bodega", "valeur de la cargaison", "frachtwert", "прибыль груза", "lucro da carga"))
-            chunks.Add(_queryExecutor.QueryCargoProfitReport());
+            chunks.Add(_queryExecutor.QueryCargoProfitReport(s));
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
         // 7b. Session, Mining, Combat & Community Goals
         if (AiTextUtilities.ContainsAny(p, "balance neto", "sistemas he visitado", "cuantos sistemas", "resumen de sesion", "session summary", "ganado hoy", "llevo hoy", "bilan de session", "sitzungsbericht", "итоги сессии", "resumo da sessao"))
-            chunks.Add(_queryExecutor.QueryOperationalReport("session"));
+            chunks.Add(_queryExecutor.QueryOperationalReport("session", s));
         if ((s.MiningSession.TotalRefinedTons > 0 || s.MiningSession.AsteroidsProspected > 0 || s.LastProspectedAsteroid is not null) &&
             AiTextUtilities.ContainsAny(p, "refinad", "refineria", "raffiner", "очист", "minando", "mineria", "mining", "minage", "bergbau", "добыч", "шахт", "minerac", "asteroide", "asteroid", "астероид", "prospect", "motherlode", "nucleo", "core", "picando", "piedra", "roca"))
-            chunks.Add(_queryExecutor.QueryOperationalReport("mining"));
+            chunks.Add(_queryExecutor.QueryOperationalReport("mining", s));
         if (s.CombatSession.TotalKills > 0 &&
             AiTextUtilities.ContainsAny(p, "combate", "combat", "kampf", "бой", "бою", "caza de recompensas", "bonos", "bounty", "prime", "kopfgeld", "наград", "recompensas", "bajas", "kills", "credito por hora", "creditos por hora"))
-            chunks.Add(_queryExecutor.QueryOperationalReport("combat"));
+            chunks.Add(_queryExecutor.QueryOperationalReport("combat", s));
         if (AiTextUtilities.ContainsAny(p, "community goal", "objetivo comunit", "objectif communaut", "gemeinschaftsziel", "цель сообщества", " cg") && s.CommunityGoals.Count > 0)
             chunks.Add($"Community Goals ({s.CommunityGoals.Count}): {string.Join(" | ", s.CommunityGoals.Take(5).Select(static g => $"{g.Title} en {g.StarSystem} ({g.StationName}) — {g.ProgressDisplay}, caduca {g.ExpiryDisplay}"))}");
 
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
+
         // 8. Wishlist, Surface, Passengers, Server & Integrations status
         if (AiTextUtilities.ContainsAny(p, "wishlist", "lista de deseos", "liste de souhaits", "wunschliste", "список желаний", "lista de desejos", "que me falta para ingenier"))
-            chunks.Add(_queryExecutor.QueryWishlistReport());
+            chunks.Add(_queryExecutor.QueryWishlistReport(s));
         if (AiTextUtilities.ContainsAny(p, "coordenada", "coordinate", "coordonnee", "koordinate", "координат", "latitud", "latitude", "breite", "широт", "longitud", "longitude", "lange", "долгот", "marcador", "superficie", "surface", "oberflache", "поверхност", "bookmark", "temperatura", "temperature", "температур", "kelvin", "rumbo", "heading", "cap ", "kurs", "курс", "brujula", "altitud", "altitude", "hohe", "высот"))
-            chunks.Add(_queryExecutor.QuerySurfaceReport());
+            chunks.Add(_queryExecutor.QuerySurfaceReport(s));
+        var normPassengers = GetNormalizedPassengers(s.PassengerManifest);
         if (AiTextUtilities.ContainsAny(p, "pasajero", "cabina", "passenger", "passager", "passagier", "пассажир", "passageir", "turista", "tourist", "turismo", "турист", "vip") ||
-            (s.PassengerManifest.Count > 0 && s.PassengerManifest.Any(pm =>
-                (!string.IsNullOrWhiteSpace(pm.Type) && pm.Type.Length >= 4 && p.Contains(AiTextUtilities.NormalizeVoiceMatchText(pm.Type, null), StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrWhiteSpace(pm.DestinationSystem) && pm.DestinationSystem.Length >= 4 && p.Contains(AiTextUtilities.NormalizeVoiceMatchText(pm.DestinationSystem, null), StringComparison.OrdinalIgnoreCase)))))
-            chunks.Add(_queryExecutor.QueryPassengersReport());
+            normPassengers.Any(pm =>
+                (pm.NormType.Length >= 4 && p.Contains(pm.NormType, StringComparison.OrdinalIgnoreCase)) ||
+                (pm.NormDest.Length >= 4 && p.Contains(pm.NormDest, StringComparison.OrdinalIgnoreCase))))
+            chunks.Add(_queryExecutor.QueryPassengersReport(s));
         if (AiTextUtilities.ContainsAny(p, "servidor", "server", "serveur", "сервер", "tick", "tic", "tik", "uttik", "тик", "bgs", "integracion", "integration", "integracao", "интеграц", "apis", "api externa", "server status"))
-            chunks.Add(_queryExecutor.QueryServerAndIntegrationsStatus());
+            chunks.Add(_queryExecutor.QueryServerAndIntegrationsStatus(s));
         if (AiTextUtilities.ContainsAny(p, "virgen", "descubierto", "first discovery", "premiere decouverte", "erstentdeckung", "первооткрыт", "primeira descoberta", "conocido en edsm") && s.EdsmDiscoveryIntel is { } edsmD)
             chunks.Add($"{edsmD.SystemName}: {edsmD.DiscoveryBadge}");
         if (AiTextUtilities.ContainsAny(p, "watchlist", "facciones seguidas", "conflicto", "conflict", "conflit", "konflikt", "конфликт", "guerra", "war", "guerre", "krieg", "войн", "eleccion", "election", "wahl", "выбор", "eleicao") && s.WatchedBgsFactions.Count > 0)
@@ -671,7 +720,7 @@ internal sealed class AiPromptBuilder
         if (AiTextUtilities.ContainsAny(p, "dssa") && s.NearestDssaCarriers.Count > 0)
             chunks.Add($"DSSA cercanos en caché: {string.Join(" | ", s.NearestDssaCarriers.Take(4).Select(static c => $"{c.Callsign} {c.Name} en {c.SystemName} ({c.DistanceDisplay})"))}");
         if (AiTextUtilities.ContainsAny(p, "plataforma", "landing pad", "donde aterrizo", "bahia", "aire d atterrissage", "landeplatz", "посадочн", "pista"))
-            chunks.Add(_queryExecutor.QueryLandingPadReport());
+            chunks.Add(_queryExecutor.QueryLandingPadReport(s));
         if (AiTextUtilities.ContainsAny(p, "alerta", "alerte", "warnung", "оповещ", "тревог", "aviso", "peligro activo", "active alerts"))
             chunks.Add(_queryExecutor.QueryActiveAlertsReport());
         if (AiTextUtilities.ContainsAny(p, "web hud", "web mfd", "codigo de sesion", "url del servidor", "session code", "code de session", "sitzungscode", "код сессии"))
@@ -679,15 +728,18 @@ internal sealed class AiPromptBuilder
         if (AiTextUtilities.ContainsAny(p, "sintesis", "sintetizar", "synthesi", "synthese", "синтез", "sintese", "inyeccion fsd", "inyeccion de fsd", "fsd injection", "fsd boost", "oxigeno", "oxygen", "oxygene", "sauerstoff", "кислород", "oxigenio", "aire", "soporte vital", "life support", "afmu"))
             chunks.Add(AiQueryExecutor.BuildSynthesisReadinessReport(s.MaterialsInventory));
         if (AiTextUtilities.ContainsAny(p, "a pie", "traje", "on foot", "suit", "combinaison", "anzug", "костюм", "пешком", "mochila", "backpack", "sac a dos", "rucksack", "рюкзак"))
-            chunks.Add(_queryExecutor.QueryOdysseyGearReport());
+            chunks.Add(_queryExecutor.QueryOdysseyGearReport(s));
         if (AiTextUtilities.ContainsAny(p, "sin vender", "en riesgo", "unsold", "non vendu", "unverkauft", "непродан", "nao vendido", "valor exobio", "cartografia acumulada"))
-            chunks.Add(_queryExecutor.QueryExobioAndCartoValueReport());
+            chunks.Add(_queryExecutor.QueryExobioAndCartoValueReport(s));
         if (AiTextUtilities.ContainsAny(p, "acaba de pasar", "ultimo evento", "ultimos eventos", "recent events", "what happened", "derniers evenements", "letzte ereignisse", "последние события", "ultimos eventos"))
-            chunks.Add(_queryExecutor.QueryRecentEventsReport(""));
+            chunks.Add(_queryExecutor.QueryRecentEventsReport("", s));
         if (AiTextUtilities.ContainsAny(p, "modulo", "modulos", "module", "модул", "equipado", "equipados", "armamento", "loadout", "danado", "damaged", "endommage", "beschadigt", "поврежд", "danific", "hardpoints", "fsd") && s.ShipModules.Count > 0)
-            chunks.Add(_queryExecutor.QueryShipLoadoutModules(AiTextUtilities.ContainsAny(p, "danado", "damaged", "endommage", "beschadigt", "поврежд", "danific") ? "damaged" : "all"));
+            chunks.Add(_queryExecutor.QueryShipLoadoutModules(AiTextUtilities.ContainsAny(p, "danado", "damaged", "endommage", "beschadigt", "поврежд", "danific") ? "damaged" : "all", s));
         if (AiTextUtilities.ContainsAny(p, "objetivo", "apunto", "target", "cible", "ziel", "цель", "alvo", "enemigo", "enemy", "ennemi", "feind", "враг", "inimigo", "subsistema", "subsystem") && s.CurrentTarget is not null)
-            chunks.Add(_queryExecutor.QueryCurrentTargetReport());
+            chunks.Add(_queryExecutor.QueryCurrentTargetReport(s));
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
+
         if (AiTextUtilities.ContainsAny(p,
             // Config / settings (ES, EN, FR, DE, RU, PT)
             "ajust", "config", "setting", "param", "reglag", "einstell", "настрой", "параметр",
@@ -714,45 +766,123 @@ internal sealed class AiPromptBuilder
             "palabra clave", "wake word", "mot cle", "aktivierungswort", "ключев", "palavra chave",
             "push to talk", "ptt", "manos libres", "hands free", "mains libres", "freisprech", "свободные руки", "maos livres"))
             chunks.Insert(0, _proposalManager.QueryAppConfigAudit());
+
+        if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
+
         if (AiTextUtilities.ContainsAny(p, "salud", "sante", "gesundheit", "здоров", "saude", "servicios externos", "integracion", "integration", "integracao", "интеграц", "eddn", "edsm", "inara", "capi", "services health", "falla", "fallan", "offline"))
-            chunks.Add(_queryExecutor.QueryServicesHealthReport());
+            chunks.Add(_queryExecutor.QueryServicesHealthReport(s));
         if (AiTextUtilities.ContainsAny(p, "radio", "радио", "emisora", "station radio", "sender", "musica", "music", "musique", "musik", "музык", "lave radio", "hutton", "somafm") && _getCockpitRadio() is not null)
             chunks.Add(_queryExecutor.QueryRadioStatusReport());
         if (AiTextUtilities.ContainsAny(p, "nota", "notas", "note", "notiz", "заметк", "marcador", "marcadores", "bookmark", "signet", "lesezeichen", "закладк", "bitacora", "logbook"))
-            chunks.Add(_queryExecutor.QueryBookmarksAndNotesReport());
+            chunks.Add(_queryExecutor.QueryBookmarksAndNotesReport(s));
 
         return string.Join("\n", chunks.Take(5));
     }
 
+    private static List<string> GetNormalizedFactions(IReadOnlyList<SystemFactionItem> factions)
+    {
+        if (factions.Count == 0)
+            return new List<string>(0);
+        return FactionsNormCache.GetValue(factions, static list =>
+        {
+            var res = new List<string>(list.Count);
+            foreach (var f in list)
+            {
+                if (string.IsNullOrWhiteSpace(f.Name))
+                    continue;
+                string norm = AiTextUtilities.NormalizeVoiceMatchText(f.Name, null);
+                if (norm.Length >= 5)
+                    res.Add(norm);
+            }
+            return res;
+        });
+    }
+
+    private static List<(string NormFull, string[] NormTokens)> GetNormalizedEngineers(IReadOnlyList<EngineerProgressItem> engineers)
+    {
+        if (engineers.Count == 0)
+            return new List<(string, string[])>(0);
+        return EngineersNormCache.GetValue(engineers, static list =>
+        {
+            var res = new List<(string, string[])>(list.Count);
+            foreach (var e in list)
+            {
+                if (string.IsNullOrWhiteSpace(e.Name))
+                    continue;
+                string normFull = AiTextUtilities.NormalizeVoiceMatchText(e.Name, null);
+                var tokens = normFull.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(static tok => tok.Length >= 5)
+                    .ToArray();
+                if (normFull.Length >= 4 || tokens.Length > 0)
+                    res.Add((normFull, tokens));
+            }
+            return res;
+        });
+    }
+
+    private static List<(string NormType, string NormDest)> GetNormalizedPassengers(IReadOnlyList<PassengerItem> passengers)
+    {
+        if (passengers.Count == 0)
+            return new List<(string, string)>(0);
+        return PassengersNormCache.GetValue(passengers, static list =>
+        {
+            var res = new List<(string, string)>(list.Count);
+            foreach (var pm in list)
+            {
+                string normType = string.IsNullOrWhiteSpace(pm.Type) ? "" : AiTextUtilities.NormalizeVoiceMatchText(pm.Type, null);
+                string normDest = string.IsNullOrWhiteSpace(pm.DestinationSystem) ? "" : AiTextUtilities.NormalizeVoiceMatchText(pm.DestinationSystem, null);
+                res.Add((normType, normDest));
+            }
+            return res;
+        });
+    }
+
+    private static List<NormalizedStoredShipEntry> GetNormalizedStoredShips(IReadOnlyList<StoredShipItem> storedShips)
+    {
+        if (storedShips.Count == 0)
+            return new List<NormalizedStoredShipEntry>(0);
+        return StoredShipsNormCache.GetValue(storedShips, static list =>
+        {
+            var res = new List<NormalizedStoredShipEntry>(list.Count);
+            foreach (var sh in list)
+            {
+                string normType = string.IsNullOrWhiteSpace(sh.ShipType) ? "" : AiTextUtilities.NormalizeVoiceMatchText(sh.ShipType, null);
+                string[] tokens = string.IsNullOrEmpty(normType)
+                    ? Array.Empty<string>()
+                    : normType.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                        .Where(static t => t.Length >= 5 && t is not ("imperial" or "federal" or "alliance" or "explorer" or "transporter" or "cruiser"))
+                        .ToArray();
+                string normName = string.IsNullOrWhiteSpace(sh.ShipName) ? "" : AiTextUtilities.NormalizeVoiceMatchText(sh.ShipName, null);
+                string normSys = string.IsNullOrWhiteSpace(sh.StarSystem) ? "" : AiTextUtilities.NormalizeVoiceMatchText(sh.StarSystem, null);
+                res.Add(new NormalizedStoredShipEntry(sh.ShipType ?? "", normType, tokens, sh.ShipName ?? "", normName, sh.StarSystem ?? "", normSys));
+            }
+            return res;
+        });
+    }
+
     private static string? FindMentionedStoredShipFilter(ShipState s, string normalizedPrompt)
     {
-        // Match stored ship type (full name or distinctive model token >= 5 chars, e.g. "Cutter", "Anaconda")
-        foreach (var sh in s.StoredShips)
+        var cachedShips = GetNormalizedStoredShips(s.StoredShips);
+        // Match stored ship type (full name or distinctive normalized token >= 5 chars, e.g. "Cutter", "Anaconda")
+        foreach (var sh in cachedShips)
         {
-            if (string.IsNullOrWhiteSpace(sh.ShipType))
-                continue;
-            string normType = AiTextUtilities.NormalizeVoiceMatchText(sh.ShipType, null);
-            if (normType.Length >= 4 && normalizedPrompt.Contains(normType, StringComparison.OrdinalIgnoreCase))
+            if (sh.NormType.Length >= 4 && normalizedPrompt.Contains(sh.NormType, StringComparison.OrdinalIgnoreCase))
                 return sh.ShipType;
 
-            foreach (string token in normType.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            foreach (string token in sh.NormTypeTokens)
             {
-                if (token.Length >= 5 &&
-                    token is not ("imperial" or "federal" or "alliance" or "explorer" or "transporter" or "cruiser") &&
-                    normalizedPrompt.Contains(token, StringComparison.OrdinalIgnoreCase))
-                {
+                if (normalizedPrompt.Contains(token, StringComparison.OrdinalIgnoreCase))
                     return sh.ShipType;
-                }
             }
         }
 
         // Match stored ship star system when the prompt asks about ships/fleet (all 6 languages)
         if (AiTextUtilities.ContainsAny(normalizedPrompt, "nave", "ship", "vaisseau", "schiff", "корабл", "flota", "fleet", "flotte", "флот", "aparcad", "guardad", "deje", "stored", "stocke", "gelagert", "хранил", "armazen"))
         {
-            foreach (var sh in s.StoredShips)
+            foreach (var sh in cachedShips)
             {
-                if (!string.IsNullOrWhiteSpace(sh.StarSystem) && sh.StarSystem.Length >= 4 &&
-                    normalizedPrompt.Contains(AiTextUtilities.NormalizeVoiceMatchText(sh.StarSystem, null), StringComparison.OrdinalIgnoreCase))
+                if (sh.NormSystem.Length >= 4 &&
+                    normalizedPrompt.Contains(sh.NormSystem, StringComparison.OrdinalIgnoreCase))
                 {
                     return sh.StarSystem;
                 }
@@ -779,11 +909,16 @@ internal sealed class AiPromptBuilder
                 return canonical;
         }
 
-        foreach (var item in items)
+        var cachedMarket = MarketNormCache.GetValue(items, static list =>
+            list.Select(static item => new NormalizedNameEntry(
+                (item.Name ?? "").Trim(),
+                item.DisplayName ?? "",
+                AiTextUtilities.NormalizeVoiceMatchText(item.DisplayName ?? "", null))).ToList());
+
+        foreach (var item in cachedMarket)
         {
-            string normDisplay = AiTextUtilities.NormalizeVoiceMatchText(item.DisplayName ?? "", null);
-            if (normDisplay.Length >= 4 &&
-                normalizedPrompt.Contains(normDisplay, StringComparison.OrdinalIgnoreCase))
+            if (item.NormDisplay.Length >= 4 &&
+                normalizedPrompt.Contains(item.NormDisplay, StringComparison.OrdinalIgnoreCase))
                 return item.DisplayName;
         }
         return null;
@@ -799,28 +934,46 @@ internal sealed class AiPromptBuilder
                 return canonical;
         }
 
-        foreach (var mat in s.MaterialsInventory)
+        var cachedMats = MaterialsNormCache.GetValue(s.MaterialsInventory, static list =>
+            list.Select(static mat => new NormalizedNameEntry(
+                (mat.Name ?? "").Trim(),
+                mat.DisplayName ?? "",
+                AiTextUtilities.NormalizeVoiceMatchText(mat.DisplayName ?? "", null))).ToList());
+
+        foreach (var mat in cachedMats)
         {
-            string normDisplay = AiTextUtilities.NormalizeVoiceMatchText(mat.DisplayName ?? "", null);
-            if (normDisplay.Length >= 5 &&
-                normalizedPrompt.Contains(normDisplay, StringComparison.OrdinalIgnoreCase))
+            if (mat.NormDisplay.Length >= 5 &&
+                normalizedPrompt.Contains(mat.NormDisplay, StringComparison.OrdinalIgnoreCase))
                 return mat.DisplayName;
-            string rawMatName = (mat.Name ?? "").Trim();
-            if (rawMatName.Length >= 5 &&
-                normalizedPrompt.Contains(rawMatName, StringComparison.OrdinalIgnoreCase))
-                return rawMatName;
+            if (mat.RawName.Length >= 5 &&
+                normalizedPrompt.Contains(mat.RawName, StringComparison.OrdinalIgnoreCase))
+                return mat.RawName;
         }
 
-        foreach (var item in s.ShipLockerInventory.Concat(s.BackpackInventory))
+        static List<NormalizedNameEntry> BuildBackpackEntries(IReadOnlyList<BackpackItem> list) =>
+            list.Select(static item => new NormalizedNameEntry(
+                (item.Name ?? "").Trim(),
+                item.DisplayName ?? "",
+                AiTextUtilities.NormalizeVoiceMatchText(item.DisplayName ?? "", null))).ToList();
+
+        foreach (var item in BackpackNormCache.GetValue(s.ShipLockerInventory, BuildBackpackEntries))
         {
-            string normDisplay = AiTextUtilities.NormalizeVoiceMatchText(item.DisplayName ?? "", null);
-            if (normDisplay.Length >= 5 &&
-                normalizedPrompt.Contains(normDisplay, StringComparison.OrdinalIgnoreCase))
+            if (item.NormDisplay.Length >= 5 &&
+                normalizedPrompt.Contains(item.NormDisplay, StringComparison.OrdinalIgnoreCase))
                 return item.DisplayName;
-            string rawItemName = (item.Name ?? "").Trim();
-            if (rawItemName.Length >= 5 &&
-                normalizedPrompt.Contains(rawItemName, StringComparison.OrdinalIgnoreCase))
-                return rawItemName;
+            if (item.RawName.Length >= 5 &&
+                normalizedPrompt.Contains(item.RawName, StringComparison.OrdinalIgnoreCase))
+                return item.RawName;
+        }
+
+        foreach (var item in BackpackNormCache.GetValue(s.BackpackInventory, BuildBackpackEntries))
+        {
+            if (item.NormDisplay.Length >= 5 &&
+                normalizedPrompt.Contains(item.NormDisplay, StringComparison.OrdinalIgnoreCase))
+                return item.DisplayName;
+            if (item.RawName.Length >= 5 &&
+                normalizedPrompt.Contains(item.RawName, StringComparison.OrdinalIgnoreCase))
+                return item.RawName;
         }
         return null;
     }

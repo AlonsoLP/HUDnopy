@@ -289,6 +289,7 @@ public class ShipState
 
     // Installed modules, Odyssey locker, and engineers (Categories C and D)
     public List<ShipModuleItem> ShipModules { get; set; } = new();
+    [JsonIgnore]
     public string LastLoadoutJson { get; set; } = "";
     public List<BackpackItem> ShipLockerInventory { get; set; } = new();
     public List<EngineerProgressItem> Engineers { get; set; } = new();
@@ -349,10 +350,7 @@ public class ShipState
 
     internal ShipState Snapshot()
     {
-        var copy = (ShipState)MemberwiseClone();
-        if (copy.Carrier is not null)
-            copy.Carrier = copy.Carrier.Snapshot();
-        return copy;
+        return (ShipState)MemberwiseClone();
     }
 
     internal static readonly CultureInfo EsCulture = CultureInfo.GetCultureInfo("es-ES");

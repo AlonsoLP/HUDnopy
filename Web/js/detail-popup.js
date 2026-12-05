@@ -7,9 +7,9 @@
 // Description: Interactive row, header-module, and dashboard-card detail overlay with COVAS follow-up.
 // -----------------------------------------------------------------------------
 
-import { state, WEB_DASHBOARD_CARD_IDS } from './state.js';
-import { copyWebQuickText, escapeHtml, formatNumber, postWebJson, safeHttpsUrl, showToast, switchTab, updateSectionTabs } from './utils.js';
-import { appendWebAiChatBubble } from './covas.js';
+import { state, hooks, WEB_DASHBOARD_CARD_IDS } from './state.js';
+import { copyWebQuickText, escapeHtml, formatNumber, formatText, postWebJson, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
+import { appendWebAiChatBubble, renderWebCovasProposalPopup } from './covas.js';
 import { refreshWebGalaxyStatus, searchWebArdentMarket } from './operations.js';
 
 
@@ -44,8 +44,9 @@ export function openWebRowDetailFromTr(tr) {
   const headers = [...table.querySelectorAll('thead th')].map(th => (th.textContent || '').trim());
   const fields = [];
   for (let i = 0; i < cells.length; i++) {
-    const label = headers[i] || `#${i + 1}`;
     const td = cells[i];
+    if (td.querySelector('.bookmark-actions-cell')) continue;
+    const label = headers[i] || `#${i + 1}`;
     const titleAttr = td.getAttribute('title') || td.querySelector('[title]')?.getAttribute('title') || '';
     let value = (td.textContent || '').trim();
     if (titleAttr && titleAttr !== value && !value.includes(titleAttr)) {
@@ -74,8 +75,12 @@ export function openWebRowDetailFromTr(tr) {
       routeBaseSources.push('Spansh Route');
     }
     routeBaseFieldsSnapshot = fields.map(f => ({ label: f.label, value: f.value }));
-    const cachedIntel = state.routeSystemIntelCache && state.routeSystemIntelCache[sysNameLower];
+    const cacheMap = state.routeSystemIntelCache instanceof Map ? state.routeSystemIntelCache : new Map();
+    state.routeSystemIntelCache = cacheMap;
+    const cachedIntel = cacheMap.get(sysNameLower);
     if (cachedIntel) {
+      cacheMap.delete(sysNameLower);
+      cacheMap.set(sysNameLower, cachedIntel);
       (Array.isArray(cachedIntel.fields) ? cachedIntel.fields : []).forEach(f => fields.push(f));
       const allSrc = [...new Set([...routeBaseSources, ...(Array.isArray(cachedIntel.sources) ? cachedIntel.sources : [])])];
       fields.push({ label: opTr.routeIntelSource || 'Source', value: allSrc.join(' + ') });
@@ -258,20 +263,56 @@ export function openWebRowDetailFromTr(tr) {
   }
   const covasBox = document.getElementById('webRowDetailCovasBox');
   if (covasBox) covasBox.hidden = true;
-  state.currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(resolveWebCovasKind(detailTbodyId, category), category, title, fields);
+  const covasKind = resolveWebCovasKind(detailTbodyId, category);
+  state.currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(covasKind, category, title, fields);
+  const wasOverlayHidden = overlay.hidden;
+  if (wasOverlayHidden) {
+    state.lastRowDetailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   renderWebRowDetailContextActions(rowContextActions);
   overlay.hidden = false;
+  if (wasOverlayHidden) {
+    const closeFocus = overlay.querySelector('.row-detail-actions button, button');
+    if (closeFocus && typeof closeFocus.focus === 'function') closeFocus.focus();
+  }
 
+  const myIntelSeq = ++state.routeIntelSeq;
   if (routeSystemNameToEnrich && routeBaseFieldsSnapshot) {
     const targetTr = tr;
     const targetKey = routeSystemNameToEnrich.toLowerCase();
+    const applyRouteFallback = () => {
+      if (myIntelSeq !== state.routeIntelSeq || state.currentWebRowDetailTr !== targetTr || overlay.hidden) return;
+      const fallback = [
+        ...routeBaseFieldsSnapshot,
+        { label: opTr.routeIntelSection || 'External Intel', value: opTr.routeIntelUnavailable || 'Unavailable' },
+        { label: opTr.routeIntelSource || 'Source', value: routeBaseSources.join(' + ') }
+      ];
+      fieldsEl.innerHTML = fallback.map(f => {
+        const wide = String(f.value || '').length > 48 || String(f.value || '').includes('\n') ? ' wide' : '';
+        return `<div class="row-detail-field${wide}">` +
+          `<div class="row-detail-field-label">${escapeHtml(f.label)}</div>` +
+          `<div class="row-detail-field-value">${escapeHtml(f.value)}</div>` +
+          `</div>`;
+      }).join('');
+      state.currentWebRowDetailText = `${category}: ${title}\n` + fallback.map(f => `${f.label}: ${f.value}`).join('\n');
+      state.currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(covasKind, category, title, fallback);
+    };
     fetch(`/api/route/system-intel?system=${encodeURIComponent(routeSystemNameToEnrich)}`)
-      .then(r => r.ok ? r.json() : null)
+      .then(async r => r.ok ? safeReadJson(r) : null)
       .then(data => {
-        if (!data || !data.success) return;
-        state.routeSystemIntelCache = state.routeSystemIntelCache || {};
-        state.routeSystemIntelCache[targetKey] = data;
-        if (state.currentWebRowDetailTr !== targetTr || overlay.hidden) return;
+        if (!data || !data.success) {
+          applyRouteFallback();
+          return;
+        }
+        const cacheMap = state.routeSystemIntelCache instanceof Map ? state.routeSystemIntelCache : new Map();
+        state.routeSystemIntelCache = cacheMap;
+        cacheMap.delete(targetKey);
+        cacheMap.set(targetKey, data);
+        while (cacheMap.size > 200) {
+          const oldest = cacheMap.keys().next().value;
+          cacheMap.delete(oldest);
+        }
+        if (myIntelSeq !== state.routeIntelSeq || state.currentWebRowDetailTr !== targetTr || overlay.hidden) return;
         const merged = [...routeBaseFieldsSnapshot, ...(Array.isArray(data.fields) ? data.fields : [])];
         const allSrc = [...new Set([...routeBaseSources, ...(Array.isArray(data.sources) ? data.sources : [])])];
         merged.push({ label: opTr.routeIntelSource || 'Source', value: allSrc.join(' + ') });
@@ -283,8 +324,9 @@ export function openWebRowDetailFromTr(tr) {
             `</div>`;
         }).join('');
         state.currentWebRowDetailText = `${category}: ${title}\n` + merged.map(f => `${f.label}: ${f.value}`).join('\n');
+        state.currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(covasKind, category, title, merged);
       })
-      .catch(() => { });
+      .catch(() => { applyRouteFallback(); });
   }
 }
 
@@ -327,7 +369,7 @@ export function buildWebCovasDetailPrompt(kind, category, title, fields) {
     diagnostic: dp.covasPromptDiagnostic || 'Explain briefly what this HUDnopy diagnostic issue means and whether it affects flight: {0}',
     generic: dp.covasPromptGeneric || 'Give me a brief, helpful cockpit summary or advice about this item: {0}'
   };
-  return (templates[kind] || templates.generic).replace('{0}', summary);
+  return formatText(templates[kind] || templates.generic, summary);
 }
 
 export function canShowWebRowDetailCovas() {
@@ -356,6 +398,7 @@ export async function askWebCovasFromRowDetail() {
   if (state.webAiBusy || !state.currentWebRowDetailCovasPrompt || !canShowWebRowDetailCovas()) return;
   const prompt = state.currentWebRowDetailCovasPrompt;
   const mySeq = ++state.rowDetailCovasSeq;
+  const myChatEpoch = state.webAiChatEpoch;
   const targetTr = state.currentWebRowDetailTr;
   const targetDashIdx = state.currentWebDashboardCardIndex;
   const overlay = document.getElementById('webRowDetailOverlay');
@@ -367,28 +410,35 @@ export async function askWebCovasFromRowDetail() {
   if (replyEl) replyEl.textContent = `⏳ ${dp.covasThinking || 'COVAS is thinking...'}`;
   if (openBtn) openBtn.textContent = `💬 ${dp.openInCovas || 'Open in COVAS'}`;
 
-  const appendLog = (who, msg) => appendWebAiChatBubble(who, msg);
-  appendLog('CMDR', prompt);
+  appendWebAiChatBubble('CMDR', prompt);
 
   state.webAiBusy = true;
   refreshWebRowDetailCovasButtonState();
   const sendBtn = document.getElementById('btnWebAiSend');
+  const visionBtn = document.getElementById('btnWebAiVision');
   if (sendBtn) sendBtn.disabled = true;
+  if (visionBtn) visionBtn.disabled = true;
+  hooks.onCovasBusyChange?.();
   try {
     const data = await postWebJson('/api/ai/ask', { prompt });
-    const reply = data.reply || '---';
-    appendLog('COVAS', reply);
+    const reply = typeof data?.reply === 'string' ? data.reply.trim() : '';
+    if (reply && myChatEpoch === state.webAiChatEpoch) appendWebAiChatBubble('COVAS', reply);
+    if (Array.isArray(data?.proposals)) {
+      renderWebCovasProposalPopup({ pendingAiProposals: data.proposals });
+    }
     const sameTarget = mySeq === state.rowDetailCovasSeq && state.currentWebRowDetailTr === targetTr && state.currentWebDashboardCardIndex === targetDashIdx && overlay && !overlay.hidden;
-    if (replyEl && sameTarget) replyEl.textContent = reply;
+    if (replyEl && sameTarget) replyEl.textContent = reply || (data?.message || '---');
   } catch (err) {
     const errText = `⚠ ${String(err)}`;
-    appendLog('COVAS', errText);
+    if (myChatEpoch === state.webAiChatEpoch) appendWebAiChatBubble('COVAS', errText);
     const sameTarget = mySeq === state.rowDetailCovasSeq && state.currentWebRowDetailTr === targetTr && state.currentWebDashboardCardIndex === targetDashIdx && overlay && !overlay.hidden;
     if (replyEl && sameTarget) replyEl.textContent = errText;
   } finally {
     state.webAiBusy = false;
     if (sendBtn) sendBtn.disabled = false;
+    if (visionBtn) visionBtn.disabled = false;
     refreshWebRowDetailCovasButtonState();
+    hooks.onCovasBusyChange?.();
   }
 }
 
@@ -458,8 +508,16 @@ export function openWebStandaloneDetail(category, title, fields, actions) {
   const covasBox = document.getElementById('webRowDetailCovasBox');
   if (covasBox) covasBox.hidden = true;
   state.currentWebRowDetailCovasPrompt = buildWebCovasDetailPrompt(resolveWebCovasKind('', category), category, title, fields);
+  const wasOverlayHidden = overlay.hidden;
+  if (wasOverlayHidden) {
+    state.lastRowDetailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   renderWebRowDetailContextActions(actions || []);
   overlay.hidden = false;
+  if (wasOverlayHidden) {
+    const closeFocus = overlay.querySelector('.row-detail-actions button, button');
+    if (closeFocus && typeof closeFocus.focus === 'function') closeFocus.focus();
+  }
 }
 
 export function openWebHeaderModuleDetail(module) {
@@ -663,10 +721,13 @@ export function openWebDashboardCardDetail(index) {
       fields.push({ label: dp.hardpoints || 'Hardpoints', value: s.HardpointsDeployed ? (dp.yes || 'Yes') : (dp.no || 'No') });
       fields.push({ label: dp.overheating || 'Overheating', value: s.OverHeating ? (dp.yes || 'Yes') : (dp.no || 'No') });
       const damaged = (Array.isArray(s.ShipModules) ? s.ShipModules : [])
-        .filter(m => (Number(m.HealthPercent) || 100) < 99.5)
-        .sort((a, b) => (a.HealthPercent || 0) - (b.HealthPercent || 0))
+        .filter(m => {
+          const hp = Number(m.HealthPercent);
+          return Number.isFinite(hp) && hp < 99.5;
+        })
+        .sort((a, b) => (Number(a.HealthPercent) || 0) - (Number(b.HealthPercent) || 0))
         .slice(0, 6)
-        .map(m => `${m.DisplayName}: ${Math.round(m.HealthPercent || 0)}%`);
+        .map(m => `${m.DisplayName}: ${Math.round(Number(m.HealthPercent) || 0)}%`);
       fields.push({ label: dp.damagedModules || 'Damaged modules', value: damaged.length ? damaged.join('\n') : (dp.allModulesOk || 'All at 100%') });
       break;
     }
@@ -762,11 +823,22 @@ export function stepWebRowDetail(delta) {
 }
 
 export function closeWebRowDetail() {
+  state.currentWebRowDetailTr = null;
   state.currentWebDashboardCardIndex = -1;
   state.currentWebRowDetailTbodyId = '';
   state.currentWebRowDetailRowIndex = -1;
+  state.rowDetailCovasSeq++;
+  state.routeIntelSeq++;
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+  } catch { }
   const overlay = document.getElementById('webRowDetailOverlay');
   if (overlay) overlay.hidden = true;
+  const prevTrigger = state.lastRowDetailTrigger;
+  state.lastRowDetailTrigger = null;
+  if (prevTrigger && prevTrigger.isConnected && typeof prevTrigger.focus === 'function') {
+    prevTrigger.focus();
+  }
 }
 
 export function searchArdentFromRowDetail() {
@@ -805,6 +877,7 @@ export async function copyWebRowDetail() {
 export function initDetailPopupListeners() {
 
 document.addEventListener('click', e => {
+  if (!(e.target instanceof Element)) return;
   if (e.target.closest('button, a, input, select, textarea')) return;
   const tr = e.target.closest('table.hud-table tbody tr');
   if (tr) {
@@ -824,12 +897,34 @@ document.addEventListener('keydown', e => {
   if (!overlay || overlay.hidden) return;
   if (e.key === 'Escape') {
     closeWebRowDetail();
-  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+  } else if (e.key === 'Tab') {
+    const focusables = [...overlay.querySelectorAll('button:not([disabled]):not([hidden]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter(el => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !overlay.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  } else if (e.key === 'ArrowLeft') {
     e.preventDefault();
     stepWebRowDetail(-1);
-  } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+  } else if (e.key === 'ArrowRight') {
     e.preventDefault();
     stepWebRowDetail(1);
+  } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    const fieldsEl = document.getElementById('webRowDetailFields');
+    const covasReply = document.getElementById('webRowDetailCovasReply');
+    const isScrollable = (fieldsEl && fieldsEl.scrollHeight > fieldsEl.clientHeight + 2)
+      || (covasReply && covasReply.scrollHeight > covasReply.clientHeight + 2);
+    if (!isScrollable) {
+      e.preventDefault();
+      stepWebRowDetail(e.key === 'ArrowUp' ? -1 : 1);
+    }
   }
 });
 

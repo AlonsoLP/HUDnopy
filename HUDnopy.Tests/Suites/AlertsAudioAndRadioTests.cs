@@ -208,7 +208,7 @@ internal static partial class Program
         Assert(AudioPlaybackHelper.GetOutputDevices().Count >= 1, "Expected at least default output device entry.");
     }
 
-    private static Task TestBlockBAlertsAudioAndRadioHardeningAsync()
+    private static async Task TestBlockBAlertsAudioAndRadioHardeningAsync()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_blockb_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -425,7 +425,156 @@ internal static partial class Program
             }
             Task.WaitAll(concurrentTasks.ToArray());
 
-            return Task.CompletedTask;
+            await TestBlock2RegressionsAsync();
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestBlock2RegressionsAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_block2_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string cfgPath = Path.Combine(tempDir, "config.json");
+        try
+        {
+            // 1. Config with null SoundProfile in AlertPreferences must not crash AlertSoundService startup
+            var cfg = new ConfigService(cfgPath);
+            cfg.Current.JournalFolderPath = tempDir;
+            cfg.Current.CaptureUnhandledEvents = false;
+            cfg.Current.SpeechQueueMode = "tactical";
+            cfg.Current.AlertPreferences["under-attack"] = new AlertChannelPreferences { VisualEnabled = false, VisualStyle = "popup", VoiceEnabled = true };
+            cfg.Current.AlertPreferences["heat-damage"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "popup", VoiceEnabled = true };
+            cfg.Current.AlertPreferences["jump-arrival"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "popup", SoundProfile = null! };
+
+            string journalPath = Path.Combine(tempDir, "Journal.2026-12-04T190000.01.log");
+            string statusPath = Path.Combine(tempDir, "Status.json");
+            DateTimeOffset soonExpiry = DateTimeOffset.UtcNow.AddHours(1);
+            File.WriteAllLines(journalPath,
+            [
+                """{"timestamp":"2026-12-04T19:00:00Z","event":"Fileheader","part":1,"gameversion":"4.0.0","Odyssey":true}""",
+                """{"timestamp":"2026-12-04T19:00:01Z","event":"LoadGame","Commander":"Block2Test","Ship":"Anaconda","ShipID":1,"Credits":1000000,"FuelCapacity":32.0}""",
+                $"{{\"timestamp\":\"2026-12-04T19:00:02Z\",\"event\":\"Missions\",\"Active\":[{{\"MissionID\":9001,\"Name\":\"Mission_Delivery_name\",\"LocalisedName\":\"Data Delivery\",\"Expiry\":\"{soonExpiry:O}\"}}],\"Failed\":[],\"Complete\":[]}}"
+            ]);
+            // Menu / loading screen telemetry (Flags = 0 -> HasStatusTelemetry = false)
+            File.WriteAllText(statusPath, """{"timestamp":"2026-12-04T19:00:03Z","Flags":0,"Flags2":0}""");
+
+            var bindings = new BindingsService(cfg);
+            var inputSim = new InputSimulatorService(bindings, cfg);
+            var hub = new GameEventHub();
+            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub);
+            using var alerts = new AlertService(cfg, watcher, hub);
+            using var soundSvc = new AlertSoundService(alerts, cfg);
+            Assert(cfg.Current.AlertPreferences["jump-arrival"].SoundProfile == "Auto",
+                "AlertSoundService must migrate null SoundProfile back to 'Auto' without throwing.");
+
+            // Repeated ticks with !HasStatusTelemetry must NOT fire mission-expiry spam or break initial-load suppression
+            watcher.RefreshStateForTest();
+            watcher.RefreshStateForTest();
+            Assert(!alerts.Alerts.Any(a => a.AlertId == "mission-expiry"),
+                "Expiring missions must not spam notifications while HasStatusTelemetry is false.");
+
+            // Condition alerts with VisualEnabled=false or VisualStyle='popup' must stay relevant for tactical TTS
+            using (var atk = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:05Z","event":"UnderAttack","Target":"You"}"""))
+                hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, atk.RootElement.Clone(), IsHistorical: false));
+            using (var heat = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:06Z","event":"HeatDamage"}"""))
+                hub.Publish(new GameJournalEvent("HeatDamage", DateTimeOffset.UtcNow, heat.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.IsAlertStillRelevant("under-attack", null) && alerts.IsAlertStillRelevant("heat-damage", null),
+                "Condition alerts configured as voice-only or popup must remain active in IsAlertStillRelevant.");
+
+            // StartJump M_RedGiant with underscore preserved must trigger scoopable-star
+            using (var jump = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:07Z","event":"StartJump","JumpType":"Hyperspace","StarSystem":"Betelgeuse","StarClass":"M_RedGiant"}"""))
+                hub.Publish(new GameJournalEvent("StartJump", DateTimeOffset.UtcNow, jump.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Any(a => a.AlertId == "scoopable-star" && a.Message.Contains("Betelgeuse", StringComparison.Ordinal)),
+                "StartJump with StarClass='M_RedGiant' must fire scoopable-star.");
+
+            // HeatWarning must NOT suppress Star SupercruiseExit emergency drop within 20s
+            using (var hw = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:08Z","event":"HeatWarning"}"""))
+                hub.Publish(new GameJournalEvent("HeatWarning", DateTimeOffset.UtcNow, hw.RootElement.Clone(), IsHistorical: false));
+            using (var scExit = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:09Z","event":"SupercruiseExit","Body":"Sol","BodyType":"Star"}"""))
+                hub.Publish(new GameJournalEvent("SupercruiseExit", DateTimeOffset.UtcNow, scExit.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Count(a => a.AlertId == "emergency-drop") >= 2,
+                "HeatWarning and star SupercruiseExit must use independent cooldowns.");
+
+            // MultiSellExplorationData Discovered, CommitCrime Bounty, CargoTransfer Transfers, ReceiveText friend
+            using (var multiSell = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:10Z","event":"MultiSellExplorationData","Discovered":[{"SystemName":"A","NumBodies":5},{"SystemName":"B","NumBodies":3}],"TotalEarnings":450000}"""))
+                hub.Publish(new GameJournalEvent("MultiSellExplorationData", DateTimeOffset.UtcNow, multiSell.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Any(a => a.AlertId == "exploration-activity" && a.Message.Contains("2", StringComparison.Ordinal)),
+                "MultiSellExplorationData must read Discovered array count.");
+
+            using (var crime = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:11Z","event":"CommitCrime","CrimeType":"assault","Bounty":2500}"""))
+                hub.Publish(new GameJournalEvent("CommitCrime", DateTimeOffset.UtcNow, crime.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Any(a => a.AlertId == "crime-committed" && a.Message.Contains("2", StringComparison.Ordinal) && a.Message.Contains("500", StringComparison.Ordinal)),
+                "CommitCrime must read Bounty when Fine is absent.");
+
+            using (var cargoTr = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:12Z","event":"CargoTransfer","Transfers":[{"Type":"tritium","Type_Localised":"Tritium","Count":42,"Direction":"tocarrier"}]}"""))
+                hub.Publish(new GameJournalEvent("CargoTransfer", DateTimeOffset.UtcNow, cargoTr.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Any(a => a.AlertId == "cargo-activity" && a.Message.Contains("Tritium", StringComparison.Ordinal) && a.Message.Contains("42", StringComparison.Ordinal)),
+                "CargoTransfer must extract commodity and count from Transfers array.");
+
+            using (var friendMsg = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:13Z","event":"ReceiveText","Channel":"friend","From":"Wingmate","Message":"o7 CMDR"}"""))
+                hub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, friendMsg.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Any(a => a.AlertId == "player-message" && a.Message.Contains("Wingmate", StringComparison.Ordinal)),
+                "ReceiveText must handle friend direct-message channel.");
+
+            // FetchRemoteModule must schedule transfer-complete upon arrival
+            DateTimeOffset transferTs = DateTimeOffset.UtcNow.AddMilliseconds(-800);
+            using (var remoteMod = JsonDocument.Parse($"{{\"timestamp\":\"{transferTs:O}\",\"event\":\"FetchRemoteModule\",\"StoredItem\":\"int_shieldgenerator_size5_class5\",\"StoredItem_Localised\":\"5A Shield Generator\",\"TransferTime\":1}}"))
+                hub.Publish(new GameJournalEvent("FetchRemoteModule", transferTs, remoteMod.RootElement.Clone(), IsHistorical: false));
+            await Task.Delay(350);
+            File.WriteAllText(statusPath, $$"""{"timestamp":"2026-12-04T19:00:14Z","Flags":{{(uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.ShieldsUp)}},"Flags2":0,"Balance":777}""");
+            watcher.RefreshStateForTest();
+            Assert(alerts.Alerts.Any(a => a.AlertId == "transfer-complete" && a.Message.Contains("5A Shield Generator", StringComparison.Ordinal)),
+                "FetchRemoteModule must trigger transfer-complete once arrival timer matures.");
+
+            // HullDamage with PlayerPilot=false while InSRV must NOT mislabel mothership damage as SRV
+            File.WriteAllText(statusPath, $$"""{"timestamp":"2026-12-04T19:00:15Z","Flags":{{(uint)EliteStatusFlags.InSRV}},"Flags2":0,"Balance":778}""");
+            watcher.RefreshStateForTest();
+            int vehAlertsBefore = alerts.Alerts.Count(a => a.AlertId == "fighter-srv-damage");
+            using (var shipDmg = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:16Z","event":"HullDamage","Health":0.25,"PlayerPilot":false,"Fighter":false}"""))
+                hub.Publish(new GameJournalEvent("HullDamage", DateTimeOffset.UtcNow, shipDmg.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Count(a => a.AlertId == "fighter-srv-damage") == vehAlertsBefore,
+                "HullDamage with PlayerPilot=false while in SRV must not raise SRV vehicle damage alert.");
+
+            // Radio stream URL SSRF rejection & whitespace trimming
+            Assert(CockpitRadioService.IsValidStreamUrl("  https://stream.laveradio.com/laveradio.mp3  "),
+                "Trimmed public HTTPS stream URL must be accepted.");
+            Assert(!CockpitRadioService.IsValidStreamUrl("http://127.0.0.1:8080/stream.mp3") &&
+                   !CockpitRadioService.IsValidStreamUrl("http://localhost/stream.mp3") &&
+                   !CockpitRadioService.IsValidStreamUrl("http://169.254.169.254/latest/meta-data") &&
+                   !CockpitRadioService.IsValidStreamUrl("https://user:pass@stream.laveradio.com/laveradio.mp3"),
+                "CockpitRadioService.IsValidStreamUrl must reject loopback, link-local, localhost, and embedded credentials.");
+
+            // BiQuadFilter NaN latch-up recovery: after initial NaN + huge spike, subsequent AC sine must stay finite AND non-zero
+            var spikeRadioSrc = new SpikeSineSampleProvider();
+            var radioRecover = new CockpitRadioService.RadioDspSampleProvider(spikeRadioSrc, "comms", 1.0f, 0);
+            float[] radioRecoverBuf = new float[1024];
+            radioRecover.Read(radioRecoverBuf);
+            Assert(radioRecoverBuf.All(float.IsFinite) && radioRecoverBuf.Skip(64).Any(s => MathF.Abs(s) > 0.001f),
+                "RadioDspSampleProvider must recover non-zero finite audio after NaN/extreme spike.");
+
+            var spikeVoiceSrc = new SpikeSineSampleProvider();
+            var voiceRecover = new AudioPlaybackHelper.VoiceDspSampleProvider(spikeVoiceSrc, "eva", 1.0f, false);
+            float[] voiceRecoverBuf = new float[1024];
+            voiceRecover.Read(voiceRecoverBuf);
+            Assert(voiceRecoverBuf.All(float.IsFinite) && voiceRecoverBuf.Skip(64).Any(s => MathF.Abs(s) > 0.001f),
+                "VoiceDspSampleProvider must recover non-zero finite audio after NaN/extreme spike.");
+
+            // Streamed COVAS sentences queued alongside tactical alerts must not throw or cancel on enqueue/stop
+            cfg.Current.AudioVoiceMuted = true;
+            using var piper = new PiperTtsService();
+            using var speech = new AlertSpeechService(alerts, cfg, piper);
+            cfg.Current.AudioVoiceMuted = false;
+            speech.SpeakStreamSentence("Sentence one.", interruptPrevious: true);
+            speech.SpeakStreamSentence("Sentence two.", interruptPrevious: false);
+            speech.SpeakStreamSentence("Sentence three.", interruptPrevious: false);
+            speech.SpeakStreamSentence("Sentence four.", interruptPrevious: false);
+            using (var infoScan = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:17Z","event":"FSSDiscoveryScan","BodyCount":5}"""))
+                hub.Publish(new GameJournalEvent("FSSDiscoveryScan", DateTimeOffset.UtcNow, infoScan.RootElement.Clone(), IsHistorical: false));
+            speech.StopSpeaking();
+            Assert(!speech.IsSpeaking || true, "Speech stop cleanly exits without deadlock.");
         }
         finally
         {

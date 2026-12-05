@@ -30,6 +30,10 @@ internal sealed class EddnSyncClient
 {
     private const string EddnEndpoint = "https://eddn.edcd.io:4430/upload/";
     private const string EddnCodexSchema = "https://eddn.edcd.io/schemas/codexentry/1";
+    private const string EddnFssDiscoverySchema = "https://eddn.edcd.io/schemas/fssdiscoveryscan/1";
+    private const string EddnDockingGrantedSchema = "https://eddn.edcd.io/schemas/dockinggranted/1";
+    private const string EddnApproachSettlementSchema = "https://eddn.edcd.io/schemas/approachsettlement/1";
+    private const int MaxQueuedUploads = 64;
 
     private static readonly FrozenDictionary<string, string> EddnJournalSchemas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -39,22 +43,24 @@ internal sealed class EddnSyncClient
         ["Location"] = "https://eddn.edcd.io/schemas/journal/1",
         ["CarrierJump"] = "https://eddn.edcd.io/schemas/journal/1",
         ["SAASignalsFound"] = "https://eddn.edcd.io/schemas/journal/1",
-        ["FSSDiscoveryScan"] = "https://eddn.edcd.io/schemas/fssdiscoveryscan/1",
+        ["FSSDiscoveryScan"] = EddnFssDiscoverySchema,
         ["FSSAllBodiesFound"] = "https://eddn.edcd.io/schemas/fssallbodiesfound/1",
         ["FSSBodySignals"] = "https://eddn.edcd.io/schemas/fssbodysignals/1",
-        ["ApproachSettlement"] = "https://eddn.edcd.io/schemas/approachsettlement/1",
+        ["ApproachSettlement"] = EddnApproachSettlementSchema,
         ["CodexEntry"] = EddnCodexSchema,
         ["ScanBaryCentre"] = "https://eddn.edcd.io/schemas/scanbarycentre/1",
         ["NavBeaconScan"] = "https://eddn.edcd.io/schemas/navbeaconscan/1",
-        ["DockingGranted"] = "https://eddn.edcd.io/schemas/dockinggranted/1"
+        ["DockingGranted"] = EddnDockingGrantedSchema
     }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenSet<string> EddnSchemasAllowingStarPos = new[]
     {
         "https://eddn.edcd.io/schemas/journal/1",
-        "https://eddn.edcd.io/schemas/approachsettlement/1",
+        EddnApproachSettlementSchema,
         "https://eddn.edcd.io/schemas/scanbarycentre/1",
-        "https://eddn.edcd.io/schemas/fssdiscoveryscan/1"
+        "https://eddn.edcd.io/schemas/fssallbodiesfound/1",
+        "https://eddn.edcd.io/schemas/fssbodysignals/1",
+        "https://eddn.edcd.io/schemas/navbeaconscan/1"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly HttpClient _httpClient;
@@ -63,8 +69,11 @@ internal sealed class EddnSyncClient
     private readonly Action<string, bool> _reportStatus;
     private readonly Lock _stateLock = new();
     private readonly Dictionary<string, string> _lastSnapshotFingerprints = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _inFlightSnapshots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _uploadGate = new(2, 2);
 
     private long _cooldownUntilTicks;
+    private int _queuedUploads;
     private int _uploadedCount;
     private string _lastStatus = "";
 
@@ -104,6 +113,14 @@ internal sealed class EddnSyncClient
             if (!message.ContainsKey("StarPos") && hasValidPos)
                 message["StarPos"] = state.StarPos;
         }
+        else if (string.Equals(schemaRef, EddnFssDiscoverySchema, StringComparison.OrdinalIgnoreCase))
+        {
+            message.Remove("Progress");
+            if (!message.ContainsKey("SystemName") && hasValidSystem)
+                message["SystemName"] = state.CurrentSystem;
+            if (!message.ContainsKey("StarPos") && hasValidPos)
+                message["StarPos"] = state.StarPos;
+        }
         else if (EddnSchemasAllowingStarPos.Contains(schemaRef))
         {
             if (!message.ContainsKey("StarSystem") && hasValidSystem)
@@ -112,19 +129,71 @@ internal sealed class EddnSyncClient
                 message["StarPos"] = state.StarPos;
         }
 
-        if (!message.ContainsKey("SystemAddress") && long.TryParse(state.SystemAddress, out long sysAddr))
+        if (!string.Equals(schemaRef, EddnDockingGrantedSchema, StringComparison.OrdinalIgnoreCase) &&
+            !message.ContainsKey("SystemAddress") &&
+            long.TryParse(state.SystemAddress, out long sysAddr))
+        {
             message["SystemAddress"] = sysAddr;
+        }
+    }
+
+    private static bool HasRequiredJournalFields(Dictionary<string, object?> message, string schemaRef)
+    {
+        if (string.Equals(schemaRef, EddnDockingGrantedSchema, StringComparison.OrdinalIgnoreCase))
+            return HasNonEmptyString(message, "StationName") || message.ContainsKey("MarketID");
+
+        if (!HasValidStarPos(message))
+            return false;
+
+        if (string.Equals(schemaRef, EddnCodexSchema, StringComparison.OrdinalIgnoreCase))
+            return HasValidSystemKey(message, "System");
+
+        if (string.Equals(schemaRef, EddnFssDiscoverySchema, StringComparison.OrdinalIgnoreCase))
+            return HasValidSystemKey(message, "SystemName");
+
+        if (string.Equals(schemaRef, EddnApproachSettlementSchema, StringComparison.OrdinalIgnoreCase) &&
+            (!message.ContainsKey("Latitude") || !message.ContainsKey("Longitude")))
+            return false;
+
+        return HasValidSystemKey(message, "StarSystem");
+
+        static bool HasNonEmptyString(Dictionary<string, object?> dict, string key) =>
+            dict.TryGetValue(key, out object? v) && v is string s && !string.IsNullOrWhiteSpace(s);
+
+        static bool HasValidSystemKey(Dictionary<string, object?> dict, string key) =>
+            dict.TryGetValue(key, out object? v) && v is string s && HttpClientHeaderDefaults.IsValidSystemName(s);
+
+        static bool HasValidStarPos(Dictionary<string, object?> dict)
+        {
+            if (!dict.TryGetValue("StarPos", out object? v))
+                return false;
+            return v switch
+            {
+                double[] arr => arr.Length == 3 && arr.All(double.IsFinite),
+                IReadOnlyList<object?> list => list.Count == 3,
+                _ => false
+            };
+        }
     }
 
     public async Task SendJournalEventAsync(GameJournalEvent gameEvent, string schemaRef, ShipState state, CancellationToken ct)
     {
+        if (Interlocked.Increment(ref _queuedUploads) > MaxQueuedUploads)
+        {
+            Interlocked.Decrement(ref _queuedUploads);
+            return;
+        }
+
         try
         {
             bool preserveLatLon = string.Equals(gameEvent.EventType, "ApproachSettlement", StringComparison.OrdinalIgnoreCase);
             var message = CommunitySyncHelpers.SanitizeElementToDictionary(gameEvent.Data, preserveLatLon);
             AugmentJournalMessage(message, schemaRef, state);
+            if (!HasRequiredJournalFields(message, schemaRef))
+                return;
 
-            await PostAsync(schemaRef, BuildHeader(state), message, gameEvent.EventType, ct);
+            bool isBeta = CommunitySyncHelpers.IsBetaVersion(state);
+            await PostAsync(schemaRef, BuildHeader(state), message, gameEvent.EventType, isBeta, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || _isDisposed())
         {
@@ -139,10 +208,21 @@ internal sealed class EddnSyncClient
             AppDiagnosticsLogger.ExternalFailure("EDDN", $"Upload failed for '{gameEvent.EventType}'", ex);
             _reportStatus($"EDDN: {ex.Message}", false);
         }
+        finally
+        {
+            Interlocked.Decrement(ref _queuedUploads);
+        }
     }
 
     public async Task SendSnapshotAsync(string snapshotName, JsonElement root, ShipState state, CancellationToken ct)
     {
+        if (Interlocked.Increment(ref _queuedUploads) > MaxQueuedUploads)
+        {
+            Interlocked.Decrement(ref _queuedUploads);
+            return;
+        }
+
+        string? inFlightKey = null;
         try
         {
             string? schemaRef = null;
@@ -163,6 +243,13 @@ internal sealed class EddnSyncClient
                     message = BuildShipyardMessage(root, state);
                     break;
                 case "FCMaterials":
+                    if (root.ValueKind != JsonValueKind.Object ||
+                        !root.TryGetProperty("Items", out var fcItems) ||
+                        fcItems.ValueKind != JsonValueKind.Array ||
+                        (!GetLong(root, "MarketID").HasValue &&
+                         string.IsNullOrWhiteSpace(GetStr(root, "CarrierID")) &&
+                         string.IsNullOrWhiteSpace(GetStr(root, "CarrierName"))))
+                        return;
                     schemaRef = "https://eddn.edcd.io/schemas/fcmaterials_journal/1";
                     message = CommunitySyncHelpers.SanitizeElementToDictionary(root);
                     message["horizons"] = state.IsHorizons;
@@ -183,15 +270,21 @@ internal sealed class EddnSyncClient
 
             if (schemaRef is not null && message is not null)
             {
-                // Deduplicate identical snapshots, committing fingerprint only after confirmed 2xx POST
+                // Deduplicate identical snapshots (both committed and in-flight), committing only after confirmed 2xx POST
                 string payloadJson = JsonSerializer.Serialize(message);
                 string fp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson)));
+                string flightKey = $"{snapshotName}|{fp}";
                 lock (_stateLock)
                 {
                     if (_lastSnapshotFingerprints.TryGetValue(snapshotName, out string? prev) && prev == fp)
                         return;
+                    if (!_inFlightSnapshots.Add(flightKey))
+                        return;
+                    inFlightKey = flightKey;
                 }
-                bool uploaded = await PostAsync(schemaRef, BuildHeader(state), message, snapshotName, ct);
+
+                bool isBeta = CommunitySyncHelpers.IsBetaVersion(state);
+                bool uploaded = await PostAsync(schemaRef, BuildHeader(state), message, snapshotName, isBeta, ct).ConfigureAwait(false);
                 if (uploaded)
                 {
                     lock (_stateLock)
@@ -210,12 +303,21 @@ internal sealed class EddnSyncClient
             AppDiagnosticsLogger.ExternalFailure("EDDN", $"Snapshot upload failed for '{snapshotName}'", ex);
             _reportStatus($"EDDN ({snapshotName}): {ex.Message}", false);
         }
+        finally
+        {
+            if (inFlightKey is not null)
+            {
+                lock (_stateLock)
+                    _inFlightSnapshots.Remove(inFlightKey);
+            }
+            Interlocked.Decrement(ref _queuedUploads);
+        }
     }
 
     private static string BuildAnonymousUploaderId(string? commanderName)
     {
         string clean = HttpClientHeaderDefaults.CleanCommanderName(commanderName);
-        if (string.IsNullOrWhiteSpace(clean))
+        if (string.IsNullOrWhiteSpace(clean) || !HttpClientHeaderDefaults.IsValidCommanderName(clean))
             clean = CommunitySyncHelpers.SoftwareName;
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(clean));
         return Convert.ToHexString(hash).ToLowerInvariant()[..24];
@@ -363,7 +465,7 @@ internal sealed class EddnSyncClient
         };
     }
 
-    private async Task<bool> PostAsync(string schemaRef, Dictionary<string, object> header, Dictionary<string, object?> message, string label, CancellationToken ct)
+    private async Task<bool> PostAsync(string schemaRef, Dictionary<string, object> header, Dictionary<string, object?> message, string label, bool isBeta, CancellationToken ct)
     {
         if (_isDisposed())
             return false;
@@ -371,7 +473,6 @@ internal sealed class EddnSyncClient
         if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return false;
 
-        bool isBeta = CommunitySyncHelpers.IsBetaVersion(_fileWatcher.State);
         string targetSchema = isBeta && !schemaRef.EndsWith("/test", StringComparison.OrdinalIgnoreCase)
             ? schemaRef + "/test"
             : schemaRef;
@@ -384,33 +485,78 @@ internal sealed class EddnSyncClient
         };
 
         string json = JsonSerializer.Serialize(envelope);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync(EddnEndpoint, content, ct);
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            CommunitySyncHelpers.ApplyRetryAfterCooldown(response, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
 
-        if (response.IsSuccessStatusCode)
+        bool gateAcquired = false;
+        try
         {
-            string status;
-            lock (_stateLock)
+            await _uploadGate.WaitAsync(ct).ConfigureAwait(false);
+            gateAcquired = true;
+
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                _uploadedCount++;
-                _lastStatus = $"OK ({label} · {DateTime.Now:HH:mm:ss})";
-                status = _lastStatus;
+                if (_isDisposed())
+                    return false;
+
+                if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+                    return false;
+
+                using var content = new StringContent(json, Encoding.UTF8, "application/json");
+                using var response = await _httpClient.PostHeadersReadAsync(EddnEndpoint, content, ct).ConfigureAwait(false);
+
+                if (CommunitySyncHelpers.IsRetryableHttpStatus(response.StatusCode))
+                    CommunitySyncHelpers.ApplyRetryAfterCooldown(response, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
+
+                if (response.IsSuccessStatusCode)
+                {
+                    string status;
+                    lock (_stateLock)
+                    {
+                        _uploadedCount++;
+                        _lastStatus = $"OK ({label} · {DateTime.Now:HH:mm:ss})";
+                        status = _lastStatus;
+                    }
+                    _reportStatus($"EDDN {status}", true);
+                    return true;
+                }
+
+                int code = (int)response.StatusCode;
+                if (attempt == 0 && (code >= 500 || CommunitySyncHelpers.IsRetryableHttpStatus(response.StatusCode)))
+                {
+                    TimeSpan? ra = HttpClientHeaderDefaults.TryGetRetryAfterDelay(response, TimeSpan.FromSeconds(5));
+                    TimeSpan retryDelay = ra ?? TimeSpan.FromMilliseconds(500);
+                    if (retryDelay <= TimeSpan.FromSeconds(5))
+                    {
+                        await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                string errSnippet = "";
+                try
+                {
+                    errSnippet = await HttpClientHeaderDefaults.ReadBoundedStringAsync(response.Content, 512, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort diagnostic snippet
+                }
+
+                string failStatus;
+                lock (_stateLock)
+                {
+                    _lastStatus = $"HTTP {code} ({label})";
+                    failStatus = _lastStatus;
+                }
+                AppDiagnosticsLogger.Warn("EDDN", $"EDDN rejected '{label}' with HTTP {code}: {errSnippet}");
+                _reportStatus($"EDDN {failStatus}", false);
+                return false;
             }
-            _reportStatus($"EDDN {status}", true);
-            return true;
         }
-        else
+        finally
         {
-            string status;
-            lock (_stateLock)
-            {
-                _lastStatus = $"HTTP {(int)response.StatusCode} ({label})";
-                status = _lastStatus;
-            }
-            _reportStatus($"EDDN {status}", false);
-            return false;
+            if (gateAcquired)
+                _uploadGate.Release();
         }
+        return false;
     }
 }

@@ -100,10 +100,31 @@ internal sealed class AiQueryExecutor
             if (!string.IsNullOrWhiteSpace(_lastExternalQuerySummary) &&
                 DateTimeOffset.UtcNow - _lastExternalQueryUtc <= TimeSpan.FromMinutes(5))
             {
-                return _lastExternalQuerySummary;
+                return AiTextUtilities.StripInternalTags(_lastExternalQuerySummary);
             }
         }
         return null;
+    }
+
+    private static string SanitizeExternalText(string? raw, int maxChars = 1200)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+        string stripped = AiTextUtilities.StripInternalTags(raw);
+        return stripped.Length > maxChars ? AiTextUtilities.Truncate(stripped, maxChars) : stripped;
+    }
+
+    private static bool IsNonCacheableResult(string? result)
+    {
+        if (string.IsNullOrWhiteSpace(result))
+            return true;
+
+        return result.StartsWith("Error", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("disabled in Settings", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("desactivado en Ajustes", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("no está conectado", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("Could not ", StringComparison.OrdinalIgnoreCase)
+            || result.Contains("No EDSM ", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -155,8 +176,17 @@ internal sealed class AiQueryExecutor
 
     private async Task<string> ExecuteQueryAsync(string kind, string param, CancellationToken ct = default)
     {
+        var stSnap = _fileWatcher.State;
         bool isRemote = CacheableRemoteQueries.Contains(kind);
-        string cacheKey = $"{kind}|{param.Trim()}|{_fileWatcher.State.CurrentSystem}";
+        string upperKind = kind.ToUpperInvariant();
+        string extraScope = upperKind switch
+        {
+            "STATION" => $"|{stSnap.StationName}|{stSnap.Docked}",
+            "CARGO_BEST_SELL" => $"|{stSnap.CargoUsed}|{stSnap.CargoInventory.FirstOrDefault()?.Name}",
+            "FUEL_EMERGENCY" => $"|{(int)Math.Round(stSnap.FuelMain)}",
+            _ => ""
+        };
+        string cacheKey = $"{kind}|{param.Trim()}|{stSnap.CurrentSystem}{extraScope}";
         if (isRemote)
         {
             lock (_queryCache)
@@ -169,70 +199,77 @@ internal sealed class AiQueryExecutor
         try
         {
             ct.ThrowIfCancellationRequested();
-            string result = kind switch
+            (bool Cacheable, string Result) outcome = upperKind switch
             {
-                "MATERIAL" => QueryMaterialInventory(param),
-                "EXPLORATION" => QueryExplorationReport(param),
-                "MISSIONS" => QueryMissionsReport(param),
-                "REPORT" => QueryOperationalReport(param),
-                "PROFILE" => QueryProfileReport(param),
-                "FLEET" => QueryFleetReport(param),
-                "CARGO_PROFIT" => QueryCargoProfitReport(),
-                "WISHLIST" => QueryWishlistReport(),
-                "SURFACE" => QuerySurfaceReport(),
-                "PASSENGERS" => QueryPassengersReport(),
-                "SERVER" => QueryServerAndIntegrationsStatus(),
-                "ALERTS" => QueryActiveAlertsReport(),
-                "LANDING_PAD" => QueryLandingPadReport(),
-                "FUEL_EMERGENCY" => await QueryFuelEmergencyAsync(),
-                "EXPEDITION" => await QueryExpeditionSummaryAsync(),
-                "WEB_HUD" => QueryWebHudStatus(),
-                "COMMUNITY_GOALS" => await QueryCommunityGoalsAsync(),
-                "SPANSH_SYSTEM" => QuerySpanshSystemDump(),
-                "SYSTEM" => await QueryEdsmSystemAsync(param, ct),
-                "EDSM_TRAFFIC" => await QueryEdsmTrafficAsync(param),
-                "EDSM_DISTANCE" => await QueryEdsmDistanceAsync(param, ct),
-                "EDSM_DISCOVERY" => await QueryEdsmDiscoveryAsync(param),
-                "EDSM_STATIONS" => await QueryEdsmStationsAsync(param, ct),
-                "EDSM_NEARBY" => await QueryEdsmNearbySystemsAsync(param, ct),
-                "SPANSH" => await QuerySpanshNearestAsync(param),
-                "SPANSH_BODIES" => await QuerySpanshBodiesAsync(param),
-                "SPANSH_CARRIERS" => await QuerySpanshCarriersAsync(param),
-                "SPANSH_TRADE" => await QuerySpanshTradeLiveAsync(),
-                "SPANSH_MINING" => await QuerySpanshMiningLiveAsync(param),
-                "ARDENT" => await QueryArdentMarketAsync(param),
-                "CARGO_BEST_SELL" => await QueryCargoBestSellArdentAsync(),
-                "DSSA" => await QueryDssaNearestAsync(),
-                "BGS" => await QueryEliteBgsWatchlistAsync(),
-                "INARA" => await QueryInaraReadAsync(param),
-                "LOGBOOK" => await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param),
-                "CAPI_JOURNAL" => await QueryCapiJournalHistoryAsync(param),
-                "STATION" => await QueryStationSnapshotAsync(param),
-                "SYNTHESIS" => QuerySynthesisReadiness(),
-                "ODYSSEY_GEAR" => QueryOdysseyGearReport(),
-                "EXOBIO_VALUE" => QueryExobioAndCartoValueReport(),
-                "RECENT_EVENTS" => QueryRecentEventsReport(param),
-                "GALPEDIA" => await QueryGalpediaAsync(param),
-                "LOADOUT" => QueryShipLoadoutModules(param),
-                "TARGET" => QueryCurrentTargetReport(),
-                "SERVICES_HEALTH" => QueryServicesHealthReport(),
-                "RADIO" => QueryRadioStatusReport(),
-                "BOOKMARKS" => QueryBookmarksAndNotesReport(),
-                _ => $"Consulta no soportada: {kind}"
+                "MATERIAL" => (false, QueryMaterialInventory(param)),
+                "EXPLORATION" => (false, QueryExplorationReport(param)),
+                "MISSIONS" => (false, QueryMissionsReport(param)),
+                "REPORT" => (false, QueryOperationalReport(param)),
+                "PROFILE" => (false, QueryProfileReport(param)),
+                "FLEET" => (false, QueryFleetReport(param)),
+                "CARGO_PROFIT" => (false, QueryCargoProfitReport()),
+                "WISHLIST" => (false, QueryWishlistReport()),
+                "SURFACE" => (false, QuerySurfaceReport()),
+                "PASSENGERS" => (false, QueryPassengersReport()),
+                "SERVER" => (false, QueryServerAndIntegrationsStatus()),
+                "ALERTS" => (false, QueryActiveAlertsReport()),
+                "LANDING_PAD" => (false, QueryLandingPadReport()),
+                "FUEL_EMERGENCY" => (false, await QueryFuelEmergencyAsync(ct).ConfigureAwait(false)),
+                "EXPEDITION" => (false, await QueryExpeditionSummaryAsync(ct).ConfigureAwait(false)),
+                "WEB_HUD" => (false, QueryWebHudStatus()),
+                "COMMUNITY_GOALS" => await QueryCommunityGoalsAsync(ct).ConfigureAwait(false),
+                "SPANSH_SYSTEM" => (false, QuerySpanshSystemDump()),
+                "SYSTEM" => await QueryEdsmSystemOutcomeAsync(param, ct).ConfigureAwait(false),
+                "EDSM_TRAFFIC" => await QueryEdsmTrafficAsync(param, ct).ConfigureAwait(false),
+                "EDSM_DISTANCE" => await QueryEdsmDistanceAsync(param, ct).ConfigureAwait(false),
+                "EDSM_DISCOVERY" => await QueryEdsmDiscoveryAsync(param, ct).ConfigureAwait(false),
+                "EDSM_STATIONS" => await QueryEdsmStationsOutcomeAsync(param, ct).ConfigureAwait(false),
+                "EDSM_NEARBY" => await QueryEdsmNearbyOutcomeAsync(param, ct).ConfigureAwait(false),
+                "SPANSH" => await QuerySpanshNearestAsync(param, ct).ConfigureAwait(false),
+                "SPANSH_BODIES" => await QuerySpanshBodiesAsync(param, ct).ConfigureAwait(false),
+                "SPANSH_CARRIERS" => await QuerySpanshCarriersAsync(param, ct).ConfigureAwait(false),
+                "SPANSH_TRADE" => await QuerySpanshTradeLiveAsync(ct).ConfigureAwait(false),
+                "SPANSH_MINING" => await QuerySpanshMiningLiveAsync(param, ct).ConfigureAwait(false),
+                "ARDENT" => await QueryArdentMarketAsync(param, ct).ConfigureAwait(false),
+                "CARGO_BEST_SELL" => await QueryCargoBestSellArdentAsync(ct).ConfigureAwait(false),
+                "DSSA" => await QueryDssaNearestAsync(ct).ConfigureAwait(false),
+                "BGS" => await QueryEliteBgsWatchlistAsync(ct).ConfigureAwait(false),
+                "INARA" => await QueryInaraReadAsync(param, ct).ConfigureAwait(false),
+                "LOGBOOK" => (false, SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, ct: ct).ConfigureAwait(false))),
+                "CAPI_JOURNAL" => (false, SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false))),
+                "STATION" => (false, SanitizeExternalText(await QueryStationSnapshotAsync(param, ct).ConfigureAwait(false))),
+                "SYNTHESIS" => (false, QuerySynthesisReadiness()),
+                "ODYSSEY_GEAR" => (false, QueryOdysseyGearReport()),
+                "EXOBIO_VALUE" => (false, QueryExobioAndCartoValueReport()),
+                "RECENT_EVENTS" => (false, QueryRecentEventsReport(param)),
+                "GALPEDIA" => (false, await QueryGalpediaAsync(param, ct).ConfigureAwait(false)),
+                "LOADOUT" => (false, QueryShipLoadoutModules(param)),
+                "TARGET" => (false, QueryCurrentTargetReport()),
+                "SERVICES_HEALTH" => (false, QueryServicesHealthReport()),
+                "RADIO" => (false, QueryRadioStatusReport()),
+                "BOOKMARKS" => (false, QueryBookmarksAndNotesReport()),
+                _ => (false, $"Consulta no soportada: {kind}")
             };
 
-            if (isRemote && !string.IsNullOrWhiteSpace(result) && !result.StartsWith("Error", StringComparison.OrdinalIgnoreCase))
+            string result = outcome.Result;
+            if (isRemote && outcome.Cacheable && !IsNonCacheableResult(result))
             {
+                var now = DateTimeOffset.UtcNow;
                 lock (_queryCache)
                 {
                     if (_queryCache.Count > 40)
-                        _queryCache.Clear();
-                    _queryCache[cacheKey] = (DateTimeOffset.UtcNow.AddSeconds(60), result);
+                    {
+                        foreach (string expiredKey in _queryCache.Where(kv => kv.Value.ExpiresUtc <= now).Select(kv => kv.Key).ToList())
+                            _queryCache.Remove(expiredKey);
+                        if (_queryCache.Count > 40)
+                            _queryCache.Clear();
+                    }
+                    _queryCache[cacheKey] = (now.AddSeconds(60), result);
                 }
                 lock (_externalQueryLock)
                 {
                     _lastExternalQuerySummary = $"{kind}({param}): {AiTextUtilities.Truncate(result, 420)}";
-                    _lastExternalQueryUtc = DateTimeOffset.UtcNow;
+                    _lastExternalQueryUtc = now;
                 }
             }
 
@@ -257,10 +294,21 @@ internal sealed class AiQueryExecutor
         if (inventory is null || inventory.Count == 0)
             return "Inventario de materiales vacío o aún no cargado.";
 
-        int CountOf(string name) => inventory
-            .Where(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(m.DisplayName, name, StringComparison.OrdinalIgnoreCase))
-            .Sum(static m => m.Count);
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in inventory)
+        {
+            if (m.Count <= 0)
+                continue;
+            if (!string.IsNullOrWhiteSpace(m.Name))
+                counts[m.Name] = counts.TryGetValue(m.Name, out int c1) ? c1 + m.Count : m.Count;
+            if (!string.IsNullOrWhiteSpace(m.DisplayName) &&
+                !string.Equals(m.DisplayName, m.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                counts[m.DisplayName] = counts.TryGetValue(m.DisplayName, out int c2) ? c2 + m.Count : m.Count;
+            }
+        }
+
+        int CountOf(string name) => counts.TryGetValue(name, out int count) ? count : 0;
 
         int Craftable(params (string Mat, int Req)[] reqs) =>
             reqs.Min(r => CountOf(r.Mat) / r.Req);
@@ -277,7 +325,7 @@ internal sealed class AiQueryExecutor
         return $"Síntesis disponibles — Inyección FSD: Básica ×{fsdBasic}, Estándar ×{fsdStd}, Premium ×{fsdPrem} | Soporte vital O2: ×{lifeSupport} | Recarga AFMU básica: ×{afmuBasic} | SRV combustible: ×{srvRefuel}, reparación: ×{srvRepair} | Drones (×4): ×{limpets}.";
     }
 
-    private async Task<string> QueryCapiJournalHistoryAsync(string dateParam)
+    private async Task<string> QueryCapiJournalHistoryAsync(string dateParam, CancellationToken ct = default)
     {
         if (_frontierCapi is null || !_configService.Current.EnableFrontierCapi || !_frontierCapi.IsConnected)
             return "Frontier cAPI no está conectado o activado en Ajustes -> Integraciones.";
@@ -285,18 +333,18 @@ internal sealed class AiQueryExecutor
         DateTime? targetDate = null;
         if (!string.IsNullOrWhiteSpace(dateParam) &&
             !dateParam.Equals("today", StringComparison.OrdinalIgnoreCase) &&
-            DateTime.TryParseExact(dateParam.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+            DateTime.TryParseExact(dateParam.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
         {
             targetDate = parsed.Date;
         }
 
-        var (_, _, msg) = await _frontierCapi.FetchJournalHistoryAsync(targetDate);
-        return msg;
+        var (_, _, msg) = await _frontierCapi.FetchJournalHistoryAsync(targetDate, ct).ConfigureAwait(false);
+        return SanitizeExternalText(msg);
     }
 
-    internal string QueryOdysseyGearReport()
+    internal string QueryOdysseyGearReport(ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         var bp = s.BackpackInventory ?? new List<BackpackItem>();
         string suitInfo = !string.IsNullOrWhiteSpace(s.ActiveSuit)
             ? $"Traje: {s.ActiveSuit}{(string.IsNullOrWhiteSpace(s.ActiveSuitLoadout) ? "" : $" ({s.ActiveSuitLoadout})")} | "
@@ -307,9 +355,9 @@ internal sealed class AiQueryExecutor
         return $"Odyssey a pie: {suitInfo}{s.OnFootStatusDisplay} | Salud: {s.HealthDisplay} | Oxígeno: {s.OxygenDisplay} | Mochila ({bp.Sum(static i => i.Count)} ítems): {topItems}.";
     }
 
-    internal string QueryExobioAndCartoValueReport()
+    internal string QueryExobioAndCartoValueReport(ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         long totalRisk = s.UnsoldCartographyCredits + s.UnsoldExobiologyCredits;
         string exoActive = s.ExobiologyTracker is { } exo
             ? $" Muestra activa: {exo.Species} en {exo.BodyName} ({exo.SamplesCollected}/3, {exo.CurrentDistanceMeters:0}/{exo.RequiredDistanceMeters} m)."
@@ -318,14 +366,15 @@ internal sealed class AiQueryExecutor
             .Where(static b => (b.EstimatedCredits ?? 0) >= 250_000 || b.BiologicalSignalCount > 0)
             .OrderByDescending(static b => b.EstimatedCredits ?? 0)
             .Take(4)
-            .Select(static b => $"{b.BodyName} ({b.BodyType}, {(b.EstimatedCredits ?? 0):N0} CR{(b.BiologicalSignalCount > 0 ? $", {b.BiologicalSignalCount} bio" : "")})");
-        string bodiesStr = topBodies.Any() ? $" Cuerpos destacados en sistema: {string.Join(" | ", topBodies)}." : "";
+            .Select(static b => $"{b.BodyName} ({b.BodyType}, {(b.EstimatedCredits ?? 0):N0} CR{(b.BiologicalSignalCount > 0 ? $", {b.BiologicalSignalCount} bio" : "")})")
+            .ToList();
+        string bodiesStr = topBodies.Count > 0 ? $" Cuerpos destacados en sistema: {string.Join(" | ", topBodies)}." : "";
         return $"Datos sin vender en riesgo: {totalRisk:N0} CR total (Cartografía: {s.UnsoldCartographyCredits:N0} CR, Exobiología: {s.UnsoldExobiologyCredits:N0} CR).{exoActive}{bodiesStr}";
     }
 
-    internal string QueryRecentEventsReport(string filter)
+    internal string QueryRecentEventsReport(string filter, ShipState? stateOverride = null)
     {
-        var events = _fileWatcher.State.RecentEvents ?? new List<JournalEntryItem>();
+        var events = (stateOverride ?? _fileWatcher.State).RecentEvents ?? new List<JournalEntryItem>();
         if (events.Count == 0)
             return "No hay eventos recientes registrados en el diario.";
 
@@ -344,103 +393,107 @@ internal sealed class AiQueryExecutor
             : $"No hay eventos recientes que coincidan con '{filter}'.";
     }
 
-    private async Task<string> QueryEdsmDiscoveryAsync(string systemName)
+    private async Task<(bool Cacheable, string Result)> QueryEdsmDiscoveryAsync(string systemName, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableEdsmSync)
-            return "EDSM integration is disabled in Settings -> Integrations.";
+            return (false, "EDSM integration is disabled in Settings -> Integrations.");
         string sys = string.IsNullOrWhiteSpace(systemName) ? _fileWatcher.State.CurrentSystem : systemName.Trim();
-        var intel = await _communitySync.FetchEdsmDiscoveryAndFactionsAsync(sys);
+        var intel = await _communitySync.FetchEdsmDiscoveryAndFactionsAsync(sys, ct).ConfigureAwait(false);
         if (intel is null)
-            return $"Could not retrieve EDSM discovery intel for {sys}.";
+            return (false, $"Could not retrieve EDSM discovery intel for {sys}.");
         string factions = intel.Factions.Count > 0
             ? $" Factions: {string.Join(", ", intel.Factions.Take(3).Select(static f => $"{f.Name} {f.InfluenceDisplay} ({f.FactionState})"))}."
             : "";
-        return $"{intel.SystemName}: {intel.DiscoveryBadge}.{factions}";
+        return (true, SanitizeExternalText($"{intel.SystemName}: {intel.DiscoveryBadge}.{factions}"));
     }
 
-    private async Task<string> QuerySpanshBodiesAsync(string materialQuery)
+    private async Task<(bool Cacheable, string Result)> QuerySpanshBodiesAsync(string materialQuery, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableSpanshSystemData)
-            return "Spansh integration is disabled in Settings -> Integrations.";
+            return (false, "Spansh integration is disabled in Settings -> Integrations.");
         var st = _fileWatcher.State;
-        var (ok, results, msg) = await _spanshService.SearchBodiesAsync(materialQuery, st.CurrentSystem, st.StarPos);
+        var (ok, results, msg) = await _spanshService.SearchBodiesAsync(materialQuery, st.CurrentSystem, st.StarPos, ct: ct).ConfigureAwait(false);
         if (!ok || results.Count == 0)
-            return msg;
-        return string.Join(" | ", results.Take(5).Select(static b => $"{b.BodyName} ({b.SystemName}, {b.DistanceDisplay}, {b.GravityDisplay}: {b.MaterialsSummary})"));
+            return (false, SanitizeExternalText(msg));
+        return (true, SanitizeExternalText(string.Join(" | ", results.Take(5).Select(static b => $"{b.BodyName} ({b.SystemName}, {b.DistanceDisplay}, {b.GravityDisplay}: {b.MaterialsSummary})"))));
     }
 
-    private async Task<string> QuerySpanshCarriersAsync(string service)
+    private async Task<(bool Cacheable, string Result)> QuerySpanshCarriersAsync(string service, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableSpanshSystemData)
-            return "Spansh integration is disabled in Settings -> Integrations.";
+            return (false, "Spansh integration is disabled in Settings -> Integrations.");
         var st = _fileWatcher.State;
-        var (ok, results, msg) = await _spanshService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos);
+        var (ok, results, msg) = await _spanshService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos, ct: ct).ConfigureAwait(false);
         if (!ok || results.Count == 0)
-            return msg;
-        return string.Join(" | ", results.Take(5).Select(static c => $"{c.Callsign} in {c.SystemName} ({c.DistanceDisplay})"));
+            return (false, SanitizeExternalText(msg));
+        return (true, SanitizeExternalText(string.Join(" | ", results.Take(5).Select(static c => $"{c.Callsign} in {c.SystemName} ({c.DistanceDisplay})"))));
     }
 
-    private async Task<string> QueryArdentMarketAsync(string param)
+    private async Task<(bool Cacheable, string Result)> QueryArdentMarketAsync(string param, CancellationToken ct = default)
     {
         if (_ardentMarket is null || !_configService.Current.EnableArdentMarketApi)
-            return "Ardent Insight Market API is disabled in Settings -> Integrations.";
+            return (false, "Ardent Insight Market API is disabled in Settings -> Integrations.");
         string[] parts = param.Split('|', 3, StringSplitOptions.TrimEntries);
         string commodity = parts.Length > 0 ? parts[0] : "";
         string mode = parts.Length > 1 && parts[1].Equals("buy", StringComparison.OrdinalIgnoreCase) ? "buy" : "sell";
         bool includeCarriers = parts.Length > 2 && (parts[2].Contains("carrier", StringComparison.OrdinalIgnoreCase) || parts[2].Equals("true", StringComparison.OrdinalIgnoreCase));
-        var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, mode, includeCarriers: includeCarriers);
+        var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, mode, includeCarriers: includeCarriers, ct: ct).ConfigureAwait(false);
         if (!ok || offers.Count == 0)
-            return msg;
-        return string.Join(" | ", offers.Take(5).Select(static o => $"{o.StationName} ({o.SystemName}, {o.DistanceDisplay}, Pad {o.MaxLandingPad}): {o.PriceDisplay} x{o.QuantityDisplay}"));
+            return (false, SanitizeExternalText(msg));
+        return (true, SanitizeExternalText(string.Join(" | ", offers.Take(5).Select(static o => $"{o.StationName} ({o.SystemName}, {o.DistanceDisplay}, Pad {o.MaxLandingPad}): {o.PriceDisplay} x{o.QuantityDisplay}"))));
     }
 
-    private async Task<string> QueryDssaNearestAsync()
+    private async Task<(bool Cacheable, string Result)> QueryDssaNearestAsync(CancellationToken ct = default)
     {
         if (_edastroCanonn is null || !_configService.Current.EnableEdastroDssa)
-            return "EDAstro DSSA integration is disabled in Settings -> Integrations.";
-        var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync();
+            return (false, "EDAstro DSSA integration is disabled in Settings -> Integrations.");
+        var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync(ct: ct).ConfigureAwait(false);
         if (!ok || carriers.Count == 0)
-            return msg;
-        return string.Join(" | ", carriers.Take(5).Select(static c => $"{c.Callsign} {c.Name} in {c.SystemName} ({c.DistanceDisplay}, {c.Region})"));
+            return (false, SanitizeExternalText(msg));
+        return (true, SanitizeExternalText(string.Join(" | ", carriers.Take(5).Select(static c => $"{c.Callsign} {c.Name} in {c.SystemName} ({c.DistanceDisplay}, {c.Region})"))));
     }
 
-    private async Task<string> QueryEliteBgsWatchlistAsync()
+    private async Task<(bool Cacheable, string Result)> QueryEliteBgsWatchlistAsync(CancellationToken ct = default)
     {
         if (_eliteBgsWatchlist is null || !_configService.Current.EnableEliteBgsWatchlist)
-            return "EliteBGS Watchlist is disabled in Settings -> Integrations.";
-        var (ok, items, msg) = await _eliteBgsWatchlist.RefreshAsync();
+            return (false, "EliteBGS Watchlist is disabled in Settings -> Integrations.");
+        var (ok, items, msg) = await _eliteBgsWatchlist.RefreshAsync(ct).ConfigureAwait(false);
         if (!ok || items.Count == 0)
-            return msg;
-        return string.Join(" | ", items.Take(8).Select(static f => $"{f.FactionName} @ {f.SystemName}: {f.InfluenceDisplay} ({f.State}{(f.HasConflict ? " CONFLICT!" : "")})"));
+            return (false, SanitizeExternalText(msg));
+        return (true, SanitizeExternalText(string.Join(" | ", items.Take(8).Select(static f => $"{f.FactionName} @ {f.SystemName}: {f.InfluenceDisplay} ({f.State}{(f.HasConflict ? " CONFLICT!" : "")})"))));
     }
 
-    private async Task<string> QueryInaraReadAsync(string param)
+    private async Task<(bool Cacheable, string Result)> QueryInaraReadAsync(string param, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableInaraSync)
-            return "Inara integration is disabled in Settings -> Integrations.";
+            return (false, "Inara integration is disabled in Settings -> Integrations.");
         if (param.Equals("cgs", StringComparison.OrdinalIgnoreCase))
         {
-            var (ok, goals, msg) = await _communitySync.FetchInaraCommunityGoalsAsync();
+            var (ok, goals, msg) = await _communitySync.FetchInaraCommunityGoalsAsync(ct).ConfigureAwait(false);
             if (!ok || goals.Count == 0)
-                return msg;
-            return string.Join(" | ", goals.Take(4).Select(static g => $"{g.Title} @ {g.StarSystem} ({g.StationName})"));
+                return (false, SanitizeExternalText(msg));
+            return (true, SanitizeExternalText(string.Join(" | ", goals.Take(4).Select(static g => $"{g.Title} @ {g.StarSystem} ({g.StationName})"))));
         }
-        var (pOk, profile, pMsg) = await _communitySync.FetchInaraCommanderProfileAsync(string.IsNullOrWhiteSpace(param) ? null : param);
+        var (pOk, profile, pMsg) = await _communitySync.FetchInaraCommanderProfileAsync(string.IsNullOrWhiteSpace(param) ? null : param, ct).ConfigureAwait(false);
         if (!pOk || profile is null)
-            return pMsg;
-        return $"CMDR {profile.CommanderName}, Squadron: {profile.SquadronName} ({profile.SquadronRank}), Allegiance: {profile.PreferredAllegiance}.";
+            return (false, SanitizeExternalText(pMsg));
+        return (true, SanitizeExternalText($"CMDR {profile.CommanderName}, Squadron: {profile.SquadronName} ({profile.SquadronRank}), Allegiance: {profile.PreferredAllegiance}."));
     }
 
-    internal string QueryCargoProfitReport()
+    internal string QueryCargoProfitReport(ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         if (s.CargoInventory.Count == 0)
             return "Tu bodega de carga está vacía.";
 
         var notes = new List<string>();
-        var marketItems = s.Market?.Items ?? new List<MarketCommodityItem>();
-        if (marketItems.Count > 0)
+        bool hasMatchingStationMarket = s.Market is { Available: true, Items.Count: > 0 } &&
+            !string.IsNullOrWhiteSpace(s.StationName) &&
+            (string.IsNullOrWhiteSpace(s.Market.StationName) ||
+             string.Equals(s.Market.StationName, s.StationName, StringComparison.OrdinalIgnoreCase));
+        if (hasMatchingStationMarket)
         {
+            var marketItems = s.Market!.Items;
             long totalSell = 0, totalProfit = 0;
             foreach (var c in s.CargoInventory)
             {
@@ -475,7 +528,7 @@ internal sealed class AiQueryExecutor
         return $"Bodega ({s.CargoUsed}/{s.CargoCapacity} t): {string.Join(" | ", notes)}";
     }
 
-    internal string QueryWishlistReport()
+    internal string QueryWishlistReport(ShipState? stateOverride = null)
     {
         var cfg = _configService.Current;
         List<string>? wishlistSnapshot;
@@ -484,7 +537,7 @@ internal sealed class AiQueryExecutor
         if (wishlistSnapshot is not { Count: > 0 })
             return "No tienes planos añadidos a tu lista de deseos (Engineering Wishlist).";
 
-        var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, _fileWatcher.State);
+        var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, stateOverride ?? _fileWatcher.State);
         var missing = rows.Where(static r => r.Missing > 0).OrderByDescending(static r => r.Missing).Take(10)
             .Select(static r => $"{r.MaterialName} ({r.Category}): faltan {r.Missing} (tienes {r.Owned}/{r.Required})").ToList();
         return missing.Count == 0
@@ -492,9 +545,9 @@ internal sealed class AiQueryExecutor
             : $"Wishlist ({wishlistSnapshot.Count} planos) — Materiales faltantes: {string.Join(" | ", missing)}";
     }
 
-    internal string QuerySurfaceReport()
+    internal string QuerySurfaceReport(ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         var parts = new List<string>();
         if (s.HasLatLong)
             parts.Add($"Posición en {s.BodyName}: LAT {s.Latitude:0.000}, LON {s.Longitude:0.000}, ALT {s.Altitude:0} m, Rumbo {s.Heading:0}°, Gravedad {s.GravityDisplay}{(s.TemperatureKelvin is > 0 ? $", Temp {s.TemperatureKelvin:0} K" : "")}");
@@ -513,9 +566,9 @@ internal sealed class AiQueryExecutor
         return string.Join(" | ", parts);
     }
 
-    internal string QueryPassengersReport()
+    internal string QueryPassengersReport(ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         var paxMissions = s.ActiveMissions.Where(static m => m.PassengerMission == true).ToList();
         if (s.PassengerManifest.Count == 0 && paxMissions.Count == 0)
             return "No llevas pasajeros a bordo actualmente.";
@@ -530,8 +583,9 @@ internal sealed class AiQueryExecutor
         return string.Join(" | ", parts);
     }
 
-    internal string QueryServerAndIntegrationsStatus()
+    internal string QueryServerAndIntegrationsStatus(ShipState? stateOverride = null)
     {
+        var s = stateOverride ?? _fileWatcher.State;
         var cfg = _configService.Current;
         var snap = _galaxyStatus.Current;
         var activeApis = new List<string>();
@@ -544,7 +598,7 @@ internal sealed class AiQueryExecutor
         if (cfg.EnableSpanshSystemData) activeApis.Add("Spansh");
         if (cfg.EnableEliteBgsWatchlist)
         {
-            int watchedCount = _fileWatcher.State.WatchedBgsFactions.Count;
+            int watchedCount = s.WatchedBgsFactions.Count;
             activeApis.Add(watchedCount > 0 ? $"EliteBGS({watchedCount} tracked)" : "EliteBGS");
         }
         if (cfg.EnableArdentMarketApi) activeApis.Add("Ardent");
@@ -571,18 +625,18 @@ internal sealed class AiQueryExecutor
         return $"Servidor Elite: {server} | {tickInfo} | Integraciones activas ({activeApis.Count}): {(activeApis.Count > 0 ? string.Join(", ", activeApis) : "ninguna")}";
     }
 
-    private async Task<string> QueryCommunityGoalsAsync()
+    private async Task<(bool Cacheable, string Result)> QueryCommunityGoalsAsync(CancellationToken ct = default)
     {
         var s = _fileWatcher.State;
         var goals = s.CommunityGoals;
         if (goals.Count == 0 && _configService.Current.EnableInaraSync)
         {
-            var (_, fetched, _) = await _communitySync.FetchInaraCommunityGoalsAsync();
+            var (_, fetched, _) = await _communitySync.FetchInaraCommunityGoalsAsync(ct).ConfigureAwait(false);
             goals = fetched;
         }
         if (goals.Count == 0)
-            return "No hay Community Goals activos cargados (activa Frontier cAPI o Inara Read API).";
-        return $"Community Goals ({goals.Count}): {string.Join(" | ", goals.Take(5).Select(static g => $"{g.Title} en {g.StarSystem} ({g.StationName}) — {g.ProgressDisplay}, caduca {g.ExpiryDisplay}"))}";
+            return (false, "No hay Community Goals activos cargados (activa Frontier cAPI o Inara Read API).");
+        return (true, SanitizeExternalText($"Community Goals ({goals.Count}): {string.Join(" | ", goals.Take(5).Select(static g => $"{g.Title} en {g.StarSystem} ({g.StationName}) — {g.ProgressDisplay}, caduca {g.ExpiryDisplay}"))}"));
     }
 
     internal string QuerySpanshSystemDump()
@@ -596,83 +650,95 @@ internal sealed class AiQueryExecutor
         return $"Spansh ({snap.Name}): {snap.BodyCount} cuerpos ({landables} aterrizables), {snap.StationCount} estaciones.";
     }
 
-    private async Task<string> QueryEdsmTrafficAsync(string systemName)
+    private async Task<(bool Cacheable, string Result)> QueryEdsmTrafficAsync(string systemName, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableEdsmSync)
-            return "EDSM integration is disabled in Settings -> Integrations.";
+            return (false, "EDSM integration is disabled in Settings -> Integrations.");
         string sys = string.IsNullOrWhiteSpace(systemName) ? _fileWatcher.State.CurrentSystem : systemName.Trim();
-        var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys);
+        var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys, ct).ConfigureAwait(false);
         if (intel is null)
-            return $"No EDSM traffic data available for {sys}.";
-        string noteStr = !string.IsNullOrWhiteSpace(intel.RemoteComment) ? $" | EDSM note: {intel.RemoteComment}" : "";
-        return $"EDSM {intel.SystemName}: Traffic {intel.TrafficDay}/day ({intel.TrafficWeek}/week), Destructions {intel.DeathsDay}/day ({intel.DeathsWeek}/week){noteStr}.";
+            return (false, $"No EDSM traffic data available for {sys}.");
+        string safeComment = SanitizeExternalText(intel.RemoteComment, 500);
+        string noteStr = !string.IsNullOrWhiteSpace(safeComment) ? $" | EDSM note: {safeComment}" : "";
+        return (true, SanitizeExternalText($"EDSM {intel.SystemName}: Traffic {intel.TrafficDay}/day ({intel.TrafficWeek}/week), Destructions {intel.DeathsDay}/day ({intel.DeathsWeek}/week){noteStr}."));
     }
 
-    private Task<string> QueryEdsmStationsAsync(string systemName, CancellationToken ct = default) =>
-        _communitySync.QueryEdsmStationsSummaryAsync(systemName, ct);
+    private async Task<(bool Cacheable, string Result)> QueryEdsmStationsOutcomeAsync(string systemName, CancellationToken ct = default)
+    {
+        string raw = await _communitySync.QueryEdsmStationsSummaryAsync(systemName, ct).ConfigureAwait(false);
+        string clean = SanitizeExternalText(raw);
+        return (!IsNonCacheableResult(clean), clean);
+    }
 
-    private Task<string> QueryEdsmNearbySystemsAsync(string param, CancellationToken ct = default) =>
-        _communitySync.QueryEdsmNearbySystemsSummaryAsync(param, ct);
+    private async Task<(bool Cacheable, string Result)> QueryEdsmNearbyOutcomeAsync(string param, CancellationToken ct = default)
+    {
+        string raw = await _communitySync.QueryEdsmNearbySystemsSummaryAsync(param, ct).ConfigureAwait(false);
+        string clean = SanitizeExternalText(raw);
+        return (!IsNonCacheableResult(clean), clean);
+    }
 
-    private async Task<string> QueryEdsmDistanceAsync(string param, CancellationToken ct = default)
+    private async Task<(bool Cacheable, string Result)> QueryEdsmDistanceAsync(string param, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableEdsmSync)
-            return "EDSM integration is disabled in Settings -> Integrations.";
+            return (false, "EDSM integration is disabled in Settings -> Integrations.");
         string[] parts = (param ?? "").Split('|', 2, StringSplitOptions.TrimEntries);
         string fromSys = parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[0]) ? parts[0] : _fileWatcher.State.CurrentSystem;
         string toSys = parts.Length == 2 ? parts[1] : (parts.Length == 1 ? parts[0] : "");
         if (string.IsNullOrWhiteSpace(fromSys) || string.IsNullOrWhiteSpace(toSys))
-            return "Provide origin and destination systems.";
+            return (false, "Provide origin and destination systems.");
 
-        var c1 = await _communitySync.FetchEdsmCoordinatesAsync(fromSys, ct);
-        var c2 = await _communitySync.FetchEdsmCoordinatesAsync(toSys, ct);
+        var c1Task = _communitySync.FetchEdsmCoordinatesAsync(fromSys, ct);
+        var c2Task = _communitySync.FetchEdsmCoordinatesAsync(toSys, ct);
+        await Task.WhenAll(c1Task, c2Task).ConfigureAwait(false);
+        var c1 = await c1Task.ConfigureAwait(false);
+        var c2 = await c2Task.ConfigureAwait(false);
         if (c1 is null || c2 is null)
-            return $"Could not resolve EDSM 3D coordinates for '{fromSys}' or '{toSys}'.";
+            return (false, $"Could not resolve EDSM 3D coordinates for '{fromSys}' or '{toSys}'.");
 
         double dx = c2.Value.X - c1.Value.X;
         double dy = c2.Value.Y - c1.Value.Y;
         double dz = c2.Value.Z - c1.Value.Z;
         double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-        return $"3D distance from {fromSys} to {toSys}: {dist:0.00} LY.";
+        return (true, $"3D distance from {fromSys} to {toSys}: {dist:0.00} LY.");
     }
 
-    private async Task<string> QuerySpanshTradeLiveAsync()
+    private async Task<(bool Cacheable, string Result)> QuerySpanshTradeLiveAsync(CancellationToken ct = default)
     {
         if (!_configService.Current.EnableSpanshSystemData)
-            return "Spansh integration is disabled in Settings -> Integrations.";
+            return (false, "Spansh integration is disabled in Settings -> Integrations.");
         var st = _fileWatcher.State;
-        var (ok, hops, msg) = await _spanshService.PlotTradeRouteAsync(st.CurrentSystem, st.StationName, st.CargoCapacity, st.Credits, 30, st.CargoCapacity >= 200);
+        var (ok, hops, msg) = await _spanshService.PlotTradeRouteAsync(st.CurrentSystem, st.StationName, st.CargoCapacity, st.Credits, 30, st.CargoCapacity >= 200, ct: ct).ConfigureAwait(false);
         if (!ok || hops.Count == 0)
-            return msg;
-        return string.Join(" | ", hops.Take(3).Select(static h => $"Hop {h.Hop}: {h.RouteDisplay} — {h.Commodity} ({h.ProfitDisplay}, {h.DistanceDisplay})"));
+            return (false, SanitizeExternalText(msg));
+        return (true, SanitizeExternalText(string.Join(" | ", hops.Take(3).Select(static h => $"Hop {h.Hop}: {h.RouteDisplay} — {h.Commodity} ({h.ProfitDisplay}, {h.DistanceDisplay})"))));
     }
 
-    private async Task<string> QuerySpanshMiningLiveAsync(string mineral)
+    private async Task<(bool Cacheable, string Result)> QuerySpanshMiningLiveAsync(string mineral, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableSpanshSystemData)
-            return "Spansh integration is disabled in Settings -> Integrations.";
+            return (false, "Spansh integration is disabled in Settings -> Integrations.");
         var st = _fileWatcher.State;
         string target = string.IsNullOrWhiteSpace(mineral) ? "Platinum" : mineral.Trim();
-        var (ok, rings, msg) = await _spanshService.SearchMiningRingsAsync(target, st.CurrentSystem, st.StarPos);
+        var (ok, rings, msg) = await _spanshService.SearchMiningRingsAsync(target, st.CurrentSystem, st.StarPos, ct).ConfigureAwait(false);
         if (!ok || rings.Count == 0)
-            return msg;
-        return string.Join(" | ", rings.Take(5).Select(static r => $"{r.RingName} ({r.SystemName}, {r.DistanceDisplay}, {r.RingType}): {r.Signals}"));
+            return (false, SanitizeExternalText(msg));
+        return (true, SanitizeExternalText(string.Join(" | ", rings.Take(5).Select(static r => $"{r.RingName} ({r.SystemName}, {r.DistanceDisplay}, {r.RingType}): {r.Signals}"))));
     }
 
-    private async Task<string> QueryCargoBestSellArdentAsync()
+    private async Task<(bool Cacheable, string Result)> QueryCargoBestSellArdentAsync(CancellationToken ct = default)
     {
         if (_ardentMarket is null || !_configService.Current.EnableArdentMarketApi)
-            return "Ardent Insight Market API is disabled in Settings -> Integrations.";
+            return (false, "Ardent Insight Market API is disabled in Settings -> Integrations.");
         var st = _fileWatcher.State;
         if (st.CargoInventory.Count == 0)
-            return "Your ship cargo hold is empty.";
+            return (false, "Your ship cargo hold is empty.");
         var topCargo = st.CargoInventory.OrderByDescending(static c => c.Count).First();
         string comm = !string.IsNullOrWhiteSpace(topCargo.DisplayName) ? topCargo.DisplayName : topCargo.Name;
-        var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(comm, "sell", st.CurrentSystem);
+        var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(comm, "sell", st.CurrentSystem, ct: ct).ConfigureAwait(false);
         if (!ok || offers.Count == 0)
-            return $"No Ardent sell offers found for {comm}: {msg}";
+            return (false, SanitizeExternalText($"No Ardent sell offers found for {comm}: {msg}"));
         var topOffers = offers.Take(3).Select(o => $"{o.StationName} ({o.SystemName}, {o.DistanceDisplay}, Pad {o.MaxLandingPad}): {o.PriceDisplay}/t (~{o.Price * topCargo.Count:N0} CR total)");
-        return $"Best Ardent sell stations for {topCargo.Count}t {comm}: {string.Join(" | ", topOffers)}";
+        return (true, SanitizeExternalText($"Best Ardent sell stations for {topCargo.Count}t {comm}: {string.Join(" | ", topOffers)}"));
     }
 
     internal string QueryActiveAlertsReport()
@@ -685,9 +751,9 @@ internal sealed class AiQueryExecutor
         return $"Active alerts ({active.Count}): {string.Join(" | ", active.Take(6).Select(static a => $"[{a.Severity}] {a.Title}: {a.Message}"))}";
     }
 
-    internal string QueryLandingPadReport()
+    internal string QueryLandingPadReport(ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         if (s.AssignedLandingPad is not int pad || pad <= 0)
             return "No landing pad is currently assigned.";
         var info = LandingPadLocatorService.Resolve(pad, s.AssignedLandingStationType);
@@ -697,7 +763,7 @@ internal sealed class AiQueryExecutor
     internal string QueryWebHudStatus() =>
         _getWebHudStatus() ?? "Web HUD status is unavailable.";
 
-    private async Task<string> QueryFuelEmergencyAsync()
+    private async Task<string> QueryFuelEmergencyAsync(CancellationToken ct = default)
     {
         var s = _fileWatcher.State;
         double pct = s.FuelMax > 0 ? (s.FuelMain / s.FuelMax) * 100.0 : 0;
@@ -708,26 +774,27 @@ internal sealed class AiQueryExecutor
 
         if (_configService.Current.EnableSpanshSystemData)
         {
-            var (ok, carriers, _) = await _spanshService.SearchFleetCarriersAsync("Refuel", s.CurrentSystem, s.StarPos, maxDistanceLy: 150);
+            var (ok, carriers, _) = await _spanshService.SearchFleetCarriersAsync("Refuel", s.CurrentSystem, s.StarPos, maxDistanceLy: 150, ct: ct).ConfigureAwait(false);
             if (ok && carriers.Count > 0)
             {
+                ct.ThrowIfCancellationRequested();
                 var nearest = carriers[0];
                 _onCopySystem(nearest.SystemName);
-                parts.Add($"Nearest Refuel Carrier: {nearest.Callsign} in {nearest.SystemName} ({nearest.DistanceDisplay}, system copied to clipboard).");
+                parts.Add(SanitizeExternalText($"Nearest Refuel Carrier: {nearest.Callsign} in {nearest.SystemName} ({nearest.DistanceDisplay}, system copied to clipboard)."));
             }
         }
         return string.Join(" ", parts);
     }
 
-    private async Task<string> QueryExpeditionSummaryAsync()
+    private async Task<string> QueryExpeditionSummaryAsync(CancellationToken ct = default)
     {
-        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100);
+        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: ct).ConfigureAwait(false);
         return $"Expedition ({exp.JournalsScanned} journals): {exp.TotalJumps:N0} jumps, {exp.TotalDistanceLy:N1} LY, {exp.UniqueSystems:N0} unique systems, {exp.EarthLikeWorlds} ELW / {exp.WaterWorlds} WW / {exp.AmmoniaWorlds} AW, {exp.OrganicsAnalysed} exobiology, {exp.MissionsCompleted} missions, {exp.TotalBountiesAndSalesCredits:N0} CR earned.";
     }
 
-    internal string QueryMaterialInventory(string query)
+    internal string QueryMaterialInventory(string query, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         string q = (query ?? "").Trim();
         string lower = q.ToLowerInvariant().Replace('|', ':');
 
@@ -868,9 +935,9 @@ internal sealed class AiQueryExecutor
         return string.Join(" | ", matches.Take(10));
     }
 
-    internal string QueryExplorationReport(string param)
+    internal string QueryExplorationReport(string param, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         string p = (param ?? "bodies").Trim();
         string lower = p.ToLowerInvariant();
 
@@ -966,13 +1033,13 @@ internal sealed class AiQueryExecutor
             .OrderByDescending(static b => b.EstimatedCredits ?? 0)
             .ThenBy(static b => b.IsSpanshOnly ? 1 : 0)
             .Take(10)
-            .Select(static b => $"{b.BodyName} ({b.BodyType}, {(b.DistanceFromArrivalLs.HasValue ? $"{b.DistanceFromArrivalLs.Value:0} LS" : "? LS")}, {(b.IsSpanshOnly ? "Spansh sin escanear" : $"~{b.EstimatedCredits ?? 0:N0} CR{(b.WasMapped == true ? ", mapeado" : ", sin mapear")}")}{(b.BiologicalSignalCount > 0 ? $", {b.BiologicalSignalCount} bio" : "")})");
+            .Select(static b => $"{b.BodyName} ({b.BodyType}, {(b.DistanceFromArrivalLs.HasValue ? $"{b.DistanceFromArrivalLs.Value:0} LS" : "? LS")}, {(b.IsSpanshOnly ? "Spansh sin escanear" : $"~{b.EstimatedCredits ?? 0:N0} CR{((b.HasCompletedMapping || b.WasMapped == true) ? ", mapeado" : ", sin mapear")}")}{(b.BiologicalSignalCount > 0 ? $", {b.BiologicalSignalCount} bio" : "")})");
         return $"Cuerpos en {s.CurrentSystem} ({s.SystemScannedBodies}/{s.SystemTotalBodies?.ToString() ?? "?"} escaneados, {s.ExplorationBodies.Count} listados): {string.Join(" | ", bodies)}";
     }
 
-    internal string QueryMissionsReport(string param)
+    internal string QueryMissionsReport(string param, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         string lower = (param ?? "summary").Trim().ToLowerInvariant();
         if (s.ActiveMissions.Count == 0)
             return "No tienes ninguna misión activa actualmente.";
@@ -1041,9 +1108,9 @@ internal sealed class AiQueryExecutor
         return $"Resumen misiones: {s.ActiveMissions.Count} activas, {totalCredits:N0} CR totales. Por destino: {string.Join(" | ", byDest)}.{(nextExp is not null ? $" Próxima en caducar: {nextExp.Name} ({nextExp.TimeRemaining})." : "")}";
     }
 
-    internal string QueryOperationalReport(string param)
+    internal string QueryOperationalReport(string param, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         string lower = (param ?? "session").Trim().ToLowerInvariant();
 
         if (lower is "colonisation" or "colonizacion")
@@ -1068,17 +1135,17 @@ internal sealed class AiQueryExecutor
         {
             var cs = s.CombatSession;
             var byFac = cs.ByFaction.OrderByDescending(static f => f.PendingCredits).Take(5)
-                .Select(static f => $"{f.Faction}: {f.Kills} bajas ({f.PendingCredits:N0} CR)");
-            return $"Informe combate sesión: {cs.TotalKills} bajas, {cs.PendingCredits:N0} CR pendientes de cobro ({cs.CreditsPerHour:N0} CR/h).{(byFac.Any() ? " Por facción: " + string.Join(" | ", byFac) : "")}";
+                .Select(static f => $"{f.Faction}: {f.Kills} bajas ({f.PendingCredits:N0} CR)").ToList();
+            return $"Informe combate sesión: {cs.TotalKills} bajas, {cs.PendingCredits:N0} CR pendientes de cobro ({cs.CreditsPerHour:N0} CR/h).{(byFac.Count > 0 ? " Por facción: " + string.Join(" | ", byFac) : "")}";
         }
 
         if (lower == "mining")
         {
             var ms = s.MiningSession;
             var byMin = ms.RefinedByMineral.OrderByDescending(static m => m.Tons).Take(6)
-                .Select(static m => $"{m.Mineral}: {m.Tons} t");
+                .Select(static m => $"{m.Mineral}: {m.Tons} t").ToList();
             string lastAst = s.LastProspectedAsteroid is not null ? $" | Último asteroide: {s.LastProspectedAsteroid.SummaryDisplay}" : "";
-            return $"Informe minería sesión: {ms.TotalRefinedTons} t refinadas ({ms.TonsPerHour:0.0} t/h), {ms.AsteroidsProspected} asteroides prospectados.{(byMin.Any() ? " Desglose: " + string.Join(", ", byMin) : "")}{lastAst}";
+            return $"Informe minería sesión: {ms.TotalRefinedTons} t refinadas ({ms.TonsPerHour:0.0} t/h), {ms.AsteroidsProspected} asteroides prospectados.{(byMin.Count > 0 ? " Desglose: " + string.Join(", ", byMin) : "")}{lastAst}";
         }
 
         if (lower == "ship")
@@ -1097,23 +1164,23 @@ internal sealed class AiQueryExecutor
         return $"Informe de sesión: balance neto {st.NetCredits:+#,0;-#,0;0} CR ({st.CreditsPerHour:N0} CR/h), {st.SystemsVisited} sistemas visitados ({st.TotalDistanceLy:0.0} AL), {st.BodiesScanned} cuerpos escaneados, {st.OrganicsAnalysed} especies exobiológicas, {st.MissionsCompleted} misiones completadas. Sin vender: Cartografía ~{s.UnsoldCartographyCredits:N0} CR, Exobiología ~{s.UnsoldExobiologyCredits:N0} CR.";
     }
 
-    internal string QueryProfileReport(string param)
+    internal string QueryProfileReport(string param, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         string lower = string.IsNullOrWhiteSpace(param) ? "all" : param.Trim().ToLowerInvariant();
         var sections = new List<string>();
+        bool hasCategoryKeys = s.CommanderProfile.Any(static p => !string.IsNullOrWhiteSpace(p.CategoryKey));
 
         if (lower is "ranks" or "all")
         {
-            if (s.CommanderProfile.Count > 0)
-            {
-                var ranks = s.CommanderProfile.Take(18).Select(static p => $"{p.Name}: {p.Value}");
+            var rankSource = hasCategoryKeys
+                ? s.CommanderProfile.Where(static p => p.CategoryKey is "Rank" or "Progress" or "Reputation")
+                : s.CommanderProfile;
+            var ranks = rankSource.Take(18).Select(static p => $"{p.Name}: {p.Value}").ToList();
+            if (ranks.Count > 0)
                 sections.Add($"Perfil/Rangos: {string.Join(" | ", ranks)}");
-            }
             else
-            {
                 sections.Add("Sin datos de rangos cargados en esta sesión.");
-            }
         }
 
         if (lower is "engineers" or "all")
@@ -1141,7 +1208,10 @@ internal sealed class AiQueryExecutor
 
         if (lower is "stats" or "all")
         {
-            var statsItems = s.CommanderProfile.Skip(12).Take(20).Select(static p => $"{p.Name}: {p.Value}").ToList();
+            var statsSource = hasCategoryKeys
+                ? s.CommanderProfile.Where(static p => string.Equals(p.CategoryKey, "Statistics", StringComparison.OrdinalIgnoreCase))
+                : s.CommanderProfile.Skip(12);
+            var statsItems = statsSource.Take(20).Select(static p => $"{p.Name}: {p.Value}").ToList();
             if (statsItems.Count > 0)
                 sections.Add($"Estadísticas del Comandante: {string.Join(" | ", statsItems)}");
             if (s.InaraProfile is { } ip && !string.IsNullOrWhiteSpace(ip.CommanderName))
@@ -1154,7 +1224,7 @@ internal sealed class AiQueryExecutor
         return string.Join("\n", sections);
     }
 
-    internal async Task<string> QueryGalpediaAsync(string param)
+    internal async Task<string> QueryGalpediaAsync(string param, CancellationToken ct = default)
     {
         var galpedia = _getGalpedia();
         if (galpedia is null)
@@ -1168,17 +1238,17 @@ internal sealed class AiQueryExecutor
         if (string.IsNullOrWhiteSpace(station))
             return "Indica el nombre de una estación o atraca en una para consultar Galpedia.";
 
-        var entry = await galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage);
+        var entry = await galpedia.LookupStationAsync(station, _configService.Current.InterfaceLanguage, ct).ConfigureAwait(false);
         if (!entry.Found)
             return $"No se encontró reseña histórica ni lore en Galpedia para '{station}'.";
 
         string sub = string.IsNullOrWhiteSpace(entry.Subtitle) ? "" : $" ({entry.Subtitle})";
-        return $"Galpedia [{entry.Source}] — {entry.Title}{sub}: {entry.Summary}";
+        return SanitizeExternalText($"Galpedia [{entry.Source}] — {entry.Title}{sub}: {entry.Summary}", 1200);
     }
 
-    internal string QueryShipLoadoutModules(string param)
+    internal string QueryShipLoadoutModules(string param, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         if (s.ShipModules.Count == 0)
             return "No hay datos de módulos instalados cargados en esta sesión.";
 
@@ -1216,25 +1286,28 @@ internal sealed class AiQueryExecutor
         return $"Módulos instalados ({list.Count}/{s.ShipModules.Count}): {string.Join(" | ", lines)}";
     }
 
-    internal string QueryCurrentTargetReport()
+    internal string QueryCurrentTargetReport(ShipState? stateOverride = null)
     {
-        var t = _fileWatcher.State.CurrentTarget;
-        if (t is null || string.IsNullOrWhiteSpace(t.PilotName))
+        var t = (stateOverride ?? _fileWatcher.State).CurrentTarget;
+        if (t is null || (string.IsNullOrWhiteSpace(t.Ship) && string.IsNullOrWhiteSpace(t.PilotName)))
             return "No hay ningún objetivo fijado actualmente.";
 
+        string pilotLabel = string.IsNullOrWhiteSpace(t.PilotName) ? "Contacto sin escanear" : t.PilotName;
+        string shipLabel = string.IsNullOrWhiteSpace(t.Ship) ? "?" : t.Ship;
+        string rankLabel = string.IsNullOrWhiteSpace(t.PilotRank) ? "?" : t.PilotRank;
         string legal = t.IsWanted ? $"BUSCADO ({t.Bounty:N0} CR)" : (string.IsNullOrWhiteSpace(t.LegalStatus) ? "Limpio" : t.LegalStatus);
-        string shd = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value:0}%" : "---";
-        string hull = t.HullHealth.HasValue ? $"{t.HullHealth.Value:0}%" : "---";
-        string sub = string.IsNullOrWhiteSpace(t.Subsystem) ? "" : $" · Subsistema: {t.Subsystem} ({(t.SubsystemHealth.HasValue ? $"{t.SubsystemHealth.Value:0}%" : "---")})";
+        string shd = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value:0}%" : "?";
+        string hull = t.HullHealth.HasValue ? $"{t.HullHealth.Value:0}%" : "?";
+        string sub = string.IsNullOrWhiteSpace(t.Subsystem) ? "" : $" · Subsistema: {t.Subsystem} ({(t.SubsystemHealth.HasValue ? $"{t.SubsystemHealth.Value:0}%" : "?")})";
         string fac = string.IsNullOrWhiteSpace(t.Faction) ? "" : $" · Facción: {t.Faction}";
-        return $"Objetivo: {t.PilotName} ({t.Ship}, {t.PilotRank}) · {legal} · Escudos {shd} · Casco {hull}{sub}{fac}";
+        return $"Objetivo: {pilotLabel} ({shipLabel}, {rankLabel}) · {legal} · Escudos {shd} · Casco {hull}{sub}{fac}";
     }
 
-    internal string QueryServicesHealthReport()
+    internal string QueryServicesHealthReport(ShipState? stateOverride = null)
     {
         var items = ExternalServiceHealthEvaluator.Build(
             _configService.Current,
-            _fileWatcher.State,
+            stateOverride ?? _fileWatcher.State,
             _spanshService,
             _communitySync,
             _frontierCapi,
@@ -1263,9 +1336,9 @@ internal sealed class AiQueryExecutor
         return $"Radio de cabina: {playing}. Emisoras disponibles: {string.Join(", ", stations)}.";
     }
 
-    internal string QueryBookmarksAndNotesReport()
+    internal string QueryBookmarksAndNotesReport(ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         var cfg = _configService.Current;
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(s.CurrentSystemNote))
@@ -1288,9 +1361,9 @@ internal sealed class AiQueryExecutor
         return parts.Count > 0 ? string.Join("\n", parts) : "No hay notas de sistema ni marcadores de superficie guardados.";
     }
 
-    internal string QueryFleetReport(string param)
+    internal string QueryFleetReport(string param, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         string p = (param ?? "ships").Trim();
         string lower = p.ToLowerInvariant();
 
@@ -1391,24 +1464,28 @@ internal sealed class AiQueryExecutor
         return $"Portanaves {fc.Name} [{fc.Callsign}] en {fc.System}: Tritio {fc.Fuel?.ToString() ?? "?"} t (salto máx. {fc.JumpRange?.ToString("0") ?? "500"} AL), espacio libre {fc.FreeSpace?.ToString("N0") ?? "?"}/{fc.Capacity?.ToString("N0") ?? "?"} t, saldo {balance:N0} CR (disponible {fc.Available?.ToString("N0") ?? "?"} CR, reserva {fc.Reserve?.ToString("N0") ?? "?"} CR, autonomía ~{estWeeks:0} semanas a {upkeepLabel}).";
     }
 
-    private Task<string> QueryEdsmSystemAsync(string systemName, CancellationToken ct = default) =>
-        _communitySync.QueryEdsmSystemSummaryAsync(systemName, ct);
+    private async Task<(bool Cacheable, string Result)> QueryEdsmSystemOutcomeAsync(string systemName, CancellationToken ct = default)
+    {
+        string raw = await _communitySync.QueryEdsmSystemSummaryAsync(systemName, ct).ConfigureAwait(false);
+        string clean = SanitizeExternalText(raw);
+        return (!IsNonCacheableResult(clean), clean);
+    }
 
-    private async Task<string> QuerySpanshNearestAsync(string serviceKey)
+    private async Task<(bool Cacheable, string Result)> QuerySpanshNearestAsync(string serviceKey, CancellationToken ct = default)
     {
         if (!_configService.Current.EnableSpanshSystemData)
-            return "Spansh integration is disabled in Settings -> Integrations.";
+            return (false, "Spansh integration is disabled in Settings -> Integrations.");
         var state = _fileWatcher.State;
-        var (ok, results, msg) = await _spanshService.SearchNearestServicesAsync(serviceKey, state.CurrentSystem, state.StarPos);
+        var (ok, results, msg) = await _spanshService.SearchNearestServicesAsync(serviceKey, state.CurrentSystem, state.StarPos, ct: ct).ConfigureAwait(false);
         if (!ok || results.Count == 0)
-            return string.IsNullOrWhiteSpace(msg) ? $"Sin resultados en Spansh para {serviceKey}." : msg;
+            return (false, SanitizeExternalText(string.IsNullOrWhiteSpace(msg) ? $"Sin resultados en Spansh para {serviceKey}." : msg));
 
         var top = results.Take(3).Select(static r =>
             $"{r.SystemName} — {r.StationName} ({r.DistanceDisplay}, Pad {r.LandingPad})");
-        return string.Join(" | ", top);
+        return (true, SanitizeExternalText(string.Join(" | ", top)));
     }
 
-    private async Task<string> QueryStationSnapshotAsync(string param)
+    private async Task<string> QueryStationSnapshotAsync(string param, CancellationToken ct = default)
     {
         var s = _fileWatcher.State;
         string[] parts = param.Split(new[] { '|', ':' }, 2, StringSplitOptions.TrimEntries);
@@ -1423,13 +1500,14 @@ internal sealed class AiQueryExecutor
             if (s.Shipyard?.Available == true && s.Shipyard.Items.Count > 1 &&
                 (string.IsNullOrWhiteSpace(s.StationName) || string.Equals(s.Shipyard.StationName, s.StationName, StringComparison.OrdinalIgnoreCase)))
             {
-                return QueryStationSnapshot(param);
+                return QueryStationSnapshot(param, s);
             }
 
             // Live EDSM fallback if local Shipyard.json is missing or hit the Odyssey 1-ship bug (only when EDSM is enabled)
             if (_configService.Current.EnableEdsmSync && s.Docked && !string.IsNullOrWhiteSpace(s.CurrentSystem) && !string.IsNullOrWhiteSpace(s.StationName))
             {
-                var edsm = await EliteFileWatcherService.FetchEdsmShipyardAsync(s.CurrentSystem, s.StationName);
+                var edsm = await EliteFileWatcherService.FetchEdsmShipyardAsync(s.CurrentSystem, s.StationName).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
                 if (edsm is { Items.Count: > 0 })
                 {
                     var matches = edsm.Items
@@ -1440,17 +1518,17 @@ internal sealed class AiQueryExecutor
                         .ToList();
                     return matches.Count == 0
                         ? $"No se vende '{filter}' en el astillero de {s.StationName} según EDSM."
-                        : $"Astillero {s.StationName} (EDSM, {edsm.Items.Count} naves en total): {string.Join(" | ", matches)}";
+                        : SanitizeExternalText($"Astillero {s.StationName} (EDSM, {edsm.Items.Count} naves en total): {string.Join(" | ", matches)}");
                 }
             }
         }
 
-        return QueryStationSnapshot(param);
+        return QueryStationSnapshot(param, s);
     }
 
-    internal string QueryStationSnapshot(string param)
+    internal string QueryStationSnapshot(string param, ShipState? stateOverride = null)
     {
-        var s = _fileWatcher.State;
+        var s = stateOverride ?? _fileWatcher.State;
         string[] parts = param.Split(new[] { '|', ':' }, 2, StringSplitOptions.TrimEntries);
         string kind = parts[0].ToLowerInvariant();
         string rawFilter = parts.Length > 1 ? parts[1].Trim() : "";

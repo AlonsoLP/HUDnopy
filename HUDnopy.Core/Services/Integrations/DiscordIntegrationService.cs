@@ -35,8 +35,12 @@ public sealed partial class DiscordIntegrationService : IDisposable
     private const int IpcOpHandshake = 0;
     private const int IpcOpFrame = 1;
     private const int IpcOpClose = 2;
+    private const int IpcOpPing = 3;
+    private const int IpcOpPong = 4;
+    private const int MaxScreenshotAttachmentBytes = 8 * 1024 * 1024;
     private static readonly TimeSpan PresenceUpdateInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan IpcWriteTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan IpcRetryCooldown = TimeSpan.FromSeconds(60);
 
     private static readonly FrozenSet<string> AllowedDiscordHosts = FrozenSet.ToFrozenSet(
         new[]
@@ -63,6 +67,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
     private readonly HttpClient _httpClient;
     private readonly PeriodicTimer _presenceTimer;
     private readonly CancellationTokenSource _presenceLoopCts = new();
+    private readonly CancellationToken _lifetimeToken;
     private readonly SemaphoreSlim _ipcLock = new(1, 1);
     private readonly SemaphoreSlim _webhookGate = new(1, 1);
     private readonly Task _presenceLoopTask;
@@ -72,6 +77,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
     private string _lastPresenceFingerprint = "";
     private readonly long _sessionStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     private long _webhookCooldownUntilTicks;
+    private long _ipcRetryAfterUtcTicks;
     private int _disposed;
 
     public string LastStatus { get; private set; } = "";
@@ -94,20 +100,21 @@ public sealed partial class DiscordIntegrationService : IDisposable
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
         _bgsWatchlist.ConflictDetected += OnBgsConflictDetected;
 
+        _lifetimeToken = _presenceLoopCts.Token;
         _presenceTimer = new PeriodicTimer(PresenceUpdateInterval);
-        _presenceLoopTask = RunPresenceLoopAsync();
+        _presenceLoopTask = Task.Run(RunPresenceLoopAsync);
     }
 
     private async Task RunPresenceLoopAsync()
     {
         try
         {
-            await Task.Delay(2000, _presenceLoopCts.Token);
+            await Task.Delay(2000, _lifetimeToken).ConfigureAwait(false);
             if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableDiscord)
             {
                 try
                 {
-                    await RefreshPresenceAsync(_presenceLoopCts.Token);
+                    await RefreshPresenceAsync(_lifetimeToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -115,11 +122,11 @@ public sealed partial class DiscordIntegrationService : IDisposable
                 }
             }
 
-            while (await _presenceTimer.WaitForNextTickAsync(_presenceLoopCts.Token))
+            while (await _presenceTimer.WaitForNextTickAsync(_lifetimeToken).ConfigureAwait(false))
             {
                 try
                 {
-                    await RefreshPresenceAsync(_presenceLoopCts.Token);
+                    await RefreshPresenceAsync(_lifetimeToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -130,6 +137,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
         catch (OperationCanceledException)
         {
             // Clean shutdown
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposed during shutdown
         }
     }
 
@@ -314,6 +325,8 @@ public sealed partial class DiscordIntegrationService : IDisposable
     {
         if (jpegBytes is null || jpegBytes.Length == 0)
             return Task.FromResult((false, "Empty screenshot buffer."));
+        if (jpegBytes.Length > MaxScreenshotAttachmentBytes)
+            return Task.FromResult((false, "Screenshot exceeds 8 MB Discord upload limit."));
 
         string safeTitle = ClampText(title, 256);
         string safeDesc = ClampText(description, 4096);
@@ -369,10 +382,10 @@ public sealed partial class DiscordIntegrationService : IDisposable
         bool gateAcquired = false;
         try
         {
-            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _presenceLoopCts.Token);
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
             CancellationToken effectiveCt = linkedCts.Token;
 
-            await _webhookGate.WaitAsync(effectiveCt);
+            await _webhookGate.WaitAsync(effectiveCt).ConfigureAwait(false);
             gateAcquired = true;
 
             if (Volatile.Read(ref _disposed) != 0)
@@ -384,14 +397,15 @@ public sealed partial class DiscordIntegrationService : IDisposable
             {
                 TimeSpan wait = TimeSpan.FromTicks(cooldownTicks - nowTicks);
                 if (wait > TimeSpan.Zero && wait <= TimeSpan.FromSeconds(15))
-                    await Task.Delay(wait, effectiveCt);
+                    await Task.Delay(wait, effectiveCt).ConfigureAwait(false);
             }
 
             using HttpContent content = buildContent();
-            using var resp = await _httpClient.PostAsync(uri, content, effectiveCt);
-            if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+            using var resp = await HttpClientHeaderDefaults.PostHeadersReadAsync(_httpClient, uri, content, effectiveCt).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.TooManyRequests ||
+                resp.StatusCode == HttpStatusCode.ServiceUnavailable)
             {
-                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromSeconds(15))
+                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2))
                     ?? TimeSpan.FromSeconds(5);
                 Interlocked.Exchange(ref _webhookCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
             }
@@ -421,7 +435,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
         }
         catch (Exception ex)
         {
-            LastStatus = $"{label} error: {ex.Message}";
+            LastStatus = $"{label} error: {AppDiagnosticsLogger.SanitizeText(ex.Message)}";
             AppDiagnosticsLogger.Warn("Discord", LastStatus);
             RaiseStatusChanged();
             return (false, LastStatus);
@@ -462,21 +476,24 @@ public sealed partial class DiscordIntegrationService : IDisposable
         if (fingerprint == _lastPresenceFingerprint && _ipcHandshaked && _ipcPipe is { IsConnected: true })
             return;
 
+        CancellationTokenSource? linkedCts = null;
         bool acquired = false;
         try
         {
-            acquired = await _ipcLock.WaitAsync(0, ct);
-        }
-        catch (ObjectDisposedException)
-        {
-            return;
-        }
-        if (!acquired)
-            return;
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
+            CancellationToken effectiveCt = linkedCts.Token;
 
-        try
-        {
-            if (Volatile.Read(ref _disposed) != 0 || !await EnsureIpcConnectedAsync(ct))
+            acquired = await _ipcLock.WaitAsync(0, effectiveCt).ConfigureAwait(false);
+            if (!acquired)
+                return;
+
+            if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableDiscord)
+            {
+                DisconnectIpcLocked();
+                return;
+            }
+
+            if (!await EnsureIpcConnectedAsync(effectiveCt).ConfigureAwait(false))
                 return;
 
             var cmd = new
@@ -496,11 +513,13 @@ public sealed partial class DiscordIntegrationService : IDisposable
             };
 
             byte[] frame = BuildIpcFrame(IpcOpFrame, JsonSerializer.Serialize(cmd));
-            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveCt);
             writeCts.CancelAfter(IpcWriteTimeout);
-            await _ipcPipe!.WriteAsync(frame, writeCts.Token);
-            await _ipcPipe.FlushAsync(writeCts.Token);
-            if (!await DrainIpcResponseAsync(_ipcPipe, ct))
+            await _ipcPipe!.WriteAsync(frame, writeCts.Token).ConfigureAwait(false);
+            await _ipcPipe.FlushAsync(writeCts.Token).ConfigureAwait(false);
+            if (!await DrainIpcResponseAsync(_ipcPipe, effectiveCt).ConfigureAwait(false) ||
+                Volatile.Read(ref _disposed) != 0 ||
+                !_configService.Current.EnableDiscord)
             {
                 DisconnectIpcLocked();
                 return;
@@ -515,13 +534,25 @@ public sealed partial class DiscordIntegrationService : IDisposable
             DisconnectIpcLocked();
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            DisconnectIpcLocked();
+        }
+        catch (ObjectDisposedException)
+        {
+            DisconnectIpcLocked();
+        }
         catch
         {
             DisconnectIpcLocked();
         }
         finally
         {
-            try { _ipcLock.Release(); } catch (ObjectDisposedException) { }
+            if (acquired)
+            {
+                try { _ipcLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            linkedCts?.Dispose();
         }
     }
 
@@ -611,6 +642,9 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
         DisconnectIpcLocked();
 
+        if (Interlocked.Read(ref _ipcRetryAfterUtcTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return false;
+
         for (int i = 0; i < 10; i++)
         {
             if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
@@ -620,15 +654,15 @@ public sealed partial class DiscordIntegrationService : IDisposable
             try
             {
                 pipe = new NamedPipeClientStream(".", $"discord-ipc-{i}", PipeDirection.InOut, PipeOptions.Asynchronous);
-                await pipe.ConnectAsync(150, ct);
+                await pipe.ConnectAsync(150, ct).ConfigureAwait(false);
 
                 string handshakeJson = JsonSerializer.Serialize(new { v = 1, client_id = DefaultDiscordAppId });
                 byte[] frame = BuildIpcFrame(IpcOpHandshake, handshakeJson);
                 using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 writeCts.CancelAfter(IpcWriteTimeout);
-                await pipe.WriteAsync(frame, writeCts.Token);
-                await pipe.FlushAsync(writeCts.Token);
-                if (!await DrainIpcResponseAsync(pipe, ct))
+                await pipe.WriteAsync(frame, writeCts.Token).ConfigureAwait(false);
+                await pipe.FlushAsync(writeCts.Token).ConfigureAwait(false);
+                if (!await DrainIpcResponseAsync(pipe, ct).ConfigureAwait(false))
                 {
                     try { pipe.Dispose(); } catch { }
                     continue;
@@ -642,6 +676,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
 
                 _ipcPipe = pipe;
                 _ipcHandshaked = true;
+                Interlocked.Exchange(ref _ipcRetryAfterUtcTicks, 0L);
                 return true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -656,6 +691,7 @@ public sealed partial class DiscordIntegrationService : IDisposable
             }
         }
 
+        Interlocked.Exchange(ref _ipcRetryAfterUtcTicks, DateTimeOffset.UtcNow.Add(IpcRetryCooldown).UtcTicks);
         return false;
     }
 
@@ -666,23 +702,63 @@ public sealed partial class DiscordIntegrationService : IDisposable
             using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             readCts.CancelAfter(250);
             byte[] header = new byte[8];
-            await pipe.ReadExactlyAsync(header.AsMemory(0, 8), readCts.Token);
-            int opCode = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0, 4));
-            int len = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4));
-            if (opCode == IpcOpClose || len < 0 || len > 65536)
-                return false;
 
-            if (len > 0)
+            for (int frames = 0; frames < 4; frames++)
             {
-                byte[] payload = new byte[len];
-                await pipe.ReadExactlyAsync(payload.AsMemory(0, len), readCts.Token);
+                await pipe.ReadExactlyAsync(header.AsMemory(0, 8), readCts.Token).ConfigureAwait(false);
+                int opCode = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0, 4));
+                int len = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4));
+                if (opCode == IpcOpClose || len < 0 || len > 65536)
+                    return false;
+
+                byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
+                if (len > 0)
+                    await pipe.ReadExactlyAsync(payload.AsMemory(0, len), readCts.Token).ConfigureAwait(false);
+
+                if (opCode == IpcOpPing)
+                {
+                    byte[] pong = new byte[8 + payload.Length];
+                    BinaryPrimitives.WriteInt32LittleEndian(pong.AsSpan(0, 4), IpcOpPong);
+                    BinaryPrimitives.WriteInt32LittleEndian(pong.AsSpan(4, 4), payload.Length);
+                    if (payload.Length > 0)
+                        Buffer.BlockCopy(payload, 0, pong, 8, payload.Length);
+                    await pipe.WriteAsync(pong, readCts.Token).ConfigureAwait(false);
+                    await pipe.FlushAsync(readCts.Token).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (payload.Length > 0 && TryIsErrorIpcPayload(payload))
+                    return false;
+
+                return true;
             }
-            return true;
+
+            return false;
         }
         catch
         {
             return false;
         }
+    }
+
+    private static bool TryIsErrorIpcPayload(byte[] payload)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("evt", out var evt) &&
+                evt.ValueKind == JsonValueKind.String &&
+                string.Equals(evt.GetString(), "ERROR", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            // Non-JSON payload is ignored.
+        }
+        return false;
     }
 
     private void DisconnectIpcLocked()
@@ -698,12 +774,15 @@ public sealed partial class DiscordIntegrationService : IDisposable
         bool acquired = false;
         try
         {
-            acquired = _ipcLock.Wait(TimeSpan.FromMilliseconds(500));
+            acquired = _ipcLock.Wait(TimeSpan.FromMilliseconds(50));
             if (acquired)
                 DisconnectIpcLocked();
+            else
+                DisconnectIpcLocked(); // Atomic exchange prevents stale UI stall
         }
         catch (ObjectDisposedException)
         {
+            DisconnectIpcLocked();
         }
         finally
         {
@@ -723,8 +802,8 @@ public sealed partial class DiscordIntegrationService : IDisposable
         _bgsWatchlist.ConflictDetected -= OnBgsConflictDetected;
         try { _presenceLoopCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _presenceTimer.Dispose(); } catch { }
-        try { _presenceLoopTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
         DisconnectIpc();
+        try { _presenceLoopTask.Wait(TimeSpan.FromMilliseconds(50)); } catch { }
         _httpClient.Dispose();
         try { _ipcLock.Dispose(); } catch { }
         try { _webhookGate.Dispose(); } catch { }

@@ -92,6 +92,17 @@ internal static partial class Program
                 Assert(modRes.StatusCode == HttpStatusCode.OK, $"Expected 200 for /js/{modFile}, got {modRes.StatusCode}.");
                 Assert(modRes.Content.Headers.ContentEncoding.Contains("br"),
                     $"Expected Content-Encoding: br on /js/{modFile}, got '{string.Join(",", modRes.Content.Headers.ContentEncoding)}'.");
+                Assert((modRes.Content.Headers.ContentLength ?? 0) > 0, $"Expected positive Content-Length on /js/{modFile}.");
+            }
+            foreach (string pwaPath in new[] { "/icon.svg", "/sw.js" })
+            {
+                using var pwaReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}{pwaPath}");
+                pwaReq.Headers.Add("Accept-Encoding", "br, gzip");
+                using var pwaRes = await http.SendAsync(pwaReq);
+                Assert(pwaRes.StatusCode == HttpStatusCode.OK, $"Expected 200 for {pwaPath}, got {pwaRes.StatusCode}.");
+                Assert(pwaRes.Content.Headers.ContentEncoding.Contains("br"),
+                    $"Expected Content-Encoding: br on {pwaPath}, got '{string.Join(",", pwaRes.Content.Headers.ContentEncoding)}'.");
+                Assert((pwaRes.Content.Headers.ContentLength ?? 0) > 0, $"Expected positive Content-Length on {pwaPath}.");
             }
             using var rMissingMod = await http.GetAsync($"{baseUrl}/js/nonexistent.js");
             Assert(rMissingMod.StatusCode == HttpStatusCode.NotFound,
@@ -121,7 +132,7 @@ internal static partial class Program
             using var rBadJson = await http.SendAsync(badJsonReq);
             Assert(rBadJson.StatusCode == HttpStatusCode.BadRequest, $"Expected 400 for malformed JSON on /api/theme, got {rBadJson.StatusCode}.");
 
-            // 4. Same-origin POST /api/theme rejects invalid hex color with HTTP 400
+            // 4. Same-origin POST /api/theme rejects invalid hex color and 8-digit #AARRGGBB hex with HTTP 400
             using var badHexReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/theme")
             {
                 Content = new StringContent("""{"accentHex":"not-a-color"}""", Encoding.UTF8, "application/json")
@@ -129,6 +140,30 @@ internal static partial class Program
             badHexReq.Headers.Add("Origin", baseUrl);
             using var rBadHex = await http.SendAsync(badHexReq);
             Assert(rBadHex.StatusCode == HttpStatusCode.BadRequest, $"Expected 400 for invalid hex on /api/theme, got {rBadHex.StatusCode}.");
+
+            using var alphaHexReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/theme")
+            {
+                Content = new StringContent("""{"accentHex":"#80FF7100"}""", Encoding.UTF8, "application/json")
+            };
+            alphaHexReq.Headers.Add("Origin", baseUrl);
+            using var rAlphaHex = await http.SendAsync(alphaHexReq);
+            Assert(rAlphaHex.StatusCode == HttpStatusCode.BadRequest, $"Expected 400 for 8-digit ARGB hex on /api/theme, got {rAlphaHex.StatusCode}.");
+
+            // 5. Same-origin POST /api/galnet/speak and /api/mining/filter reject malformed/non-object JSON with HTTP 400
+            foreach (string endpoint in new[] { "/api/galnet/speak", "/api/mining/filter" })
+            {
+                foreach (string body in new[] { "{bad", "[]" })
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}{endpoint}")
+                    {
+                        Content = new StringContent(body, Encoding.UTF8, "application/json")
+                    };
+                    req.Headers.Add("Origin", baseUrl);
+                    using var res = await http.SendAsync(req);
+                    Assert(res.StatusCode == HttpStatusCode.BadRequest,
+                        $"Expected 400 for '{body}' on {endpoint}, got {res.StatusCode}.");
+                }
+            }
 
             await webServer.StopAsync();
         }
@@ -412,8 +447,10 @@ internal static partial class Program
             string cspHeader = string.Join(" ", cspValues ?? []);
             Assert(cspHeader.Contains("script-src 'self';", StringComparison.Ordinal) &&
                    !cspHeader.Contains("script-src 'self' 'unsafe-inline'", StringComparison.Ordinal) &&
+                   cspHeader.Contains($"connect-src 'self' wss://127.0.0.1:{port};", StringComparison.OrdinalIgnoreCase) &&
+                   !cspHeader.Contains("connect-src 'self' wss:;", StringComparison.Ordinal) &&
                    cspHeader.Contains("style-src 'self' 'unsafe-inline'", StringComparison.Ordinal),
-                $"Expected strict CSP without script 'unsafe-inline', got: {cspHeader}");
+                $"Expected strict host-scoped CSP without script 'unsafe-inline', got: {cspHeader}");
             Assert(unauthRoot.Headers.TryGetValues("X-Content-Type-Options", out var xcto) && xcto.Contains("nosniff"),
                 "Missing X-Content-Type-Options: nosniff.");
             Assert(unauthRoot.Headers.CacheControl?.NoStore == true, "Missing Cache-Control: no-store.");
@@ -461,6 +498,26 @@ internal static partial class Program
             }
             Assert(lastBadStatus == HttpStatusCode.TooManyRequests,
                 $"Expected 429 Too Many Requests after repeated bad logins, got {(int)lastBadStatus}.");
+
+            // 5. WebAccessControl groups non-loopback IPv6 addresses by /64 prefix and protects loopback from saturation DoS
+            var access = new WebAccessControl();
+            for (int i = 1; i <= 5; i++)
+                Assert(!access.TryLogin("00000000", $"2001:db8:abcd:1::{i}", out _, out _), "Expected wrong PIN to fail.");
+            Assert(!access.TryLogin(access.Code, "2001:db8:abcd:1::99", out _, out bool v6SameSubnetBlocked) && v6SameSubnetBlocked,
+                "Expected 5 failed logins in the same IPv6 /64 subnet to lock out sibling addresses.");
+            Assert(access.TryLogin(access.Code, "2001:db8:abcd:2::1", out string? otherSubnetToken, out bool otherBlocked) &&
+                   !otherBlocked && !string.IsNullOrEmpty(otherSubnetToken),
+                "Expected different IPv6 /64 subnet to remain unblocked.");
+
+            for (int net = 10; net < 275; net++)
+            {
+                string netIp = $"2001:db8:{net:x}:1::1";
+                for (int attempt = 0; attempt < 5; attempt++)
+                    access.TryLogin("00000000", netIp, out _, out _);
+            }
+            Assert(access.TryLogin(access.Code, "127.0.0.1", out string? loopbackToken, out bool loopbackBlocked) &&
+                   !loopbackBlocked && !string.IsNullOrEmpty(loopbackToken),
+                "Expected loopback 127.0.0.1 to remain immune to IPv6 LAN rate-limit table saturation.");
 
             await webServer.StopAsync();
         }
@@ -682,22 +739,28 @@ internal static partial class Program
 
         try
         {
-            // 1. QrCodeGenerator: ISO/IEC 18004 Copy 1 & Copy 2 format bits (0x77C4)
+            // 1. QrCodeGenerator: ISO/IEC 18004 Copy 1 & Copy 2 format bits across all 8 valid EC-L masks
             bool[,]? qr = QrCodeGenerator.BuildMatrix("https://192.168.1.10:5050/");
             Assert(qr is not null, "QrCodeGenerator.BuildMatrix must produce a valid matrix.");
-            const int expectedFormat = 0x77C4;
             int qrSize = qr!.GetLength(0);
+            int copy1Format = 0;
             for (int i = 0; i <= 5; i++)
-                Assert(qr[i, 8] == (((expectedFormat >> i) & 1) != 0), $"QR Copy 1 format bit {i} must be at [i, 8].");
-            Assert(qr[7, 8] == (((expectedFormat >> 6) & 1) != 0) &&
-                   qr[8, 8] == (((expectedFormat >> 7) & 1) != 0) &&
-                   qr[8, 7] == (((expectedFormat >> 8) & 1) != 0),
-                "QR Copy 1 format bits 6..8 must follow ISO/IEC 18004 coordinates.");
+                if (qr[i, 8]) copy1Format |= 1 << i;
+            if (qr[7, 8]) copy1Format |= 1 << 6;
+            if (qr[8, 8]) copy1Format |= 1 << 7;
+            if (qr[8, 7]) copy1Format |= 1 << 8;
             for (int i = 9; i < 15; i++)
-                Assert(qr[8, 14 - i] == (((expectedFormat >> i) & 1) != 0), $"QR Copy 1 format bit {i} must be at [8, 14 - i].");
-            Assert(qr[8, qrSize - 1] == ((expectedFormat & 1) != 0) &&
-                   qr[qrSize - 1, 8] == (((expectedFormat >> 14) & 1) != 0),
-                "QR Copy 2 format bits must remain valid.");
+                if (qr[8, 14 - i]) copy1Format |= 1 << i;
+
+            int copy2Format = 0;
+            for (int i = 0; i < 8; i++)
+                if (qr[8, qrSize - 1 - i]) copy2Format |= 1 << i;
+            for (int i = 8; i < 15; i++)
+                if (qr[qrSize - 15 + i, 8]) copy2Format |= 1 << i;
+
+            Assert(Array.IndexOf(QrCodeGenerator.EcLFormatWords, copy1Format) >= 0 &&
+                   copy1Format == copy2Format,
+                $"QR Copy 1 (0x{copy1Format:X4}) and Copy 2 (0x{copy2Format:X4}) format bits must match one of the 8 valid EC-L format strings.");
 
             // 2. BindingsService: Odyssey StartPreset.4.start slot isolation, DTD prohibition, path traversal & null macros
             string bindsDir = Path.Combine(tempDir, "Bindings");
@@ -889,12 +952,164 @@ internal static partial class Program
             staThread.Start();
             await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert(staEx is null, $"SurfaceHsiCompassControl.Update threw on non-finite angles: {staEx}");
+
+            TestBlock5ControlsConfigAndCoreHardening(tempDir);
         }
         finally
         {
             WebHttpsCertificate.DisposeCachedCertificate();
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static void TestBlock5ControlsConfigAndCoreHardening(string parentTempDir)
+    {
+        // 1. JournalEventHelpers.IsLifeSupportRepair: canopy, all, and non-object safety
+        using (var canopyDoc = JsonDocument.Parse("""{"event":"Repair","Item":"canopy"}"""))
+        using (var allDoc = JsonDocument.Parse("""{"event":"RepairAll","Items":["all"]}"""))
+        using (var arrDoc = JsonDocument.Parse("""[1,2,3]"""))
+        {
+            Assert(JournalEventHelpers.IsLifeSupportRepair(canopyDoc.RootElement) &&
+                   JournalEventHelpers.IsLifeSupportRepair(allDoc.RootElement) &&
+                   !JournalEventHelpers.IsLifeSupportRepair(arrDoc.RootElement),
+                "JournalEventHelpers.IsLifeSupportRepair must match 'canopy'/'all' and guard non-object JSON.");
+        }
+
+        // 2. AppDiagnosticsLogger.RedactSecrets: user path with spaces, id_token, JWT, ?code=, and non-redaction of Hotkey
+        string rawDiag = """C:\Users\John Doe\Saved Games\file.log {"id_token":"tok_id_999"} https://localhost:5055/callback?code=oauth_code_123&state=s1 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c Hotkey: Ctrl+Alt+V""";
+        string redactedDiag = AppDiagnosticsLogger.RedactSecrets(rawDiag);
+        Assert(redactedDiag.Contains(@"C:\Users\[USER]\Saved Games\file.log", StringComparison.Ordinal) &&
+               !redactedDiag.Contains("John", StringComparison.Ordinal) &&
+               !redactedDiag.Contains("Doe", StringComparison.Ordinal) &&
+               !redactedDiag.Contains("tok_id_999", StringComparison.Ordinal) &&
+               !redactedDiag.Contains("oauth_code_123", StringComparison.Ordinal) &&
+               !redactedDiag.Contains("eyJhbGciOiJIUzI1NiJ9", StringComparison.Ordinal) &&
+               redactedDiag.Contains("Hotkey: Ctrl+Alt+V", StringComparison.Ordinal),
+            $"AppDiagnosticsLogger.RedactSecrets failed Block 5 rules: {redactedDiag}");
+
+        // 3. ConfigService: 8-digit theme rejection, threshold ordering, non-finite overlay & English exception
+        string cfgFile = Path.Combine(parentTempDir, "b5_cfg.json");
+        File.WriteAllText(cfgFile, """{"ThemeAccentHex":"#80FF7100","FuelLowThresholdPercent":15,"FuelCriticalThresholdPercent":25,"MissionExpiryWarningHours":5,"MissionExpiryCriticalHours":10}""");
+        var b5Cfg = new ConfigService(cfgFile);
+        Assert(b5Cfg.Current.ThemeAccentHex == "#FF7100" &&
+               b5Cfg.Current.FuelCriticalThresholdPercent < b5Cfg.Current.FuelLowThresholdPercent &&
+               b5Cfg.Current.MissionExpiryCriticalHours < b5Cfg.Current.MissionExpiryWarningHours,
+            "ConfigService must reject #AARRGGBB theme hex and enforce Fuel/Mission threshold invariants.");
+
+        bool threwEnglishLang = false;
+        try { b5Cfg.SetInterfaceLanguage("zz-ZZ"); }
+        catch (ArgumentException ex) { threwEnglishLang = ex.Message.Contains("Unsupported language", StringComparison.Ordinal); }
+        Assert(threwEnglishLang, "ConfigService.SetInterfaceLanguage must throw an English ArgumentException on unsupported language.");
+
+        // 4. InputSimulatorService: IDisposable double-dispose, ISO Key_Hash/Key_F13 & modifier deduplication
+        var b5Binds = new BindingsService(b5Cfg);
+        var b5Sim = new InputSimulatorService(b5Binds, b5Cfg);
+        Assert(InputSimulatorService.TryResolveKeyboardCombo("Keyboard", "Key_Hash", ["Key_LeftShift", "Key_LeftShift", "Key_Hash"], out _, out var hashMods, out _) &&
+               hashMods.Count == 1 &&
+               InputSimulatorService.TryResolveKeyboardCombo("Keyboard", "Key_F13", null, out _, out _, out _),
+            "InputSimulatorService must map Key_Hash/Key_F13 and deduplicate repeated/main-matching modifiers.");
+        b5Sim.Dispose();
+        b5Sim.Dispose();
+
+        // 5. BindingsService: ignore Custom.backup.binds, prefer 4.1 over newer 3.0, preserve blank StartPreset.4.start line, ignore {NoDevice}
+        string b5BindsDir = Path.Combine(parentTempDir, "BindsB5");
+        Directory.CreateDirectory(b5BindsDir);
+        string pBackup = Path.Combine(b5BindsDir, "Custom.backup.binds");
+        string p30 = Path.Combine(b5BindsDir, "Custom.3.0.binds");
+        string p41 = Path.Combine(b5BindsDir, "Custom.4.1.binds");
+        string pFoot = Path.Combine(b5BindsDir, "FootCustom.4.0.binds");
+        File.WriteAllText(pBackup, """<Root PresetName="Backup"><LandingGearToggle><Primary Device="Keyboard" Key="Key_Z" /></LandingGearToggle></Root>""");
+        File.WriteAllText(p30, """<Root PresetName="Custom30"><LandingGearToggle><Primary Device="Keyboard" Key="Key_K" /></LandingGearToggle></Root>""");
+        File.WriteAllText(p41, """<Root PresetName="Custom41"><LandingGearToggle><Primary Device="Keyboard" Key="Key_L"><Modifier Device="{NoDevice}" Key="Key_Z" /><Modifier Device="Keyboard" Key="Key_LeftAlt" /><Modifier Device="Keyboard" Key="Key_LeftAlt" /></Primary></LandingGearToggle></Root>""");
+        File.WriteAllText(pFoot, """<Root PresetName="FootCustom"><HumanoidSprintButton><Primary Device="Keyboard" Key="Key_RightShift" /></HumanoidSprintButton></Root>""");
+        File.SetLastWriteTimeUtc(p41, DateTime.UtcNow.AddMinutes(-10));
+        File.SetLastWriteTimeUtc(p30, DateTime.UtcNow.AddMinutes(-2));
+        File.SetLastWriteTimeUtc(pBackup, DateTime.UtcNow);
+        File.WriteAllText(Path.Combine(b5BindsDir, "StartPreset.4.start"), "Custom\nCustom\n\nFootCustom\n");
+
+        b5Cfg.Current.BindingsFolderPath = b5BindsDir;
+        b5Cfg.Current.SelectedBindsFile = "";
+        var strictBinds = new BindingsService(b5Cfg);
+        var strictGear = strictBinds.Bindings.First(b => b.ActionId == "LandingGearToggle");
+        var strictSprint = strictBinds.Bindings.First(b => b.ActionId == "HumanoidSprintButton");
+        Assert(strictGear.PrimaryKey == "Key_L" &&
+               strictGear.PrimaryModifiers.Count == 1 &&
+               strictGear.PrimaryModifiers[0] == "Key_LeftAlt" &&
+               strictSprint.PrimaryKey == "Key_RightShift" &&
+               !strictBinds.ActivePresetName.Contains("Backup", StringComparison.OrdinalIgnoreCase),
+            "BindingsService must select 4.1 over newer 3.0/Custom.backup.binds, preserve blank StartPreset.4.start lines, and strip {NoDevice}/duplicate modifiers.");
+
+        // 6. DeckLayoutService: deterministic fallback ID, SizeScale <= 0 -> 1.0, AccentHex sanitization, Order & emoji Clamp
+        var badBtn = new CustomDeckButtonItem { Id = "b1", ActionId = "LandingGearToggle", AccentHex = "bad-hex", SizeScale = -5 };
+        Assert(badBtn.SizeScale == 1.0, $"CustomDeckButtonItem SizeScale <= 0 must default to 1.0, got {badBtn.SizeScale}.");
+        b5Cfg.Current.UseCustomDeckLayout = true;
+        b5Cfg.Current.DeckTabs = new List<DeckTabDefinition> { new() { Id = "", Name = "NoId", Buttons = [badBtn] } };
+        var resolvedBlankId = DeckLayoutService.BuildResolvedTabs(b5Cfg.Current, strictBinds, new ShipState(), "en-GB", false);
+        Assert(resolvedBlankId[0].Id == "tab_0" && resolvedBlankId[0].Buttons[0].AccentHex == "",
+            $"BuildResolvedTabs must assign deterministic fallback tab ID and clear invalid AccentHex, got '{resolvedBlankId[0].Id}'.");
+
+        string orderedImport = JsonSerializer.Serialize(new[]
+        {
+            new DeckTabDefinition { Id = "t2", Name = "Second", Order = 2, Icon = new string('A', 15) + "🎛" },
+            new DeckTabDefinition { Id = "t1", Name = "First", Order = 1 }
+        });
+        Assert(DeckLayoutService.TryImportTabsJson(orderedImport, out var orderedTabs, out _) &&
+               orderedTabs[0].Id == "t1" &&
+               !char.IsHighSurrogate(orderedTabs[1].Icon[^1]),
+            "TryImportTabsJson must honor explicit Order and avoid splitting UTF-16 surrogate emoji pairs.");
+
+        // 7. GameHudThemeImportService: DTD prohibition & EDHM hint priority / luminance / #AARRGGBB
+        const string dtdTheme = """<?xml version="1.0"?><!DOCTYPE GraphicsConfig [<!ENTITY x "y">]><GraphicsConfig><GUIColour><Default><MatrixRed>1,0,0</MatrixRed><MatrixGreen>0,1,0</MatrixGreen><MatrixBlue>0,0,1</MatrixBlue></Default></GUIColour></GraphicsConfig>""";
+        Assert(!GameHudThemeImportService.TryParseGraphicsOverrideXml(dtdTheme, out _, out _),
+            "GameHudThemeImportService must reject DTD declarations in XML.");
+        const string edhmPriorityJson = """{"hudBackground":"#000000","mainColor":"#FF0000","accentColor":"#FF00E5FF"}""";
+        Assert(GameHudThemeImportService.TryParseEdhmThemeJson(edhmPriorityJson, out string edhmPri, out _) &&
+               edhmPri == "#00E5FF",
+            $"TryParseEdhmThemeJson must prioritize accentColor over hudBackground/mainColor and strip #AA alpha, got '{edhmPri}'.");
+        Assert(GameHudThemeImportService.TryParseEdhmThemeJson("""{"accentColor":"#010101"}""", out string liftedEdhm, out _) &&
+               liftedEdhm != "#010101",
+            "TryParseEdhmThemeJson must enforce minimum luminance floor on near-black accents.");
+
+        // 8. QrCodeGenerator: Version 6/7 long URL (>106 UTF-8 bytes) with matching EC-L format bits
+        string longUrl = "https://cockpit-telemetry.elite-commander.example.com:5050/session/alpha-bravo-charlie-delta-echo-foxtrot-golf-hotel?code=87654321";
+        bool[,]? longQr = QrCodeGenerator.BuildMatrix(longUrl);
+        Assert(longQr is not null && longQr.GetLength(0) >= 41,
+            "QrCodeGenerator must encode ~135-byte URLs via QR Version 6/7.");
+        int longSize = longQr!.GetLength(0);
+        int lCopy1 = 0;
+        for (int i = 0; i <= 5; i++) if (longQr[i, 8]) lCopy1 |= 1 << i;
+        if (longQr[7, 8]) lCopy1 |= 1 << 6;
+        if (longQr[8, 8]) lCopy1 |= 1 << 7;
+        if (longQr[8, 7]) lCopy1 |= 1 << 8;
+        for (int i = 9; i < 15; i++) if (longQr[8, 14 - i]) lCopy1 |= 1 << i;
+        int lCopy2 = 0;
+        for (int i = 0; i < 8; i++) if (longQr[8, longSize - 1 - i]) lCopy2 |= 1 << i;
+        for (int i = 8; i < 15; i++) if (longQr[longSize - 15 + i, 8]) lCopy2 |= 1 << i;
+        Assert(Array.IndexOf(QrCodeGenerator.EcLFormatWords, lCopy1) >= 0 && lCopy1 == lCopy2,
+            $"Version 6/7 QR format bits must be valid and matching (0x{lCopy1:X4} vs 0x{lCopy2:X4}).");
+
+        // 9. EliteFileWatcherService(autoStart: false) + Start(): deferred startup replay delivers historical LoadGame
+        string watchDir = Path.Combine(parentTempDir, "DeferredReplay");
+        Directory.CreateDirectory(watchDir);
+        File.WriteAllText(Path.Combine(watchDir, "Journal.2026-12-05T110000.01.log"),
+            """{"timestamp":"2026-12-05T11:00:00Z","event":"LoadGame","Commander":"DeferredTester","Ship":"Mandalay"}""" + "\n");
+        string watchCfgPath = Path.Combine(parentTempDir, "watch_b5_cfg.json");
+        var watchCfg = new ConfigService(watchCfgPath);
+        watchCfg.Current.JournalFolderPath = watchDir;
+        watchCfg.Current.CaptureUnhandledEvents = false;
+        var watchHub = new GameEventHub();
+        using var watchSim = new InputSimulatorService(strictBinds, watchCfg);
+        using var deferredWatcher = new EliteFileWatcherService(watchCfg, watchSim, watchHub, autoStart: false);
+        int deferredEventsSeen = 0;
+        watchHub.JournalEventReceived += ev =>
+        {
+            if (ev.EventType == "LoadGame" && ev.IsHistorical)
+                Interlocked.Increment(ref deferredEventsSeen);
+        };
+        deferredWatcher.Start();
+        deferredWatcher.RefreshStateForTest();
+        Assert(Volatile.Read(ref deferredEventsSeen) >= 1,
+            "EliteFileWatcherService(autoStart: false) must defer startup replay until subscribers attach.");
     }
 
     private static async Task TestBlockGWebServerAndPwaHardeningAsync()

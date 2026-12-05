@@ -146,30 +146,74 @@ internal static class HttpClientHeaderDefaults
     }
 
     /// <summary>
+    /// Sends an HTTP POST request and returns once response headers are available so callers can apply bounded body reads.
+    /// </summary>
+    public static Task<HttpResponseMessage> PostHeadersReadAsync(
+        this HttpClient httpClient, string requestUri, HttpContent content, CancellationToken ct = default) =>
+        httpClient.PostHeadersReadAsync(new Uri(requestUri, UriKind.RelativeOrAbsolute), content, ct);
+
+    /// <summary>
+    /// Sends an HTTP POST request and returns once response headers are available so callers can apply bounded body reads.
+    /// </summary>
+    public static async Task<HttpResponseMessage> PostHeadersReadAsync(
+        this HttpClient httpClient, Uri requestUri, HttpContent content, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, requestUri) { Content = content };
+        try
+        {
+            return await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            req.Content = null;
+        }
+    }
+
+    /// <summary>
     /// Reads an HTTP response body up to <paramref name="maxBytes"/> bytes to prevent decompression bombs or OOM.
     /// </summary>
     public static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken ct)
     {
-        if (content.Headers.ContentLength is long cl && cl > maxBytes)
-            throw new InvalidDataException($"HTTP response size ({cl} bytes) exceeds limit ({maxBytes} bytes).");
+        using var ms = await ReadBoundedStreamAsync(content, maxBytes, ct).ConfigureAwait(false);
+        return ms.ToArray();
+    }
 
-        using var stream = await content.ReadAsStreamAsync(ct);
-        using var ms = new MemoryStream();
+    private static async Task<MemoryStream> ReadBoundedStreamAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        int initialCapacity = 0;
+        if (content.Headers.ContentLength is long cl)
+        {
+            if (cl > maxBytes)
+                throw new InvalidDataException($"HTTP response size ({cl} bytes) exceeds limit ({maxBytes} bytes).");
+            if (cl > 0)
+                initialCapacity = (int)cl;
+        }
+
+        using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var ms = initialCapacity > 0 ? new MemoryStream(initialCapacity) : new MemoryStream();
         byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(16384);
         try
         {
             long totalRead = 0;
             while (true)
             {
-                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct);
+                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
                 if (read == 0)
                     break;
                 totalRead += read;
                 if (totalRead > maxBytes)
+                {
+                    ms.Dispose();
                     throw new InvalidDataException($"HTTP response body exceeds {maxBytes} byte limit.");
+                }
                 ms.Write(buffer, 0, read);
             }
-            return ms.ToArray();
+            return ms;
+        }
+        catch
+        {
+            ms.Dispose();
+            throw;
         }
         finally
         {
@@ -182,8 +226,10 @@ internal static class HttpClientHeaderDefaults
     /// </summary>
     public static async Task<string> ReadBoundedStringAsync(HttpContent content, int maxBytes, CancellationToken ct)
     {
-        byte[] bytes = await ReadBoundedBytesAsync(content, maxBytes, ct);
-        return System.Text.Encoding.UTF8.GetString(bytes);
+        using var ms = await ReadBoundedStreamAsync(content, maxBytes, ct).ConfigureAwait(false);
+        if (ms.TryGetBuffer(out ArraySegment<byte> seg))
+            return System.Text.Encoding.UTF8.GetString(seg.AsSpan());
+        return System.Text.Encoding.UTF8.GetString(ms.ToArray());
     }
 
     /// <summary>
@@ -191,8 +237,14 @@ internal static class HttpClientHeaderDefaults
     /// </summary>
     public static async Task<JsonDocument> ReadBoundedJsonAsync(HttpContent content, int maxBytes, CancellationToken ct)
     {
-        byte[] bytes = await ReadBoundedBytesAsync(content, maxBytes, ct);
-        return JsonDocument.Parse(bytes);
+        using var ms = await ReadBoundedStreamAsync(content, maxBytes, ct).ConfigureAwait(false);
+        ReadOnlyMemory<byte> mem = ms.TryGetBuffer(out ArraySegment<byte> seg)
+            ? seg.AsMemory()
+            : ms.ToArray().AsMemory();
+        ReadOnlySpan<byte> span = mem.Span;
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+            mem = mem[3..];
+        return JsonDocument.Parse(mem);
     }
 
     /// <summary>
@@ -258,12 +310,8 @@ internal static class HttpClientHeaderDefaults
             HttpStatusCode.ServiceUnavailable or
             HttpStatusCode.GatewayTimeout;
 
-        private static TimeSpan ResolveDelay(HttpResponseMessage response, int attempt)
-        {
-            if (response.Headers.RetryAfter?.Delta is TimeSpan delta && delta > TimeSpan.Zero && delta <= TimeSpan.FromSeconds(5))
-                return delta;
-            return ComputeBackoff(attempt);
-        }
+        private static TimeSpan ResolveDelay(HttpResponseMessage response, int attempt) =>
+            TryGetRetryAfterDelay(response, TimeSpan.FromSeconds(5), RetryTimeProvider) ?? ComputeBackoff(attempt);
 
         private static TimeSpan ComputeBackoff(int attempt)
         {

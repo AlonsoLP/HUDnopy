@@ -11,6 +11,7 @@
 using System;
 using System.Globalization;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,7 +37,15 @@ public static class UpdateCheckService
     private const string LatestReleaseApiUrl = "https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest";
     private const string ReleasesPageUrl = "https://github.com/AlonsoLP/HUDnopy/releases/latest";
 
-    private static readonly HttpClient SharedHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
+    private static readonly HttpClient SharedHttp = CreateGitHubHttpClient();
+
+    private static HttpClient CreateGitHubHttpClient()
+    {
+        var client = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10), allowAutoRedirect: false);
+        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        client.DefaultRequestHeaders.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+        return client;
+    }
 
     /// <summary>
     /// Queries GitHub Releases for the latest published tag and compares it with the running version.
@@ -46,11 +55,11 @@ public static class UpdateCheckService
         string current = HttpClientHeaderDefaults.ProductVersion;
         try
         {
-            using var resp = await SharedHttp.GetAsync(LatestReleaseApiUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await SharedHttp.GetAsync(LatestReleaseApiUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return new(false, false, current, current, ReleasesPageUrl, $"GitHub HTTP {(int)resp.StatusCode}");
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 return new(false, false, current, current, ReleasesPageUrl, "Unexpected GitHub release payload.");
 
@@ -91,8 +100,11 @@ public static class UpdateCheckService
             parsedUrl.IsDefaultPort &&
             string.IsNullOrEmpty(parsedUrl.UserInfo) &&
             string.IsNullOrEmpty(parsedUrl.Query) &&
+            string.IsNullOrEmpty(parsedUrl.Fragment) &&
             string.Equals(parsedUrl.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
-            parsedUrl.AbsolutePath.StartsWith("/AlonsoLP/HUDnopy/releases/", StringComparison.OrdinalIgnoreCase))
+            (string.Equals(parsedUrl.AbsolutePath, "/AlonsoLP/HUDnopy/releases/latest", StringComparison.OrdinalIgnoreCase) ||
+             (parsedUrl.AbsolutePath.StartsWith("/AlonsoLP/HUDnopy/releases/tag/", StringComparison.OrdinalIgnoreCase) &&
+              parsedUrl.AbsolutePath.Length > "/AlonsoLP/HUDnopy/releases/tag/".Length)))
         {
             return parsedUrl.AbsoluteUri;
         }
@@ -125,8 +137,8 @@ public static class UpdateCheckService
             if (segCur == segLat)
                 continue;
 
-            bool curIsNum = int.TryParse(segCur, NumberStyles.None, CultureInfo.InvariantCulture, out int numCur);
-            bool latIsNum = int.TryParse(segLat, NumberStyles.None, CultureInfo.InvariantCulture, out int numLat);
+            bool curIsNum = long.TryParse(segCur, NumberStyles.None, CultureInfo.InvariantCulture, out long numCur);
+            bool latIsNum = long.TryParse(segLat, NumberStyles.None, CultureInfo.InvariantCulture, out long numLat);
             if (curIsNum && latIsNum)
                 return numLat > numCur;
             if (curIsNum != latIsNum)

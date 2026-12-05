@@ -67,37 +67,49 @@ internal sealed partial class TelemetryStateEngine
             bodyId != null &&
             _explorationBodies.TryGetValue($"{systemAddress}:{bodyId}", out var knownBody))
             bodyName ??= knownBody.BodyName;
+        if (eventType == "ScanOrganic" &&
+            string.IsNullOrWhiteSpace(bodyName) &&
+            string.Equals(_currentSystemAddress, systemAddress, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(_state.BodyName))
+        {
+            bodyName = _state.BodyName;
+        }
 
-        bodyName ??= bodyId == null ? null : $"Cuerpo {bodyId}";
+        bodyName ??= bodyId == null ? null : $"Body {bodyId}";
         if (string.IsNullOrWhiteSpace(bodyName))
+            return;
+
+        // DSS probes on planetary rings emit SAASignalsFound / SAAScanComplete with BodyType="Ring" or "... Ring";
+        // never create phantom celestial body rows for rings.
+        string? rawBodyType = GetJournalRawText(data, "BodyType");
+        if (IsNonCelestialBody(bodyName, rawBodyType))
             return;
 
         bodyId ??= bodyName;
         string id = $"{systemAddress}:{bodyId}";
         if (!_explorationBodies.TryGetValue(id, out var body))
         {
-            var spanshMatch = _explorationBodies.FirstOrDefault(kv =>
-                string.Equals(kv.Value.SystemName, systemName, StringComparison.OrdinalIgnoreCase) &&
-                AreEquivalentBodyNames(systemName, kv.Value.BodyName, bodyName));
-            if (spanshMatch.Value is not null)
+            if (TryFindExplorationBodyByName(systemName, bodyName, out var matchedKey, out var matchedBody) && matchedBody is not null)
             {
-                body = spanshMatch.Value;
-                if (!string.Equals(spanshMatch.Key, id, StringComparison.Ordinal))
+                body = matchedBody;
+                if (!string.Equals(matchedKey, id, StringComparison.OrdinalIgnoreCase))
                 {
-                    _explorationBodies.Remove(spanshMatch.Key);
+                    RenameExplorationBodyKey(matchedKey!, id, body);
                     body.Id = id;
-                    _explorationBodies[id] = body;
-                    _explorationBodyOrder.Enqueue(id);
                 }
-                body.DataSource = "Local+Spansh";
+                if (body.IsExternalOnly)
+                    body.DataSource = body.IsSpanshOnly ? "Local+Spansh" : "Local";
             }
             else
             {
-                body = new ExplorationBodyItem { Id = id, DataSource = "Local" };
-                _explorationBodies[id] = body;
-                _explorationBodyOrder.Enqueue(id);
-                while (_explorationBodyOrder.Count > 2000)
-                    _explorationBodies.Remove(_explorationBodyOrder.Dequeue());
+                body = new ExplorationBodyItem
+                {
+                    Id = id,
+                    DataSource = "Local",
+                    SystemName = systemName,
+                    BodyName = bodyName
+                };
+                AddOrReplaceExplorationBody(id, body);
             }
         }
         else if (body.IsExternalOnly)
@@ -105,8 +117,7 @@ internal sealed partial class TelemetryStateEngine
             body.DataSource = body.IsSpanshOnly ? "Local+Spansh" : "Local";
         }
 
-        body.SystemName = systemName;
-        body.BodyName = bodyName;
+        UpdateExplorationBodyIdentity(body, systemName, bodyName);
         if (TryGetJournalInt(data, eventType == "ScanOrganic" ? "Body" : "BodyID", out int parsedBodyId))
             body.BodyId = parsedBodyId;
         AttachPendingLocalStations(body, systemAddress);
@@ -305,13 +316,16 @@ internal sealed partial class TelemetryStateEngine
                     _activeExoSampleCoords.Clear();
                     _state.ExobiologyTracker = null;
 
-                    string exoKey = $"{id}:{rawSpecies ?? species ?? rawGenus ?? genusName ?? "organic"}";
-                    if (_unsoldExobiologyKeys.Add(exoKey))
+                    string rawSp = rawSpecies ?? species ?? rawGenus ?? genusName ?? "organic";
+                    string exoKey = $"{id}:{rawSp}";
+                    if (!_unsoldExobiologyByKey.ContainsKey(exoKey))
                     {
                         bool firstFootfall = body.WasFootfalled.HasValue
                             ? !body.WasFootfalled.Value
                             : (body.WasDiscovered == false || body.WasMapped == false);
-                        _state.UnsoldExobiologyCredits += ExobiologyPredictor.EstimateSpeciesCredits(lookupKey, firstFootfall);
+                        long credits = ExobiologyPredictor.EstimateSpeciesCredits(lookupKey, firstFootfall);
+                        _unsoldExobiologyByKey[exoKey] = (systemName, rawSp, credits);
+                        _state.UnsoldExobiologyCredits = _unsoldExobiologyByKey.Values.Sum(static v => v.Credits);
                     }
                 }
             }
@@ -326,8 +340,8 @@ internal sealed partial class TelemetryStateEngine
             body.EstimatedCredits is long estCredits &&
             estCredits > 0)
         {
-            _unsoldCartographyByBody[id] = estCredits;
-            _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Sum();
+            _unsoldCartographyByBody[id] = (systemName, estCredits);
+            _state.UnsoldCartographyCredits = _unsoldCartographyByBody.Values.Sum(static v => v.Credits);
         }
         _explorationBodiesChanged = true;
     }
@@ -358,7 +372,8 @@ internal sealed partial class TelemetryStateEngine
             return true;
 
         if (name.Contains("Belt Cluster", StringComparison.OrdinalIgnoreCase) ||
-            name.EndsWith(" Belt", StringComparison.OrdinalIgnoreCase))
+            name.EndsWith(" Belt", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith(" Ring", StringComparison.OrdinalIgnoreCase))
             return true;
 
         return false;
@@ -451,11 +466,7 @@ internal sealed partial class TelemetryStateEngine
         if (bodyId.HasValue && _explorationBodies.TryGetValue($"{systemAddress}:{bodyId.Value}", out var byId))
             target = byId;
         if (target is null && !string.IsNullOrWhiteSpace(bodyName))
-        {
-            target = _explorationBodies.Values.FirstOrDefault(b =>
-                string.Equals(b.SystemName, systemName, StringComparison.OrdinalIgnoreCase) &&
-                AreEquivalentBodyNames(systemName, b.BodyName, bodyName));
-        }
+            TryFindExplorationBodyByName(systemName, bodyName, out _, out target);
 
         if (target is not null && !target.Stations.Contains(stationName, StringComparer.OrdinalIgnoreCase))
         {
@@ -513,12 +524,16 @@ internal sealed partial class TelemetryStateEngine
         if (t.Contains("Herbig", StringComparison.OrdinalIgnoreCase)) return "AeBe";
         if (t.Contains("Carbon", StringComparison.OrdinalIgnoreCase) || t.StartsWith("C-", StringComparison.OrdinalIgnoreCase)) return "C";
 
-        if (t.Contains("Star", StringComparison.OrdinalIgnoreCase) ||
-            t.Contains("dwarf", StringComparison.OrdinalIgnoreCase) ||
-            t.Contains("giant", StringComparison.OrdinalIgnoreCase) && !t.Contains("Gas giant", StringComparison.OrdinalIgnoreCase))
+        if ((t.Contains("Star", StringComparison.OrdinalIgnoreCase) ||
+             t.Contains("dwarf", StringComparison.OrdinalIgnoreCase) ||
+             t.Contains("giant", StringComparison.OrdinalIgnoreCase)) &&
+            !t.Contains("Gas giant", StringComparison.OrdinalIgnoreCase) &&
+            !t.Contains("Water giant", StringComparison.OrdinalIgnoreCase))
         {
             int spaceIdx = t.IndexOf(' ');
             string firstToken = (spaceIdx > 0 ? t[..spaceIdx] : t).Trim().ToUpperInvariant();
+            if (firstToken.EndsWith("-TYPE", StringComparison.Ordinal))
+                firstToken = firstToken[..^5];
             if (firstToken is "O" or "B" or "A" or "F" or "G" or "K" or "M" or "L" or "T" or "Y" or "S" or "MS" or "CN" or "CJ")
                 return firstToken;
             if (firstToken.Length == 2 && firstToken[0] is 'D' or 'W' or 'C')
@@ -529,13 +544,125 @@ internal sealed partial class TelemetryStateEngine
         return null;
     }
 
+    private static string NormalizeExplorationBodyName(string systemName, string bodyName)
+    {
+        if (string.IsNullOrWhiteSpace(systemName) ||
+            bodyName.Length != systemName.Length + 2 ||
+            !bodyName.StartsWith(systemName, StringComparison.OrdinalIgnoreCase))
+        {
+            return bodyName;
+        }
+        return (bodyName[^2] == ' ' && (bodyName[^1] == 'A' || bodyName[^1] == 'a'))
+            ? systemName
+            : bodyName;
+    }
+
     private static bool AreEquivalentBodyNames(string systemName, string nameA, string nameB)
     {
         if (string.Equals(nameA, nameB, StringComparison.OrdinalIgnoreCase))
             return true;
-        string sysWithA = $"{systemName} A";
-        return (string.Equals(nameA, systemName, StringComparison.OrdinalIgnoreCase) && string.Equals(nameB, sysWithA, StringComparison.OrdinalIgnoreCase)) ||
-               (string.Equals(nameB, systemName, StringComparison.OrdinalIgnoreCase) && string.Equals(nameA, sysWithA, StringComparison.OrdinalIgnoreCase));
+        return string.Equals(
+            NormalizeExplorationBodyName(systemName, nameA),
+            NormalizeExplorationBodyName(systemName, nameB),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool TryFindExplorationBodyByName(
+        string systemName,
+        string bodyName,
+        out string? key,
+        out ExplorationBodyItem? body)
+    {
+        var nameKey = new ExplorationBodyNameKey(systemName, NormalizeExplorationBodyName(systemName, bodyName));
+        if (_explorationBodiesByNormName.TryGetValue(nameKey, out string? existingKey) &&
+            _explorationBodies.TryGetValue(existingKey, out var existingBody))
+        {
+            key = existingKey;
+            body = existingBody;
+            return true;
+        }
+        key = null;
+        body = null;
+        return false;
+    }
+
+    private void IndexExplorationBody(string key, ExplorationBodyItem body)
+    {
+        if (!string.IsNullOrWhiteSpace(body.SystemName) && !string.IsNullOrWhiteSpace(body.BodyName))
+            _explorationBodiesByNormName[new ExplorationBodyNameKey(body.SystemName, NormalizeExplorationBodyName(body.SystemName, body.BodyName))] = key;
+    }
+
+    private void UnindexExplorationBody(string key, ExplorationBodyItem body)
+    {
+        if (string.IsNullOrWhiteSpace(body.SystemName) || string.IsNullOrWhiteSpace(body.BodyName))
+            return;
+        var nk = new ExplorationBodyNameKey(body.SystemName, NormalizeExplorationBodyName(body.SystemName, body.BodyName));
+        if (_explorationBodiesByNormName.TryGetValue(nk, out string? mapped) &&
+            string.Equals(mapped, key, StringComparison.OrdinalIgnoreCase))
+            _explorationBodiesByNormName.Remove(nk);
+    }
+
+    private void UpdateExplorationBodyIdentity(ExplorationBodyItem body, string systemName, string bodyName)
+    {
+        if (string.Equals(body.SystemName, systemName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(body.BodyName, bodyName, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        UnindexExplorationBody(body.Id, body);
+        body.SystemName = systemName;
+        body.BodyName = bodyName;
+        IndexExplorationBody(body.Id, body);
+    }
+
+    private void RenameExplorationBodyKey(string oldKey, string newKey, ExplorationBodyItem body)
+    {
+        if (_explorationBodies.TryGetValue(oldKey, out var cur))
+            UnindexExplorationBody(oldKey, cur);
+        _explorationBodies.Remove(oldKey);
+        _explorationBodies[newKey] = body;
+        _explorationBodyOrder.Enqueue(newKey);
+        IndexExplorationBody(newKey, body);
+        TrimExplorationBodyCache();
+    }
+
+    private void AddOrReplaceExplorationBody(string key, ExplorationBodyItem body)
+    {
+        if (_explorationBodies.TryGetValue(key, out var prev))
+            UnindexExplorationBody(key, prev);
+        _explorationBodies[key] = body;
+        _explorationBodyOrder.Enqueue(key);
+        IndexExplorationBody(key, body);
+        TrimExplorationBodyCache();
+    }
+
+    private void RemoveExplorationBody(string key)
+    {
+        if (_explorationBodies.Remove(key, out var removed))
+            UnindexExplorationBody(key, removed);
+    }
+
+    private void TrimExplorationBodyCache()
+    {
+        if (_explorationBodies.Count <= 2000 && _explorationBodyOrder.Count <= 2500)
+            return;
+
+        int maxDrain = _explorationBodyOrder.Count;
+        while ((_explorationBodies.Count > 2000 || _explorationBodyOrder.Count > 2500) && maxDrain-- > 0 && _explorationBodyOrder.Count > 0)
+        {
+            string candidateKey = _explorationBodyOrder.Dequeue();
+            if (!_explorationBodies.TryGetValue(candidateKey, out var item))
+                continue;
+            if (!string.Equals(item.Id, candidateKey, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!string.IsNullOrWhiteSpace(_state.CurrentSystem) &&
+                string.Equals(item.SystemName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
+                _explorationBodies.Count > 2000)
+            {
+                _explorationBodyOrder.Enqueue(candidateKey);
+                continue;
+            }
+            RemoveExplorationBody(candidateKey);
+        }
     }
 
     public bool SyncEdsmSystemBodies(string systemName, string? systemAddress, IReadOnlyList<SpanshBodySummary> bodies)
@@ -546,7 +673,9 @@ internal sealed partial class TelemetryStateEngine
         if (!string.Equals(_state.CurrentSystem, systemName, StringComparison.OrdinalIgnoreCase))
             return false;
 
-        string sysAddr = !string.IsNullOrWhiteSpace(systemAddress) ? systemAddress : (_state.SystemAddress ?? systemName);
+        string sysAddr = !string.IsNullOrWhiteSpace(systemAddress)
+            ? systemAddress
+            : (!string.IsNullOrWhiteSpace(_state.SystemAddress) ? _state.SystemAddress : systemName);
         bool addedAny = false;
         foreach (var eb in bodies)
         {
@@ -555,15 +684,13 @@ internal sealed partial class TelemetryStateEngine
 
             bool alreadyExists =
                 (eb.BodyId.HasValue && _explorationBodies.ContainsKey($"{sysAddr}:{eb.BodyId.Value}")) ||
-                _explorationBodies.Values.Any(b =>
-                    string.Equals(b.SystemName, systemName, StringComparison.OrdinalIgnoreCase) &&
-                    AreEquivalentBodyNames(systemName, b.BodyName, eb.Name));
+                TryFindExplorationBodyByName(systemName, eb.Name, out _, out _);
             if (alreadyExists)
                 continue;
 
             string? starCode = ExtractStarCodeFromExternalType(eb.Type);
             string key = eb.BodyId.HasValue ? $"{sysAddr}:{eb.BodyId.Value}" : $"{sysAddr}:edsm:{eb.Name}";
-            _explorationBodies[key] = new ExplorationBodyItem
+            var item = new ExplorationBodyItem
             {
                 Id = key,
                 BodyId = eb.BodyId,
@@ -579,9 +706,7 @@ internal sealed partial class TelemetryStateEngine
                 AtmosphereType = eb.AtmosphereType ?? "",
                 Rings = eb.HasRings ? new List<ExplorationRingItem> { new() { Name = "Ring" } } : new List<ExplorationRingItem>()
             };
-            _explorationBodyOrder.Enqueue(key);
-            while (_explorationBodyOrder.Count > 2000)
-                _explorationBodies.Remove(_explorationBodyOrder.Dequeue());
+            AddOrReplaceExplorationBody(key, item);
             addedAny = true;
         }
 
@@ -598,14 +723,13 @@ internal sealed partial class TelemetryStateEngine
         if (snapshot is not null)
         {
             string checkSysAddr = snapshot.Id64.ToString(CultureInfo.InvariantCulture);
-            string checkSysName = !string.IsNullOrWhiteSpace(snapshot.Name) ? snapshot.Name : _state.CurrentSystem;
+            bool addrMatches = !string.IsNullOrWhiteSpace(_state.SystemAddress) &&
+                string.Equals(_state.SystemAddress, checkSysAddr, StringComparison.Ordinal);
+            bool nameMatches = !string.IsNullOrWhiteSpace(snapshot.Name) &&
+                string.Equals(_state.CurrentSystem, snapshot.Name, StringComparison.OrdinalIgnoreCase);
 
-            if (!string.IsNullOrWhiteSpace(_state.SystemAddress) &&
-                !string.Equals(_state.SystemAddress, checkSysAddr, StringComparison.Ordinal) &&
-                !string.Equals(_state.CurrentSystem, checkSysName, StringComparison.OrdinalIgnoreCase))
-            {
+            if (!string.IsNullOrWhiteSpace(_state.SystemAddress) && !addrMatches && !nameMatches)
                 return false;
-            }
         }
 
         var staleKeys = _explorationBodies
@@ -613,7 +737,7 @@ internal sealed partial class TelemetryStateEngine
             .Select(static kv => kv.Key)
             .ToList();
         foreach (string key in staleKeys)
-            _explorationBodies.Remove(key);
+            RemoveExplorationBody(key);
         if (staleKeys.Count > 0 && _explorationBodyOrder.Count > 0)
         {
             var staleSet = new HashSet<string>(staleKeys, StringComparer.OrdinalIgnoreCase);
@@ -672,15 +796,9 @@ internal sealed partial class TelemetryStateEngine
 
             ExplorationBodyItem? existing = null;
             if (sb.BodyId.HasValue && _explorationBodies.TryGetValue($"{sysAddr}:{sb.BodyId.Value}", out var byId))
-            {
                 existing = byId;
-            }
             else
-            {
-                existing = _explorationBodies.Values.FirstOrDefault(b =>
-                    string.Equals(b.SystemName, sysName, StringComparison.OrdinalIgnoreCase) &&
-                    AreEquivalentBodyNames(sysName, b.BodyName, sb.Name));
-            }
+                TryFindExplorationBodyByName(sysName, sb.Name, out _, out existing);
 
             string? starCode = ExtractStarCodeFromExternalType(sb.Type);
             if (existing is not null)
@@ -755,10 +873,7 @@ internal sealed partial class TelemetryStateEngine
                 if (sb.Parents is { Count: > 0 })
                     ApplyParentsHierarchy(item, sb.Parents);
                 AttachPendingLocalStations(item, sysAddr);
-                _explorationBodies[key] = item;
-                _explorationBodyOrder.Enqueue(key);
-                while (_explorationBodyOrder.Count > 2000)
-                    _explorationBodies.Remove(_explorationBodyOrder.Dequeue());
+                AddOrReplaceExplorationBody(key, item);
             }
         }
 
@@ -769,6 +884,9 @@ internal sealed partial class TelemetryStateEngine
 
     public bool TryMarkExplorationHistoryRequested(string systemAddress) =>
         _explorationHistoryResolvedSystems.Add(systemAddress);
+
+    public void ClearExplorationHistoryRequested(string systemAddress) =>
+        _explorationHistoryResolvedSystems.Remove(systemAddress);
 
     public bool CompleteExplorationHistoryRestore(
         string systemAddress,

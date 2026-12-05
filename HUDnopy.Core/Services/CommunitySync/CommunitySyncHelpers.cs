@@ -11,6 +11,7 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -31,8 +32,11 @@ internal static class CommunitySyncHelpers
         "ActiveFine", "CockpitBreach", "BoostUsed", "FuelLevel", "FuelUsed", "JumpDist",
         "Latitude", "Longitude", "Wanted", "MyReputation", "SquadronFaction",
         "HappiestSystem", "HomeSystem", "VoucherAmount", "IsNewEntry", "NewTraitsDiscovered",
-        "Taxi", "Multicrew", "InSRV", "OnFoot"
+        "Taxi", "Multicrew", "InSRV", "OnFoot", "Progress"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsRetryableHttpStatus(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable;
 
     internal static string CleanCommanderName(string configured, string fallback)
     {

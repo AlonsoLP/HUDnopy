@@ -20,11 +20,11 @@ export function formatNumber(n) {
 }
 
 export function formatText(template, ...args) {
-  let out = String(template ?? '');
-  for (let i = 0; i < args.length; i++) {
-    out = out.replaceAll(`{${i}}`, String(args[i] ?? ''));
-  }
-  return out;
+  return String(template ?? '').replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? ''));
+}
+
+export function isValidCssHexColor(val) {
+  return typeof val === 'string' && /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(val.trim());
 }
 
 
@@ -129,13 +129,25 @@ export function escapeHtml(value) {
 export function switchTab(tabId, btn) {
   document.querySelectorAll('.tab-view').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('nav.tabs button').forEach(el => el.classList.remove('active'));
-  document.getElementById('tab-' + tabId).classList.add('active');
-  btn.classList.add('active');
-  const sections = [...document.querySelectorAll(`#tab-${tabId} .module-section`)];
-  sections.forEach((section, index) => {
-    section.classList.toggle('active', index === 0);
-  });
-  state.activeSectionByTab.set(`tab-${tabId}`, sections[0]?.dataset.sectionTitle || null);
+  const targetTabEl = document.getElementById('tab-' + tabId);
+  if (!targetTabEl) return;
+  targetTabEl.classList.add('active');
+  if (btn) btn.classList.add('active');
+  const sections = [...targetTabEl.querySelectorAll('.module-section')];
+  const key = `tab-${tabId}`;
+  const remembered = state.activeSectionByTab.get(key);
+  const validRemembered = remembered && sections.some(s => s.dataset.sectionTitle === remembered);
+  if (!validRemembered) {
+    const firstTitle = sections[0]?.dataset.sectionTitle || null;
+    state.activeSectionByTab.set(key, firstTitle);
+    sections.forEach((section, index) => {
+      section.classList.toggle('active', index === 0);
+    });
+  } else {
+    sections.forEach(section => {
+      section.classList.toggle('active', section.dataset.sectionTitle === remembered);
+    });
+  }
   updateSectionTabs();
 }
 
@@ -251,44 +263,50 @@ export function updateFilterCategories(id, entries) {
 
 
 export async function postWebJson(url, payload) {
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload ?? {})
-  });
-  if (resp.status === 401) {
-    location.replace('/login');
-    return { ok: false, success: false, message: 'HTTP 401' };
-  }
-  let data = null;
   try {
-    data = await resp.json();
-  } catch {
-    data = { ok: false, success: false, message: `HTTP ${resp.status}` };
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? {})
+    });
+    if (resp.status === 401) {
+      location.replace('/login');
+      return { ok: false, success: false, message: 'HTTP 401' };
+    }
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch {
+      data = { ok: false, success: false, message: `HTTP ${resp.status}` };
+    }
+    if (!resp.ok) {
+      showToast(`⚠ ${data?.message || ('HTTP ' + resp.status)}`);
+    }
+    return data;
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    showToast(`⚠ ${msg}`);
+    return { ok: false, success: false, message: msg };
   }
-  if (!resp.ok) {
-    showToast(`⚠ ${data?.message || ('HTTP ' + resp.status)}`);
-  }
-  return data;
 }
 
 
 export function openWebInaraCurrentSystem() {
   const sys = state.lastPayload?.state?.CurrentSystem;
   if (!sys) return;
-  window.open(`https://inara.cz/elite/starsystem/?search=${encodeURIComponent(sys)}`, '_blank', 'noopener');
+  window.open(`https://inara.cz/elite/starsystem/?search=${encodeURIComponent(sys)}`, '_blank', 'noopener,noreferrer');
 }
 
 
 
-export async function runWebTableQuery(url, statusId, tbodyId, loadingText, itemsKey, rowHtmlFn, statusFormatter) {
+export async function runWebTableQuery(url, statusId, tbodyId, loadingText, itemsKey, rowBuilder, statusFormatter) {
   const status = document.getElementById(statusId);
   const tbody = document.getElementById(tbodyId);
   const seqKey = tbodyId || statusId;
   const mySeq = (state.webTableQuerySeqByTarget.get(seqKey) || 0) + 1;
   state.webTableQuerySeqByTarget.set(seqKey, mySeq);
   if (status) status.textContent = loadingText;
-  if (tbody) tbody.innerHTML = '';
+  if (tbody) tbody.replaceChildren();
   try {
     const resp = await fetch(url);
     const data = await safeReadJson(resp);
@@ -303,7 +321,11 @@ export async function runWebTableQuery(url, statusId, tbodyId, loadingText, item
     if (status) status.textContent = statusFormatter ? statusFormatter(data) : (data.message || '');
     const items = data[itemsKey];
     if (tbody && Array.isArray(items)) {
-      tbody.innerHTML = items.map(rowHtmlFn).join('');
+      if (Array.isArray(rowBuilder)) {
+        renderTableRows(tbodyId, items, rowBuilder, '');
+      } else {
+        tbody.innerHTML = items.map(rowBuilder).join('');
+      }
       const wrap = tbody.closest('.table-scroll');
       if (wrap) wrap.hidden = items.length === 0;
     }
@@ -331,10 +353,10 @@ export function ensureWebVizBars(containerId, count) {
   if (!host || host.children.length === count) return;
   const html = [];
   for (let i = 0; i < count; i++) {
-    const peak = 14 + Math.round(16 * Math.abs(Math.sin(i * 0.72 + 0.5)));
+    const scale = (0.45 + 0.52 * Math.abs(Math.sin(i * 0.72 + 0.5))).toFixed(2);
     const delay = ((i * 0.08) % 0.75).toFixed(2);
     const dur = (0.55 + (i % 5) * 0.11).toFixed(2);
-    html.push(`<span class="audio-viz-bar" style="--eq-peak:${peak}px;animation-delay:-${delay}s;animation-duration:${dur}s;"></span>`);
+    html.push(`<span class="audio-viz-bar" style="--eq-scale:${scale};animation-delay:-${delay}s;animation-duration:${dur}s;"></span>`);
   }
   host.innerHTML = html.join('');
 }
@@ -396,7 +418,7 @@ export function initWebInputConstraints() {
     const max = maxAttr !== undefined && maxAttr !== '' ? Number(maxAttr) : NaN;
 
     input.addEventListener('keydown', e => {
-      if (e.ctrlKey || e.metaKey || e.altKey || navKeys.has(e.key) || e.key === 'Unidentified') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || navKeys.has(e.key) || e.key === 'Unidentified' || e.key.length > 1) return;
       const start = input.selectionStart ?? input.value.length;
       const end = input.selectionEnd ?? input.value.length;
       const candidate = input.value.slice(0, start) + e.key + input.value.slice(end);

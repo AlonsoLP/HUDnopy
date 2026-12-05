@@ -7,6 +7,7 @@
 // Description: Compact telemetry header projection shared between desktop and web interfaces.
 // -----------------------------------------------------------------------------
 
+using System.Collections.Frozen;
 using System.Globalization;
 using HUDnopy.Localization;
 
@@ -32,6 +33,58 @@ public static class HeaderTelemetry
         "system", "credits", "hullShield", "fuel", "cargo", "pips",
         "location", "route", "jumps", "target", "missions", "unsold", "utcClock", "radio"
     ];
+
+    public static readonly FrozenSet<string> ValidIds = Ids.ToFrozenSet(StringComparer.Ordinal);
+
+    [Flags]
+    private enum HeaderModuleMask : uint
+    {
+        None = 0,
+        System = 1 << 0,
+        Credits = 1 << 1,
+        HullShield = 1 << 2,
+        Fuel = 1 << 3,
+        Cargo = 1 << 4,
+        Pips = 1 << 5,
+        Location = 1 << 6,
+        Route = 1 << 7,
+        Jumps = 1 << 8,
+        Target = 1 << 9,
+        Missions = 1 << 10,
+        Unsold = 1 << 11,
+        UtcClock = 1 << 12,
+        Radio = 1 << 13
+    }
+
+    private static HeaderModuleMask BuildEnabledMask(List<string>? configuredModules)
+    {
+        if (configuredModules is null || configuredModules.Count == 0)
+            return HeaderModuleMask.None;
+
+        var mask = HeaderModuleMask.None;
+        foreach (string id in configuredModules)
+        {
+            mask |= id switch
+            {
+                "system" => HeaderModuleMask.System,
+                "credits" => HeaderModuleMask.Credits,
+                "hullShield" or "hull" or "shield" => HeaderModuleMask.HullShield,
+                "fuel" => HeaderModuleMask.Fuel,
+                "cargo" => HeaderModuleMask.Cargo,
+                "pips" => HeaderModuleMask.Pips,
+                "location" => HeaderModuleMask.Location,
+                "route" => HeaderModuleMask.Route,
+                "jumps" => HeaderModuleMask.Jumps,
+                "target" => HeaderModuleMask.Target,
+                "missions" => HeaderModuleMask.Missions,
+                "unsold" => HeaderModuleMask.Unsold,
+                "utcClock" => HeaderModuleMask.UtcClock,
+                "radio" => HeaderModuleMask.Radio,
+                _ => HeaderModuleMask.None
+            };
+        }
+        return mask;
+    }
 
     public static IReadOnlyList<HeaderModule> Present(
         ShipState state,
@@ -66,14 +119,14 @@ public static class HeaderTelemetry
             ? Math.Clamp(state.CargoUsed / (double)state.CargoCapacity * 100.0, 0, 100)
             : 0;
         string cargoSummary = state.CargoCapacity > 0
-            ? $"{state.CargoUsed} / {state.CargoCapacity} T ({cargoPct:0}%)"
-            : hasSession ? $"{state.CargoUsed} T" : "---";
+            ? string.Create(culture, $"{state.CargoUsed} / {state.CargoCapacity} T ({cargoPct:0}%)")
+            : hasSession ? string.Create(culture, $"{state.CargoUsed} T") : "---";
 
         string pipSysLbl = dashboard["pipSys"];
         string pipEngLbl = dashboard["pipEng"];
         string pipWepLbl = dashboard["pipWep"];
         string pipsSummary = state.HasStatusTelemetry
-            ? $"{pipSysLbl} {state.PipsSys:0.#} · {pipEngLbl} {state.PipsEng:0.#} · {pipWepLbl} {state.PipsWep:0.#}"
+            ? string.Create(culture, $"{pipSysLbl} {state.PipsSys:0.#} · {pipEngLbl} {state.PipsEng:0.#} · {pipWepLbl} {state.PipsWep:0.#}")
             : "---";
         string pipsData = string.Create(CultureInfo.InvariantCulture,
             $"{Math.Clamp(state.PipsSys, 0, 4):0.#}|{Math.Clamp(state.PipsEng, 0, 4):0.#}|{Math.Clamp(state.PipsWep, 0, 4):0.#}|{pipSysLbl}|{pipEngLbl}|{pipWepLbl}");
@@ -92,7 +145,9 @@ public static class HeaderTelemetry
 
         int remainingJumps = state.NavRoute.Count == 0
             ? 0
-            : (currentRouteIdx >= 0 ? Math.Max(0, state.NavRoute.Count - 1 - currentRouteIdx) : state.NavRoute.Count);
+            : (currentRouteIdx >= 0
+                ? Math.Max(0, state.NavRoute.Count - 1 - currentRouteIdx)
+                : Math.Max(0, state.NavRoute.Count - 1));
         string route = remainingJumps > 0
             ? state.NavRoute[^1].StarSystem
             : "---";
@@ -119,46 +174,44 @@ public static class HeaderTelemetry
             : unsoldTotal >= 1_000 ? $"{(unsoldTotal / 1_000.0).ToString("0.#", culture)} K CR"
             : $"{unsoldTotal.ToString("N0", culture)} CR";
 
-        string utcClockText = $"{DateTime.UtcNow:HH:mm} UTC";
+        string utcClockText = string.Create(CultureInfo.InvariantCulture, $"{DateTime.UtcNow:HH:mm} UTC");
         string radioText = !string.IsNullOrWhiteSpace(radioNowPlaying) ? $"📻 {radioNowPlaying}" : "---";
 
-        bool hullShieldEnabled = config.HeaderModules.Contains("hullShield", StringComparer.Ordinal)
-            || config.HeaderModules.Contains("hull", StringComparer.Ordinal)
-            || config.HeaderModules.Contains("shield", StringComparer.Ordinal);
+        var enabled = BuildEnabledMask(config.HeaderModules);
 
         return
         [
             new HeaderModule("system", dashboard["currentSystem"], state.CurrentSystem,
-                config.HeaderModules.Contains("system", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.System) != 0),
             new HeaderModule("credits", dashboard["credits"], hasSession ? $"{state.Credits.ToString("N0", culture)} CR" : "--- CR",
-                config.HeaderModules.Contains("credits", StringComparer.Ordinal)),
-            new HeaderModule("hullShield", dashboard["hullShield"], hullShieldSummary, hullShieldEnabled,
+                (enabled & HeaderModuleMask.Credits) != 0),
+            new HeaderModule("hullShield", dashboard["hullShield"], hullShieldSummary, (enabled & HeaderModuleMask.HullShield) != 0,
                 GaugeKind: "hullShield", Percent: hullPct, SecondaryActive: state.HasShieldTelemetry && state.ShieldsUp, ModeTag: modeTag),
             new HeaderModule("fuel", dashboard["fuel"], fuel,
-                config.HeaderModules.Contains("fuel", StringComparer.Ordinal),
+                (enabled & HeaderModuleMask.Fuel) != 0,
                 GaugeKind: "fuel", Percent: fuelPct, SecondaryActive: state.HasFuelCapacity && state.FuelMax > 0),
             new HeaderModule("cargo", dashboard["headerCargo"], cargoSummary,
-                config.HeaderModules.Contains("cargo", StringComparer.Ordinal),
+                (enabled & HeaderModuleMask.Cargo) != 0,
                 GaugeKind: "cargo", Percent: cargoPct, SecondaryActive: state.CargoCapacity > 0),
             new HeaderModule("pips", dashboard["headerPips"], pipsSummary,
-                config.HeaderModules.Contains("pips", StringComparer.Ordinal),
+                (enabled & HeaderModuleMask.Pips) != 0,
                 GaugeKind: "pips", Percent: 0, SecondaryActive: state.HasStatusTelemetry, ModeTag: pipsData),
             new HeaderModule("location", dashboard["currentLocation"], location,
-                config.HeaderModules.Contains("location", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.Location) != 0),
             new HeaderModule("route", dashboard["destination"], route,
-                config.HeaderModules.Contains("route", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.Route) != 0),
             new HeaderModule("jumps", dashboard["headerJumps"], jumpsText,
-                config.HeaderModules.Contains("jumps", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.Jumps) != 0),
             new HeaderModule("target", dashboard["headerTarget"], targetText,
-                config.HeaderModules.Contains("target", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.Target) != 0),
             new HeaderModule("missions", dashboard["headerMissions"], missionsText,
-                config.HeaderModules.Contains("missions", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.Missions) != 0),
             new HeaderModule("unsold", dashboard["headerUnsold"], unsoldText,
-                config.HeaderModules.Contains("unsold", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.Unsold) != 0),
             new HeaderModule("utcClock", dashboard["headerUtcClock"], utcClockText,
-                config.HeaderModules.Contains("utcClock", StringComparer.Ordinal)),
+                (enabled & HeaderModuleMask.UtcClock) != 0),
             new HeaderModule("radio", dashboard["headerRadio"], radioText,
-                config.HeaderModules.Contains("radio", StringComparer.Ordinal))
+                (enabled & HeaderModuleMask.Radio) != 0)
         ];
     }
 }

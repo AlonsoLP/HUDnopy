@@ -20,6 +20,7 @@ import {
   changeWebRadioStation,
   initWebPwaTools,
   playWebRadioPreset,
+  previewWebRadioVolume,
   setWebRadioDsp,
   setWebRadioSleep,
   setWebRadioVolume,
@@ -38,6 +39,7 @@ import {
 import {
   connectWs,
   fetchInitialState,
+  initWsConnectivityListeners,
   sendCmd,
   unregisterLegacyServiceWorkers
 } from './js/ws.js';
@@ -67,6 +69,7 @@ import {
   fetchWebNearestDssa,
   findWebWishlistTrader,
   importWebSpanshCsv,
+  initOperationsListeners,
   lookupWebGalpedia,
   onWebJournalHistoryChange,
   onWebServiceHealthStripKeydown,
@@ -220,7 +223,8 @@ const CHANGE_ACTIONS = {
 };
 
 const INPUT_ACTIONS = {
-  'ship-locker-filter': () => renderWebShipLockerFilter()
+  'ship-locker-filter': () => renderWebShipLockerFilter(),
+  'preview-radio-volume': el => previewWebRadioVolume(el.value)
 };
 
 const ENTER_ACTIONS = {
@@ -301,11 +305,13 @@ function bootstrap() {
   initWebInputConstraints();
   initAvionicsListeners();
   initDetailPopupListeners();
+  initOperationsListeners();
   initMicrophoneDeviceListener();
   bindDelegatedEvents();
   bindFilterListeners();
   updateSectionTabs();
   checkWebMicrophoneAvailability();
+  initWsConnectivityListeners();
   fetchInitialState();
   connectWs();
   setTimeout(() => { document.body.classList.add('localized'); }, 4000);

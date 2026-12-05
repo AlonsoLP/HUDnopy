@@ -39,6 +39,9 @@ public sealed class AlertSoundService : IDisposable
     private volatile bool _disposed;
     private readonly SoundLibrary _library;
     private readonly Dictionary<string, SoundProfile> _profiles;
+    private readonly Lock _playbacksLock = new();
+    private readonly HashSet<Action> _activeDisposers = new();
+    private int _activePlaybackCount;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _synthesizedWaveCache =
         new(StringComparer.OrdinalIgnoreCase);
     private SoundCatalog _soundCatalog = new([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), []);
@@ -76,7 +79,8 @@ public sealed class AlertSoundService : IDisposable
         string[] retiredAutomaticProfiles = { "AutoCombat", "AutoTransport", "AutoExploration" };
         foreach (var preference in configService.Current.AlertPreferences.Values)
         {
-            if (retiredAutomaticProfiles.Contains(preference.SoundProfile, StringComparer.OrdinalIgnoreCase) ||
+            if (string.IsNullOrWhiteSpace(preference.SoundProfile) ||
+                retiredAutomaticProfiles.Contains(preference.SoundProfile, StringComparer.OrdinalIgnoreCase) ||
                 (!_profiles.ContainsKey(preference.SoundProfile) &&
                  !preference.SoundProfile.StartsWith(FileProfilePrefix, StringComparison.OrdinalIgnoreCase)))
             {
@@ -147,6 +151,15 @@ public sealed class AlertSoundService : IDisposable
             return;
         _disposed = true;
         _alertService.AlertTriggered -= OnAlertTriggered;
+
+        Action[] disposers;
+        lock (_playbacksLock)
+        {
+            disposers = _activeDisposers.ToArray();
+            _activeDisposers.Clear();
+        }
+        foreach (var disposeAction in disposers)
+            disposeAction();
     }
 
     private void Play(string alertId, AlertSeverity severity, string? selectedProfile)
@@ -156,6 +169,16 @@ public sealed class AlertSoundService : IDisposable
         double volume = AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "alerts");
         if (volume <= 0.001)
             return;
+
+        while (true)
+        {
+            int cur = Volatile.Read(ref _activePlaybackCount);
+            if (cur >= 4)
+                return;
+            if (Interlocked.CompareExchange(ref _activePlaybackCount, cur + 1, cur) == cur)
+                break;
+        }
+
         _ = Task.Run(() =>
         {
             Stream? stream = null;
@@ -164,18 +187,38 @@ public sealed class AlertSoundService : IDisposable
             int disposed = 0;
             string profileName = selectedProfile ?? "Auto";
 
+            Action? disposeSelf = null;
             void DisposePlayback()
             {
                 if (Interlocked.Exchange(ref disposed, 1) != 0)
                     return;
 
+                if (disposeSelf is not null)
+                {
+                    lock (_playbacksLock)
+                        _activeDisposers.Remove(disposeSelf);
+                }
+                Interlocked.Decrement(ref _activePlaybackCount);
+
+                try { output?.Stop(); } catch { }
                 try { output?.Dispose(); } catch { }
                 try { reader?.Dispose(); } catch { }
                 try { stream?.Dispose(); } catch { }
             }
+            disposeSelf = DisposePlayback;
 
             try
             {
+                lock (_playbacksLock)
+                {
+                    if (_disposed)
+                    {
+                        DisposePlayback();
+                        return;
+                    }
+                    _activeDisposers.Add(disposeSelf);
+                }
+
                 if (selectedProfile?.StartsWith(FileProfilePrefix, StringComparison.OrdinalIgnoreCase) == true)
                 {
                     if (!_soundCatalog.Files.TryGetValue(selectedProfile, out string? path))
@@ -192,10 +235,18 @@ public sealed class AlertSoundService : IDisposable
                     stream = CreateWaveStream(profile);
                     reader = new WaveFileReader(stream);
                 }
-                output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80, deviceId: _configService.Current.AudioAlertsOutputDeviceId);
+
+                if (_disposed)
+                {
+                    DisposePlayback();
+                    return;
+                }
+
+                var source = new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = (float)volume };
+                output = AudioPlaybackHelper.CreateAndInitOutputPlayer(source, latencyMs: 80, deviceId: _configService.Current.AudioAlertsOutputDeviceId);
                 output.PlaybackStopped += (_, eventArgs) =>
                 {
-                    if (eventArgs.Exception is not null)
+                    if (eventArgs.Exception is not null && !_disposed)
                     {
                         string language = _configService.Current.InterfaceLanguage;
                         string msg = string.Format(SettingsTranslations.ForLanguage(language)["playbackStopped"],
@@ -206,17 +257,25 @@ public sealed class AlertSoundService : IDisposable
 
                     _ = Task.Run(DisposePlayback);
                 };
-                output.Init(new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = (float)volume });
+
+                if (_disposed)
+                {
+                    DisposePlayback();
+                    return;
+                }
                 output.Play();
             }
             catch (Exception exception)
             {
                 DisposePlayback();
-                string language = _configService.Current.InterfaceLanguage;
-                string msg = string.Format(SettingsTranslations.ForLanguage(language)["playbackError"],
-                    profileName, exception.Message);
-                AppDiagnosticsLogger.Warn("AlertSound", msg);
-                PlaybackFailed?.Invoke(msg);
+                if (!_disposed)
+                {
+                    string language = _configService.Current.InterfaceLanguage;
+                    string msg = string.Format(SettingsTranslations.ForLanguage(language)["playbackError"],
+                        profileName, exception.Message);
+                    AppDiagnosticsLogger.Warn("AlertSound", msg);
+                    PlaybackFailed?.Invoke(msg);
+                }
             }
         });
     }

@@ -73,6 +73,7 @@ public sealed partial class WhisperSttService : IDisposable
     private readonly HttpClient _http;
     private readonly HttpClient _localHttp;
     private readonly SemaphoreSlim _serverLock = new(1, 1);
+    private readonly SemaphoreSlim _inferenceLock = new(1, 1);
     private readonly Lock _serverProcLock = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private int _serverGeneration;
@@ -81,6 +82,8 @@ public sealed partial class WhisperSttService : IDisposable
     private string _loadedModelId = "";
     private string? _cachedExePath;
     private string? _cachedServerExePath;
+    private long _lastMissingCliTick;
+    private long _lastMissingServerTick;
     private volatile bool _disposed;
 
     [GeneratedRegex(@"\[[^\]]*\]|\([^\)]*\)", RegexOptions.CultureInvariant)]
@@ -97,35 +100,87 @@ public sealed partial class WhisperSttService : IDisposable
 
     public string RootDirectory => _rootDir;
 
+    private static bool IsValidWhisperBinary(string exePath)
+    {
+        if (!File.Exists(exePath))
+            return false;
+        string? dir = Path.GetDirectoryName(exePath);
+        if (string.IsNullOrEmpty(dir))
+            return false;
+        string fileName = Path.GetFileName(exePath);
+        if (fileName.Equals("main.exe", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("server.exe", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return File.Exists(Path.Combine(dir, "whisper.dll")) ||
+               File.Exists(Path.Combine(dir, "ggml.dll")) ||
+               File.Exists(Path.Combine(dir, "ggml-base.dll"));
+    }
+
     public string? FindExecutablePath()
     {
-        if (!string.IsNullOrEmpty(_cachedExePath) && File.Exists(_cachedExePath))
+        if (!string.IsNullOrEmpty(_cachedExePath) && IsValidWhisperBinary(_cachedExePath))
             return _cachedExePath;
 
-        if (!Directory.Exists(_rootDir))
+        long missingTick = Volatile.Read(ref _lastMissingCliTick);
+        if (missingTick != 0 && Environment.TickCount64 - missingTick < 5000)
             return null;
+
+        if (!Directory.Exists(_rootDir))
+        {
+            Volatile.Write(ref _lastMissingCliTick, Environment.TickCount64);
+            return null;
+        }
         foreach (string exeName in new[] { "whisper-cli.exe", "main.exe" })
         {
-            string? match = Directory.EnumerateFiles(_rootDir, exeName, SearchOption.AllDirectories).FirstOrDefault();
-            if (match is not null)
-                return _cachedExePath = match;
+            try
+            {
+                string? match = Directory.EnumerateFiles(_rootDir, exeName, SearchOption.AllDirectories)
+                    .FirstOrDefault(IsValidWhisperBinary);
+                if (match is not null)
+                {
+                    Volatile.Write(ref _lastMissingCliTick, 0);
+                    return _cachedExePath = match;
+                }
+            }
+            catch
+            {
+            }
         }
+        Volatile.Write(ref _lastMissingCliTick, Environment.TickCount64);
         return null;
     }
 
     public string? FindServerExecutablePath()
     {
-        if (!string.IsNullOrEmpty(_cachedServerExePath) && File.Exists(_cachedServerExePath))
+        if (!string.IsNullOrEmpty(_cachedServerExePath) && IsValidWhisperBinary(_cachedServerExePath))
             return _cachedServerExePath;
 
-        if (!Directory.Exists(_rootDir))
+        long missingTick = Volatile.Read(ref _lastMissingServerTick);
+        if (missingTick != 0 && Environment.TickCount64 - missingTick < 5000)
             return null;
+
+        if (!Directory.Exists(_rootDir))
+        {
+            Volatile.Write(ref _lastMissingServerTick, Environment.TickCount64);
+            return null;
+        }
         foreach (string exeName in new[] { "whisper-server.exe", "server.exe" })
         {
-            string? match = Directory.EnumerateFiles(_rootDir, exeName, SearchOption.AllDirectories).FirstOrDefault();
-            if (match is not null)
-                return _cachedServerExePath = match;
+            try
+            {
+                string? match = Directory.EnumerateFiles(_rootDir, exeName, SearchOption.AllDirectories)
+                    .FirstOrDefault(IsValidWhisperBinary);
+                if (match is not null)
+                {
+                    Volatile.Write(ref _lastMissingServerTick, 0);
+                    return _cachedServerExePath = match;
+                }
+            }
+            catch
+            {
+            }
         }
+        Volatile.Write(ref _lastMissingServerTick, Environment.TickCount64);
         return null;
     }
 
@@ -140,7 +195,30 @@ public sealed partial class WhisperSttService : IDisposable
     public bool IsModelInstalled(string modelId)
     {
         string path = GetModelPath(modelId);
-        return File.Exists(path) && new FileInfo(path).Length > 1_000_000;
+        return IsValidGgmlModelFile(path, minBytes: 1_000_000);
+    }
+
+    private static bool IsValidGgmlModelFile(string path, long minBytes)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return false;
+            var fi = new FileInfo(path);
+            if (fi.Length < minBytes)
+                return false;
+            Span<byte> magic = stackalloc byte[4];
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Read(magic) != 4)
+                return false;
+            uint hdr = BitConverter.ToUInt32(magic);
+            // Accept standard ggml ('lmgg'), ggmf ('fmgg'), or ggjt ('tjgg') magic headers.
+            return hdr is 0x67676d6c or 0x67676d66 or 0x67676a74;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static WhisperModelInfo ResolveModel(string? modelId) =>
@@ -151,11 +229,17 @@ public sealed partial class WhisperSttService : IDisposable
     /// <summary>
     /// Stops any running resident whisper-server.exe process and releases its RAM.
     /// </summary>
-    public void StopResidentServer()
+    public void StopResidentServer() => StopResidentServerCore(expectedGen: null);
+
+    private void StopResidentServerIfGeneration(int expectedGen) => StopResidentServerCore(expectedGen);
+
+    private void StopResidentServerCore(int? expectedGen)
     {
         Process? dead;
         lock (_serverProcLock)
         {
+            if (expectedGen.HasValue && _serverGeneration != expectedGen.Value)
+                return;
             _serverGeneration++;
             dead = _serverProcess;
             _serverProcess = null;
@@ -167,7 +251,10 @@ public sealed partial class WhisperSttService : IDisposable
             try
             {
                 if (!dead.HasExited)
+                {
                     dead.Kill(entireProcessTree: true);
+                    dead.WaitForExit(400);
+                }
             }
             catch { }
             try { dead.Dispose(); } catch { }
@@ -185,7 +272,10 @@ public sealed partial class WhisperSttService : IDisposable
         if (_disposed)
             return (false, "Whisper service is disposed.");
 
-        await _installLock.WaitAsync(ct);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var opCt = linkedCts.Token;
+
+        await _installLock.WaitAsync(opCt).ConfigureAwait(false);
         try
         {
             Directory.CreateDirectory(_rootDir);
@@ -194,21 +284,57 @@ public sealed partial class WhisperSttService : IDisposable
             if (!IsEngineInstalled())
             {
                 progress?.Report("Resolving latest Whisper.cpp Windows x64 release...");
-                string zipUrl = await ResolveWhisperZipUrlAsync(ct);
+                IReadOnlyList<string> candidateUrls = await ResolveWhisperZipUrlsAsync(opCt).ConfigureAwait(false);
                 progress?.Report("Downloading Whisper.cpp portable engine...");
                 string zipPath = Path.Combine(_rootDir, "whisper-bin-x64.zip");
                 string zipPartPath = zipPath + ".part";
+                string stagingDir = Path.Combine(_rootDir, $".staging_{Guid.NewGuid():N}");
                 try
                 {
-                    await DownloadFileAsync(zipUrl, zipPartPath, progress, "Engine", ct);
-                    File.Move(zipPartPath, zipPath, overwrite: true);
+                    Exception? lastDownloadEx = null;
+                    bool downloaded = false;
+                    foreach (string zipUrl in candidateUrls)
+                    {
+                        opCt.ThrowIfCancellationRequested();
+                        try
+                        {
+                            await DownloadFileAsync(zipUrl, zipPartPath, minBytes: 500_000, progress, "Engine", opCt).ConfigureAwait(false);
+                            File.Move(zipPartPath, zipPath, overwrite: true);
+                            downloaded = true;
+                            break;
+                        }
+                        catch (OperationCanceledException) when (opCt.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception dlEx)
+                        {
+                            lastDownloadEx = dlEx;
+                            AppDiagnosticsLogger.Warn("WhisperSttService", $"Engine download failed from '{zipUrl}': {dlEx.Message}");
+                            try { if (File.Exists(zipPartPath)) File.Delete(zipPartPath); } catch { }
+                        }
+                    }
+
+                    if (!downloaded)
+                        throw lastDownloadEx ?? new HttpRequestException("Unable to download Whisper.cpp binaries.");
+
+                    StopResidentServer();
                     progress?.Report("Extracting Whisper.cpp...");
-                    ZipFile.ExtractToDirectory(zipPath, _rootDir, overwriteFiles: true);
+                    await Task.Run(() =>
+                    {
+                        Directory.CreateDirectory(stagingDir);
+                        ZipFile.ExtractToDirectory(zipPath, stagingDir, overwriteFiles: true);
+                        MergeDirectoryContents(stagingDir, _rootDir);
+                    }, opCt).ConfigureAwait(false);
+
                     _cachedExePath = null;
                     _cachedServerExePath = null;
+                    Volatile.Write(ref _lastMissingCliTick, 0);
+                    Volatile.Write(ref _lastMissingServerTick, 0);
                 }
                 finally
                 {
+                    try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
                     try { if (File.Exists(zipPartPath)) File.Delete(zipPartPath); } catch { }
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                 }
@@ -222,7 +348,9 @@ public sealed partial class WhisperSttService : IDisposable
                 string tmpPath = modelPath + ".part";
                 try
                 {
-                    await DownloadFileAsync(model.DownloadUrl, tmpPath, progress, model.FileName, ct);
+                    await DownloadFileAsync(model.DownloadUrl, tmpPath, minBytes: 1_000_000, progress, model.FileName, opCt).ConfigureAwait(false);
+                    if (!IsValidGgmlModelFile(tmpPath, minBytes: 1_000_000))
+                        throw new InvalidDataException("Downloaded GGML model file failed header integrity verification.");
                     File.Move(tmpPath, modelPath, overwrite: true);
                 }
                 catch
@@ -241,6 +369,10 @@ public sealed partial class WhisperSttService : IDisposable
         {
             throw;
         }
+        catch (OperationCanceledException) when (_disposed)
+        {
+            return (false, "Whisper service is disposed.");
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("WhisperSttService", $"Install failed: {ex.Message}");
@@ -249,6 +381,21 @@ public sealed partial class WhisperSttService : IDisposable
         finally
         {
             _installLock.Release();
+        }
+    }
+
+    private static void MergeDirectoryContents(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
+        {
+            string targetSubDir = Path.Combine(destDir, Path.GetFileName(subDir));
+            MergeDirectoryContents(subDir, targetSubDir);
+        }
+        foreach (string file in Directory.EnumerateFiles(sourceDir))
+        {
+            string destFile = Path.Combine(destDir, Path.GetFileName(file));
+            File.Move(file, destFile, overwrite: true);
         }
     }
 
@@ -268,9 +415,9 @@ public sealed partial class WhisperSttService : IDisposable
         if (wavBytes is null || wavBytes.Length <= 44)
             return (true, "");
 
-        string modelPath = GetModelPath(modelId);
-        if (!File.Exists(modelPath))
+        if (!IsModelInstalled(modelId))
             return (false, "Whisper offline is not installed yet. Click 'Install Whisper' in Settings -> COVAS AI.");
+        string modelPath = GetModelPath(modelId);
 
         string lang = NormalizeWhisperLanguage(uiLanguage);
         string hint = string.IsNullOrWhiteSpace(promptHint)
@@ -280,22 +427,47 @@ public sealed partial class WhisperSttService : IDisposable
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
         var sttCt = linkedCts.Token;
 
-        // 1. Fast path: resident in-memory whisper-server.exe (zero model reload, zero temp WAV files)
-        if (FindServerExecutablePath() is not null)
+        try
         {
-            var serverResult = await TryTranscribeViaResidentServerAsync(wavBytes, lang, modelId, modelPath, hint, sttCt);
-            if (serverResult.Success)
-                return serverResult;
+            await _inferenceLock.WaitAsync(sttCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        {
+            return (false, "Whisper service is disposed.");
         }
 
-        if (_disposed)
-            return (false, "Whisper service is disposed.");
+        try
+        {
+            if (_disposed)
+                return (false, "Whisper service is disposed.");
 
-        // 2. Fallback path: one-shot whisper-cli.exe
-        return await TranscribeViaCliAsync(wavBytes, lang, modelPath, hint, sttCt);
+            // 1. Fast path: resident in-memory whisper-server.exe (zero model reload, zero temp WAV files)
+            if (FindServerExecutablePath() is not null)
+            {
+                var (ok, transcript, skipCliFallback) = await TryTranscribeViaResidentServerAsync(wavBytes, lang, modelId, modelPath, hint, sttCt).ConfigureAwait(false);
+                if (ok)
+                    return (true, transcript);
+                if (skipCliFallback)
+                    return (false, transcript);
+            }
+
+            if (_disposed)
+                return (false, "Whisper service is disposed.");
+
+            // 2. Fallback path: one-shot whisper-cli.exe
+            return await TranscribeViaCliAsync(wavBytes, lang, modelPath, hint, sttCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        {
+            return (false, "Whisper service is disposed.");
+        }
+        finally
+        {
+            try { _inferenceLock.Release(); } catch (ObjectDisposedException) { }
+        }
     }
 
-    private async Task<(bool Success, string Transcript)> TryTranscribeViaResidentServerAsync(
+    private async Task<(bool Success, string Transcript, bool SkipCliFallback)> TryTranscribeViaResidentServerAsync(
         byte[] wavBytes,
         string lang,
         string modelId,
@@ -303,30 +475,32 @@ public sealed partial class WhisperSttService : IDisposable
         string promptHint,
         CancellationToken ct)
     {
+        int serverGen = 0;
         try
         {
-            int port = await EnsureResidentServerStartedAsync(modelId, modelPath, ct);
+            (int port, serverGen) = await EnsureResidentServerStartedAsync(modelId, modelPath, ct).ConfigureAwait(false);
             if (port <= 0)
-                return (false, "");
+                return (false, "", false);
 
             using var content = new MultipartFormDataContent();
             var wavContent = new ByteArrayContent(wavBytes);
             wavContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
             content.Add(wavContent, "file", "audio.wav");
             content.Add(new StringContent("json"), "response_format");
-            if (lang != "auto")
-                content.Add(new StringContent(lang), "language");
+            content.Add(new StringContent(lang), "language");
             if (!string.IsNullOrWhiteSpace(promptHint))
                 content.Add(new StringContent(promptHint), "prompt");
 
-            using var resp = await _localHttp.PostAsync($"http://127.0.0.1:{port}/inference", content, ct);
+            using var resp = await _localHttp.PostAsync($"http://127.0.0.1:{port}/inference", content, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
-                StopResidentServer();
-                return (false, "");
+                int code = (int)resp.StatusCode;
+                if (code is < 400 or >= 500)
+                    StopResidentServerIfGeneration(serverGen);
+                return (false, "", false);
             }
 
-            string body = await resp.Content.ReadAsStringAsync(ct);
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
@@ -334,116 +508,136 @@ public sealed partial class WhisperSttService : IDisposable
                 !root.TryGetProperty("text", out var tp) ||
                 tp.ValueKind != JsonValueKind.String)
             {
-                StopResidentServer();
-                return (false, "");
+                StopResidentServerIfGeneration(serverGen);
+                return (false, "", false);
             }
 
             string clean = SanitizeTranscript(tp.GetString() ?? "");
             // An empty/blank-audio transcript is a valid inference result (silence/noise), not a server failure.
-            return (true, clean);
+            return (true, clean, false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            AppDiagnosticsLogger.Warn("WhisperSttService", "Resident whisper-server inference timed out.");
+            if (serverGen > 0)
+                StopResidentServerIfGeneration(serverGen);
+            return (false, "Whisper transcription timed out.", true);
+        }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("WhisperSttService", $"Resident whisper-server failed, falling back to CLI: {ex.Message}");
-            StopResidentServer();
-            return (false, "");
+            if (serverGen > 0)
+                StopResidentServerIfGeneration(serverGen);
+            return (false, "", false);
         }
     }
 
-    private async Task<int> EnsureResidentServerStartedAsync(string modelId, string modelPath, CancellationToken ct)
+    private async Task<(int Port, int Generation)> EnsureResidentServerStartedAsync(string modelId, string modelPath, CancellationToken ct)
     {
-        await _serverLock.WaitAsync(ct);
+        await _serverLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            int myGen;
             lock (_serverProcLock)
             {
                 if (_serverProcess is { HasExited: false } &&
                     _serverPort > 0 &&
                     string.Equals(_loadedModelId, modelId, StringComparison.OrdinalIgnoreCase))
                 {
-                    return _serverPort;
+                    return (_serverPort, _serverGeneration);
                 }
                 if (_disposed)
-                    return 0;
-                myGen = _serverGeneration;
+                    return (0, _serverGeneration);
             }
 
             StopResidentServer();
+            int myGen;
             lock (_serverProcLock)
             {
                 if (_disposed)
-                    return 0;
+                    return (0, _serverGeneration);
                 myGen = _serverGeneration;
             }
 
             string? serverExe = FindServerExecutablePath();
             if (serverExe is null)
-                return 0;
+                return (0, myGen);
 
-            int port = AllocateLoopbackPort();
-            var psi = new ProcessStartInfo
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                FileName = serverExe,
-                WorkingDirectory = Path.GetDirectoryName(serverExe) ?? _rootDir,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add("--host");
-            psi.ArgumentList.Add("127.0.0.1");
-            psi.ArgumentList.Add("--port");
-            psi.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            psi.ArgumentList.Add("-m");
-            psi.ArgumentList.Add(modelPath);
-
-            var proc = Process.Start(psi);
-            if (proc is null)
-                return 0;
-
-            bool promoted = false;
-            try
-            {
-                // Drain stdout/stderr asynchronously so buffers never deadlock
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-
-                // Wait briefly for the loopback TCP listener to accept connections (up to 6s)
-                var sw = Stopwatch.StartNew();
-                while (sw.ElapsedMilliseconds < 6000 && !proc.HasExited && !ct.IsCancellationRequested && !_disposed)
+                int port = AllocateLoopbackPort();
+                var psi = new ProcessStartInfo
                 {
-                    if (await IsPortListeningAsync(port, ct))
+                    FileName = serverExe,
+                    WorkingDirectory = Path.GetDirectoryName(serverExe) ?? _rootDir,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("--host");
+                psi.ArgumentList.Add("127.0.0.1");
+                psi.ArgumentList.Add("--port");
+                psi.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                psi.ArgumentList.Add("-l");
+                psi.ArgumentList.Add("auto");
+                psi.ArgumentList.Add("-m");
+                psi.ArgumentList.Add(modelPath);
+
+                var proc = Process.Start(psi);
+                if (proc is null)
+                    return (0, myGen);
+
+                bool promoted = false;
+                bool earlyExit = false;
+                try
+                {
+                    // Drain stdout/stderr asynchronously so buffers never deadlock
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+
+                    // Wait for the loopback HTTP listener to respond (up to 12s for cold model load / AV scan)
+                    var sw = Stopwatch.StartNew();
+                    while (sw.ElapsedMilliseconds < 12000 && !proc.HasExited && !ct.IsCancellationRequested && !_disposed)
                     {
-                        lock (_serverProcLock)
+                        if (await IsServerHttpReadyAsync(port, ct).ConfigureAwait(false))
                         {
-                            if (_disposed || _serverGeneration != myGen)
-                                return 0;
-                            _serverProcess = proc;
-                            _serverPort = port;
-                            _loadedModelId = modelId;
-                            promoted = true;
+                            lock (_serverProcLock)
+                            {
+                                if (_disposed || _serverGeneration != myGen)
+                                    return (0, myGen);
+                                _serverProcess = proc;
+                                _serverPort = port;
+                                _loadedModelId = modelId;
+                                promoted = true;
+                            }
+                            AppDiagnosticsLogger.Info("WhisperSttService", $"Resident whisper-server ready on 127.0.0.1:{port} ({modelId}).");
+                            return (port, myGen);
                         }
-                        AppDiagnosticsLogger.Info("WhisperSttService", $"Resident whisper-server ready on 127.0.0.1:{port} ({modelId}).");
-                        return port;
+                        await Task.Delay(100, ct).ConfigureAwait(false);
                     }
-                    await Task.Delay(100, ct);
+
+                    earlyExit = proc.HasExited;
+                }
+                finally
+                {
+                    if (!promoted)
+                    {
+                        try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                        try { proc.Dispose(); } catch { }
+                    }
                 }
 
-                return 0;
+                if (!earlyExit)
+                    break;
             }
-            finally
-            {
-                if (!promoted)
-                {
-                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-                    try { proc.Dispose(); } catch { }
-                }
-            }
+
+            return (0, myGen);
         }
         finally
         {
@@ -468,7 +662,7 @@ public sealed partial class WhisperSttService : IDisposable
             Process? proc = null;
             try
             {
-                await File.WriteAllBytesAsync(tempWav, wavBytes, ct);
+                await File.WriteAllBytesAsync(tempWav, wavBytes, ct).ConfigureAwait(false);
 
                 string safeHint = promptHint.Replace('\r', ' ').Replace('\n', ' ').Trim();
                 var psi = new ProcessStartInfo
@@ -478,6 +672,7 @@ public sealed partial class WhisperSttService : IDisposable
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
@@ -506,7 +701,7 @@ public sealed partial class WhisperSttService : IDisposable
                 Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
                 try
                 {
-                    await Task.WhenAll(proc.WaitForExitAsync(timeoutCts.Token), stdoutTask, stderrTask);
+                    await Task.WhenAll(proc.WaitForExitAsync(timeoutCts.Token), stdoutTask, stderrTask).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -515,8 +710,8 @@ public sealed partial class WhisperSttService : IDisposable
                     throw;
                 }
 
-                string stdout = await stdoutTask;
-                string stderr = await stderrTask;
+                string stdout = await stdoutTask.ConfigureAwait(false);
+                string stderr = await stderrTask.ConfigureAwait(false);
                 if (proc.ExitCode != 0)
                 {
                     string detail = string.IsNullOrWhiteSpace(stderr) ? $"exit code {proc.ExitCode}" : stderr.Trim();
@@ -576,14 +771,13 @@ public sealed partial class WhisperSttService : IDisposable
         return port;
     }
 
-    private static async Task<bool> IsPortListeningAsync(int port, CancellationToken ct)
+    private async Task<bool> IsServerHttpReadyAsync(int port, CancellationToken ct)
     {
         try
         {
-            using var tcp = new TcpClient();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(250);
-            await tcp.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
+            timeout.CancelAfter(300);
+            using var resp = await _localHttp.GetAsync($"http://127.0.0.1:{port}/", HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             return true;
         }
         catch
@@ -609,54 +803,90 @@ public sealed partial class WhisperSttService : IDisposable
         return collapsed.Trim();
     }
 
-    private async Task<string> ResolveWhisperZipUrlAsync(CancellationToken ct)
+    private static bool IsValidGitHubReleaseUrl(string? url)
     {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+        if (uri.Scheme != Uri.UriSchemeHttps)
+            return false;
+        return uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+               uri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
+               uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<IReadOnlyList<string>> ResolveWhisperZipUrlsAsync(CancellationToken ct)
+    {
+        var candidates = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            using var resp = await _http.GetAsync(WhisperReleasesApiUrl, ct);
+            using var resp = await _http.GetAsync(WhisperReleasesApiUrl, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
-                string json = await resp.Content.ReadAsStringAsync(ct);
+                string json = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 512 * 1024, ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 if (doc.RootElement.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var release in doc.RootElement.EnumerateArray())
                     {
+                        bool isDraft = release.TryGetProperty("draft", out var dProp) && dProp.ValueKind == JsonValueKind.True;
+                        bool isPre = release.TryGetProperty("prerelease", out var pProp) && pProp.ValueKind == JsonValueKind.True;
+                        if (isDraft || isPre)
+                            continue;
                         if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
                             continue;
                         foreach (var asset in assets.EnumerateArray())
                         {
                             string name = asset.TryGetProperty("name", out var np) ? (np.GetString() ?? "") : "";
                             string dl = asset.TryGetProperty("browser_download_url", out var dp) ? (dp.GetString() ?? "") : "";
-                            if (name.Equals("whisper-bin-x64.zip", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(dl))
-                                return dl;
+                            if (name.Equals("whisper-bin-x64.zip", StringComparison.OrdinalIgnoreCase) &&
+                                IsValidGitHubReleaseUrl(dl) &&
+                                seen.Add(dl))
+                            {
+                                candidates.Add(dl);
+                            }
                         }
                     }
                 }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("WhisperSttService", $"GitHub release lookup failed, using fallback URL: {ex.Message}");
+            AppDiagnosticsLogger.Warn("WhisperSttService", $"GitHub release lookup failed, using fallback URLs: {ex.Message}");
         }
-        return FallbackWhisperZipUrls[0];
+
+        foreach (string fb in FallbackWhisperZipUrls)
+        {
+            if (seen.Add(fb))
+                candidates.Add(fb);
+        }
+        return candidates;
     }
 
-    private async Task DownloadFileAsync(string url, string destinationPath, IProgress<string>? progress, string label, CancellationToken ct)
+    private async Task DownloadFileAsync(string url, string destinationPath, long minBytes, IProgress<string>? progress, string label, CancellationToken ct)
     {
-        using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         long? total = resp.Content.Headers.ContentLength;
-        await using var src = await resp.Content.ReadAsStreamAsync(ct);
-        await using var dst = File.Create(destinationPath);
+        await using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
 
         byte[] buffer = new byte[65536];
         long downloaded = 0;
         int lastPct = -1;
-        int read;
-        while ((read = await src.ReadAsync(buffer, ct)) > 0)
+        while (true)
         {
-            await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readCts.CancelAfter(TimeSpan.FromSeconds(30));
+            int read = await src.ReadAsync(buffer, readCts.Token).ConfigureAwait(false);
+            if (read <= 0)
+                break;
+
+            await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             downloaded += read;
             if (total is > 0)
             {
@@ -668,6 +898,10 @@ public sealed partial class WhisperSttService : IDisposable
                 }
             }
         }
+
+        await dst.FlushAsync(ct).ConfigureAwait(false);
+        if (downloaded < minBytes || (total is > 0 && downloaded != total.Value))
+            throw new IOException($"Downloaded file '{label}' is incomplete ({downloaded} of {total?.ToString() ?? "unknown"} bytes).");
     }
 
     public void Dispose()
@@ -675,7 +909,23 @@ public sealed partial class WhisperSttService : IDisposable
         if (_disposed) return;
         _disposed = true;
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
-        StopResidentServer();
+        bool locked = false;
+        try { locked = _inferenceLock.Wait(500); } catch (ObjectDisposedException) { }
+        if (locked)
+        {
+            try
+            {
+                StopResidentServer();
+            }
+            finally
+            {
+                try { _inferenceLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+        else
+        {
+            StopResidentServer();
+        }
         _http.Dispose();
         _localHttp.Dispose();
     }

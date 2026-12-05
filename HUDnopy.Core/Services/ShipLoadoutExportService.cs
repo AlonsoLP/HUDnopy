@@ -54,7 +54,9 @@ public static class ShipLoadoutExportService
         {
             // Validate, strip cosmetic/livery slots, and minify the JSON payload to keep the resulting URL compact.
             using var doc = JsonDocument.Parse(loadoutJson);
-            byte[] utf8 = SerializeCompactLoadout(doc.RootElement);
+            byte[]? utf8 = SerializeCompactLoadout(doc.RootElement);
+            if (utf8 is null)
+                return null;
 
             using var output = new MemoryStream();
             using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
@@ -71,10 +73,12 @@ public static class ShipLoadoutExportService
         }
     }
 
-    private static byte[] SerializeCompactLoadout(JsonElement root)
+    private static byte[]? SerializeCompactLoadout(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object)
-            return JsonSerializer.SerializeToUtf8Bytes(root);
+            return null;
+        if (!root.TryGetProperty("Ship", out _) && !root.TryGetProperty("Modules", out _))
+            return null;
 
         using var ms = new MemoryStream();
         using (var writer = new Utf8JsonWriter(ms))
@@ -120,6 +124,7 @@ public static class ShipLoadoutExportService
                slot.StartsWith("ShipKit", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("Bobble", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("ShipNameplate", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("ShipID", StringComparison.OrdinalIgnoreCase) ||
                slot.Equals("WeaponColour", StringComparison.OrdinalIgnoreCase) ||
                slot.Equals("EngineColour", StringComparison.OrdinalIgnoreCase) ||
                slot.Equals("Voicepack", StringComparison.OrdinalIgnoreCase) ||

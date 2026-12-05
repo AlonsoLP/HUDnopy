@@ -75,13 +75,15 @@ public sealed class UnifiedOnFootItem
     {
         (true, true) => "Backpack + Ship Locker",
         (true, false) => "Backpack",
-        _ => "Ship Locker"
+        (false, true) => "Ship Locker",
+        _ => "—"
     };
     public string DataSource => (BackpackCount > 0, ShipLockerCount > 0) switch
     {
         (true, true) => "Backpack.json + ShipLocker.json",
         (true, false) => "Backpack.json",
-        _ => "ShipLocker.json"
+        (false, true) => "ShipLocker.json",
+        _ => "—"
     };
 }
 
@@ -100,13 +102,14 @@ public sealed class UnifiedCarrierItem
     public long OrderPrice { get; set; }
     public string MarketSummary => string.IsNullOrWhiteSpace(OrderType)
         ? "—"
-        : $"{OrderType} · {OrderPrice:N0} CR ({OrderQuantity:N0})";
+        : $"{OrderType} · {OrderPrice.ToString("N0", ShipState.EsCulture)} CR ({OrderQuantity.ToString("N0", ShipState.EsCulture)})";
     public string OrderQuantityDisplay => OrderQuantity > 0 ? OrderQuantity.ToString("N0", ShipState.EsCulture) : "—";
     public string DataSource => (StockQuantity > 0, !string.IsNullOrWhiteSpace(OrderType)) switch
     {
         (true, true) => "Cargo + Market (cAPI)",
         (true, false) => "Cargo",
-        _ => "Market (cAPI)"
+        (false, true) => "Market (cAPI)",
+        _ => "—"
     };
 }
 
