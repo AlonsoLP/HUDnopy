@@ -30,30 +30,64 @@ internal static class WpfQrCodeRenderer
         int quiet = 4; // ISO/IEC 18004 standard 4-module quiet zone for reliable scanning on dark HUD themes
         int total = size + quiet * 2;
 
-        var bgBrush = background ?? System.Windows.Media.Brushes.White;
-        var fgBrush = foreground ?? System.Windows.Media.Brushes.Black;
+        var bgBrush = FreezeSafe(background ?? System.Windows.Media.Brushes.White);
+        var fgBrush = FreezeSafe(foreground ?? System.Windows.Media.Brushes.Black);
 
         var group = new DrawingGroup();
-        group.Children.Add(new GeometryDrawing(
-            bgBrush,
-            null,
-            new RectangleGeometry(new Rect(0, 0, total, total))));
+        var bgRect = new RectangleGeometry(new Rect(0, 0, total, total));
+        bgRect.Freeze();
+        var bgDrawing = new GeometryDrawing(bgBrush, null, bgRect);
+        if (bgDrawing.CanFreeze)
+            bgDrawing.Freeze();
+        group.Children.Add(bgDrawing);
 
-        var modules = new GeometryGroup();
-        for (int y = 0; y < size; y++)
+        // Merge contiguous horizontal dark-module runs per row into one StreamGeometry to eliminate anti-alias seams.
+        var modules = new StreamGeometry();
+        using (var ctx = modules.Open())
         {
-            for (int x = 0; x < size; x++)
+            for (int y = 0; y < size; y++)
             {
-                if (matrix[y, x])
-                    modules.Children.Add(new RectangleGeometry(new Rect(x + quiet, y + quiet, 1, 1)));
+                int x = 0;
+                while (x < size)
+                {
+                    if (!matrix[y, x])
+                    {
+                        x++;
+                        continue;
+                    }
+                    int startX = x;
+                    while (x < size && matrix[y, x])
+                        x++;
+
+                    double rx = startX + quiet;
+                    double ry = y + quiet;
+                    double rw = x - startX;
+                    ctx.BeginFigure(new System.Windows.Point(rx, ry), isFilled: true, isClosed: true);
+                    ctx.LineTo(new System.Windows.Point(rx + rw, ry), isStroked: false, isSmoothJoin: false);
+                    ctx.LineTo(new System.Windows.Point(rx + rw, ry + 1), isStroked: false, isSmoothJoin: false);
+                    ctx.LineTo(new System.Windows.Point(rx, ry + 1), isStroked: false, isSmoothJoin: false);
+                }
             }
         }
         modules.Freeze();
-        group.Children.Add(new GeometryDrawing(fgBrush, null, modules));
-        group.Freeze();
+
+        var fgDrawing = new GeometryDrawing(fgBrush, null, modules);
+        if (fgDrawing.CanFreeze)
+            fgDrawing.Freeze();
+        group.Children.Add(fgDrawing);
+        if (group.CanFreeze)
+            group.Freeze();
 
         var image = new DrawingImage(group);
-        image.Freeze();
+        if (image.CanFreeze)
+            image.Freeze();
         return image;
     }
+
+    private static System.Windows.Media.Brush FreezeSafe(System.Windows.Media.Brush brush) =>
+        brush.IsFrozen
+            ? brush
+            : brush.CanFreeze
+                ? (System.Windows.Media.Brush)brush.GetAsFrozen()
+                : brush.CloneCurrentValue();
 }

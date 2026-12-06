@@ -95,9 +95,7 @@ internal static partial class Program
         Directory.CreateDirectory(tempDir);
         try
         {
-            var cfgSvc = new ConfigService();
-            cfgSvc.Current.JournalFolderPath = tempDir;
-            cfgSvc.Current.CaptureUnhandledEvents = false;
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             cfgSvc.Current.EnableFrontierCapi = false;
             cfgSvc.Current.EnableEddnUpload = false;
             cfgSvc.Current.EnableEdsmSync = false;
@@ -110,16 +108,16 @@ internal static partial class Program
             cfgSvc.Current.EnableDiscord = false;
 
             var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var hub = new GameEventHub();
-            var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-            var spansh = new SpanshSystemDataService(cfgSvc, watcher);
-            var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
-            var capi = new FrontierCapiService(cfgSvc, watcher, hub);
-            var bgs = new EliteBgsWatchlistService(cfgSvc, watcher);
-            var ardent = new ArdentMarketService(cfgSvc, watcher);
-            var edastro = new EdastroCanonnService(cfgSvc, watcher, hub);
-            var discord = new DiscordIntegrationService(cfgSvc, watcher, hub, bgs);
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
+            using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
+            using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
+            using var capi = new FrontierCapiService(cfgSvc, watcher, hub);
+            using var bgs = new EliteBgsWatchlistService(cfgSvc, watcher);
+            using var ardent = new ArdentMarketService(cfgSvc, watcher);
+            using var edastro = new EdastroCanonnService(cfgSvc, watcher, hub);
+            using var discord = new DiscordIntegrationService(cfgSvc, watcher, hub, bgs);
 
             var sw = Stopwatch.StartNew();
             Assert(!(await spansh.SearchNearestServicesAsync("tritium", "Sol", null)).Success, "Spansh nearest must block when disabled.");
@@ -230,9 +228,7 @@ internal static partial class Program
 
         try
         {
-            var cfgSvc = new ConfigService();
-            cfgSvc.Current.JournalFolderPath = tempDir;
-            cfgSvc.Current.CaptureUnhandledEvents = false;
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             cfgSvc.Current.EnableSpanshSystemData = true;
             cfgSvc.Current.EnableEdsmSync = true;
             cfgSvc.Current.EdsmCommanderName = "TestCmdr";
@@ -240,7 +236,7 @@ internal static partial class Program
             cfgSvc.Current.EnableArdentMarketApi = true;
 
             var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var hub = new GameEventHub();
             using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
             using var spansh = new SpanshSystemDataService(cfgSvc, watcher, new InstantTimeProvider());
@@ -595,7 +591,9 @@ internal static partial class Program
         Assert(GalpediaService.ExtractSubjectName("X1Y-2Z3") == "", "Fleet Carrier callsign should return empty.");
         Assert(GalpediaService.ExtractSubjectName("Jameson Memorial") == "Jameson Memorial", "Curated lore title should stay intact.");
 
-        string tmpCache = Path.Combine(Path.GetTempPath(), $"hudnopy_galpedia_test_{Guid.NewGuid():N}.json");
+        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_galpedia_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string tmpCache = Path.Combine(tempDir, "galpedia_cache.json");
         int httpCalls = 0;
         using var handler = new DelegateHttpMessageHandler((req, _) =>
         {
@@ -655,7 +653,7 @@ internal static partial class Program
         }
         finally
         {
-            try { if (File.Exists(tmpCache)) File.Delete(tmpCache); } catch { }
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 
@@ -719,7 +717,7 @@ internal static partial class Program
             await File.WriteAllTextAsync(badCachePath,
                 """{"en|Fake Station":{"StationName":"Fake Station","QueryName":"Fake","Title":"Fake","Subtitle":"","Summary":"Ok","Source":"Wikipedia (en)","ArticleUrl":"file:///C:/calc.exe","InaraUrl":"http://evil.local","ThumbnailUrl":"javascript:alert(1)","Language":"en-GB","Found":true}}""");
             int galpediaHttpHits = 0;
-            using var countingHttp = new HttpClient(new LambdaHttpMessageHandler(_ =>
+            using var countingHttp = new HttpClient(new FakeHttpMessageHandler(_ =>
             {
                 Interlocked.Increment(ref galpediaHttpHits);
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
@@ -750,7 +748,7 @@ internal static partial class Program
 
             // Verify HTTP search result title check rejects unrelated articles for short tokens like "J. K. Station"
             string cleanCache = Path.Combine(tempDir, "galpedia_short.json");
-            using var searchHttp = new HttpClient(new LambdaHttpMessageHandler(req =>
+            using var searchHttp = new HttpClient(new FakeHttpMessageHandler(req =>
             {
                 string u = req.RequestUri!.AbsoluteUri;
                 if (u.Contains("/api.php?", StringComparison.Ordinal))
@@ -799,7 +797,7 @@ internal static partial class Program
                 int bgsHits = 0;
                 int bgsConflictEvents = 0;
                 int ardentHits = 0;
-                HttpClientHeaderDefaults.TestHttpHandlerFactory = () => new LambdaHttpMessageHandler(req =>
+                HttpClientHeaderDefaults.TestHttpHandlerFactory = () => new FakeHttpMessageHandler(req =>
                 {
                     string u = req.RequestUri!.AbsoluteUri;
                     if (u.Contains("elitebgs.app", StringComparison.OrdinalIgnoreCase))
@@ -970,7 +968,7 @@ internal static partial class Program
             int edsmCommentMsgNum = 203;
             int ardentHttpHits = 0;
             string inaraPostedBody = "";
-            HttpClientHeaderDefaults.TestHttpHandlerFactory = () => new LambdaHttpMessageHandler(req =>
+            HttpClientHeaderDefaults.TestHttpHandlerFactory = () => new FakeHttpMessageHandler(req =>
             {
                 string u = req.RequestUri!.AbsoluteUri;
                 if (u.Contains("edsm.net", StringComparison.OrdinalIgnoreCase))
@@ -1098,11 +1096,12 @@ internal static partial class Program
                 "GalnetService must strip spaced closing script/style tags and double-encoded HTML tags.");
 
             // 8. GalpediaService: Dispose mid-lookup must clear IsLoading
-            using var slowHttp = new HttpClient(new CancellingSlowHttpHandler());
+            var slowHandler = new CancellingSlowHttpHandler();
+            using var slowHttp = new HttpClient(slowHandler);
             string galCache = Path.Combine(tempDir, "galpedia_b4.json");
-            var gal = new GalpediaService(slowHttp, galCache, () => true);
+            using var gal = new GalpediaService(slowHttp, galCache, () => true);
             var lookupTask = gal.LookupStationAsync("Kepler Orbital", "en-GB");
-            await Task.Delay(30);
+            await slowHandler.EnteredSend.WaitAsync(TimeSpan.FromSeconds(5));
             gal.Dispose();
             try { await lookupTask; } catch { }
             Assert(!gal.IsLoading, "GalpediaService.IsLoading must be false after mid-flight Dispose().");
@@ -1122,8 +1121,12 @@ internal static partial class Program
 
     private sealed class CancellingSlowHttpHandler : HttpMessageHandler
     {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task EnteredSend => _entered.Task;
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            _entered.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
             return new HttpResponseMessage(HttpStatusCode.OK);
         }

@@ -1,6 +1,6 @@
 # Alerts System (**69 Native Alerts**)
 
-HUDnopy evaluates **69 stateful and event-driven telemetry rules** (`Services/AlertService.cs`) organized into **7 exclusive collapsible category accordions** under **Settings → Alerts**, complete with live `(active/total)` counts, keyword search (`✕` clear), role presets, and per-alert channel routing.
+HUDnopy evaluates **69 stateful and event-driven telemetry rules** (`HUDnopy.Core/Services/AlertService.cs`) organized into **7 exclusive collapsible category accordions** under **Settings → Alerts**, complete with live `(active/total)` counts, keyword search (`✕` clear), role presets, and per-alert channel routing.
 
 ---
 
@@ -28,8 +28,8 @@ Every alert defaults to `VisualEnabled = true`, `SoundEnabled = false`, `VoiceEn
 
 ### 8 Configurable Numeric Thresholds (`ExpAlertThresholds`, 6 Cards)
 Persisted via a `400 ms` debounce timer:
-- **Fuel Low:** `2–100%` *(default `20%`, strictly `> Fuel Critical`)*
-- **Fuel Critical:** `1–99%` *(default `10%`, strictly `< Fuel Low`)*
+- **Fuel Low:** `2–100%` UI input *(effective `AppConfig` clamp `2–95%`, default `20%`, strictly `> Fuel Critical`)*
+- **Fuel Critical:** `1–99%` UI input *(effective `AppConfig` clamp `1–90%`, default `10%`, strictly `< Fuel Low`)*
 - **Hull Critical:** `1–99%` *(default `50%`)*
 - **Mission Warning:** `2–720 hours` *(default `24 h`)*
 - **Mission Critical:** `1–719 hours` *(default `1 h`, strictly `< Mission Warning`)*
@@ -140,6 +140,6 @@ Persisted via a `400 ms` debounce timer:
 | `community-goal-update` | `Popup` | Community Goal tier or contribution change |
 | `rank-promotion` | `Popup` | Pilot rank promotion or Engineer invite/unlock |
 | `transfer-complete` | `Popup` | Scheduled Ship or Module transfer timer expires and arrives (`Notify()` outside lock) |
-| `player-message` | `Popup` | Direct, Wing, or Squadron commander chat (`ReceiveText`) |
+| `player-message` | `Popup` | Direct, Friend, Wing, or Squadron commander chat (`ReceiveText`) |
 | `external-service-error` | `Popup` | Critical external integration warning (non-transient failures) |
 | `galnet-news` | `Popup` | Fresh GalNet article headlines published (`NotifyGalnetArticles`) |

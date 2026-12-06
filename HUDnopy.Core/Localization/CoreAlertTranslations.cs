@@ -48,7 +48,7 @@ internal static class CoreAlertTranslations
             return alert;
         if (localization is ActivityAlertLocalization activity)
             return ActivityAlertTranslations.Translate(alert, activity, language);
-        string normLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        string normLang = LanguageCatalog.ResolveOrDefault(language);
         var text = ForLanguage(normLang);
 
         string title = alert.AlertId == "danger"
@@ -57,7 +57,7 @@ internal static class CoreAlertTranslations
         return alert with
         {
             Title = title,
-            Message = string.Format(CultureInfo.GetCultureInfo(normLang), text[localization.MessageKey], localization.Arguments)
+            Message = string.Format(LanguageCatalog.GetCulture(normLang), text[localization.MessageKey], localization.Arguments)
         };
     }
 }

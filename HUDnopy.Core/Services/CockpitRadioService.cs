@@ -292,6 +292,34 @@ public sealed partial class CockpitRadioService : IDisposable
     }
 
     /// <summary>
+    /// Selects the active radio station without initiating playback when stopped.
+    /// </summary>
+    public bool SelectStation(string? stationId)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(stationId))
+            return false;
+
+        var stations = GetAllStations();
+        var station = stations.FirstOrDefault(s => string.Equals(s.Id, stationId.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (station is null)
+            return false;
+
+        string computedFreq = GetFrequencyMhz(station.Id);
+        lock (_sync)
+        {
+            _currentStationId = station.Id;
+            _currentStationName = station.Name;
+            _currentFrequencyMhz = computedFreq;
+            if (!_isPlaying && _signalState == "standby")
+                _statusMessage = $"{computedFreq} MHz · {station.Name}";
+        }
+        _configService.Current.RadioLastStationId = station.Id;
+        _configService.Save();
+        NotifyStatus();
+        return true;
+    }
+
+    /// <summary>
     /// Computes a deterministic spaceship subspace frequency (MHz) for any station.
     /// </summary>
     public string GetFrequencyMhz(string? stationId)

@@ -28,8 +28,10 @@ internal static class JournalTranslations
         if (string.IsNullOrEmpty(entry.SummaryKey))
             return entry.Summary;
 
-        string resolvedLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        string resolvedLang = LanguageCatalog.ResolveOrDefault(language);
         var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
+        if (!text.TryGetValue(entry.SummaryKey, out string? template))
+            return entry.Summary;
         var args = (object?[])entry.SummaryArguments.Clone();
         if (entry.SummaryKey == "command" && args.Length > 1 && args[1] is string actionId &&
             DeckTranslations.ForLanguage(resolvedLang).TryGetValue("action." + actionId, out string? action))
@@ -47,12 +49,33 @@ internal static class JournalTranslations
             };
             if (fallback.Length > 0) args[0] = text[fallback];
         }
-        var culture = CultureInfo.GetCultureInfo(resolvedLang);
+        var culture = LanguageCatalog.GetCulture(resolvedLang);
         if (entry.SummaryKey is "fssCount" or "soldEarnings")
-            args[0] = ((long)args[0]!).ToString("N0", culture);
+            TryFormatLongArg(args, 0, culture);
         else if (entry.SummaryKey == "mappingProbes")
-            args[1] = ((long)args[1]!).ToString("N0", culture);
-        return string.Format(culture, text[entry.SummaryKey], args);
+            TryFormatLongArg(args, 1, culture);
+        try
+        {
+            return string.Format(culture, template, args);
+        }
+        catch (FormatException)
+        {
+            return entry.Summary;
+        }
+    }
+
+    private static void TryFormatLongArg(object?[] args, int index, CultureInfo culture)
+    {
+        if (index < 0 || index >= args.Length || args[index] is null)
+            return;
+        try
+        {
+            args[index] = Convert.ToInt64(args[index], CultureInfo.InvariantCulture).ToString("N0", culture);
+        }
+        catch
+        {
+            // Keep original argument when non-numeric.
+        }
     }
 
     public static JournalEntryView Present(JournalEntryItem entry, string language) =>

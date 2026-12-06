@@ -6,12 +6,12 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>HUDnopy</RootNamespace>
     <AssemblyName>HUDnopy</AssemblyName>
-    <Description>Elite Dangerous telemetry HUD, Web MFD, Fleet Carrier manager, and AI copilot (early preview).</Description>
+    <Description>Elite Dangerous telemetry HUD, Web MFD, Fleet Carrier manager, and AI copilot.</Description>
     <ApplicationIcon>HUDnopy.ico</ApplicationIcon>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
-    <DefaultItemExcludes>$(DefaultItemExcludes);HUDnopy.Core\**;HUDnopy.Tests\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);HUDnopy.Core\**;HUDnopy.Tests\**;publish\**;dist\**;installer\**;docs\**;wiki\**;Web\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">

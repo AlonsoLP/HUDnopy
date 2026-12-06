@@ -86,7 +86,7 @@ public class ShipState
     public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
     public bool IsGameDetected { get; set; }
 
-    // Comandante y Nave (Journal)
+    // Commander and Ship (Journal)
     public string CommanderName { get; set; } = "CMDR DESCONOCIDO";
     public string ShipType { get; set; } = "---";
     public string ShipName { get; set; } = "SIN SEÑAL";
@@ -115,7 +115,7 @@ public class ShipState
     public string DestinationBody { get; set; } = "";
     public string SystemAddress { get; set; } = "";
 
-    // Estado en tiempo real (Status.json)
+    // Real-time status (Status.json)
     public uint RawFlags { get; set; }
     public uint RawFlags2 { get; set; }
     public bool HasStatusTelemetry { get; set; }
@@ -229,7 +229,7 @@ public class ShipState
     public int FireGroup { get; set; } = 0;
     public int GuiFocus { get; set; } = 0;
 
-    // Combustible y Carga
+    // Fuel and Cargo
     public double FuelMain { get; set; }
     public double FuelMax { get; set; }
     public bool HasFuelCapacity { get; set; }
@@ -248,7 +248,7 @@ public class ShipState
     // Navigation route (NavRoute.json)
     public List<RouteWaypoint> NavRoute { get; set; } = new();
 
-    // Inventario de carga (Cargo.json)
+    // Cargo inventory (Cargo.json)
     public List<CargoItem> CargoInventory { get; set; } = new();
     public bool HasMaterialsTelemetry { get; set; }
     public List<MaterialItem> MaterialsInventory { get; set; } = new();
@@ -333,7 +333,7 @@ public class ShipState
     public long? ShipId { get; set; }
     public string ShipTypeInternal { get; set; } = "";
 
-    // Eventos recientes del Diario
+    // Recent Journal events
     public List<JournalEntryItem> RecentEvents { get; set; } = new();
 
     // Freshness timestamps for local Journal vs. external API reconciliation (v0.5.0)
@@ -344,7 +344,7 @@ public class ShipState
     [JsonIgnore]
     public DateTimeOffset? LastCarrierJournalUtc { get; set; }
 
-    // Tema actual para sincronizar con la Web
+    // Active theme synced to the Web HUD
     public string ThemeAccentHex { get; set; } = "#FF7100";
     public string ThemeSecondaryHex { get; set; } = "#FFB300";
 

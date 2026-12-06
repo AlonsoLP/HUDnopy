@@ -25,11 +25,20 @@ namespace HUDnopy.Tests;
 
 internal static partial class Program
 {
+    private static ConfigService CreateIsolatedConfig(string tempDir, string fileName = "config.json")
+    {
+        var cfg = new ConfigService(Path.Combine(tempDir, fileName));
+        cfg.Current.JournalFolderPath = tempDir;
+        cfg.Current.CaptureUnhandledEvents = false;
+        return cfg;
+    }
+
     private sealed class InstantTimeProvider : TimeProvider
     {
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            ThreadPool.QueueUserWorkItem(_ => callback(state));
+            if (dueTime != Timeout.InfiniteTimeSpan)
+                ThreadPool.QueueUserWorkItem(_ => callback(state));
             return NullTimer.Instance;
         }
 
@@ -52,12 +61,6 @@ internal static partial class Program
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             handler(request, cancellationToken);
-    }
-
-    private sealed class LambdaHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(handler(request));
     }
 
     private sealed class NaNTestSampleProvider : ISampleProvider
@@ -274,6 +277,7 @@ internal static partial class Program
             _alerts.Dispose();
             _piper.Dispose();
             _watcher.Dispose();
+            _input.Dispose();
         }
     }
 }

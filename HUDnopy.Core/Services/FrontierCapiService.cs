@@ -279,7 +279,7 @@ public sealed class FrontierCapiService : IDisposable
                 if (string.IsNullOrWhiteSpace(receivedCode) || !FixedTimeEqualsUtf8(receivedState, stateToken))
                     return (false, "Código o estado OAuth inválido.");
 
-                // Intercambiar code por access_token + refresh_token
+                // Exchange authorization code for access_token + refresh_token
                 try
                 {
                     using var form = new FormUrlEncodedContent(new[]
@@ -528,7 +528,7 @@ public sealed class FrontierCapiService : IDisposable
             bool ShouldAbortEndpoint(string? err) => err is "MAINTENANCE" or "RATELIMIT" or "HTTP 401" || CurrentToken() is null;
             var syncedParts = new List<string>();
 
-            // 1. /profile (comandante + flota almacenada)
+            // 1. /profile (commander profile + stored fleet)
             string? activeToken = CurrentToken();
             if (activeToken is null)
                 return (false, LastStatus);
@@ -548,7 +548,7 @@ public sealed class FrontierCapiService : IDisposable
                 AppDiagnosticsLogger.Warn("FrontierCapi", $"/profile sync failed: {pErr}");
             }
 
-            // 2. /fleetcarrier (portanaves completo + bodega en remoto — retries once after brief pause if Frontier burst-rejects right after /profile; 204/404 means commander owns no carrier)
+            // 2. /fleetcarrier (full fleet carrier + remote hold — retries once after brief pause if Frontier burst-rejects right after /profile; 204/404 means commander owns no carrier)
             activeToken = CurrentToken();
             if (activeToken is null)
                 return (false, LastStatus);

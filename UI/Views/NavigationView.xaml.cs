@@ -54,6 +54,13 @@ public partial class NavigationView : System.Windows.Controls.UserControl, IHudV
     {
         TxtTargetLat.Width = TxtTargetLon.Width = 90 * scale;
         TxtBookmarkLabel.Width = 210 * scale;
+        CmbSpanshRouteMode.Width = 180 * scale;
+        TxtSpanshRouteDest.Width = 180 * scale;
+        TxtSpanshRouteRange.Width = 56 * scale;
+        CmbSpanshItemType.Width = 105 * scale;
+        TxtSpanshItemQuery.Width = 210 * scale;
+        TxtSpanshBodyQuery.Width = 180 * scale;
+        CmbSpanshCarrierService.Width = 155 * scale;
     }
 
     private void ResponsiveSplit_SizeChanged(object sender, SizeChangedEventArgs e) => _host?.ResponsiveSplit_SizeChanged(sender, e);

@@ -23,7 +23,7 @@ internal static class OperationsTranslations
         DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
 
     public static string Expiry(DateTimeOffset? expiry, string language) =>
-        expiry?.ToLocalTime().ToString("g", CultureInfo.GetCultureInfo(LanguageCatalog.ResolveOrDefault(language))) ?? ForLanguage(language)["noExpiry"];
+        expiry?.ToLocalTime().ToString("g", LanguageCatalog.GetCulture(language)) ?? ForLanguage(language)["noExpiry"];
 
     public static string Remaining(DateTimeOffset? expiry, string language)
     {

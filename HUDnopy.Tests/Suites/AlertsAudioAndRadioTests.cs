@@ -38,14 +38,12 @@ internal static partial class Program
         Directory.CreateDirectory(tempDir);
         try
         {
-            var cfgSvc = new ConfigService();
-            cfgSvc.Current.JournalFolderPath = tempDir;
-            cfgSvc.Current.CaptureUnhandledEvents = false;
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var hub = new GameEventHub();
             using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-            var alerts = new AlertService(cfgSvc, watcher, hub);
+            using var alerts = new AlertService(cfgSvc, watcher, hub);
 
             // Publish a live critical journal alert (UnderAttack + HullDamage) and verify alert creation & dismissal
             using var dmgDoc = JsonDocument.Parse("""{"timestamp":"2026-11-22T00:00:02Z","event":"HullDamage","Health":0.25,"PlayerPilot":true,"Fighter":false}""");
@@ -112,8 +110,10 @@ internal static partial class Program
             Assert(doc.RootElement.GetProperty("icons").GetArrayLength() >= 1, "PWA manifest must define at least one icon.");
         }
         string swText = File.ReadAllText(swPath);
-        Assert(swText.Contains("/ws", StringComparison.Ordinal) && swText.Contains("/api/", StringComparison.Ordinal),
-            "PWA service worker must bypass live /ws and /api/ endpoints.");
+        string swCodeOnly = System.Text.RegularExpressions.Regex.Replace(swText, @"//.*$|/\*[\s\S]*?\*/", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+        Assert(swCodeOnly.Contains("SHELL_ASSETS = ['/icon.svg']", StringComparison.Ordinal) &&
+               swCodeOnly.Contains("if (!STATIC_CACHEABLE.has(p))", StringComparison.Ordinal),
+            "PWA service worker must allowlist only '/icon.svg' and pass through /ws, /api/, HTML/CSS/JS.");
 
         // 2. AppConfig v0.5.0 defaults & DeckTabs round-trip
         var cfg = new AppConfig();
@@ -423,7 +423,7 @@ internal static partial class Program
                     }
                 }));
             }
-            Task.WaitAll(concurrentTasks.ToArray());
+            await Task.WhenAll(concurrentTasks);
 
             await TestBlock2RegressionsAsync();
         }
@@ -520,10 +520,10 @@ internal static partial class Program
                 "ReceiveText must handle friend direct-message channel.");
 
             // FetchRemoteModule must schedule transfer-complete upon arrival
-            DateTimeOffset transferTs = DateTimeOffset.UtcNow.AddMilliseconds(-800);
+            DateTimeOffset transferTs = DateTimeOffset.UtcNow;
             using (var remoteMod = JsonDocument.Parse($"{{\"timestamp\":\"{transferTs:O}\",\"event\":\"FetchRemoteModule\",\"StoredItem\":\"int_shieldgenerator_size5_class5\",\"StoredItem_Localised\":\"5A Shield Generator\",\"TransferTime\":1}}"))
                 hub.Publish(new GameJournalEvent("FetchRemoteModule", transferTs, remoteMod.RootElement.Clone(), IsHistorical: false));
-            await Task.Delay(350);
+            await Task.Delay(1100);
             File.WriteAllText(statusPath, $$"""{"timestamp":"2026-12-04T19:00:14Z","Flags":{{(uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.ShieldsUp)}},"Flags2":0,"Balance":777}""");
             watcher.RefreshStateForTest();
             Assert(alerts.Alerts.Any(a => a.AlertId == "transfer-complete" && a.Message.Contains("5A Shield Generator", StringComparison.Ordinal)),
@@ -574,7 +574,8 @@ internal static partial class Program
             using (var infoScan = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:17Z","event":"FSSDiscoveryScan","BodyCount":5}"""))
                 hub.Publish(new GameJournalEvent("FSSDiscoveryScan", DateTimeOffset.UtcNow, infoScan.RootElement.Clone(), IsHistorical: false));
             speech.StopSpeaking();
-            Assert(!speech.IsSpeaking || true, "Speech stop cleanly exits without deadlock.");
+            await Task.Delay(50);
+            Assert(!speech.IsSpeaking, "Speech stop must cleanly stop speaking state without deadlock.");
         }
         finally
         {

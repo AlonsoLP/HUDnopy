@@ -1,4 +1,13 @@
-// HUDnopy PWA Service Worker — caches only static public icon asset while always passing through /api/*, /ws, /login, HTML/CSS/JS, and cross-origin traffic.
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Web/sw.js
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: PWA Service Worker caching only the static public icon asset
+//              while passing through /api/*, /ws, /login, HTML, CSS, and JS.
+// -----------------------------------------------------------------------------
+
 const CACHE_NAME = 'hudnopy-shell-v1';
 const SHELL_ASSETS = ['/icon.svg'];
 const STATIC_CACHEABLE = new Set(SHELL_ASSETS);

@@ -26,10 +26,22 @@ public partial class MainWindow
 {
     private string _currentRowDetailClipboardText = "";
     private string _currentRowDetailArdentCommodity = "";
+    private string _lastDetailCovasPrompt = "";
+    private string _lastDetailCovasReply = "";
     private System.Threading.CancellationTokenSource? _routeDetailEnrichCts;
     private System.Windows.Controls.DataGrid? _currentRowDetailGrid;
     private int _currentRowDetailIndex = -1;
     private long _lastRowDetailClosedTick;
+
+    internal static ExplorationBodyItem? UnwrapExplorationBody(object? item) =>
+        item as ExplorationBodyItem ?? (item as ExplorationBodyView)?.Body;
+
+    internal static string? UnwrapStationName(object? item) => item switch
+    {
+        SpanshStationDisplay st => st.Name,
+        UnifiedStationRow unified => unified.Name,
+        _ => null
+    };
 
     private static DependencyObject? GetParentSafe(DependencyObject cur) =>
         cur is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
@@ -147,7 +159,7 @@ public partial class MainWindow
                 contextActions.Add(($"📋 {sys}", () => CopyQuickDetailValue(sys)));
             }
         }
-        if (item is ExplorationBodyItem bodyItem)
+        if (UnwrapExplorationBody(item) is { } bodyItem)
         {
             if (bodyItem.Landable.HasValue) AddFieldIfNew(dp["landable"], bodyItem.Landable.Value ? dp["yes"] : dp["no"]);
             if (bodyItem.SurfaceGravity is double g) AddFieldIfNew(dp["gravity"], $"{g:F2} G");
@@ -228,9 +240,9 @@ public partial class MainWindow
             string cgSys = cgItem.StarSystem.Trim();
             contextActions.Add(($"📋 {cgSys}", () => CopyQuickDetailValue(cgSys)));
         }
-        if (item is SpanshStationDisplay stItem && !string.IsNullOrWhiteSpace(stItem.Name))
+        if (UnwrapStationName(item) is { } rawStationName && !string.IsNullOrWhiteSpace(rawStationName))
         {
-            string stName = stItem.Name.Trim();
+            string stName = rawStationName.Trim();
             contextActions.Add(($"📋 {stName}", () => CopyQuickDetailValue(stName)));
         }
         if (item is UnhandledGameMessageItem unhandledItem && !string.IsNullOrWhiteSpace(unhandledItem.RawJson))
@@ -273,8 +285,8 @@ public partial class MainWindow
 
             bool canEnrichRemote = _configService.Current.EnableSpanshSystemData || _configService.Current.EnableEdsmSync;
             if (canEnrichRemote)
-                fields.Add(("Inteligencia externa", "Consultando EDSM / Spansh..."));
-            fields.Add(("Origen", string.Join(" + ", localSources)));
+                fields.Add((dp["externalIntelLabel"], dp["externalIntelLoading"]));
+            fields.Add((dp["source"], string.Join(" + ", localSources)));
         }
         _currentRowDetailArdentCommodity = "";
         if (BtnRowDetailArdent is not null)
@@ -305,14 +317,27 @@ public partial class MainWindow
             title = $"{fields[0].Label}{fields[0].Value} · {fields[1].Value}";
 
         string category = TxtActiveSectionTitle?.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(TxtActiveSectionTitle.Text)
-            ? TxtActiveSectionTitle.Text.ToUpperInvariant()
-            : "DETALLE DEL REGISTRO";
+            ? TxtActiveSectionTitle.Text.ToUpper(UiCulture)
+            : dp["recordDetailCategory"];
 
         var renderedFields = fields is List<(string Label, string Value)> list ? list : fields.ToList();
         string covasKind = ResolveCovasPromptKind(item, grid);
         _currentRowDetailCovasPrompt = BuildCovasDetailPrompt(covasKind, category, title, renderedFields);
         if (RowDetailCovasBox is not null)
-            RowDetailCovasBox.Visibility = Visibility.Collapsed;
+        {
+            if (string.Equals(_lastDetailCovasPrompt, _currentRowDetailCovasPrompt, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(_lastDetailCovasReply))
+            {
+                if (TxtRowDetailCovasReply is not null)
+                    TxtRowDetailCovasReply.Text = _lastDetailCovasReply;
+                RowDetailCovasBox.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _lastDetailCovasReply = "";
+                RowDetailCovasBox.Visibility = Visibility.Collapsed;
+            }
+        }
 
         RenderRowDetailFields(category, title, renderedFields);
         RenderRowDetailContextActions(contextActions);
@@ -321,9 +346,9 @@ public partial class MainWindow
         if (activeRouteWp is not null && routeBaseFields is not null && routeSources is not null &&
             (_configService.Current.EnableSpanshSystemData || _configService.Current.EnableEdsmSync))
         {
-            var cts = new System.Threading.CancellationTokenSource();
+            var cts = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(_windowLifetimeCts.Token);
             _routeDetailEnrichCts = cts;
-            _ = EnrichRouteRowDetailAsync(activeRouteWp.StarSystem, category, title, routeBaseFields, routeSources, cts.Token);
+            ObserveBackgroundTask("Route Row Enrich", EnrichRouteRowDetailAsync(activeRouteWp.StarSystem, category, title, routeBaseFields, routeSources, cts.Token));
         }
     }
 
@@ -384,12 +409,13 @@ public partial class MainWindow
         List<string> baseSources,
         System.Threading.CancellationToken ct)
     {
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
         try
         {
             var spanshTask = _spanshSystemDataService.LookupRouteSystemSpanshAsync(systemName, ct);
             var edsmTask = _communitySync.LookupRouteSystemEdsmAsync(systemName, ct);
             await Task.WhenAll(spanshTask, edsmTask).ConfigureAwait(false);
-            if (ct.IsCancellationRequested)
+            if (ct.IsCancellationRequested || _isExplicitExit)
                 return;
 
             var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(await spanshTask, await edsmTask);
@@ -402,49 +428,73 @@ public partial class MainWindow
                 if (!allSources.Contains(src, StringComparer.OrdinalIgnoreCase))
                     allSources.Add(src);
             }
-            mergedFields.Add(("Origen", string.Join(" + ", allSources)));
+            mergedFields.Add((dp["source"], string.Join(" + ", allSources)));
 
-            await Dispatcher.InvokeAsync(() =>
+            BeginUiDispatch(() =>
             {
                 if (ct.IsCancellationRequested || RowDetailOverlay?.Visibility != Visibility.Visible)
                     return;
                 RenderRowDetailFields(category, title, mergedFields);
+                _currentRowDetailCovasPrompt = BuildCovasDetailPrompt("system", category, title, mergedFields);
+                RefreshRowDetailCovasButtonState();
             });
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // Keep base NavRoute + local fields intact if external APIs time out
+            // Cancelled cleanly when switching rows or closing the overlay
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("RouteDetail", $"External route enrichment failed for '{systemName}': {ex.Message}");
+            BeginUiDispatch(() =>
+            {
+                if (ct.IsCancellationRequested || RowDetailOverlay?.Visibility != Visibility.Visible)
+                    return;
+                var fallbackFields = new List<(string Label, string Value)>(baseFields)
+                {
+                    (dp["externalIntelLabel"], dp["externalIntelUnavailable"]),
+                    (dp["source"], string.Join(" + ", baseSources))
+                };
+                RenderRowDetailFields(category, title, fallbackFields);
+                _currentRowDetailCovasPrompt = BuildCovasDetailPrompt("system", category, title, fallbackFields);
+                RefreshRowDetailCovasButtonState();
+            });
         }
     }
 
     private Border BuildRowDetailFieldCard(string label, string value)
     {
-        var stack = new StackPanel();
-        stack.Children.Add(new TextBlock
+        var labelTb = new TextBlock
         {
-            Text = label.ToUpperInvariant(),
-            Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
+            Text = label.ToUpper(UiCulture),
             FontSize = 11,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 0, 0, 3)
-        });
-        stack.Children.Add(new TextBlock
+        };
+        labelTb.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+
+        var valueTb = new TextBlock
         {
             Text = value,
-            Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
             FontSize = 14,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap
-        });
+        };
+        valueTb.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
 
-        return new Border
+        var stack = new StackPanel();
+        stack.Children.Add(labelTb);
+        stack.Children.Add(valueTb);
+
+        var card = new Border
         {
-            Background = (System.Windows.Media.Brush)FindResource("HudPanelAltBrush"),
-            BorderBrush = (System.Windows.Media.Brush)FindResource("HudBorderBrush"),
             BorderThickness = new Thickness(2, 0, 0, 0),
             Padding = new Thickness(12, 9, 12, 9),
             Child = stack
         };
+        card.SetResourceReference(Border.BackgroundProperty, "HudPanelAltBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
+        return card;
     }
 
     private static string ExtractColumnDisplayValue(DataGridColumn column, object item)
@@ -538,7 +588,7 @@ public partial class MainWindow
     {
         if (item is ExplorationBodyView or ExplorationBodyItem)
             return "body";
-        if (item is RouteWaypoint or SpanshStationDisplay)
+        if (item is RouteWaypoint or SpanshStationDisplay or UnifiedStationRow)
             return "system";
         if (item is MissionItem or CommunityGoalItem)
             return "mission";
@@ -620,6 +670,7 @@ public partial class MainWindow
             return;
 
         string prompt = _currentRowDetailCovasPrompt;
+        long chatGen = Volatile.Read(ref _chatGeneration);
         var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
         if (RowDetailCovasBox is not null)
             RowDetailCovasBox.Visibility = Visibility.Visible;
@@ -632,15 +683,20 @@ public partial class MainWindow
         _aiStreamLineOpen = false;
         _aiStreamReceivedChunkThisTurn = false;
         _pendingVoiceCmdrBubble = false;
+        using var turnCts = CreateLinkedAiTurnCts();
         try
         {
             AppendAiChatLine("CMDR", prompt);
-            var (_, reply) = await _aiCopilot.AskAsync(prompt);
+            var (_, reply) = await _aiCopilot.AskAsync(prompt).WaitAsync(turnCts.Token);
+            if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             await FlushPendingAiStreamChunksAsync();
             if (!string.IsNullOrWhiteSpace(reply))
             {
                 FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
                 UpdateAiLatencyStatusBar();
+                _lastDetailCovasPrompt = prompt;
+                _lastDetailCovasReply = reply;
                 if (TxtRowDetailCovasReply is not null &&
                     RowDetailOverlay?.Visibility == Visibility.Visible &&
                     string.Equals(_currentRowDetailCovasPrompt, prompt, StringComparison.Ordinal))
@@ -655,7 +711,13 @@ public partial class MainWindow
         }
         catch (OperationCanceledException)
         {
-            // Expected when the request is cancelled or the application is shutting down
+            if (_aiStreamLineOpen)
+                CloseAiStreamLine();
+            if (RowDetailCovasBox is not null &&
+                string.Equals(TxtRowDetailCovasReply?.Text, $"⏳ {dp["covasThinking"]}", StringComparison.Ordinal))
+            {
+                RowDetailCovasBox.Visibility = Visibility.Collapsed;
+            }
         }
         catch (Exception ex)
         {
@@ -671,6 +733,7 @@ public partial class MainWindow
         }
         finally
         {
+            ClearLinkedAiTurnCts(turnCts);
             if (_aiTurnGeneration == turnGen)
                 SetAiBusy(false);
         }
@@ -691,7 +754,6 @@ public partial class MainWindow
             return;
         RowDetailContextActions.Children.Clear();
         _rowDetailCovasButton = null;
-        var btnStyle = (Style)FindResource("HudButtonStyle");
         if (actions is not null)
         {
             foreach (var (label, onClick) in actions)
@@ -699,11 +761,11 @@ public partial class MainWindow
                 var btn = new System.Windows.Controls.Button
                 {
                     Content = label,
-                    Style = btnStyle,
                     MinHeight = 40,
                     Padding = new Thickness(12, 6, 12, 6),
                     Margin = new Thickness(0, 0, 8, 4)
                 };
+                btn.SetResourceReference(StyleProperty, "HudButtonStyle");
                 btn.Click += (_, _) => onClick();
                 RowDetailContextActions.Children.Add(btn);
             }
@@ -713,11 +775,11 @@ public partial class MainWindow
         {
             var covasBtn = new System.Windows.Controls.Button
             {
-                Style = btnStyle,
                 MinHeight = 40,
                 Padding = new Thickness(12, 6, 12, 6),
                 Margin = new Thickness(0, 0, 8, 4)
             };
+            covasBtn.SetResourceReference(StyleProperty, "HudButtonStyle");
             covasBtn.Click += (_, _) => ObserveBackgroundTask("COVAS Detail Prompt", AskCovasFromRowDetailAsync());
             _rowDetailCovasButton = covasBtn;
             RowDetailContextActions.Children.Add(covasBtn);
@@ -731,12 +793,8 @@ public partial class MainWindow
     {
         if (string.IsNullOrWhiteSpace(value))
             return;
-        try
-        {
-            System.Windows.Clipboard.SetText(value);
+        if (TrySetClipboardText(value))
             SetStatusBarMessage($"✓ 📋 {value}");
-        }
-        catch { }
     }
 
     private void ShowStandaloneDetailOverlay(
@@ -764,7 +822,20 @@ public partial class MainWindow
         var renderedFields = fields is List<(string Label, string Value)> list ? list : fields.ToList();
         _currentRowDetailCovasPrompt = BuildCovasDetailPrompt(covasKind, category, title, renderedFields);
         if (RowDetailCovasBox is not null)
-            RowDetailCovasBox.Visibility = Visibility.Collapsed;
+        {
+            if (string.Equals(_lastDetailCovasPrompt, _currentRowDetailCovasPrompt, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(_lastDetailCovasReply))
+            {
+                if (TxtRowDetailCovasReply is not null)
+                    TxtRowDetailCovasReply.Text = _lastDetailCovasReply;
+                RowDetailCovasBox.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _lastDetailCovasReply = "";
+                RowDetailCovasBox.Visibility = Visibility.Collapsed;
+            }
+        }
 
         RenderRowDetailFields(category, title, renderedFields);
         RenderRowDetailContextActions(contextActions);
@@ -1200,15 +1271,11 @@ public partial class MainWindow
     {
         if (string.IsNullOrWhiteSpace(_currentRowDetailClipboardText))
             return;
-        try
-        {
-            System.Windows.Clipboard.SetText(_currentRowDetailClipboardText);
-            SetStatusBarMessage("✓ Detalle copiado al portapapeles");
-        }
-        catch (Exception ex)
-        {
-            SetStatusBarMessage($"⚠ {ex.Message}");
-        }
+        var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
+        if (TrySetClipboardText(_currentRowDetailClipboardText))
+            SetStatusBarMessage(dp["detailCopied"]);
+        else
+            SetStatusBarMessage($"⚠ {dp["detailCopyFailed"]}");
     }
 
     private void BtnRowDetailArdent_Click(object sender, RoutedEventArgs e)

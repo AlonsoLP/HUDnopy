@@ -694,7 +694,7 @@ public sealed class AlertSpeechService : IDisposable
         if (AlertService.IsConditionAlert(request.AlertId))
             return _alertService.IsAlertStillRelevant(request.AlertId, request.NotificationId);
 
-        // Si es una alerta transitoria de actividad, verificar que no haya caducado por esperar demasiado en cola
+        // For transient activity alerts, verify the entry has not expired while waiting in queue
         return DateTimeOffset.UtcNow - request.EnqueuedAtUtc <= GetTransientExpiration();
     }
 

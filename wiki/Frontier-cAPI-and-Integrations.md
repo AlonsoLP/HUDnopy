@@ -7,7 +7,7 @@ All external services in HUDnopy are **strictly opt-in** (disabled in default `A
 ## Official Frontier Companion API (cAPI)
 
 ### OAuth 2.0 + PKCE Security (`FrontierCapiService`)
-- **Direct PKCE Auth:** Connects directly to `auth.frontierstore.net` using `S256` PKCE and [`docs/callback.html`](../docs/callback.html) (`noindex, nofollow`, strict `/^\d{4,5}$/` port validation, and `code`/`state`/`error`/`error_description` query allowlisting).
+- **Direct PKCE Auth:** Connects directly to `auth.frontierstore.net` using `S256` PKCE and [`docs/callback.html`](https://github.com/AlonsoLP/HUDnopy/blob/main/docs/callback.html) + `docs/callback.js` (`noindex, nofollow`, strict `Content-Security-Policy`, anti-framing guard, strict `<port>.<nonce>` `state` regex validation without fallback port forwarding, and `code`/`state`/`error`/`error_description` query allowlisting).
 - **Windows DPAPI Token Storage:** Saves OAuth refresh/access tokens encrypted via **Windows DPAPI (`CurrentUser`)** inside `frontier_capi.dat`, immediately zeroing plaintext byte arrays in memory and guarding `Disconnect()` vs concurrent `401` token refreshes with `_authEpoch`.
 - **Resilience:** Aborts remaining calls immediately on HTTP **`418` (*Maintenance*)** or **`429` (*Rate Limit*)**, invalidates permanently rejected `invalid_grant` refresh tokens cleanly, and reconciles cAPI Carrier/Market/Shipyard/Profile/Journal data cleanly with fresher local Journal telemetry (`localCarrierFresh` checks).
 

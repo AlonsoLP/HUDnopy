@@ -44,7 +44,7 @@ Configured via **4 exclusive persisted accordions** (all controls `MinHeight >= 
   - Example: `Seq:SetSpeedZero,DeployHeatSink,DELAY:350,UseShieldCell`
 - **Hardened Execution Guards:**
   - `SemaphoreSlim` serializes concurrent `ExecuteActionAsync` triggers cleanly.
-  - Capped at **32 steps**, cumulative **`15,000 ms` delay limit** (`MaxTotalDelayMs`), zero-step rejection, and mutual-recursion depth protection.
+  - Capped at **32 steps**, cumulative **`15,000 ms` delay limit** (`MaxTotalDelayMs`), zero-step rejection, and mutual-recursion protection failing closed at `depth >= 3`.
 
 ### 4 Built-In Control Deck Macros (`InputSimulatorService.ExecuteMacroAsync`)
 | Macro ID | Executed Sequence |
@@ -62,8 +62,11 @@ Configured via **4 exclusive persisted accordions** (all controls `MinHeight >= 
 | *"escape silencioso"* / *"silent escape"* | `Macro:SilentEscape` |
 | *"preparar aterrizaje"* / *"landing prep"* | `SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle` |
 
-### 4 `DangerousHandsFreeBindings` (Blocked Recursively When Triggered Hands-Free)
+### 5 `DangerousHandsFreeBindings` (Blocked Recursively When Triggered Hands-Free)
 1. `EjectAllCargo`
-2. `SilentRunning`
-3. `ToggleButtonUpInput`
-4. `Macro:SilentEscape`
+2. `EjectAllCargo_Buggy`
+3. `SilentRunning`
+4. `ToggleButtonUpInput`
+5. `Macro:SilentEscape`
+
+*(Additionally, destructive/sensitive AI actions `WISHLIST_CLEAR` and `DISCORD_SCREENSHOT` are blocked during unattended Hands-Free voice execution.)*

@@ -52,6 +52,7 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
     {
         TxtProfileSearch.Width = 190 * scale;
         CmbProfileCategory.Width = 180 * scale;
+        CmbJournalHistoryFiles.Width = 300 * scale;
     }
 
     private void CmbJournalHistoryFiles_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host?.CmbJournalHistoryFiles_SelectionChanged(sender, e);

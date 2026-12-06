@@ -24,12 +24,19 @@ namespace HUDnopy.UI.Views;
 public partial class SettingsView : System.Windows.Controls.UserControl, IHudView
 {
     private readonly MainWindow _host;
+    private readonly HashSet<FrameworkElement> _ownerSections;
 
     /// <summary>Initializes the Settings view attached to <paramref name="host"/>.</summary>
     public SettingsView(MainWindow host)
     {
         _host = host;
         InitializeComponent();
+        _ownerSections =
+        [
+            ConfigInterfaceSection, ConfigPathsSection, ConfigWebSection, ConfigIntegrationsSection,
+            ConfigAiSection, ConfigVoiceSection, ConfigAlertsSection, ConfigDeckEditorSection,
+            ConfigDiagnosticsSection, ConfigAboutSection
+        ];
         SldDesktopFontScale.ValueChanged += _host.SldDesktopFontScale_ValueChanged;
     }
 
@@ -55,7 +62,12 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     public void ApplyControlWidths(double scale)
     {
         TxtCustomAccentHex.Width = TxtCustomSecondaryHex.Width = 105 * scale;
+        TxtProcessExitGraceSeconds.Width = 56 * scale;
+        TxtConfigPort.Width = 90 * scale;
+        TxtFrontierCallbackPort.Width = 80 * scale;
+        TxtAiWakeWord.Width = 120 * scale;
         TxtAiDynamicCooldown.Width = 56 * scale;
+        TxtDeckBtnAccentHex.Width = 88 * scale;
         TxtUnhandledSearch.Width = 220 * scale;
         _host.ApplySettingsComboWidths(this);
     }
@@ -63,20 +75,16 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     internal FrameworkElement? FindOwnerSection(DependencyObject element, out HashSet<DependencyObject> ancestors)
     {
         ancestors = new HashSet<DependencyObject>();
-        FrameworkElement?[] sections =
-        [
-            ConfigInterfaceSection, ConfigPathsSection, ConfigWebSection, ConfigIntegrationsSection,
-            ConfigAiSection, ConfigVoiceSection, ConfigAlertsSection, ConfigDeckEditorSection,
-            ConfigDiagnosticsSection, ConfigAboutSection
-        ];
 
         DependencyObject? cur = element;
         while (cur is not null)
         {
             ancestors.Add(cur);
-            if (cur is FrameworkElement fe && sections.Contains(fe))
+            if (cur is FrameworkElement fe && _ownerSections.Contains(fe))
                 return fe;
-            cur = VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur);
+            cur = cur is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur)
+                : LogicalTreeHelper.GetParent(cur);
         }
         return null;
     }
@@ -124,6 +132,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnFrontierDisconnect_Click(object sender, RoutedEventArgs e) => _host.BtnFrontierDisconnect_Click(sender, e);
     private void TxtFrontierCallbackPort_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) => _host.TxtFrontierCallbackPort_TextChanged(sender, e);
     private void ChkEnableEdsmSync_Click(object sender, RoutedEventArgs e) => _host.ChkEnableEdsmSync_Click(sender, e);
+    private void TxtCommunitySyncCredential_LostFocus(object sender, RoutedEventArgs e) => _host.TxtCommunitySyncCredential_LostFocus(sender, e);
     private void ChkEdsmAnnounceFirstDiscovery_Click(object sender, RoutedEventArgs e) => _host.ChkEdsmAnnounceFirstDiscovery_Click(sender, e);
     private void ChkEnableInaraSync_Click(object sender, RoutedEventArgs e) => _host.ChkEnableInaraSync_Click(sender, e);
     private void BtnFetchInaraProfile_Click(object sender, RoutedEventArgs e) => _host.BtnFetchInaraProfile_Click(sender, e);

@@ -1,6 +1,6 @@
 # COVAS AI Copilot & Voice Pipeline
 
-HUDnopy's modular AI Copilot (`Services/AiCopilotService.cs` + `Services/AiCopilot/*`) unifies local/cloud LLM streaming with zero-token cockpit analytics, multimodal screen vision, Level 3 safe self-configuration, offline Whisper STT, and a RAM-resident Piper Neural TTS daemon.
+HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilotService.cs` + `HUDnopy.Core/Services/AiCopilot/*`) unifies local/cloud LLM streaming with zero-token cockpit analytics, multimodal screen vision, Level 3 safe self-configuration, offline Whisper STT, and a RAM-resident Piper Neural TTS daemon.
 
 ---
 
@@ -12,7 +12,7 @@ HUDnopy's modular AI Copilot (`Services/AiCopilotService.cs` + `Services/AiCopil
 3. **OpenAI / Groq / OpenRouter:** Supports OpenAI-compatible SSE streaming, model discovery, and Screen Vision (`TryBuildAiEndpointUri` blocks plain non-loopback `http://` URLs whenever an API key is supplied).
 
 ### WhatsApp-Style Chat Bubbles & Pinned 18-Band Mic Equalizer
-- **WhatsApp-Style Bubbles (Desktop & Web Parity):** **CMDR** bubbles align right (`#182232`), **COVAS** bubbles align left (`#10151E`) with live token streaming inside the active bubble, read-only `Ctrl+C` selection, **double-click / double-tap anywhere on a bubble to copy**, 150-bubble UI memory cap, and a clean 4-button toolbar (**`⏹ Stop Voice`**, **`📋 Copy Chat`**, **`📝 Export Chat`**, **`🧹 Clear Chat`**).
+- **WhatsApp-Style Bubbles (Desktop & Web Parity):** **CMDR** bubbles align right (`#182232`), **COVAS** bubbles align left (`#10151E`) with live token streaming inside the active bubble, read-only `Ctrl+C` selection, **double-click / double-tap anywhere on a bubble to copy**, **150-bubble** UI cap on Desktop / **200-bubble** UI cap on Web HUD, and a clean 4-button toolbar (**`⏹ Stop Voice`**, **`📋 Copy Chat`**, **`📝 Export Chat`**, **`🧹 Clear Chat`**).
 - **Pinned 18-Band Goertzel Spectrum (`AiAudioVisualizer`):** Pinned above the chat log on Desktop & Web so it stays visible while chatting, animating real-time PCM16 microphone capture during Push-To-Talk / Hands-Free VAD as well as COVAS speech playback.
 - **Screen Vision (`👁`), Commander Memory & Voice Timers:** Analyze a compressed snapshot of *Elite Dangerous*, store up to **20** persistent commander notes (`AiCommanderMemory`), and run spoken timers (`0–180 min`).
 
@@ -71,7 +71,7 @@ Short voice/text commands (`<= 6 words`) answer directly from live `ShipState` w
 - **Hands-Free Adaptive VAD & Barge-In:** Self-calibrating ambient noise floor + ZCR speech detector with a **`900 ms` barge-in pre-buffer grace window** so interrupting COVAS TTS preserves opening words cleanly.
 - **Strict Wake Word + Fuzzy Match + Follow-Up Window:** Matches `"COVAS"` phonetically (`v`/`b`, `k`/`c`, `z`/`s` + Levenshtein `<= 1`: `"cobas"`, `"kovas"`, `"copas"`) in Whisper STT and strictly classifies Gemini audio via `[[WAKE]]`/`[[IGNORE]]`. Opt-in **Follow-Up Window** (off by default; `5–60 s`, default `15 s`) allows natural follow-up turns without repeating `"COVAS"`.
 - **Hot-Plug Mic Auto-Disable (`AiAutoDisableWhenNoMic`, default `true`):** Watches Windows `MMDeviceEnumerator` (`250 ms` debounce) & Web `devicechange`, disposing `WaveIn` handles cleanly when unplugged and guarding Safari/Firefox/Brave empty device lists prior to permission grant.
-- **Dangerous Hands-Free Gate (`DangerousHandsFreeBindings`):** Blocks **`EjectAllCargo`**, **`SilentRunning`**, **`ToggleButtonUpInput`**, and **`Macro:SilentEscape`** recursively (depth `<= 3`) across `Seq:` and custom macros during unattended Hands-Free execution.
+- **Dangerous Hands-Free Gate (`DangerousHandsFreeBindings`):** Blocks **`EjectAllCargo`**, **`EjectAllCargo_Buggy`**, **`SilentRunning`**, **`ToggleButtonUpInput`**, and **`Macro:SilentEscape`** recursively (failing closed at `depth >= 3`) across `Seq:` and custom macros during unattended Hands-Free execution, and explicitly blocks `WISHLIST_CLEAR` and `DISCORD_SCREENSHOT` during Hands-Free voice turns.
 
 ### Resident Offline Whisper STT (`WhisperSttService.Catalog` — 2 Models)
 Runs `whisper-server.exe` on loopback HTTP (`~120–250 ms`, Elite vocabulary `--prompt`: `COVAS, BGS, tick, FSD, Supercruise`, auto-recovery + CLI fallback):

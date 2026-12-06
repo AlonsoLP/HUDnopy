@@ -17,37 +17,62 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.6.0)'
+        description: 'Release tag to build and publish (e.g. v0.7.0)'
         required: true
-        default: 'v0.6.0'
+      allow_overwrite:
+        description: 'Allow updating an existing GitHub Release for this tag'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-release:
     runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Resolve version metadata
+      - name: Resolve and validate release metadata
         id: meta
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
           TAG_INPUT: ${{ github.event.inputs.tag }}
+          ALLOW_OVERWRITE: ${{ github.event.inputs.allow_overwrite }}
           REF_NAME: ${{ github.ref_name }}
         run: |
+          $ErrorActionPreference = 'Stop'
           if ($env:EVENT_NAME -eq "workflow_dispatch") {
-            $tag = $env:TAG_INPUT
+            $tag = ($env:TAG_INPUT ?? "").Trim()
           } else {
-            $tag = $env:REF_NAME
+            $tag = ($env:REF_NAME ?? "").Trim()
           }
-          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
-            throw "Invalid release tag: $tag"
+          if ($tag -notmatch '\Av[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') {
+            throw "Invalid release tag: '$tag'"
           }
           $version = $tag.TrimStart('v')
+          $baseVersion = ($version -split '-', 2)[0]
+          [xml]$props = Get-Content -Raw "Directory.Build.props"
+          $propsVersion = ([string]$props.Project.PropertyGroup.Version).Trim()
+          if ($baseVersion -ne $propsVersion) {
+            throw "Release tag '$tag' (base $baseVersion) does not match Directory.Build.props Version '$propsVersion'."
+          }
+          if ($env:EVENT_NAME -eq "workflow_dispatch" -and $env:ALLOW_OVERWRITE -ne "true") {
+            $existing = git ls-remote --tags origin "refs/tags/$tag"
+            if (-not [string]::IsNullOrWhiteSpace($existing)) {
+              throw "Tag '$tag' already exists on origin. Push a new tag or pass allow_overwrite=true deliberately."
+            }
+          }
           $isPrerelease = ($version -match '-').ToString().ToLowerInvariant()
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -64,17 +89,26 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Get-ChildItem -Path Web/app.js, Web/js/*.js | ForEach-Object {
+            Write-Host "Checking ES module syntax: $($_.FullName)"
             Get-Content -Raw $_.FullName | node --input-type=module --check
           }
-          node --check Web/sw.js
-          node --check docs/i18n.js
-          node --check docs/app.js
+          foreach ($classicJs in @('Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
+            Write-Host "Checking JS syntax: $classicJs"
+            node --check $classicJs
+          }
+
+      - name: Build HUDnopy.Core & Tests (Release)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release -warnaserror
+          dotnet build HUDnopy.Tests/HUDnopy.Tests.csproj -c Release -warnaserror
 
       - name: Run HUDnopy automated tests
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
+          dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-build -- --junit TestResults/hudnopy-tests.xml
 
       - name: Publish self-contained Windows x64 binary
         shell: pwsh
@@ -87,6 +121,7 @@ jobs:
             -r win-x64 `
             --self-contained true `
             -p:PublishReadyToRun=true `
+            -p:DebugType=embedded `
             -p:Version=$env:RELEASE_VERSION `
             -p:InformationalVersion=$env:RELEASE_VERSION `
             -o publish/win-x64
@@ -96,6 +131,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zipPath = "dist/HUDnopy-$($env:RELEASE_TAG)-win-x64-portable.zip"
           Compress-Archive -Path "publish/win-x64/*" -DestinationPath $zipPath -Force
@@ -106,10 +142,20 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
+          $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else {
+            @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") |
+              Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+            $iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") |
+              Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc -or -not (Test-Path $iscc)) {
+            throw "Inno Setup 6 (ISCC.exe) could not be located."
           }
           & $iscc `
             "/DMyAppVersion=$($env:RELEASE_VERSION)" `
@@ -121,7 +167,8 @@ jobs:
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |
-          $files = Get-ChildItem "dist\*" -File | Sort-Object Name
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem "dist\*" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($f.Name)"
@@ -134,7 +181,15 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
+          $notesFile = "docs/releases/$tag.md"
+          if (Test-Path $notesFile) {
+            Copy-Item -Path $notesFile -Destination "release-notes.md" -Force
+            Write-Host "Loaded versioned release notes from $notesFile"
+            return
+          }
+
           $prereleaseBanner = ""
           if ($env:IS_PRERELEASE -eq "true") {
             $prereleaseBanner = @'
@@ -145,32 +200,19 @@ jobs:
           }
 
           $notes = @'
-          ## HUDnopy __TAG__ — Touch-First Cockpit UX, COVAS Level 3 Proposals, Unified Settings & Deep Security Hardening
+          ## HUDnopy __TAG__ — Touch-First Cockpit UX, COVAS Level 3, Modular Architecture & Deep Hardening
 
           __BANNER__### Highlights
-          - **Universal Touch Detail Inspector & Tappable Cockpit (Desktop + Web Parity):**
-            - Every major telemetry element is now 1-tap inspectable across Desktop WPF and the Web HUD: all **7 Dashboard KPI cards**, all **14 global Header Telemetry Modules**, all **DataGrid/table rows**, the **bottom status bar**, and **External Services Health** cards.
-            - Frameless `RowDetailOverlay` with horizontal touch-swipe / `◀` / `▶` navigation, rich model enrichers (bodies, bio/exobiology payouts, ship modules, materials/wishlist, cargo/Ardent lookup, missions, engineers, stored ships/modules, community goals, Spansh stations, GalNet, and diagnostic issues), contextual 1-tap actions (Copy, Ardent lookup, Read Aloud TTS, Inara, Report Issue), inline hybrid **`🤖 Ask COVAS`** box, and 100% **6-language** localization.
-          - **14 Compact Header Telemetry Modules & Upgraded Circular Vitals (Desktop + Web):**
-            - Unified compact `44×44` circular header gauges (`hullShield`, `fuel`, `cargo`), 3-column vertical `SYS | ENG | WEP` power distributor micro-widget, plus `system`, `location`, `route`, `jumps`, `target`, `missions`, `unsold`, `utcClock`, and `radio` — configured via a collapsible `Essential / All / None` touch chip selector.
-            - Upgraded Dashboard/Flight circular vitals with high-contrast centered percentages and subtle vector backdrop icons.
-          - **COVAS AI Copilot Level 3, WhatsApp-Style Chat & Voice Ergonomics:**
-            - Secret-free on-demand `QueryAppConfigAudit()` and strictly whitelisted **Level 3 Config Proposals** (`[[PROPOSE_CONFIG|...]]`) presented in a global floating top-center popup (`1/N` FIFO queue, 120s TTL, one-tap `✓✓ Apply All`, and **zero-LLM 6-language Hands-Free voice confirm/dismiss**).
-            - Compact **WhatsApp-style left/right chat bubbles** with text selection, double-tap copy, and a pinned **live 18-band Goertzel microphone spectrum equalizer**.
-            - **Hot-Plug Microphone Auto-Disable** (`MMDeviceEnumerator` + Web `devicechange`), **Global Hotkey parsing** (`Ctrl+Alt+O`, `Ctrl+Alt+V`, `F1–F24`), opt-in **Wake-Word Follow-Up Window** (5–60 s), **PTT Auto-Stop on Silence**, phonetic/Levenshtein fuzzy wake-word matching (`COVAS`/`cobas`/`kovas`), barge-in pre-buffer grace window, and 6-language analytical trigger parity.
-          - **Unified Settings Redesign, Connected Devices & PWA Tablet Polish:**
-            - Holographic **`Settings → About`** with 24 FPS low-CPU orbital animations and persisted `EnableUiVisualEffects` toggle; uniform 1-column touch typography (`12 / 12.5 / 14 pt`, `MinHeight="38"`+) and exclusive persisted accordions across every Settings tab.
-            - Reorganized **Settings → Alerts** (69 alerts in 7 groups with per-alert exclusive **Popup** vs **Top Banner** visual style, inline `▶` preview, and dismissible `×` top alert banner on Desktop and Web), **Control Deck Editor** (search, `Duplicate`, `Move to tab`, conditional macro field), and **Diagnostics** (3 accordions, copyable issues, sanitized environment summary).
-            - Redesigned **Settings → Web Server** with access-mode-aware layout, **Connected Devices** list (OS/browser detection, forced disconnect with `1008` policy close, session token revocation), and live session **IP Blocklist** (`Unblock` / `Unblock all`).
-            - Tablet/mobile **PWA** polish: header **Fullscreen (`⛶`)**, smart **Screen Wake Lock (`☀`)**, differentiated haptic vibration feedback (`tap`/`confirm`/`warn`), `viewport-fit=cover` safe-area insets, and hardened `hudnopy-shell-v0.6.0` Service Worker.
-          - **EDCD BGS Tick, Modular Architecture & Deep Security Hardening (46 Automated CI Suites):**
-            - Official **EDCD BGS Tick Detector (`tick.edcd.io`)** primary source (with `elitebgs.app` fallback) and COVAS UTC countdown.
-            - Modularized `Services/AiCopilot/*` and `Services/WebServer/*` partial architectures.
-            - **Windows DPAPI encryption at rest** for third-party API keys and Discord webhooks, Gemini `x-goog-api-key` header migration, per-IP Web lockout, strict `Referrer-Policy: no-referrer` / `X-Frame-Options: DENY` / `Sec-Fetch-Site` / exact `Origin` / CSP `media-src`, CSV formula-injection neutralization (CWE-1236), recursive dangerous hands-free macro/sequence guards, multi-preset Odyssey `.binds` scope isolation, telemetry multi-part rollover & exploration/antimeridian fixes, instant safe shutdown, and unified transient `ExternalFailure` diagnostics.
-            - 100% **6-language** parity (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`), verified by **46 automated CI test suites** (including nested JSON parity checks, WPF STA layout smoke-test, loopback HTTPS/WebSocket stress, and DPAPI/security regressions).
+          - **Two-Layer Modular Architecture & Touch-First UX (Desktop WPF + Web MFD Parity):**
+            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`UI/Views/*`, `UI/Themes/*`, `UI/Controls/*`) and ES module Web HUD (`Web/js/*.js`) with hardened `hudnopy-shell-v1` PWA caching.
+            - Universal Touch Detail Inspector across **7 Dashboard KPI cards**, **14 Header Telemetry Modules**, all **DataGrid/table rows**, the bottom status bar, and External Services Health cards, plus 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
+          - **COVAS AI Copilot Level 3, Voice Ergonomics & Audio/Radio Suite:**
+            - Secret-free `QueryAppConfigAudit()` + whitelisted Level 3 Config Proposals (`1/N` FIFO queue, 6-language Hands-Free voice confirm/dismiss), 18-band mic equalizer, WhatsApp-style bubbles, Screen Vision, hot-plug mic handling, fuzzy Wake Word, Resident Offline Whisper STT, warm Piper Neural TTS daemon (11 voices), and 21-station Cockpit Radio with 4-channel WASAPI mixer.
+          - **Deep Security, Reliability & Installer Hardening (50 Automated CI Suites):**
+            - Windows DPAPI secret protection + `SecretInputBox` masking, single-instance `Mutex` + clean Inno Setup upgrades preserving pairing certificates & user config, hardened Kestrel WebSocket queues/TOCTOU/CSP/IPv6 `/64` rate limiting, strict OAuth callback relay (`docs/callback.html` + `callback.js`), and full 50-suite regression coverage verified on every release.
 
           ### Downloads
-          - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required) with Start Menu and optional Desktop shortcuts.
+          - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required, Windows 10/11 x64) with Start Menu and optional Desktop shortcuts.
           - **Portable Archive (`HUDnopy-__TAG__-win-x64-portable.zip`):** Self-contained archive; extract anywhere and run `HUDnopy.exe` (no separate .NET runtime required).
           - **Checksums (`SHA256SUMS.txt`):** SHA-256 verification hashes for all release binaries.
 

@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none';" />
   <title>HUDnopy — Elite Dangerous Telemetry HUD, Web MFD &amp; COVAS AI Copilot</title>
   <meta name="description" content="Open-source Desktop Telemetry HUD, HTTPS Web MFD, 2D System Map & Exobiology Radar, Fleet Carrier Manager, and Streaming COVAS AI Copilot with Offline Piper Neural TTS for Elite Dangerous." />
   <meta name="theme-color" content="#FF7100" />
@@ -24,16 +26,21 @@
     "@type": "SoftwareApplication",
     "name": "HUDnopy",
     "applicationCategory": "GameApplication",
-    "softwareVersion": "0.6.0",
+    "softwareVersion": "0.7.0",
     "operatingSystem": "Windows 10, Windows 11",
     "url": "https://alonsolp.github.io/HUDnopy/",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
     "description": "Open-source Elite Dangerous Telemetry HUD, HTTPS Web MFD, 2D System Map, Fleet Carrier Manager, and COVAS AI Copilot."
   }
   </script>
 </head>
 <body>
-  <canvas id="starfield"></canvas>
+  <canvas id="starfield" aria-hidden="true"></canvas>
 
   <!-- Sticky Cockpit Telemetry Header -->
   <header class="top-bar">
@@ -47,12 +54,12 @@
 
     <div class="nav-controls">
       <div class="theme-swatches" title="Test Live HUD Cockpit Color Themes">
-        <button type="button" class="swatch active" style="background:#FF7100;color:#FF7100" onclick="setHudTheme('#FF7100','255,113,0','#FFB300',this)" title="Pilots' Federation Amber" aria-label="Pilots' Federation Amber theme" aria-pressed="true"></button>
-        <button type="button" class="swatch" style="background:#00E5FF;color:#00E5FF" onclick="setHudTheme('#00E5FF','0,229,255','#80D8FF',this)" title="Imperial Gutamaya Cyan" aria-label="Imperial Gutamaya Cyan theme" aria-pressed="false"></button>
-        <button type="button" class="swatch" style="background:#2979FF;color:#2979FF" onclick="setHudTheme('#2979FF','41,121,255','#82B1FF',this)" title="Guardian Cobalt" aria-label="Guardian Cobalt theme" aria-pressed="false"></button>
-        <button type="button" class="swatch" style="background:#00E676;color:#00E676" onclick="setHudTheme('#00E676','0,230,118','#69F0AE',this)" title="Thargoid Bio-Green" aria-label="Thargoid Bio-Green theme" aria-pressed="false"></button>
+        <button type="button" class="swatch active" style="background:#FF7100;color:#FF7100" data-theme-hex="#FF7100" data-theme-rgb="255,113,0" data-theme-sec="#FFB300" title="Pilots' Federation Amber" aria-label="Pilots' Federation Amber theme" aria-pressed="true"></button>
+        <button type="button" class="swatch" style="background:#00E5FF;color:#00E5FF" data-theme-hex="#00E5FF" data-theme-rgb="0,229,255" data-theme-sec="#80D8FF" title="Imperial Gutamaya Cyan" aria-label="Imperial Gutamaya Cyan theme" aria-pressed="false"></button>
+        <button type="button" class="swatch" style="background:#2979FF;color:#2979FF" data-theme-hex="#2979FF" data-theme-rgb="41,121,255" data-theme-sec="#82B1FF" title="Guardian Cobalt" aria-label="Guardian Cobalt theme" aria-pressed="false"></button>
+        <button type="button" class="swatch" style="background:#00E676;color:#00E676" data-theme-hex="#00E676" data-theme-rgb="0,230,118" data-theme-sec="#69F0AE" title="Thargoid Bio-Green" aria-label="Thargoid Bio-Green theme" aria-pressed="false"></button>
       </div>
-      <select class="lang-select" id="langSelect" onchange="setLang(this.value)" aria-label="Select Language">
+      <select class="lang-select" id="langSelect" aria-label="Select Language">
         <option value="en">🇬🇧 English</option>
         <option value="es">🇪🇸 Español</option>
         <option value="fr">🇫🇷 Français</option>
@@ -63,16 +70,16 @@
     </div>
   </header>
 
-  <div class="cockpit-wrapper">
+  <main class="cockpit-wrapper">
     <!-- Hero + Realistic Auto-Rotating HUDnopy App Preview -->
     <section class="hero">
       <div>
-        <div class="eyebrow"><span class="status-dot"></span><span id="releaseBadgeText">WINDOWS x64 · .NET 10 WPF + WEB MFD</span></div>
-        <h1 data-i18n="heroTitle">
+        <div class="eyebrow"><span class="status-dot" aria-hidden="true"></span><span id="releaseBadgeText">WINDOWS x64 · .NET 10 WPF + WEB MFD</span></div>
+        <h1 data-i18n-html="heroTitle">
           YOUR SHIP'S SECOND COCKPIT <span>&amp; VOICE AI COPILOT</span>
         </h1>
         <p class="hero-lead" data-i18n="heroLead">
-          HUDnopy transforms your desktop, tablet, or secondary monitor into a real-time Elite Dangerous holographic MFD. Featuring 14 header telemetry modules, a Universal Touch Detail Inspector, 45-pad Starport Locator, 2D System Map &amp; Exobiology Radar, Spansh &amp; Fleet Carrier Suite, 10 opt-in community integrations (EDCD BGS Tick, Discord, EliteBGS, Ardent &amp; DSSA), and a streaming COVAS AI Copilot with Level 3 Config Proposals &amp; offline Piper Neural TTS.
+          HUDnopy transforms your desktop, tablet, or secondary monitor into a real-time Elite Dangerous holographic MFD. Featuring 14 header telemetry modules, a Universal Touch Detail Inspector, 45-pad Starport Locator, 2D System Map &amp; Exobiology Radar, Spansh &amp; Fleet Carrier Suite, 11 opt-in community integrations (EDCD BGS Tick, Discord, EliteBGS, Ardent &amp; DSSA), and a streaming COVAS AI Copilot with Level 3 Config Proposals &amp; offline Piper Neural TTS.
         </p>
 
         <div class="cta-grid">
@@ -105,19 +112,19 @@
         </div>
 
         <!-- Real-style Navigation Tabs -->
-        <div class="mfd-tabs mfd-tabs-5">
-          <button type="button" class="mfd-tab active" onclick="switchMfd(0, this, true)" data-i18n="mfdTab0">🚀 COCKPIT</button>
-          <button type="button" class="mfd-tab" onclick="switchMfd(1, this, true)" data-i18n="mfdTab1">🧭 2D MAP</button>
-          <button type="button" class="mfd-tab" onclick="switchMfd(2, this, true)" data-i18n="mfdTab2">🎛 DECK</button>
-          <button type="button" class="mfd-tab" onclick="switchMfd(3, this, true)" data-i18n="mfdTab3">💬 COVAS &amp; RADIO</button>
-          <button type="button" class="mfd-tab" onclick="switchMfd(4, this, true)" data-i18n="mfdTab4">⚙ OPERATIONS</button>
+        <div class="mfd-tabs mfd-tabs-5" role="tablist" aria-label="HUDnopy Cockpit Views">
+          <button type="button" class="mfd-tab active" id="mfd-tab-0" role="tab" aria-selected="true" aria-controls="mfd-0" data-mfd-index="0" data-i18n="mfdTab0">🚀 COCKPIT</button>
+          <button type="button" class="mfd-tab" id="mfd-tab-1" role="tab" aria-selected="false" aria-controls="mfd-1" data-mfd-index="1" data-i18n="mfdTab1">🧭 2D MAP</button>
+          <button type="button" class="mfd-tab" id="mfd-tab-2" role="tab" aria-selected="false" aria-controls="mfd-2" data-mfd-index="2" data-i18n="mfdTab2">🎛 DECK</button>
+          <button type="button" class="mfd-tab" id="mfd-tab-3" role="tab" aria-selected="false" aria-controls="mfd-3" data-mfd-index="3" data-i18n="mfdTab3">💬 COVAS &amp; RADIO</button>
+          <button type="button" class="mfd-tab" id="mfd-tab-4" role="tab" aria-selected="false" aria-controls="mfd-4" data-mfd-index="4" data-i18n="mfdTab4">⚙ OPERATIONS</button>
         </div>
 
         <!-- Auto-rotate progress bar -->
-        <div class="mfd-progress-track"><div class="mfd-progress-bar" id="mfdProgressBar"></div></div>
+        <div class="mfd-progress-track" aria-hidden="true"><div class="mfd-progress-bar" id="mfdProgressBar"></div></div>
 
         <!-- Panel 1: Cockpit Telemetry, PIPs & Landing Pad -->
-        <div class="mfd-screen active" id="mfd-0">
+        <div class="mfd-screen active" id="mfd-0" role="tabpanel" aria-labelledby="mfd-tab-0">
           <div class="mfd-row">
             <div class="mfd-box">
               <div class="mfd-box-title"><span data-i18n="mfdShipStatusTitle">SHIP STATUS</span><span style="color:var(--hud-ok)">SHIELDS ON</span></div>
@@ -154,14 +161,14 @@
           </div>
           <div class="mfd-box">
             <div class="mfd-box-title"><span data-i18n="mfdGalaxyTitle">GALAXY · BGS TICK &amp; SERVERS</span><span style="color:var(--hud-ok)">● ONLINE</span></div>
-            <div style="font-size:0.75rem;color:#D5DCE6;line-height:1.45" data-i18n="mfdGalaxyLine">
+            <div style="font-size:0.75rem;color:#D5DCE6;line-height:1.45" data-i18n-html="mfdGalaxyLine">
               BGS TICK: <strong>14:12 UTC</strong> · SYSTEM: <strong>SHINRARTA DEZHRA</strong> (Pilots' Federation · Boom) · OVERLAY: <strong>CTRL+ALT+O</strong>
             </div>
           </div>
         </div>
 
         <!-- Panel 2: Interactive 2D System Map & Exobiology Radar -->
-        <div class="mfd-screen" id="mfd-1">
+        <div class="mfd-screen" id="mfd-1" role="tabpanel" aria-labelledby="mfd-tab-1">
           <div class="mfd-box" style="margin-bottom:10px">
             <div class="mfd-box-title"><span data-i18n="mfdSysMapTitle">2D SYSTEM MAP · COLONIA</span><span>EST. +95.4M CR</span></div>
             <div class="sim-sysmap">
@@ -203,7 +210,7 @@
         </div>
 
         <!-- Panel 3: Custom Touch Control Deck & Favorites -->
-        <div class="mfd-screen" id="mfd-2">
+        <div class="mfd-screen" id="mfd-2" role="tabpanel" aria-labelledby="mfd-tab-2">
           <div class="sim-deck-tabs">
             <span class="sim-deck-tab active" data-i18n="mfdDeckFav">★ FAVORITES</span>
             <span class="sim-deck-tab" data-i18n="mfdDeckShip">🚀 SHIP</span>
@@ -245,10 +252,10 @@
         </div>
 
         <!-- Panel 4: COVAS AI Copilot & Cockpit Radio -->
-        <div class="mfd-screen" id="mfd-3">
+        <div class="mfd-screen" id="mfd-3" role="tabpanel" aria-labelledby="mfd-tab-3">
           <div class="covas-chat" style="margin-bottom:10px">
-            <div class="chat-line" data-i18n="mfdChatUser"><strong>[17:04] CMDR (🎤 Whisper Offline · 180ms):</strong> "Which G5 materials are at 100%?"</div>
-            <div class="chat-line covas" data-i18n="mfdChatCovas">
+            <div class="chat-line" data-i18n-html="mfdChatUser"><strong>[17:04] CMDR (🎤 Whisper Offline · 180ms):</strong> "Which G5 materials are at 100%?"</div>
+            <div class="chat-line covas" data-i18n-html="mfdChatCovas">
               <strong>[17:04] COVAS ⚡ (SSE · Piper Neural TTS):</strong><br/>
               "Commander, Pharmaceutical Isolators (100/100) and Imperial Shielding (100/100) are capped. Recommend material trader at Jameson Memorial."
             </div>
@@ -264,7 +271,7 @@
         </div>
 
         <!-- Panel 5: Operations, Engineering Wishlist & Fleet Carrier -->
-        <div class="mfd-screen" id="mfd-4">
+        <div class="mfd-screen" id="mfd-4" role="tabpanel" aria-labelledby="mfd-tab-4">
           <div class="mini-table-wrap" style="margin-bottom:10px">
             <table class="mini-table">
               <thead>
@@ -279,7 +286,7 @@
           </div>
           <div class="mfd-box">
             <div class="mfd-box-title"><span data-i18n="mfdCarrierTitle">FLEET CARRIER · JUMP &amp; TRITIUM</span><span>T-02:58 🔒</span></div>
-            <div style="font-size:0.74rem;color:#D5DCE6" data-i18n="mfdCarrierLine">
+            <div style="font-size:0.74rem;color:#D5DCE6" data-i18n-html="mfdCarrierLine">
               Destination: <strong>HIP 58832</strong> · Route burn: 412t Tritium · Upkeep runway: <strong>18.4 months</strong>
             </div>
           </div>
@@ -321,7 +328,7 @@
     <!-- Feature Showcase Grid -->
     <div class="section-head">
       <h2 data-i18n="featHeader">◈ TACTICAL CAPABILITIES &amp; MODULES</h2>
-      <p data-i18n="featSub">Built natively for Windows 10/11 in .NET 10 WPF + Kestrel HTTPS with zero cloud lock-in.</p>
+      <p data-i18n="featSub">Built natively for Windows 10/11 in pure .NET 10 WPF (zero WinForms) + modular Kestrel HTTPS Web MFD with zero cloud lock-in.</p>
     </div>
 
     <section class="features-grid">
@@ -367,7 +374,7 @@
 
       <article class="feature-card">
         <span class="feature-tag">GALAXY INTEGRATIONS</span>
-        <h3 data-i18n="f6Title">10 Opt-In Galaxy &amp; Community Integrations</h3>
+        <h3 data-i18n="f6Title">11 Opt-In Galaxy &amp; Community Integrations</h3>
         <p data-i18n="f6Desc">
           DPAPI-encrypted Frontier cAPI (OAuth 2.0 + PKCE), 14-schema EDDN relay, EDSM bidirectional sync &amp; Shipyard fallback, Inara sync, Spansh Intel, Ardent Market API, EDAstro DSSA Carriers &amp; Canonn bio-relay, EliteBGS Watchlist, Discord RPC/Webhooks, Galpedia, and official EDCD BGS Tick tracker.
         </p>
@@ -397,10 +404,10 @@
 
     <footer>
       <div>
-        <strong>HUDnopy</strong> · Copyright © 2026 AlonsoLP
+        <strong>HUDnopy</strong> · Copyright © 2026 AlonsoLP · <a href="https://github.com/AlonsoLP/HUDnopy/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0</a>
       </div>
     </footer>
-  </div>
+  </main>
 
   <script src="i18n.js"></script>
   <script src="app.js"></script>

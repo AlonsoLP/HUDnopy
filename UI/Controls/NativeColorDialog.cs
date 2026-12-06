@@ -4,7 +4,7 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Native Win32 ChooseColorW dialog wrapper removing WinForms ColorDialog.
+// Description: Native Win32 ChooseColorW dialog wrapper for HUD theme color pickers.
 // -----------------------------------------------------------------------------
 
 using System;
@@ -53,7 +53,7 @@ internal static partial class NativeColorDialog
         for (int i = 0; i < 16; i++)
         {
             custColors[i] = customColorsRgbBgr is not null && i < customColorsRgbBgr.Length
-                ? unchecked((uint)customColorsRgbBgr[i])
+                ? unchecked((uint)customColorsRgbBgr[i]) & 0x00FFFFFFu
                 : 0x00FFFFFFu;
         }
 
@@ -66,7 +66,15 @@ internal static partial class NativeColorDialog
             Flags = CcRgbInit | CcFullOpen | CcAnyColor
         };
 
-        if (!ChooseColor(&cc))
+        bool accepted = ChooseColor(&cc);
+        if (customColorsRgbBgr is not null)
+        {
+            int copyCount = Math.Min(16, customColorsRgbBgr.Length);
+            for (int i = 0; i < copyCount; i++)
+                customColorsRgbBgr[i] = unchecked((int)(custColors[i] & 0x00FFFFFFu));
+        }
+
+        if (!accepted)
         {
             selectedColor = default;
             return false;

@@ -6,7 +6,7 @@
              xmlns:local="clr-namespace:HUDnopy"
              xmlns:controls="clr-namespace:HUDnopy.UI.Controls"
              mc:Ignorable="d">
-    <ScrollViewer x:Name="ActivityScrollViewer" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer x:Name="ActivityScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
         <StackPanel>
         <Grid x:Name="ActivityMilestonesSection" Visibility="Visible">
             <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
@@ -27,16 +27,9 @@
                               RowBackground="#0E131A"
                               AlternatingRowBackground="#131922"
                               BorderBrush="#22FFFFFF"
-                              HeadersVisibility="Column">
+                              HeadersVisibility="Column"
+                              ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}">
                         <DataGrid.Resources>
-                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
-                                <Setter Property="Background" Value="#161D28" />
-                                <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
-                                <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
-                                <Setter Property="FontWeight" Value="Bold" />
-                                <Setter Property="Padding" Value="10,8" />
-                                <Setter Property="BorderBrush" Value="#22FFFFFF" />
-                            </Style>
                             <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
                                 <Setter Property="Background" Value="Transparent" />
                                 <Setter Property="Foreground" Value="{StaticResource HudTextBrush}" />
@@ -58,7 +51,6 @@
                         </DataGrid.Resources>
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
-                                <Setter Property="Background" Value="#0E131A" />
                                 <Setter Property="Foreground" Value="{StaticResource HudTextBrush}" />
                                 <Setter Property="BorderBrush" Value="#22FFFFFF" />
                                 <Setter Property="BorderThickness" Value="0,0,0,1" />
@@ -93,7 +85,7 @@
                         <ComboBox x:Name="CmbJournalHistoryFiles" Width="300" Margin="0,0,8,6" SelectedValuePath="Key" SelectionChanged="CmbJournalHistoryFiles_SelectionChanged">
                             <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
                         </ComboBox>
-                        <Button x:Name="BtnRefreshJournalHistory" Content="🔄" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,6" Click="BtnRefreshJournalHistory_Click" />
+                        <Button x:Name="BtnRefreshJournalHistory" Content="🔄" local:UiText.TooltipKey="journalRefreshTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,6" Click="BtnRefreshJournalHistory_Click" />
                         <Button x:Name="BtnExportJournalCsv" Content="📄" local:UiText.TooltipKey="exportCsv" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,6" Click="BtnExportJournalCsv_Click" />
                         <Button x:Name="BtnExportJournalJson" Content="{}{}" local:UiText.TooltipKey="exportJson" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,6" Click="BtnExportJournalJson_Click" />
                         <Button x:Name="BtnAnalyzeExpeditionHistory" Content="📊" local:UiText.TooltipKey="expeditionAnalyzeBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,6" Click="BtnAnalyzeExpeditionHistory_Click" />
@@ -109,16 +101,9 @@
                           RowBackground="#0E131A"
                           AlternatingRowBackground="#131922"
                           BorderBrush="#22FFFFFF"
-                          HeadersVisibility="Column">
-                    <DataGrid.Resources>
-                        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
-                            <Setter Property="Background" Value="#161D28" />
-                            <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
-                            <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
-                            <Setter Property="FontWeight" Value="Bold" />
-                            <Setter Property="Padding" Value="10,8" />
-                        </Style>
-                    </DataGrid.Resources>
+                          HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
+                          CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Hora" local:TableHeader.Key="time" Binding="{Binding Timestamp}" Width="90" />
                         <DataGridTextColumn Header="Evento" local:TableHeader.Key="event" Binding="{Binding EventType}" Width="140" />
@@ -197,8 +182,8 @@
         <Border x:Name="ActivityAiSection" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
             <StackPanel>
                 <DockPanel Margin="0,0,0,8">
-                    <TextBlock Text="COPILOTO IA CONVERSACIONAL (COVAS)" local:UiText.Key="aiCopilotTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" />
                     <TextBlock x:Name="TxtAiProviderBadge" DockPanel.Dock="Right" Text="OFF" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                    <TextBlock Text="COPILOTO IA CONVERSACIONAL (COVAS)" local:UiText.Key="aiCopilotTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" />
                 </DockPanel>
                 <WrapPanel Margin="0,0,0,8">
                     <Button x:Name="BtnAiStopVoice" Content="⏹" local:UiText.TooltipKey="galnetStop" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,6" Click="BtnStopGalnetSpeech_Click" />
@@ -303,7 +288,7 @@
                         </WrapPanel>
                         <!-- Transceiver Options -->
                         <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
-                            <CheckBox x:Name="ChkRadioAutoDuck" Content="Auto-Duck COVAS" Foreground="{StaticResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioAutoDuck_Click" />
+                            <CheckBox x:Name="ChkRadioAutoDuck" Content="Auto-Duck COVAS" local:UiText.Key="radioAutoDuck" Foreground="{StaticResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioAutoDuck_Click" />
                             <CheckBox x:Name="ChkRadioSquelch" Content="Tuning Squelch" Foreground="{StaticResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
                             <CheckBox x:Name="ChkRadioCombatDuck" Content="Combat Duck" Foreground="{StaticResource HudTextBrush}" Margin="0,0,14,4" Click="ChkRadioOptions_Click" />
                             <CheckBox x:Name="ChkRadioWitchspaceStatic" Content="Witchspace Static" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,4" Click="ChkRadioOptions_Click" />

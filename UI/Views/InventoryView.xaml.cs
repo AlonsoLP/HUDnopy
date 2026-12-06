@@ -60,6 +60,10 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
         CmbMarketCategory.Width = 180 * scale;
         TxtShipLockerSearch.Width = 210 * scale;
         TxtWishlistTarget.Width = 62 * scale;
+        CmbEngineeringBlueprint.Width = 300 * scale;
+        CmbOnFootLocationFilter.Width = 165 * scale;
+        TxtArdentCommodity.Width = 200 * scale;
+        CmbArdentMode.Width = 135 * scale;
     }
 
     private void MaterialFilter_Changed(object sender, EventArgs e) => _host?.MaterialFilter_Changed(sender, e);

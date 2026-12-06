@@ -27,7 +27,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- CABECERA DE TELEMETRÍA GLOBAL -->
+        <!-- GLOBAL TELEMETRY HEADER -->
         <Border Grid.Row="0" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="0,0,0,2" Padding="18,8">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -36,7 +36,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Identidad de la Aplicación y Nave -->
+                <!-- Application and Ship Identity -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <Border Background="{DynamicResource HudAccentBrush}" Padding="10,5" Margin="0,0,14,0" VerticalAlignment="Center">
                         <TextBlock x:Name="TxtModeBadge" Text="INACTIVO" Foreground="#000000" FontWeight="Black" FontSize="11" />
@@ -47,7 +47,7 @@
                     </StackPanel>
                 </StackPanel>
 
-                <!-- Píldoras de estado rápido -->
+                <!-- Quick Status Pills -->
                 <ItemsControl x:Name="HeaderModules" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="20,0">
                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel VerticalAlignment="Center" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate><DataTemplate>
@@ -83,7 +83,7 @@
                     </DataTemplate></ItemsControl.ItemTemplate>
                 </ItemsControl>
 
-                <!-- Accesos rápidos y controles de ventana -->
+                <!-- Quick Actions and Window Controls -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="BtnOpenWebHeader" Content="🌐" ToolTip="Abrir Web" AutomationProperties.Name="Abrir Web" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Click="BtnOpenWeb_Click" />
                     <Button x:Name="BtnToggleOverlay" Content="🪟" ToolTip="Overlay Click-Through sobre el juego (Ctrl+Alt+O bloquear/mover)" AutomationProperties.Name="Overlay Click-Through" Style="{StaticResource HudButtonStyle}" MinWidth="42" MinHeight="38" Padding="0" Margin="8,0,0,0" Click="BtnToggleOverlay_Click" />
@@ -117,18 +117,19 @@
             </Grid>
         </Border>
 
-        <!-- CUERPO PRINCIPAL: BARRA LATERAL + ÁREA DE PANELES -->
+        <!-- MAIN BODY: SIDEBAR + PANEL WORKSPACE -->
         <Grid x:Name="MainLayoutGrid" Grid.Row="2">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- NAVEGACIÓN CONFIGURABLE -->
+            <!-- CONFIGURABLE NAVIGATION -->
             <Border x:Name="NavigationMenu" Grid.Column="0" Background="#0A0D12" BorderBrush="#1FFFFFFF" BorderThickness="0,0,1,0">
                 <ScrollViewer x:Name="NavigationScrollViewer"
-                              HorizontalScrollBarVisibility="Hidden"
-                              VerticalScrollBarVisibility="Hidden">
+                              HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Auto"
+                              PanningMode="Both">
                 <StackPanel x:Name="NavigationItems">
                     <RadioButton x:Name="NavDashboard" Style="{StaticResource HudNavButtonStyle}" IsChecked="True" Checked="NavRadio_Checked" Tag="0" ToolTip="Resumen general">
                         <StackPanel Orientation="Horizontal">
@@ -182,7 +183,7 @@
                 </ScrollViewer>
             </Border>
 
-            <!-- CONTENEDOR DE VISTAS -->
+            <!-- VIEW CONTAINER -->
             <Grid x:Name="MainContentGrid" Grid.Column="1" Margin="16">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -199,7 +200,7 @@
                     </DockPanel>
                 </Border>
 
-                <ScrollViewer x:Name="ViewDashboard" Grid.Row="1" Visibility="Visible" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer x:Name="ViewDashboard" Grid.Row="1" Visibility="Visible" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
                     <StackPanel>
                         <Border x:Name="LandingPadCard" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudAccentBrush}" BorderThickness="2" Padding="14" Margin="0,0,0,14">
                             <StackPanel>
@@ -276,11 +277,11 @@
                         </StackPanel>
                 </ScrollViewer>
 
-                <!-- ESTADO Y CONTROLES DE VUELO -->
-                <ScrollViewer x:Name="ViewCockpit" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                <!-- FLIGHT STATUS AND CONTROLS -->
+                <ScrollViewer x:Name="ViewCockpit" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
                     <StackPanel>
                         <StackPanel>
-                            <!-- Integridad, Combustible, Bodega (izq) y Pips + Copiloto Táctico (der) -->
+                            <!-- Integrity, Fuel, Cargo (left) and Pips + Tactical Copilot (right) -->
                             <Grid x:Name="CockpitResourcesSection" Tag="460" SizeChanged="ResponsiveSplit_SizeChanged">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -302,7 +303,7 @@
                                 </Border>
 
                                 <StackPanel Grid.Row="0" Grid.Column="2">
-                                    <!-- Distribución de Energía (Pips) -->
+                                    <!-- Power Distributor (Pips) -->
                                     <Border Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
                                         <StackPanel>
                                             <TextBlock Text="DISTRIBUIDOR DE ENERGÍA (PULSAR PARA AJUSTAR)" local:UiText.Key="power" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,10" />
@@ -335,7 +336,7 @@
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- Copiloto Táctico de Vuelo y Seguridad -->
+                                    <!-- Flight & Safety Tactical Copilot -->
                                     <Border x:Name="CopilotTacticalCard" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14" Margin="0,12,0,0">
                                         <StackPanel>
                                             <TextBlock Text="COPILOTO TÁCTICO Y SEGURIDAD" local:UiText.Key="copilotTacticalTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,6" />
@@ -353,7 +354,7 @@
                                 </StackPanel>
                             </Grid>
 
-                            <!-- Columna Derecha: Matriz Interactiva de Sistemas de la Nave -->
+                            <!-- Right Column: Interactive Ship Systems Matrix -->
                             <Border x:Name="CockpitSystemsSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
                                 <StackPanel>
                                     <StackPanel Margin="0,0,0,12">
@@ -490,10 +491,10 @@
                     </StackPanel>
                 </ScrollViewer>
 
-                <!-- NAVEGACIÓN Y RUTA ESTELAR -->
+                <!-- NAVIGATION AND STAR ROUTE -->
                 <views:NavigationView x:Name="ViewNavigation" Grid.Row="1" Visibility="Collapsed" />
 
-                <!-- VISTA 2: CONTROLES Y BOTONERA (.BINDS) -->
+                <!-- VIEW 2: CONTROLS AND CONTROL DECK (.BINDS) -->
                 <Border x:Name="ViewControls" Grid.Row="1" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
                     <DockPanel>
                         <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
@@ -515,8 +516,8 @@
                     </DockPanel>
                 </Border>
 
-                <!-- OPERACIONES: CARGA, MATERIALES Y MISIONES -->
-                <ScrollViewer x:Name="ViewOperations" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                <!-- OPERATIONS: CARGO, MATERIALS AND MISSIONS -->
+                <ScrollViewer x:Name="ViewOperations" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
                     <StackPanel>
 
 
@@ -553,16 +554,9 @@
                                       RowBackground="#0E131A"
                                       AlternatingRowBackground="#131922"
                                       BorderBrush="#22FFFFFF"
-                                      HeadersVisibility="Column">
-                                <DataGrid.Resources>
-                                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
-                                        <Setter Property="Background" Value="#161D28" />
-                                        <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
-                                        <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
-                                        <Setter Property="FontWeight" Value="Bold" />
-                                        <Setter Property="Padding" Value="10,8" />
-                                    </Style>
-                                </DataGrid.Resources>
+                                      HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
+                                      CellStyle="{StaticResource HudDataGridCellStyle}">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Misión" local:TableHeader.Key="mission" Binding="{Binding Name}" Width="*" MinWidth="140" />
                                     <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding DestinationSystem}" Width="170" MinWidth="130" />
@@ -708,18 +702,18 @@
                     </Border>
                     </StackPanel>
                 </ScrollViewer>
-                <!-- VISTA 4: INVENTARIO Y ESTACIÓN -->
+                <!-- VIEW 4: INVENTORY AND STATION -->
                 <views:InventoryView x:Name="ViewInventory" Grid.Row="1" Visibility="Collapsed" />
 
-                <!-- ACTIVIDAD: EVENTOS RECIENTES DEL DIARIO -->
+                <!-- ACTIVITY: RECENT JOURNAL EVENTS -->
                 <views:ActivityView x:Name="ViewActivity" Grid.Row="1" Visibility="Collapsed" />
 
-                <!-- AJUSTES, SERVIDOR WEB Y TEMA VISUAL -->
+                <!-- SETTINGS, WEB SERVER AND VISUAL THEME -->
                 <ContentControl x:Name="ViewConfigHost" Grid.Row="1" Visibility="Collapsed" />
             </Grid>
         </Grid>
 
-        <!-- BARRA DE ESTADO INFERIOR -->
+        <!-- BOTTOM STATUS BAR -->
         <Border x:Name="BottomStatusBar" Grid.Row="3" Background="#05070A" BorderBrush="#22FFFFFF" BorderThickness="0,1,0,0" Padding="16,4">
             <DockPanel LastChildFill="True">
                 <Button x:Name="BtnStatusBarIssuesPill" DockPanel.Dock="Right" Content="🐛 0" Visibility="Collapsed"
@@ -732,7 +726,7 @@
             </DockPanel>
         </Border>
 
-        <!-- PANEL DESPLEGABLE DE SALUD DE SERVICIOS EXTERNOS -->
+        <!-- EXTERNAL SERVICES HEALTH FLYOUT PANEL -->
         <Border x:Name="ServiceHealthOverlay" Grid.Row="2" Panel.ZIndex="11" Visibility="Collapsed"
                 HorizontalAlignment="Right" VerticalAlignment="Bottom" MaxWidth="760" MinWidth="460"
                 Margin="16,0,16,10" Padding="14" Background="{StaticResource HudPanelAltBrush}"
@@ -764,7 +758,7 @@
             </Grid>
         </Border>
 
-        <!-- POPUP GLOBAL DE CONFIRMACIÓN DE CAMBIO DE CONFIGURACIÓN COVAS (VISIBLE EN TODAS LAS PESTAÑAS) -->
+        <!-- GLOBAL COVAS CONFIG PROPOSAL POPUP (VISIBLE ACROSS ALL TABS) -->
         <Border x:Name="CovasProposalPopup" Grid.Row="2" Panel.ZIndex="28" Visibility="Collapsed"
                 HorizontalAlignment="Center" VerticalAlignment="Top" MaxWidth="780" MinWidth="460"
                 Margin="20,16,20,0" Padding="20,16" CornerRadius="12" Background="{StaticResource HudPanelAltBrush}"
@@ -792,7 +786,7 @@
             </DockPanel>
         </Border>
 
-        <!-- POPUP HUD INTEGRADO DE DETALLE DE FILA (TÁCTIL) -->
+        <!-- INTEGRATED TOUCH ROW DETAIL POPUP OVERLAY -->
         <Grid x:Name="RowDetailOverlay" Grid.Row="0" Grid.RowSpan="4" Panel.ZIndex="30" Visibility="Collapsed"
               Background="#CC05070A"
               MouseLeftButtonDown="RowDetailOverlayBackdrop_MouseDown"

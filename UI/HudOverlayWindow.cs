@@ -10,6 +10,7 @@
 
 using System;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -41,13 +42,6 @@ public sealed partial class HudOverlayWindow : Window
     private const uint MonitorDefaultToNearest = 2;
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int X;
-        public int Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
     private struct RECT
     {
         public int Left;
@@ -65,22 +59,57 @@ public sealed partial class HudOverlayWindow : Window
         public uint dwFlags;
     }
 
+    private unsafe struct MonitorVisibilitySearch
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+        public int MinOverlapW;
+        public int MinOverlapH;
+        public bool Visible;
+    }
+
     [LibraryImport("user32.dll")]
-    private static partial IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+    private static partial uint GetDpiForSystem();
 
     [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
 
-    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW")]
-    private static partial int GetWindowLong(IntPtr hWnd, int nIndex);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool EnumDisplayMonitors(
+        IntPtr hdc,
+        IntPtr lprcClip,
+        delegate* unmanaged[Stdcall]<IntPtr, IntPtr, RECT*, IntPtr, int> lpfnEnum,
+        IntPtr dwData);
 
-    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongW")]
-    private static partial int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static partial int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static partial IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static partial int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static partial IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    private static readonly System.Windows.Media.FontFamily MonoFont = new("Consolas");
+    private static readonly SolidColorBrush OverlayBgBrush = CreateFrozenBrush(System.Windows.Media.Color.FromArgb(205, 10, 14, 20));
+
+    private static SolidColorBrush CreateFrozenBrush(System.Windows.Media.Color color)
+    {
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        return b;
+    }
 
     private readonly ConfigService _configService;
     private readonly Border _shellBorder;
@@ -89,6 +118,10 @@ public sealed partial class HudOverlayWindow : Window
     private readonly TextBlock _txtContext;
     private readonly TextBlock _txtLockHint;
     private bool _clickThrough;
+    private string? _lastHeaderText;
+    private string? _lastVitalsText;
+    private string? _lastContextText;
+    private string? _lastTelemetrySignature;
 
     public bool IsClickThrough => _clickThrough;
 
@@ -106,7 +139,8 @@ public sealed partial class HudOverlayWindow : Window
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
-        Opacity = Math.Clamp(configService.Current.OverlayOpacity, 0.25, 1.0);
+        double rawOpacity = configService.Current.OverlayOpacity;
+        Opacity = double.IsFinite(rawOpacity) ? Math.Clamp(rawOpacity, 0.25, 1.0) : 0.9;
 
         WindowStartupLocation = WindowStartupLocation.Manual;
         if (configService.Current.OverlayLeft is double savedLeft &&
@@ -124,16 +158,17 @@ public sealed partial class HudOverlayWindow : Window
 
         _txtHeader = new TextBlock
         {
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = MonoFont,
             FontWeight = FontWeights.Bold,
             FontSize = 13,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             Text = "HUDNOPY // OVERLAY"
         };
         _txtHeader.SetResourceReference(TextBlock.ForegroundProperty, "HudAccentBrush");
 
         _txtLockHint = new TextBlock
         {
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = MonoFont,
             FontSize = 10,
             Margin = new Thickness(12, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
@@ -147,18 +182,20 @@ public sealed partial class HudOverlayWindow : Window
 
         _txtVitals = new TextBlock
         {
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = MonoFont,
             FontWeight = FontWeights.SemiBold,
             FontSize = 12,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             Text = "SHD --- · HULL --- · FUEL ---"
         };
         _txtVitals.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
 
         _txtContext = new TextBlock
         {
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = MonoFont,
             FontSize = 11.5,
             Margin = new Thickness(0, 4, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
             Visibility = Visibility.Collapsed
         };
         _txtContext.SetResourceReference(TextBlock.ForegroundProperty, "HudSecondaryBrush");
@@ -170,7 +207,7 @@ public sealed partial class HudOverlayWindow : Window
 
         _shellBorder = new Border
         {
-            Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(205, 10, 14, 20)),
+            Background = OverlayBgBrush,
             BorderThickness = new Thickness(1.5),
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(12, 8, 12, 8),
@@ -211,19 +248,82 @@ public sealed partial class HudOverlayWindow : Window
 
     public void UpdateTelemetry(ShipState s, string uiLanguage)
     {
+        int fuelPct = s.FuelMax > 0 ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100)) : -1;
+        int hullPct = s.HasHullTelemetry ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100)) : -1;
+
+        int curIdx = -1;
+        RouteWaypoint? nextWp = null;
+        if (s.NavRoute.Count > 1 &&
+            s.AssignedLandingPad is not (> 0) &&
+            !(s.ApproachBodyGravityG is >= 1.5 && !string.IsNullOrWhiteSpace(s.ApproachBodyName)) &&
+            s.ExobiologyTracker is not { SamplesCollected: > 0 and < 3 })
+        {
+            for (int i = 0; i < s.NavRoute.Count; i++)
+            {
+                if (s.NavRoute[i].IsCurrentSystem)
+                {
+                    curIdx = i;
+                    break;
+                }
+            }
+            if (curIdx >= 0 && curIdx + 1 < s.NavRoute.Count)
+            {
+                nextWp = s.NavRoute[curIdx + 1];
+            }
+            else
+            {
+                for (int i = 0; i < s.NavRoute.Count; i++)
+                {
+                    if (!s.NavRoute[i].IsCurrentSystem)
+                    {
+                        nextWp = s.NavRoute[i];
+                        break;
+                    }
+                }
+            }
+        }
+
+        string sig = string.Concat(
+            s.CurrentSystem, "|", s.ShipName, "|", s.ShipType, "|",
+            fuelPct.ToString(CultureInfo.InvariantCulture), "|",
+            hullPct.ToString(CultureInfo.InvariantCulture), "|",
+            s.ShieldsUp ? "1" : "0", "|",
+            s.PipsSys.ToString("0.#", CultureInfo.InvariantCulture), "/",
+            s.PipsEng.ToString("0.#", CultureInfo.InvariantCulture), "/",
+            s.PipsWep.ToString("0.#", CultureInfo.InvariantCulture), "|",
+            s.AssignedLandingPad?.ToString(CultureInfo.InvariantCulture) ?? "", "|",
+            s.AssignedLandingStationType ?? "", "|",
+            s.ApproachBodyName ?? "", "|",
+            s.ApproachBodyGravityG?.ToString("0.00", CultureInfo.InvariantCulture) ?? "", "|",
+            s.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } ex
+                ? $"{ex.Species}:{ex.SamplesCollected}:{(ex.CanSampleNext ? 1 : 0)}:{ex.CurrentDistanceMeters:0}:{ex.RequiredDistanceMeters}"
+                : "", "|",
+            nextWp is not null ? $"{nextWp.StarSystem}:{curIdx}:{s.NavRoute.Count}" : "", "|",
+            uiLanguage);
+
+        if (string.Equals(sig, _lastTelemetrySignature, StringComparison.Ordinal))
+            return;
+        _lastTelemetrySignature = sig;
+
         string sys = string.IsNullOrWhiteSpace(s.CurrentSystem) ? "NO SIGNAL" : s.CurrentSystem.ToUpperInvariant();
         string ship = string.IsNullOrWhiteSpace(s.ShipName) ? s.ShipType : s.ShipName;
-        _txtHeader.Text = string.IsNullOrWhiteSpace(ship) ? $"◈ {sys}" : $"◈ {sys} · {ship}";
+        string header = string.IsNullOrWhiteSpace(ship) ? $"◈ {sys}" : $"◈ {sys} · {ship}";
+        if (!string.Equals(header, _lastHeaderText, StringComparison.Ordinal))
+        {
+            _lastHeaderText = header;
+            _txtHeader.Text = header;
+        }
 
-        string fuel = s.FuelMax > 0
-            ? $"{Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100):0}%"
-            : "---";
-        string hull = s.HasHullTelemetry
-            ? $"{Math.Clamp(s.HullHealth, 0, 100):0}%"
-            : "---";
+        string fuel = fuelPct >= 0 ? $"{fuelPct}%" : "---";
+        string hull = hullPct >= 0 ? $"{hullPct}%" : "---";
         string shd = s.ShieldsUp ? "UP" : "DOWN";
         string pips = $"S{s.PipsSys:0.#} E{s.PipsEng:0.#} W{s.PipsWep:0.#}";
-        _txtVitals.Text = $"SHD {shd} · HULL {hull} · FUEL {fuel} · {pips}";
+        string vitals = $"SHD {shd} · HULL {hull} · FUEL {fuel} · {pips}";
+        if (!string.Equals(vitals, _lastVitalsText, StringComparison.Ordinal))
+        {
+            _lastVitalsText = vitals;
+            _txtVitals.Text = vitals;
+        }
 
         string context = "";
         if (s.AssignedLandingPad is int pad && pad > 0)
@@ -240,19 +340,19 @@ public sealed partial class HudOverlayWindow : Window
             string ready = exo.CanSampleNext ? "✓ READY" : $"{exo.CurrentDistanceMeters:N0}/{exo.RequiredDistanceMeters} m";
             context = $"🧬 {exo.Species} ({exo.SamplesCollected}/3) · {ready}";
         }
-        else if (s.NavRoute.Count > 1)
+        else if (nextWp is not null)
         {
-            int curIdx = s.NavRoute.FindIndex(static w => w.IsCurrentSystem);
-            var nextWp = curIdx >= 0 && curIdx + 1 < s.NavRoute.Count
-                ? s.NavRoute[curIdx + 1]
-                : s.NavRoute.FirstOrDefault(static w => !w.IsCurrentSystem);
             int remJumps = Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, curIdx));
-            if (nextWp is not null && remJumps > 0)
+            if (remJumps > 0)
                 context = $"🧭 NEXT: {nextWp.StarSystem} ({remJumps} jumps)";
         }
 
-        _txtContext.Text = context;
-        _txtContext.Visibility = string.IsNullOrWhiteSpace(context) ? Visibility.Collapsed : Visibility.Visible;
+        if (!string.Equals(context, _lastContextText, StringComparison.Ordinal))
+        {
+            _lastContextText = context;
+            _txtContext.Text = context;
+            _txtContext.Visibility = string.IsNullOrWhiteSpace(context) ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     private void UpdateLockVisuals()
@@ -264,40 +364,78 @@ public sealed partial class HudOverlayWindow : Window
         _shellBorder.BorderThickness = _clickThrough ? new Thickness(1) : new Thickness(2);
     }
 
-    private static bool IsPointVisibleOnAnyMonitor(double dipLeft, double dipTop)
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe int MonitorVisibilityEnumCallback(IntPtr hMonitor, IntPtr hdcMonitor, RECT* lprcMonitor, IntPtr dwData)
+    {
+        var search = (MonitorVisibilitySearch*)dwData;
+        var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(hMonitor, ref mi))
+            return 1;
+
+        var b = mi.rcMonitor;
+        int overlapW = Math.Min(search->Right, b.Right) - Math.Max(search->Left, b.Left);
+        int overlapH = Math.Min(search->Bottom, b.Bottom) - Math.Max(search->Top, b.Top);
+        if (overlapW >= search->MinOverlapW && overlapH >= search->MinOverlapH)
+        {
+            search->Visible = true;
+            return 0;
+        }
+        return 1;
+    }
+
+    private static unsafe bool IsPointVisibleOnAnyMonitor(double dipLeft, double dipTop)
     {
         if (!double.IsFinite(dipLeft) || !double.IsFinite(dipTop))
             return false;
 
         try
         {
-            Visual dpiSource = (Visual?)System.Windows.Application.Current?.MainWindow ?? new VisualTargetPlaceholder();
-            var dpi = VisualTreeHelper.GetDpi(dpiSource);
-            int px = (int)Math.Round(dipLeft * dpi.DpiScaleX);
-            int py = (int)Math.Round(dipTop * dpi.DpiScaleY);
-            IntPtr hMonitor = MonitorFromPoint(new POINT { X = px, Y = py }, MonitorDefaultToNearest);
-            if (hMonitor != IntPtr.Zero)
+            uint sysDpi = 96;
+            try { sysDpi = GetDpiForSystem(); } catch { }
+            double scale = sysDpi > 0 ? sysDpi / 96.0 : 1.0;
+
+            int px = (int)Math.Round(dipLeft * scale);
+            int py = (int)Math.Round(dipTop * scale);
+            var search = new MonitorVisibilitySearch
             {
-                var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
-                if (GetMonitorInfo(hMonitor, ref mi))
-                {
-                    var b = mi.rcMonitor;
-                    return px >= b.Left - 40 && px <= b.Right - 60 &&
-                           py >= b.Top - 20 && py <= b.Bottom - 40;
-                }
-            }
-            return false;
+                Left = px,
+                Top = py,
+                Right = px + Math.Max(1, (int)Math.Round(340 * scale)),
+                Bottom = py + Math.Max(1, (int)Math.Round(80 * scale)),
+                MinOverlapW = Math.Max(1, (int)Math.Round(60 * scale)),
+                MinOverlapH = Math.Max(1, (int)Math.Round(40 * scale)),
+                Visible = false
+            };
+
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, &MonitorVisibilityEnumCallback, (IntPtr)(&search));
+            return search.Visible;
         }
         catch
         {
-            return dipLeft >= SystemParameters.VirtualScreenLeft - 40 &&
-                   dipLeft <= SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80 &&
-                   dipTop >= SystemParameters.VirtualScreenTop - 20 &&
-                   dipTop <= SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 60;
+            return dipLeft + 340 >= SystemParameters.VirtualScreenLeft + 60 &&
+                   dipLeft <= SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 60 &&
+                   dipTop + 80 >= SystemParameters.VirtualScreenTop + 40 &&
+                   dipTop <= SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 40;
         }
     }
 
-    private sealed class VisualTargetPlaceholder : DrawingVisual { }
+    private static bool TryGetWindowLongPtr(IntPtr hwnd, int index, out IntPtr value)
+    {
+        Marshal.SetLastPInvokeError(0);
+        value = IntPtr.Size == 8
+            ? GetWindowLongPtr64(hwnd, index)
+            : (IntPtr)GetWindowLong32(hwnd, index);
+        return value != IntPtr.Zero || Marshal.GetLastWin32Error() == 0;
+    }
+
+    private static void SetWindowLongPtr(IntPtr hwnd, int index, IntPtr newValue)
+    {
+        Marshal.SetLastPInvokeError(0);
+        if (IntPtr.Size == 8)
+            _ = SetWindowLongPtr64(hwnd, index, newValue);
+        else
+            _ = SetWindowLong32(hwnd, index, newValue.ToInt32());
+    }
 
     private void ApplyWin32ExtendedStyle()
     {
@@ -305,12 +443,16 @@ public sealed partial class HudOverlayWindow : Window
         if (hwnd == IntPtr.Zero)
             return;
 
-        int exStyle = GetWindowLong(hwnd, GwlExStyle) | WsExLayered | WsExToolWindow;
+        if (!TryGetWindowLongPtr(hwnd, GwlExStyle, out IntPtr currentStylePtr))
+            return;
+
+        long exStyle = currentStylePtr.ToInt64() | WsExLayered | WsExToolWindow;
         if (_clickThrough)
             exStyle |= WsExTransparent | WsExNoActivate;
         else
-            exStyle &= ~(WsExTransparent | WsExNoActivate);
-        SetWindowLong(hwnd, GwlExStyle, exStyle);
+            exStyle &= ~((long)WsExTransparent | WsExNoActivate);
+
+        SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(exStyle));
         SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
             SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
     }

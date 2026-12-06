@@ -46,9 +46,11 @@ internal sealed partial class WpfTrayIcon : IDisposable
 
     private const int WsExToolWindow = 0x00000080;
     private const int WmNull = 0x0000;
+    private const int WmContextMenu = 0x007B;
     private const int WmTrayCallback = 0x8001; // WM_APP + 1
     private const int WmLButtonDblClk = 0x0203;
     private const int WmRButtonUp = 0x0205;
+    private const uint MsgfltAllow = 1;
 
     private const uint TrayIconId = 1;
 
@@ -70,7 +72,16 @@ internal sealed partial class WpfTrayIcon : IDisposable
             if (string.Equals(_toolTipText, normalized, StringComparison.Ordinal))
                 return;
             _toolTipText = normalized;
-            if (!_disposed && _iconAdded)
+            if (_disposed)
+                return;
+            var disp = _hwndSource.Dispatcher;
+            if (!disp.CheckAccess())
+            {
+                if (!disp.HasShutdownFinished)
+                    disp.BeginInvoke(() => { if (!_disposed && _iconAdded) ModifyToolTip(); });
+                return;
+            }
+            if (_iconAdded)
                 ModifyToolTip();
         }
     }
@@ -92,6 +103,8 @@ internal sealed partial class WpfTrayIcon : IDisposable
         };
         _hwndSource = new HwndSource(parameters);
         _hwndSource.AddHook(WndProc);
+        if (_taskbarCreatedMessage != 0 && _hwndSource.Handle != IntPtr.Zero)
+            ChangeWindowMessageFilterEx(_hwndSource.Handle, unchecked((uint)_taskbarCreatedMessage), MsgfltAllow, IntPtr.Zero);
 
         AddTrayIcon();
     }
@@ -100,6 +113,14 @@ internal sealed partial class WpfTrayIcon : IDisposable
     {
         if (_disposed || !_iconAdded)
             return;
+
+        var disp = _hwndSource.Dispatcher;
+        if (!disp.CheckAccess())
+        {
+            if (!disp.HasShutdownFinished)
+                disp.BeginInvoke(() => ShowBalloonTip(title, message, icon));
+            return;
+        }
 
         NOTIFYICONDATAW nid = CreateBaseData(NifInfo);
         nid.dwInfoFlags = (uint)icon;
@@ -113,14 +134,22 @@ internal sealed partial class WpfTrayIcon : IDisposable
     {
         if (_disposed)
             return;
+
+        var disp = _hwndSource.Dispatcher;
+        if (!disp.CheckAccess() && !disp.HasShutdownStarted && !disp.HasShutdownFinished)
+        {
+            disp.Invoke(Dispose);
+            return;
+        }
+
         _disposed = true;
 
-        if (_iconAdded)
+        if (_hwndSource.Handle != IntPtr.Zero)
         {
             NOTIFYICONDATAW nid = CreateBaseData(0);
             ShellNotifyIcon(NimDelete, &nid);
-            _iconAdded = false;
         }
+        _iconAdded = false;
 
         if (ContextMenu is { IsOpen: true } menu)
             menu.IsOpen = false;
@@ -131,16 +160,22 @@ internal sealed partial class WpfTrayIcon : IDisposable
         _icon.Dispose();
     }
 
-    private unsafe void AddTrayIcon()
+    private unsafe void AddTrayIcon(bool deleteFirst = false)
     {
         if (_disposed || _hwndSource.Handle == IntPtr.Zero)
             return;
+
+        if (deleteFirst)
+        {
+            NOTIFYICONDATAW del = CreateBaseData(0);
+            ShellNotifyIcon(NimDelete, &del);
+        }
 
         NOTIFYICONDATAW nid = CreateBaseData(NifMessage | NifIcon | NifTip);
         nid.uCallbackMessage = WmTrayCallback;
         nid.hIcon = _icon.Handle;
         WriteFixedString(_toolTipText, new Span<char>(nid.szTip, 128));
-        _iconAdded = ShellNotifyIcon(NimAdd, &nid);
+        _iconAdded = ShellNotifyIcon(NimAdd, &nid) || ShellNotifyIcon(NimModify, &nid);
     }
 
     private unsafe void ModifyToolTip()
@@ -164,7 +199,10 @@ internal sealed partial class WpfTrayIcon : IDisposable
         if (string.IsNullOrEmpty(source) || destination.Length == 0)
             return;
         int copyLen = Math.Min(source.Length, destination.Length - 1);
-        source.AsSpan(0, copyLen).CopyTo(destination);
+        if (copyLen > 0 && char.IsHighSurrogate(source[copyLen - 1]))
+            copyLen--;
+        if (copyLen > 0)
+            source.AsSpan(0, copyLen).CopyTo(destination);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -174,7 +212,7 @@ internal sealed partial class WpfTrayIcon : IDisposable
 
         if (_taskbarCreatedMessage != 0 && msg == _taskbarCreatedMessage)
         {
-            AddTrayIcon();
+            AddTrayIcon(deleteFirst: true);
             handled = true;
             return IntPtr.Zero;
         }
@@ -187,7 +225,7 @@ internal sealed partial class WpfTrayIcon : IDisposable
                 DoubleClick?.Invoke(this, EventArgs.Empty);
                 handled = true;
             }
-            else if (mouseMsg == WmRButtonUp)
+            else if (mouseMsg is WmRButtonUp or WmContextMenu)
             {
                 ShowContextMenu();
                 handled = true;
@@ -202,16 +240,25 @@ internal sealed partial class WpfTrayIcon : IDisposable
         if (ContextMenu is not { } menu)
             return;
 
+        if (menu.IsOpen)
+            menu.IsOpen = false;
+
         SetForegroundWindow(_hwndSource.Handle);
         menu.PlacementTarget = null;
         menu.Placement = PlacementMode.MousePoint;
         menu.IsOpen = true;
+        if (System.Windows.PresentationSource.FromVisual(menu) is HwndSource popupSource && popupSource.Handle != IntPtr.Zero)
+            SetForegroundWindow(popupSource.Handle);
         PostMessage(_hwndSource.Handle, WmNull, IntPtr.Zero, IntPtr.Zero);
     }
 
     [LibraryImport("shell32.dll", EntryPoint = "Shell_NotifyIconW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static unsafe partial bool ShellNotifyIcon(uint dwMessage, NOTIFYICONDATAW* lpData);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint message, uint action, IntPtr pChangeFilterStruct);
 
     [LibraryImport("user32.dll", EntryPoint = "RegisterWindowMessageW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int RegisterWindowMessage(string lpString);

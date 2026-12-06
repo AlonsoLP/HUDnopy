@@ -6,7 +6,7 @@
              xmlns:local="clr-namespace:HUDnopy"
              xmlns:controls="clr-namespace:HUDnopy.UI.Controls"
              mc:Ignorable="d">
-    <ScrollViewer x:Name="InventoryScrollViewer" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer x:Name="InventoryScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
         <StackPanel>
         <Border x:Name="OperationsCargoSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,0,0,14">
             <DockPanel>
@@ -23,16 +23,9 @@
                           RowBackground="#0E131A"
                           AlternatingRowBackground="#131922"
                           BorderBrush="#22FFFFFF"
-                          HeadersVisibility="Column">
-                    <DataGrid.Resources>
-                        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
-                            <Setter Property="Background" Value="#161D28" />
-                            <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
-                            <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
-                            <Setter Property="FontWeight" Value="Bold" />
-                            <Setter Property="Padding" Value="10,8" />
-                        </Style>
-                    </DataGrid.Resources>
+                          HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
+                          CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="120" />
                         <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding CountDisplay}" Width="100" MinWidth="100" />
@@ -94,16 +87,9 @@
                           RowBackground="#0E131A"
                           AlternatingRowBackground="#131922"
                           BorderBrush="#22FFFFFF"
-                          HeadersVisibility="Column">
-                    <DataGrid.Resources>
-                        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
-                            <Setter Property="Background" Value="#161D28" />
-                            <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
-                            <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
-                            <Setter Property="FontWeight" Value="Bold" />
-                            <Setter Property="Padding" Value="10,8" />
-                        </Style>
-                    </DataGrid.Resources>
+                          HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
+                          CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Material" local:TableHeader.Key="material" Binding="{Binding DisplayName}" Width="2*" MinWidth="140" />
                         <DataGridTextColumn Header="Categoría" local:TableHeader.Key="category" Binding="{Binding Category}" Width="1.2*" MinWidth="120" />
@@ -210,24 +196,6 @@
                     <TextBlock x:Name="TxtMarketFilterStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" Margin="0,0,0,4" />
                     <TextBlock x:Name="TxtMarketColonisationSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
                 </StackPanel>
-                <DataGrid x:Name="GridMarket" AutoGenerateColumns="False" IsReadOnly="True"
-                          Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
-                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
-                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="140" />
-                        <DataGridTextColumn Header="Categoría" local:TableHeader.Key="category" Binding="{Binding DisplayCategory}" Width="150" MinWidth="150" Visibility="Collapsed" />
-                        <DataGridTextColumn Header="Compra" local:TableHeader.Key="buy" Binding="{Binding BuyPriceDisplay}" Width="125" MinWidth="115" />
-                        <DataGridTextColumn Header="Venta" local:TableHeader.Key="sell" Binding="{Binding SellPriceDisplay}" Width="125" MinWidth="115" />
-                        <DataGridTextColumn Header="Precio medio" local:TableHeader.Key="meanPrice" Binding="{Binding MeanPriceDisplay}" Width="125" MinWidth="125" Visibility="Collapsed" />
-                        <DataGridTextColumn Header="Stock" local:TableHeader.Key="stock" Binding="{Binding StockDisplay}" Width="110" MinWidth="95" />
-                        <DataGridTextColumn Header="Nivel de stock" local:TableHeader.Key="stockLevel" Binding="{Binding StockBracketDisplay}" Width="115" MinWidth="115" Visibility="Collapsed" />
-                        <DataGridTextColumn Header="Demanda" local:TableHeader.Key="demand" Binding="{Binding DemandDisplay}" Width="90" MinWidth="90" Visibility="Collapsed" />
-                        <DataGridTextColumn Header="Nivel de demanda" local:TableHeader.Key="demandLevel" Binding="{Binding DemandBracketDisplay}" Width="125" MinWidth="125" Visibility="Collapsed" />
-                        <DataGridTextColumn Header="Colonización" local:TableHeader.Key="colonisation" Binding="{Binding ColonisationDisplay}" Width="125" MinWidth="110" Visibility="Collapsed" />
-                        <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding FlagsDisplay}" Width="140" MinWidth="140" Visibility="Collapsed" />
-                    </DataGrid.Columns>
-                </DataGrid>
                 <Border DockPanel.Dock="Bottom" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,6">
@@ -254,7 +222,7 @@
                     <StackPanel>
                         <TextBlock Text="PRECIOS DE MERCADO EN VIVO (ARDENT INSIGHT API)" local:UiText.Key="ardentMarketTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
                         <WrapPanel Margin="0,0,0,6">
-                            <TextBox x:Name="TxtArdentCommodity" Width="200" Margin="0,0,6,4" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Ej: Platinum, Tritium, Gold" />
+                            <TextBox x:Name="TxtArdentCommodity" Width="200" Margin="0,0,6,4" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" local:UiText.TooltipKey="ardentCommodityPlaceholder" />
                             <ComboBox x:Name="CmbArdentMode" Width="135" SelectedIndex="0" Margin="0,0,6,4">
                                 <ComboBoxItem Content="💰 Mejor Venta" local:UiText.Key="ardentModeSell" Tag="sell" />
                                 <ComboBoxItem Content="🛒 Mejor Compra" local:UiText.Key="ardentModeBuy" Tag="buy" />
@@ -277,6 +245,24 @@
                         </DataGrid>
                     </StackPanel>
                 </Border>
+                <DataGrid x:Name="GridMarket" AutoGenerateColumns="False" IsReadOnly="True"
+                          Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="140" />
+                        <DataGridTextColumn Header="Categoría" local:TableHeader.Key="category" Binding="{Binding DisplayCategory}" Width="150" MinWidth="150" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Compra" local:TableHeader.Key="buy" Binding="{Binding BuyPriceDisplay}" Width="125" MinWidth="115" />
+                        <DataGridTextColumn Header="Venta" local:TableHeader.Key="sell" Binding="{Binding SellPriceDisplay}" Width="125" MinWidth="115" />
+                        <DataGridTextColumn Header="Precio medio" local:TableHeader.Key="meanPrice" Binding="{Binding MeanPriceDisplay}" Width="125" MinWidth="125" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Stock" local:TableHeader.Key="stock" Binding="{Binding StockDisplay}" Width="110" MinWidth="95" />
+                        <DataGridTextColumn Header="Nivel de stock" local:TableHeader.Key="stockLevel" Binding="{Binding StockBracketDisplay}" Width="115" MinWidth="115" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Demanda" local:TableHeader.Key="demand" Binding="{Binding DemandDisplay}" Width="90" MinWidth="90" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Nivel de demanda" local:TableHeader.Key="demandLevel" Binding="{Binding DemandBracketDisplay}" Width="125" MinWidth="125" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Colonización" local:TableHeader.Key="colonisation" Binding="{Binding ColonisationDisplay}" Width="125" MinWidth="110" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding FlagsDisplay}" Width="140" MinWidth="140" Visibility="Collapsed" />
+                    </DataGrid.Columns>
+                </DataGrid>
             </DockPanel>
         </Border>
         <Border x:Name="OperationsOutfittingSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16" Margin="0,14,0,0">

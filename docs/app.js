@@ -10,9 +10,23 @@
 // Interactive & Auto-Rotating HUDnopy App Preview Switcher
 const MFD_ROTATE_MS = 5500;
 let currentLang = 'en';
+let latestReleaseTag = null;
 let mfdCurrentIndex = 0;
 let mfdTimerId = null;
 let mfdPaused = false;
+const prefersReducedMotion = Boolean(
+  window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+);
+
+function updateReleaseBadge() {
+  const badge = document.getElementById('releaseBadgeText');
+  if (!badge) return;
+  const dict = i18n[currentLang] || i18n.en;
+  if (latestReleaseTag) {
+    const tpl = dict.releaseBadge || 'RELEASE {tag} AVAILABLE · WINDOWS x64';
+    badge.textContent = tpl.replace('{tag}', latestReleaseTag.toUpperCase());
+  }
+}
 
 function updateMfdStatusMessage() {
   const statusEl = document.getElementById('simStatusMsg');
@@ -28,7 +42,11 @@ function switchMfd(index, btn, manual) {
   if (!screens.length) return;
   mfdCurrentIndex = ((index % screens.length) + screens.length) % screens.length;
   screens.forEach((el, i) => el.classList.toggle('active', i === mfdCurrentIndex));
-  tabs.forEach((b, i) => b.classList.toggle('active', btn ? b === btn : i === mfdCurrentIndex));
+  tabs.forEach((b, i) => {
+    const active = btn ? b === btn : i === mfdCurrentIndex;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
   updateMfdStatusMessage();
   restartMfdProgressBar();
   if (manual) scheduleNextMfd();
@@ -39,7 +57,7 @@ function restartMfdProgressBar() {
   if (!bar) return;
   bar.style.transition = 'none';
   bar.style.width = '0%';
-  if (mfdPaused) return;
+  if (mfdPaused || prefersReducedMotion || document.hidden) return;
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       bar.style.transition = `width ${MFD_ROTATE_MS}ms linear`;
@@ -50,29 +68,69 @@ function restartMfdProgressBar() {
 
 function scheduleNextMfd() {
   if (mfdTimerId) clearTimeout(mfdTimerId);
-  if (mfdPaused) return;
+  mfdTimerId = null;
+  if (mfdPaused || prefersReducedMotion || document.hidden) return;
   mfdTimerId = setTimeout(() => {
     switchMfd(mfdCurrentIndex + 1, null, false);
     scheduleNextMfd();
   }, MFD_ROTATE_MS);
 }
 
+(function initUiBindings() {
+  document.querySelectorAll('.swatch[data-theme-hex]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setHudTheme(
+        btn.getAttribute('data-theme-hex') || '#FF7100',
+        btn.getAttribute('data-theme-rgb') || '255,113,0',
+        btn.getAttribute('data-theme-sec') || '#FFB300',
+        btn
+      );
+    });
+  });
+
+  const langSel = document.getElementById('langSelect');
+  if (langSel) {
+    langSel.addEventListener('change', () => setLang(langSel.value));
+  }
+
+  document.querySelectorAll('.mfd-tab[data-mfd-index]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-mfd-index'));
+      if (Number.isInteger(idx)) switchMfd(idx, btn, true);
+    });
+  });
+})();
+
 (function initMfdAutoRotate() {
   const frame = document.getElementById('hudPreviewFrame');
   if (!frame) return;
-  frame.addEventListener('mouseenter', () => {
+  const pauseRotation = () => {
     mfdPaused = true;
     if (mfdTimerId) clearTimeout(mfdTimerId);
+    mfdTimerId = null;
     const bar = document.getElementById('mfdProgressBar');
     if (bar) {
       bar.style.transition = 'none';
       bar.style.width = '0%';
     }
-  });
-  frame.addEventListener('mouseleave', () => {
+  };
+  const resumeRotation = () => {
+    if (frame.matches(':hover') || frame.contains(document.activeElement) || prefersReducedMotion || document.hidden) {
+      return;
+    }
     mfdPaused = false;
     restartMfdProgressBar();
     scheduleNextMfd();
+  };
+  frame.addEventListener('mouseenter', pauseRotation);
+  frame.addEventListener('mouseleave', resumeRotation);
+  frame.addEventListener('focusin', pauseRotation);
+  frame.addEventListener('focusout', () => {
+    requestAnimationFrame(resumeRotation);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseRotation();
+    else resumeRotation();
   });
   restartMfdProgressBar();
   scheduleNextMfd();
@@ -99,8 +157,13 @@ function setLang(lang, persist = true) {
   if (sel && sel.value !== normalized) sel.value = normalized;
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const key = el.getAttribute('data-i18n');
+    if (dict[key]) el.textContent = dict[key];
+  });
+  document.querySelectorAll('[data-i18n-html]').forEach(el => {
+    const key = el.getAttribute('data-i18n-html');
     if (dict[key]) el.innerHTML = dict[key];
   });
+  updateReleaseBadge();
   updateMfdStatusMessage();
   if (persist) {
     try { localStorage.setItem('hudnopy_lang', normalized); } catch (_) {}
@@ -137,13 +200,17 @@ function setLang(lang, persist = true) {
 fetch('https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest')
   .then(r => r.ok ? r.json() : null)
   .then(rel => {
-    if (!rel || !rel.tag_name) return;
-    const badge = document.getElementById('releaseBadgeText');
-    if (badge) badge.textContent = `RELEASE ${rel.tag_name.toUpperCase()} AVAILABLE · WINDOWS x64`;
+    if (!rel || typeof rel.tag_name !== 'string' || !/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rel.tag_name)) return;
+    latestReleaseTag = rel.tag_name;
+    updateReleaseBadge();
+    const allowedPrefix = 'https://github.com/AlonsoLP/HUDnopy/releases/download/';
+    const btnBottom = document.getElementById('btnDownloadBottom');
+    if (btnBottom && typeof rel.html_url === 'string' && rel.html_url.startsWith('https://github.com/AlonsoLP/HUDnopy/releases/')) {
+      btnBottom.href = rel.html_url;
+    }
     if (Array.isArray(rel.assets)) {
       const exe = rel.assets.find(a => a.name && a.name.endsWith('-Setup.exe'));
       const zip = rel.assets.find(a => a.name && a.name.endsWith('-portable.zip'));
-      const allowedPrefix = 'https://github.com/AlonsoLP/HUDnopy/releases/download/';
       const btnSetup = document.getElementById('btnDownloadSetup');
       const btnZip = document.getElementById('btnDownloadZip');
       if (btnSetup && exe && typeof exe.browser_download_url === 'string' && exe.browser_download_url.startsWith(allowedPrefix)) {

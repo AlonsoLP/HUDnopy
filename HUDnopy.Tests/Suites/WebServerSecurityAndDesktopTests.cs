@@ -40,9 +40,7 @@ internal static partial class Program
             port = ((IPEndPoint)tcp.LocalEndpoint).Port;
         }
 
-        var cfgSvc = new ConfigService();
-        cfgSvc.Current.JournalFolderPath = tempDir;
-        cfgSvc.Current.CaptureUnhandledEvents = false;
+        var cfgSvc = CreateIsolatedConfig(tempDir);
         cfgSvc.Current.WebAccessMode = "local";
         cfgSvc.Current.WebServerPort = port;
         cfgSvc.Current.EnableSpanshSystemData = false;
@@ -51,12 +49,12 @@ internal static partial class Program
         cfgSvc.Current.EnableEddnUpload = false;
 
         var bindings = new BindingsService(cfgSvc);
-        var inputSim = new InputSimulatorService(bindings, cfgSvc);
+        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
         var hub = new GameEventHub();
         using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        var alerts = new AlertService(cfgSvc, watcher, hub);
+        using var alerts = new AlertService(cfgSvc, watcher, hub);
         using var piper = new PiperTtsService();
-        var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
         using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
         using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
         using var galnet = new GalnetService();
@@ -67,6 +65,7 @@ internal static partial class Program
         try
         {
             await webServer.StartAsync();
+            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebServerLoopbackHttpAsync.");
             string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? $"https://127.0.0.1:{port}";
             using var handler = new HttpClientHandler
             {
@@ -185,9 +184,7 @@ internal static partial class Program
             port = ((IPEndPoint)tcp.LocalEndpoint).Port;
         }
 
-        var cfgSvc = new ConfigService();
-        cfgSvc.Current.JournalFolderPath = tempDir;
-        cfgSvc.Current.CaptureUnhandledEvents = false;
+        var cfgSvc = CreateIsolatedConfig(tempDir);
         cfgSvc.Current.WebAccessMode = "local";
         cfgSvc.Current.WebServerPort = port;
         cfgSvc.Current.EnableSpanshSystemData = false;
@@ -196,12 +193,12 @@ internal static partial class Program
         cfgSvc.Current.EnableEddnUpload = false;
 
         var bindings = new BindingsService(cfgSvc);
-        var inputSim = new InputSimulatorService(bindings, cfgSvc);
+        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
         var hub = new GameEventHub();
         using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        var alerts = new AlertService(cfgSvc, watcher, hub);
+        using var alerts = new AlertService(cfgSvc, watcher, hub);
         using var piper = new PiperTtsService();
-        var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
         using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
         using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
         using var galnet = new GalnetService();
@@ -212,6 +209,7 @@ internal static partial class Program
         try
         {
             await webServer.StartAsync();
+            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebSocketIntegrationAsync.");
             string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? $"https://127.0.0.1:{port}";
             var wsUri = new UriBuilder(baseUrl)
             {
@@ -303,9 +301,7 @@ internal static partial class Program
             port = ((IPEndPoint)tcp.LocalEndpoint).Port;
         }
 
-        var cfgSvc = new ConfigService();
-        cfgSvc.Current.JournalFolderPath = tempDir;
-        cfgSvc.Current.CaptureUnhandledEvents = false;
+        var cfgSvc = CreateIsolatedConfig(tempDir);
         cfgSvc.Current.WebAccessMode = "local";
         cfgSvc.Current.WebServerPort = port;
         cfgSvc.Current.EnableSpanshSystemData = false;
@@ -314,11 +310,11 @@ internal static partial class Program
         cfgSvc.Current.EnableEddnUpload = false;
 
         var bindings = new BindingsService(cfgSvc);
-        var inputSim = new InputSimulatorService(bindings, cfgSvc);
+        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
         using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        var alerts = new AlertService(cfgSvc, watcher, hub);
+        using var alerts = new AlertService(cfgSvc, watcher, hub);
         using var piper = new PiperTtsService();
-        var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
         using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
         using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
         using var galnet = new GalnetService();
@@ -329,16 +325,18 @@ internal static partial class Program
         try
         {
             await webServer.StartAsync();
+            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestConcurrencyAndThreadSafetyAsync.");
             string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? $"https://127.0.0.1:{port}";
             var wsUri = new UriBuilder(baseUrl) { Scheme = "wss", Path = "/ws" }.Uri;
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var sockets = new List<ClientWebSocket>();
+            var sockets = new System.Collections.Concurrent.ConcurrentBag<ClientWebSocket>();
             try
             {
                 var connectTasks = Enumerable.Range(0, 5).Select(async _ =>
                 {
                     var ws = new ClientWebSocket();
+                    sockets.Add(ws);
                     ws.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
                     ws.Options.SetRequestHeader("Origin", baseUrl);
                     await ws.ConnectAsync(wsUri, cts.Token);
@@ -347,12 +345,12 @@ internal static partial class Program
                     return ws;
                 }).ToArray();
 
-                sockets.AddRange(await Task.WhenAll(connectTasks));
+                var connected = await Task.WhenAll(connectTasks);
 
                 var closeMidStream = Task.Run(async () =>
                 {
-                    await sockets[0].CloseAsync(WebSocketCloseStatus.NormalClosure, "mid-stream", cts.Token);
-                    await sockets[1].CloseAsync(WebSocketCloseStatus.NormalClosure, "mid-stream", cts.Token);
+                    await connected[0].CloseAsync(WebSocketCloseStatus.NormalClosure, "mid-stream", cts.Token);
+                    await connected[1].CloseAsync(WebSocketCloseStatus.NormalClosure, "mid-stream", cts.Token);
                 });
 
                 string journalFile = Path.Combine(tempDir, "Journal.2026-11-22T021000.01.log");
@@ -365,10 +363,16 @@ internal static partial class Program
 
                 await closeMidStream;
 
-                foreach (var ws in sockets.Skip(2))
+                foreach (var ws in connected.Skip(2))
                 {
-                    string frame = await ReceiveFullWebSocketTextAsync(ws, cts.Token);
-                    Assert(frame.Contains("Stress-", StringComparison.Ordinal), "Surviving WS client missed stress broadcast.");
+                    bool sawStress = false;
+                    for (int attempt = 0; attempt < 20 && !sawStress; attempt++)
+                    {
+                        string frame = await ReceiveFullWebSocketTextAsync(ws, cts.Token);
+                        if (frame.Contains("Stress-", StringComparison.Ordinal))
+                            sawStress = true;
+                    }
+                    Assert(sawStress, "Surviving WS client missed stress broadcast.");
                     await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
                 }
             }
@@ -398,9 +402,7 @@ internal static partial class Program
             port = ((IPEndPoint)tcp.LocalEndpoint).Port;
         }
 
-        var cfgSvc = new ConfigService();
-        cfgSvc.Current.JournalFolderPath = tempDir;
-        cfgSvc.Current.CaptureUnhandledEvents = false;
+        var cfgSvc = CreateIsolatedConfig(tempDir);
         cfgSvc.Current.WebAccessMode = "code";
         cfgSvc.Current.WebServerPort = port;
         cfgSvc.Current.EnableSpanshSystemData = false;
@@ -409,12 +411,12 @@ internal static partial class Program
         cfgSvc.Current.EnableEddnUpload = false;
 
         var bindings = new BindingsService(cfgSvc);
-        var inputSim = new InputSimulatorService(bindings, cfgSvc);
+        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
         var hub = new GameEventHub();
         using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        var alerts = new AlertService(cfgSvc, watcher, hub);
+        using var alerts = new AlertService(cfgSvc, watcher, hub);
         using var piper = new PiperTtsService();
-        var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
         using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
         using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
         using var galnet = new GalnetService();
@@ -425,6 +427,7 @@ internal static partial class Program
         try
         {
             await webServer.StartAsync();
+            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebLanSecurityAndAuthAsync.");
             string? sessionCode = webServer.SessionCode;
             Assert(!string.IsNullOrWhiteSpace(sessionCode), "Expected LAN mode to generate a non-empty SessionCode.");
             string baseUrl = $"https://127.0.0.1:{port}";
@@ -606,24 +609,95 @@ internal static partial class Program
                 cfgSvc.Current.EnableEliteBgsWatchlist = false;
                 cfgSvc.Current.EnableEdastroDssa = false;
                 cfgSvc.Current.EnableDiscord = false;
+                cfgSvc.SetSettingsExpandedPanel("ConfigInterfaceSection", "ExpInterfaceAppearance");
                 using var services = new ApplicationServices(cfgSvc);
-                var win = new HUDnopy.MainWindow(services);
-                Assert(!win.IsSettingsViewLoaded, "SettingsView must remain lazy-loaded on MainWindow startup.");
-                foreach (int viewIdx in new[] { 0, 2, 4, 5 })
+                HUDnopy.MainWindow? win = null;
+                try
                 {
-                    if (viewIdx != 0)
-                        win.SelectViewForSmokeTest(viewIdx);
+                    win = new HUDnopy.MainWindow(services);
+                    Assert(!win.IsSettingsViewLoaded, "SettingsView must remain lazy-loaded on MainWindow startup.");
+                    foreach (int viewIdx in new[] { 0, 2, 4, 5 })
+                    {
+                        if (viewIdx != 0)
+                            win.SelectViewForSmokeTest(viewIdx);
+                        win.Measure(new System.Windows.Size(1280, 720));
+                        win.Arrange(new System.Windows.Rect(0, 0, 1280, 720));
+                        win.UpdateLayout();
+                    }
+                    win.OpenSettingsViewForSmokeTest();
+                    Assert(win.IsSettingsViewLoaded, "SettingsView must load on demand when Settings is opened.");
                     win.Measure(new System.Windows.Size(1280, 720));
                     win.Arrange(new System.Windows.Rect(0, 0, 1280, 720));
                     win.UpdateLayout();
+
+                    var sv = win.SettingsViewForSmokeTest!;
+                    Assert(sv.ExpInterfaceAppearance.IsExpanded,
+                        "RestoreSettingsExpandedPanels must restore saved expander state inside SettingsView's NameScope.");
+                    double initialScale = sv.SldDesktopFontScale.Value;
+                    sv.ExpInterfaceAppearance.UpdateLayout();
+                    var stepPlusBtn = FindChildWithTag<System.Windows.Controls.Button>(sv.ExpInterfaceAppearance, "SldDesktopFontScale|10");
+                    Assert(stepPlusBtn is not null, "Could not locate desktop font scale + stepper button in SettingsView.");
+                    win.BtnStepSlider_Click(stepPlusBtn!, new System.Windows.RoutedEventArgs());
+                    Assert(Math.Abs(sv.SldDesktopFontScale.Value - Math.Min(sv.SldDesktopFontScale.Maximum, initialScale + 10)) < 0.01,
+                        $"SettingsView touch stepper must update SldDesktopFontScale inside SettingsView's NameScope (before={initialScale}, after={sv.SldDesktopFontScale.Value}).");
+
+                    // Block 7 STA UI control contracts: InputConstraint precision/overflow/AllowEmpty + WpfThemeApplier opaque RGB
+                    var decBox = new System.Windows.Controls.TextBox { Text = "12,345678" };
+                    HUDnopy.InputConstraint.SetMode(decBox, HUDnopy.InputConstraintMode.Decimal);
+                    HUDnopy.InputConstraint.SetMin(decBox, -90);
+                    HUDnopy.InputConstraint.SetMax(decBox, 90);
+                    Assert(HUDnopy.InputConstraint.NormalizeAndValidate(decBox) && decBox.Text == "12.345678",
+                        $"InputConstraint Decimal must preserve comma-decimal precision, got '{decBox.Text}'.");
+
+                    var reqIntBox = new System.Windows.Controls.TextBox { Text = "" };
+                    HUDnopy.InputConstraint.SetMode(reqIntBox, HUDnopy.InputConstraintMode.Int);
+                    HUDnopy.InputConstraint.SetAllowEmpty(reqIntBox, false);
+                    Assert(!HUDnopy.InputConstraint.NormalizeAndValidate(reqIntBox),
+                        "InputConstraint Int with AllowEmpty=false and Min=NaN must reject empty input.");
+
+                    var ovfIntBox = new System.Windows.Controls.TextBox { Text = "999999999999" };
+                    HUDnopy.InputConstraint.SetMode(ovfIntBox, HUDnopy.InputConstraintMode.Int);
+                    HUDnopy.InputConstraint.SetMin(ovfIntBox, 1);
+                    HUDnopy.InputConstraint.SetMax(ovfIntBox, 300);
+                    Assert(HUDnopy.InputConstraint.NormalizeAndValidate(ovfIntBox) && ovfIntBox.Text == "300",
+                        $"InputConstraint Int overflow must clamp cleanly to Max=300, got '{ovfIntBox.Text}'.");
+
+                    var themeApplier = new HUDnopy.UI.WpfThemeApplier();
+                    themeApplier.ApplyTheme("#00FF7100", "#0000D4FF");
+                    Assert(System.Windows.Application.Current!.Resources["HudAccentColor"] is System.Windows.Media.Color accCol && accCol.A == 255,
+                        "WpfThemeApplier must force opaque alpha=255 even when input includes #00 alpha.");
+                    themeApplier.ApplyTheme("not-hex", "#FFB300");
                 }
-                win.OpenSettingsViewForSmokeTest();
-                Assert(win.IsSettingsViewLoaded, "SettingsView must load on demand when Settings is opened.");
-                win.Measure(new System.Windows.Size(1280, 720));
-                win.Arrange(new System.Windows.Rect(0, 0, 1280, 720));
-                win.UpdateLayout();
-                win.Close();
-                services.Dispose();
+                finally
+                {
+                    try { win?.Close(); } catch { }
+                    try { new HUDnopy.UI.WpfThemeApplier().ApplyTheme("#FF7100", "#FFB300"); } catch { }
+                }
+
+                static T? FindChildWithTag<T>(System.Windows.DependencyObject root, string tag) where T : System.Windows.FrameworkElement
+                {
+                    int count = root is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+                        ? System.Windows.Media.VisualTreeHelper.GetChildrenCount(root)
+                        : 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+                        if (child is T fe && string.Equals(fe.Tag as string, tag, StringComparison.Ordinal))
+                            return fe;
+                        if (FindChildWithTag<T>(child, tag) is { } nested)
+                            return nested;
+                    }
+                    foreach (object childObj in System.Windows.LogicalTreeHelper.GetChildren(root))
+                    {
+                        if (childObj is not System.Windows.DependencyObject lChild)
+                            continue;
+                        if (lChild is T fe && string.Equals(fe.Tag as string, tag, StringComparison.Ordinal))
+                            return fe;
+                        if (FindChildWithTag<T>(lChild, tag) is { } nested)
+                            return nested;
+                    }
+                    return null;
+                }
             }
             catch (Exception ex)
             {
@@ -641,7 +715,14 @@ internal static partial class Program
             try { Directory.Delete(smokeTempDir, recursive: true); } catch { }
         }
         if (wpfError is not null)
-            throw new InvalidOperationException($"WPF MainWindow layout smoke-test failed: {wpfError.GetType().Name}: {wpfError.Message}\n{wpfError.StackTrace}", wpfError);
+        {
+            var inner = wpfError;
+            while (inner.InnerException is not null)
+                inner = inner.InnerException;
+            throw new InvalidOperationException(
+                $"WPF MainWindow layout smoke-test failed: {wpfError.GetType().Name}: {wpfError.Message} | Inner: {inner.GetType().Name}: {inner.Message}\n{inner.StackTrace}",
+                wpfError);
+        }
     }
 
     private static async Task TestSecurityAndSafetyHardeningAsync()
@@ -1276,5 +1357,101 @@ internal static partial class Program
             WebHttpsCertificate.DisposeCachedCertificate();
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static void TestBlock8MainWindowAndPartialsHardening()
+    {
+        // 1. CockpitRadioService.SelectStation selects station without starting playback when stopped
+        string radioTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b8_radio_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(radioTempDir);
+        try
+        {
+            var radioCfg = new ConfigService(Path.Combine(radioTempDir, "radio-cfg.json"));
+            using var radioSvc = new CockpitRadioService(radioCfg);
+            bool selected = radioSvc.SelectStation("lave");
+            var snap = radioSvc.GetStatus();
+            Assert(selected && snap.StationId == "lave" && snap.StationName == "Lave Radio",
+                $"Expected SelectStation(\"lave\") to update station cleanly, got selected={selected}, id={snap.StationId}.");
+            Assert(!snap.IsPlaying && snap.SignalState == "standby",
+                $"SelectStation must not initiate playback while stopped (IsPlaying={snap.IsPlaying}, SignalState={snap.SignalState}).");
+            Assert(!radioSvc.SelectStation(null) && !radioSvc.SelectStation("nonexistent_station_xyz"),
+                "SelectStation must return false for null or unknown station IDs.");
+        }
+        finally
+        {
+            try { Directory.Delete(radioTempDir, recursive: true); } catch { }
+        }
+
+        // 2. MainWindow.ResolveNextNavWaypoint returns next stop, null at destination (no wrap), and first non-current off-route
+        var route = new List<RouteWaypoint>
+        {
+            new() { Index = 0, StarSystem = "Sol", IsCurrentSystem = true },
+            new() { Index = 1, StarSystem = "Barnard's Star", IsCurrentSystem = false },
+            new() { Index = 2, StarSystem = "Alpha Centauri", IsCurrentSystem = false }
+        };
+        Assert(MainWindow.ResolveNextNavWaypoint(route, 0)?.StarSystem == "Barnard's Star",
+            "ResolveNextNavWaypoint(0) must return Barnard's Star.");
+        Assert(MainWindow.ResolveNextNavWaypoint(route, 2) is null,
+            "ResolveNextNavWaypoint at final waypoint must return null instead of wrapping to origin.");
+        var offRoute = new List<RouteWaypoint>
+        {
+            new() { Index = 0, StarSystem = "Sol", IsCurrentSystem = false },
+            new() { Index = 1, StarSystem = "Barnard's Star", IsCurrentSystem = false }
+        };
+        Assert(MainWindow.ResolveNextNavWaypoint(offRoute, -1)?.StarSystem == "Sol",
+            "ResolveNextNavWaypoint off-route (-1) must return first non-current waypoint.");
+        Assert(MainWindow.ResolveNextNavWaypoint(Array.Empty<RouteWaypoint>(), 0) is null,
+            "ResolveNextNavWaypoint on empty route must return null.");
+
+        // 3. MainWindow.UnwrapExplorationBody and UnwrapStationName unwrap wrapped view rows
+        var rawBody = new ExplorationBodyItem { BodyName = "Sol 3", BodyId = 3 };
+        var wrappedBody = new HUDnopy.Localization.ExplorationBodyView(
+            rawBody, "6,371 km", "1.00 g", "288 K", "—", "—", "—", "—", "—", "—", "—", "—");
+        Assert(ReferenceEquals(MainWindow.UnwrapExplorationBody(rawBody), rawBody) &&
+               ReferenceEquals(MainWindow.UnwrapExplorationBody(wrappedBody), rawBody) &&
+               MainWindow.UnwrapExplorationBody("other") is null,
+            "UnwrapExplorationBody must unwrap both ExplorationBodyItem and ExplorationBodyView.");
+
+        var spanshStation = new SpanshStationDisplay("Abraham Lincoln", "Coriolis", "Earth", "487 ls", "Sol Constitution Party");
+        var unifiedStation = new UnifiedStationRow { Name = "Daedalus", Type = "Orbis", BodyName = "Mercury" };
+        Assert(MainWindow.UnwrapStationName(spanshStation) == "Abraham Lincoln" &&
+               MainWindow.UnwrapStationName(unifiedStation) == "Daedalus" &&
+               MainWindow.UnwrapStationName(42) is null,
+            "UnwrapStationName must support both SpanshStationDisplay and UnifiedStationRow.");
+
+        // 4. MainWindow.ParseGlobalHotkey honors valid hotkeys, custom overlay fallback, and default fallback
+        const uint ModAlt = 0x0001;
+        const uint ModControl = 0x0002;
+        const uint ModNoRepeat = 0x4000;
+        var parsedOverlay = MainWindow.ParseGlobalHotkey("Ctrl+Alt+O");
+        Assert(parsedOverlay == (ModControl | ModAlt | ModNoRepeat, (uint)'O'),
+            $"Expected Ctrl+Alt+O, got mods=0x{parsedOverlay.Modifiers:X}, vk=0x{parsedOverlay.VirtualKey:X}.");
+        var invalidWithOverlayFallback = MainWindow.ParseGlobalHotkey("???", "Ctrl+Alt+O");
+        Assert(invalidWithOverlayFallback == (ModControl | ModAlt | ModNoRepeat, (uint)'O'),
+            "Invalid hotkey with 'Ctrl+Alt+O' fallback must fall back to Ctrl+Alt+O.");
+        var invalidDefaultFallback = MainWindow.ParseGlobalHotkey("???");
+        Assert(invalidDefaultFallback == (ModControl | ModAlt | ModNoRepeat, (uint)'V'),
+            "Invalid hotkey without explicit fallback must fall back to Ctrl+Alt+V.");
+
+        // 5. MainWindow.IsValidMacroSequence accepts up to 32 clean steps and rejects empty/empty-step/control/oversized macros
+        Assert(MainWindow.IsValidMacroSequence("LandingGearToggle, DELAY:150, ShipSpotLightToggle") &&
+               MainWindow.IsValidMacroSequence("Seq:ToggleCargoScoop, DELAY:200"),
+            "IsValidMacroSequence must accept valid single/multi-step and Seq:-prefixed macros.");
+        Assert(!MainWindow.IsValidMacroSequence("") &&
+               !MainWindow.IsValidMacroSequence("   ") &&
+               !MainWindow.IsValidMacroSequence("LandingGearToggle, ") &&
+               !MainWindow.IsValidMacroSequence("Bad\nStep") &&
+               !MainWindow.IsValidMacroSequence(string.Join(", ", Enumerable.Repeat("F1", 33))),
+            "IsValidMacroSequence must reject empty, trailing-comma, control-char, and >32-step macros.");
+
+        // 6. SettingsView.xaml Block 8 zoom tick & Deck preview width contracts
+        string repoRoot = FindRepoRoot();
+        string settingsXaml = File.ReadAllText(Path.Combine(repoRoot, "UI", "Views", "SettingsView.xaml"));
+        Assert(settingsXaml.Contains("x:Name=\"SldDesktopFontScale\"", StringComparison.Ordinal) &&
+               settingsXaml.Contains("TickFrequency=\"5\"", StringComparison.Ordinal),
+            "SettingsView.xaml SldDesktopFontScale must use TickFrequency=\"5\" to match Ctrl+Wheel zoom.");
+        Assert(settingsXaml.Contains("x:Name=\"DeckButtonPreviewBorder\"", StringComparison.Ordinal) &&
+               settingsXaml.Contains("MinWidth=\"72\"", StringComparison.Ordinal),
+            "SettingsView.xaml DeckButtonPreviewBorder must use MinWidth=\"72\" so compact button scales preview accurately.");
     }
 }

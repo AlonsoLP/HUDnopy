@@ -24,7 +24,10 @@ body:
       options:
         - Desktop HUD & Web HUD
         - Desktop HUD only (Settings / Mini-HUD)
+        - Web HUD / PWA only
+        - Audio / Alerts / Cockpit Radio
+        - Controls (.binds) / Control Deck / Macros
         - COVAS AI Copilot / Voice
-        - External Integrations (Spansh / EDSM / Inara / cAPI)
+        - External Integrations (Spansh / EDSM / Inara / cAPI / Galpedia)
     validations:
       required: false

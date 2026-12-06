@@ -1411,7 +1411,7 @@ export function renderState(payload) {
       `).join('');
   }
 
-  // Navegación
+  // Navigation
   document.getElementById('navSys').textContent = s.CurrentSystem || '---';
   document.getElementById('navSec').textContent = s.SecurityLevel || '---';
   document.getElementById('navEco').textContent = s.Economy || '---';
@@ -1455,7 +1455,7 @@ export function renderState(payload) {
     }
   });
 
-  // Bodega
+  // Cargo hold
   const cargo = s.CargoInventory || [];
   const cargoSig = `${langKey}|${operations.cargoEmpty}|` + cargo.map((c, idx) => `${c.DisplayName}:${c.Count}:${c.Stolen}:${view.cargoStates?.[idx] || ''}`).join('|');
   renderMemoized('cargoTableBody', cargoSig, () => {
@@ -1519,7 +1519,7 @@ export function renderState(payload) {
     }
   });
 
-  // Diario
+  // Journal log
   const events = view.journalEvents;
   const explorationBodies = s.ExplorationBodies || [];
   const exploration = state.explorationTranslations;
@@ -1682,7 +1682,7 @@ export function renderState(payload) {
     state.lastWebAutoContextTabId = '';
   }
 
-  // Deck de controles
+  // Control deck
   if (Array.isArray(payload.deckTabs)) {
     renderCustomDeckTabs(payload.deckTabs);
   }

@@ -37,7 +37,9 @@ internal static class DetailPopupTranslations
         "statusBar", "externalService", "syncNow", "serviceEnabled", "serviceDisabled", "message",
         "askCovas", "covasThinking", "openInCovas",
         "covasPromptBody", "covasPromptSystem", "covasPromptMission", "covasPromptModule",
-        "covasPromptCargo", "covasPromptGalnet", "covasPromptDiagnostic", "covasPromptGeneric"
+        "covasPromptCargo", "covasPromptGalnet", "covasPromptDiagnostic", "covasPromptGeneric",
+        "externalIntelLabel", "externalIntelLoading", "externalIntelUnavailable",
+        "recordDetailCategory", "detailCopied", "detailCopyFailed"
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =

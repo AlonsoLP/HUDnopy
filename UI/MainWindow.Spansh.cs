@@ -42,6 +42,38 @@ public partial class MainWindow
     private long _miningRingsSeq;
     private long _colonisationSeq;
     private long _galnetRefreshSeq;
+    private System.Threading.CancellationTokenSource? _spanshServicesCts;
+    private System.Threading.CancellationTokenSource? _spanshRouteCts;
+    private System.Threading.CancellationTokenSource? _spanshTradeCts;
+    private System.Threading.CancellationTokenSource? _miningRingsCts;
+    private System.Threading.CancellationTokenSource? _colonisationCts;
+    private System.Threading.CancellationTokenSource? _spanshBodiesCts;
+    private System.Threading.CancellationTokenSource? _spanshCarriersCts;
+
+    private System.Threading.CancellationToken ResetSpanshQueryToken(ref System.Threading.CancellationTokenSource? slot)
+    {
+        try { slot?.Cancel(); } catch { }
+        try { slot?.Dispose(); } catch { }
+        slot = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(_windowLifetimeCts.Token);
+        return slot.Token;
+    }
+
+    private void CancelAllSpanshCts()
+    {
+        static void CancelSlot(ref System.Threading.CancellationTokenSource? slot)
+        {
+            try { slot?.Cancel(); } catch { }
+            try { slot?.Dispose(); } catch { }
+            slot = null;
+        }
+        CancelSlot(ref _spanshServicesCts);
+        CancelSlot(ref _spanshRouteCts);
+        CancelSlot(ref _spanshTradeCts);
+        CancelSlot(ref _miningRingsCts);
+        CancelSlot(ref _colonisationCts);
+        CancelSlot(ref _spanshBodiesCts);
+        CancelSlot(ref _spanshCarriersCts);
+    }
 
     internal async void BtnSearchSpanshService_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Services", async () =>
@@ -50,27 +82,36 @@ public partial class MainWindow
                 return;
 
             long seq = Interlocked.Increment(ref _spanshServicesSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshServicesCts);
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
             ViewNavigation.TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
             var state = _fileWatcher.State;
-            var (success, results, message) = await _spanshSystemDataService.SearchNearestServicesAsync(
-                serviceKey,
-                state.CurrentSystem,
-                state.StarPos);
-            if (seq != Volatile.Read(ref _spanshServicesSeq))
-                return;
+            try
+            {
+                var (success, results, message) = await _spanshSystemDataService.SearchNearestServicesAsync(
+                    serviceKey,
+                    state.CurrentSystem,
+                    state.StarPos,
+                    ct);
+                if (seq != Volatile.Read(ref _spanshServicesSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
 
-            if (success && results.Count > 0)
-            {
-                ViewNavigation.GridSpanshServices.ItemsSource = results;
-                ViewNavigation.GridSpanshServices.Visibility = Visibility.Visible;
-                ViewNavigation.TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
+                if (success && results.Count > 0)
+                {
+                    ViewNavigation.GridSpanshServices.ItemsSource = results;
+                    ViewNavigation.GridSpanshServices.Visibility = Visibility.Visible;
+                    ViewNavigation.TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
+                }
+                else
+                {
+                    ViewNavigation.GridSpanshServices.ItemsSource = null;
+                    ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
+                    ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
+                }
             }
-            else
+            catch (OperationCanceledException)
             {
-                ViewNavigation.GridSpanshServices.ItemsSource = null;
-                ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
-                ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
+                // Superseded by a newer Spansh services query or shutdown
             }
         });
 
@@ -136,28 +177,36 @@ public partial class MainWindow
                 return;
 
             long seq = Interlocked.Increment(ref _spanshServicesSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshServicesCts);
             bool isShip = (ViewNavigation.CmbSpanshItemType.SelectedItem as ComboBoxItem)?.Tag as string == "ship";
             bool lyr = ViewNavigation.ChkSpanshLyrDiscount.IsChecked == true;
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
             ViewNavigation.TxtSpanshServicesStatus.Text = flight["spanshServicesSearching"];
 
             var state = _fileWatcher.State;
-            var (success, results, message) = await _spanshSystemDataService.SearchShipOrModuleAsync(
-                query, isShip, lyr, state.CurrentSystem, state.StarPos);
-            if (seq != Volatile.Read(ref _spanshServicesSeq))
-                return;
+            try
+            {
+                var (success, results, message) = await _spanshSystemDataService.SearchShipOrModuleAsync(
+                    query, isShip, lyr, state.CurrentSystem, state.StarPos, ct);
+                if (seq != Volatile.Read(ref _spanshServicesSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
 
-            if (success && results.Count > 0)
-            {
-                ViewNavigation.GridSpanshServices.ItemsSource = results;
-                ViewNavigation.GridSpanshServices.Visibility = Visibility.Visible;
-                ViewNavigation.TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
+                if (success && results.Count > 0)
+                {
+                    ViewNavigation.GridSpanshServices.ItemsSource = results;
+                    ViewNavigation.GridSpanshServices.Visibility = Visibility.Visible;
+                    ViewNavigation.TxtSpanshServicesStatus.Text = string.Format(flight["spanshServicesFound"], results.Count);
+                }
+                else
+                {
+                    ViewNavigation.GridSpanshServices.ItemsSource = null;
+                    ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
+                    ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
+                }
             }
-            else
+            catch (OperationCanceledException)
             {
-                ViewNavigation.GridSpanshServices.ItemsSource = null;
-                ViewNavigation.GridSpanshServices.Visibility = Visibility.Collapsed;
-                ViewNavigation.TxtSpanshServicesStatus.Text = success ? flight["spanshServicesEmpty"] : message;
+                // Superseded by a newer Spansh item search or shutdown
             }
         });
 
@@ -165,6 +214,7 @@ public partial class MainWindow
         await RunUiAsync("Spansh Route", async () =>
         {
             long seq = Interlocked.Increment(ref _spanshRouteSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshRouteCts);
             string mode = (ViewNavigation.CmbSpanshRouteMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "neutron";
             string dest = ViewNavigation.TxtSpanshRouteDest.Text.Trim();
             double range = double.TryParse(
@@ -181,41 +231,66 @@ public partial class MainWindow
             var flight = FlightTranslations.ForLanguage(_uiLanguage);
             ViewNavigation.TxtSpanshRouteStatus.Text = flight["spanshRouteCalculating"];
 
-            var (success, waypoints, message) = await _spanshSystemDataService.PlotSpanshRouteAsync(
-                mode, state.CurrentSystem, dest, range, carrierUsed);
-            if (seq != Volatile.Read(ref _spanshRouteSeq))
-                return;
+            try
+            {
+                var (success, waypoints, message) = await _spanshSystemDataService.PlotSpanshRouteAsync(
+                    mode, state.CurrentSystem, dest, range, carrierUsed, ct);
+                if (seq != Volatile.Read(ref _spanshRouteSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
 
-            if (success && waypoints.Count > 0)
-                ApplySpanshRouteWaypoints(waypoints);
-            else
-                ViewNavigation.TxtSpanshRouteStatus.Text = message;
+                if (success && waypoints.Count > 0)
+                    ApplySpanshRouteWaypoints(waypoints);
+                else
+                    ViewNavigation.TxtSpanshRouteStatus.Text = message;
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer route plot or CSV import
+            }
         });
 
-    internal void BtnImportSpanshCsv_Click(object sender, RoutedEventArgs e)
-    {
-        try
+    internal async void BtnImportSpanshCsv_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Spansh CSV Import", async () =>
         {
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
                 Filter = "Spansh CSV (*.csv)|*.csv|All files (*.*)|*.*"
             };
-            if (dialog.ShowDialog() != true)
+            if (dialog.ShowDialog(this) != true)
                 return;
 
-            Interlocked.Increment(ref _spanshRouteSeq);
-            var waypoints = SpanshSystemDataService.ParseSpanshCsvRoute(dialog.FileName);
-            if (waypoints.Count > 0)
-                ApplySpanshRouteWaypoints(waypoints);
-            else
-                ViewNavigation.TxtSpanshRouteStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["spanshServicesEmpty"];
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("Spansh", $"CSV route import failed: {ex.Message}");
-            SetStatusBarMessage($"⚠️ {ex.Message}");
-        }
-    }
+            long seq = Interlocked.Increment(ref _spanshRouteSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshRouteCts);
+            var importBtn = sender as System.Windows.Controls.Button;
+            if (importBtn is not null)
+                importBtn.IsEnabled = false;
+            try
+            {
+                string filePath = dialog.FileName;
+                var waypoints = await Task.Run(() => SpanshSystemDataService.ParseSpanshCsvRoute(filePath), ct);
+                if (seq != Volatile.Read(ref _spanshRouteSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
+
+                if (waypoints.Count > 0)
+                    ApplySpanshRouteWaypoints(waypoints);
+                else
+                    ViewNavigation.TxtSpanshRouteStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["spanshServicesEmpty"];
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer route operation or shutdown
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("Spansh", $"CSV route import failed: {ex.Message}");
+                SetStatusBarMessage($"⚠️ {ex.Message}");
+            }
+            finally
+            {
+                if (importBtn is not null)
+                    importBtn.IsEnabled = true;
+            }
+        });
 
     private void ApplySpanshRouteWaypoints(List<SpanshRouteWaypoint> waypoints)
     {
@@ -260,26 +335,18 @@ public partial class MainWindow
 
         var next = _spanshRouteWaypoints.FirstOrDefault(static w => !w.Completed);
         if (changed)
-        {
-            ViewNavigation.GridSpanshRoute.ItemsSource = null;
-            ViewNavigation.GridSpanshRoute.ItemsSource = _spanshRouteWaypoints;
-        }
+            System.Windows.Data.CollectionViewSource.GetDefaultView(ViewNavigation.GridSpanshRoute.ItemsSource)?.Refresh();
 
         if (next is not null &&
             ViewNavigation.ChkSpanshAutoCopy?.IsChecked == true &&
             !string.Equals(_lastSpanshRouteAutoCopied, next.SystemName, StringComparison.OrdinalIgnoreCase))
         {
-            _lastSpanshRouteAutoCopied = next.SystemName;
-            try
+            if (TrySetClipboardText(next.SystemName))
             {
-                System.Windows.Clipboard.SetText(next.SystemName);
+                _lastSpanshRouteAutoCopied = next.SystemName;
                 string msg = string.Format(FlightTranslations.ForLanguage(_uiLanguage)["spanshRouteNextCopied"], next.SystemName);
                 ViewNavigation.TxtSpanshRouteStatus.Text = msg;
                 SetStatusBarMessage(msg);
-            }
-            catch
-            {
-                // Ignore clipboard lock errors
             }
         }
     }
@@ -295,31 +362,40 @@ public partial class MainWindow
         await RunUiAsync("Spansh Trade", async () =>
         {
             long seq = Interlocked.Increment(ref _spanshTradeSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshTradeCts);
             var state = _fileWatcher.State;
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             ViewInventory.TxtSpanshTradeStatus.Text = ops["spanshTradeSearching"];
 
-            var (success, hops, message) = await _spanshSystemDataService.PlotTradeRouteAsync(
-                state.CurrentSystem,
-                state.StationName,
-                state.CargoCapacity,
-                state.Credits,
-                30,
-                requireLargePad: state.CargoCapacity >= 200);
-            if (seq != Volatile.Read(ref _spanshTradeSeq))
-                return;
+            try
+            {
+                var (success, hops, message) = await _spanshSystemDataService.PlotTradeRouteAsync(
+                    state.CurrentSystem,
+                    state.StationName,
+                    state.CargoCapacity,
+                    state.Credits,
+                    30,
+                    requireLargePad: state.CargoCapacity >= 200,
+                    ct: ct);
+                if (seq != Volatile.Read(ref _spanshTradeSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
 
-            if (success && hops.Count > 0)
-            {
-                ViewInventory.GridSpanshTrade.ItemsSource = hops;
-                ViewInventory.GridSpanshTrade.Visibility = Visibility.Visible;
-                ViewInventory.TxtSpanshTradeStatus.Text = string.Format(ops["spanshTradeFound"], hops.Count);
+                if (success && hops.Count > 0)
+                {
+                    ViewInventory.GridSpanshTrade.ItemsSource = hops;
+                    ViewInventory.GridSpanshTrade.Visibility = Visibility.Visible;
+                    ViewInventory.TxtSpanshTradeStatus.Text = string.Format(ops["spanshTradeFound"], hops.Count);
+                }
+                else
+                {
+                    ViewInventory.GridSpanshTrade.ItemsSource = null;
+                    ViewInventory.GridSpanshTrade.Visibility = Visibility.Collapsed;
+                    ViewInventory.TxtSpanshTradeStatus.Text = success ? ops["spanshTradeEmpty"] : message;
+                }
             }
-            else
+            catch (OperationCanceledException)
             {
-                ViewInventory.GridSpanshTrade.ItemsSource = null;
-                ViewInventory.GridSpanshTrade.Visibility = Visibility.Collapsed;
-                ViewInventory.TxtSpanshTradeStatus.Text = success ? ops["spanshTradeEmpty"] : message;
+                // Superseded by a newer trade plot
             }
         });
 
@@ -334,27 +410,35 @@ public partial class MainWindow
         await RunUiAsync("Spansh Mining", async () =>
         {
             long seq = Interlocked.Increment(ref _miningRingsSeq);
+            var ct = ResetSpanshQueryToken(ref _miningRingsCts);
             string mineral = (CmbSpanshMiningMineral.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Platinum";
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             TxtSpanshMiningStatus.Text = ops["spanshMiningSearching"];
 
             var state = _fileWatcher.State;
-            var (success, results, message) = await _spanshSystemDataService.SearchMiningRingsAsync(
-                mineral, state.CurrentSystem, state.StarPos);
-            if (seq != Volatile.Read(ref _miningRingsSeq))
-                return;
+            try
+            {
+                var (success, results, message) = await _spanshSystemDataService.SearchMiningRingsAsync(
+                    mineral, state.CurrentSystem, state.StarPos, ct: ct);
+                if (seq != Volatile.Read(ref _miningRingsSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
 
-            if (success && results.Count > 0)
-            {
-                GridSpanshMiningRings.ItemsSource = results;
-                GridSpanshMiningRings.Visibility = Visibility.Visible;
-                TxtSpanshMiningStatus.Text = string.Format(ops["spanshMiningFound"], results.Count, mineral);
+                if (success && results.Count > 0)
+                {
+                    GridSpanshMiningRings.ItemsSource = results;
+                    GridSpanshMiningRings.Visibility = Visibility.Visible;
+                    TxtSpanshMiningStatus.Text = string.Format(ops["spanshMiningFound"], results.Count, mineral);
+                }
+                else
+                {
+                    GridSpanshMiningRings.ItemsSource = null;
+                    GridSpanshMiningRings.Visibility = Visibility.Collapsed;
+                    TxtSpanshMiningStatus.Text = success ? ops["spanshMiningEmpty"] : message;
+                }
             }
-            else
+            catch (OperationCanceledException)
             {
-                GridSpanshMiningRings.ItemsSource = null;
-                GridSpanshMiningRings.Visibility = Visibility.Collapsed;
-                TxtSpanshMiningStatus.Text = success ? ops["spanshMiningEmpty"] : message;
+                // Superseded by a newer mining search
             }
         });
 
@@ -369,6 +453,7 @@ public partial class MainWindow
         await RunUiAsync("Colonisation Supplier", async () =>
         {
             long seq = Interlocked.Increment(ref _colonisationSeq);
+            var ct = ResetSpanshQueryToken(ref _colonisationCts);
             var state = _fileWatcher.State;
             var selected = GridColonisationResources.SelectedItem as ColonisationResourceItem
                 ?? state.Colonisation.Resources.FirstOrDefault(static r => r.RequiredAmount > r.ProvidedAmount);
@@ -385,26 +470,34 @@ public partial class MainWindow
             TxtColonisationSupplierStatus.Text = string.Format(ops["colonisationSearching"], selected.DisplayName);
             TxtColonisationSupplierStatus.Visibility = Visibility.Visible;
 
-            var (success, results, message) = await _spanshSystemDataService.SearchCommoditySupplierAsync(
-                selected.DisplayName,
-                Math.Min(remaining, 500),
-                requireLargePad: true,
-                state.CurrentSystem,
-                state.StarPos);
-            if (seq != Volatile.Read(ref _colonisationSeq))
-                return;
+            try
+            {
+                var (success, results, message) = await _spanshSystemDataService.SearchCommoditySupplierAsync(
+                    selected.DisplayName,
+                    Math.Min(remaining, 500),
+                    requireLargePad: true,
+                    state.CurrentSystem,
+                    state.StarPos,
+                    ct);
+                if (seq != Volatile.Read(ref _colonisationSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
 
-            if (success && results.Count > 0)
-            {
-                GridColonisationSuppliers.ItemsSource = results;
-                GridColonisationSuppliers.Visibility = Visibility.Visible;
-                TxtColonisationSupplierStatus.Text = string.Format(ops["colonisationSuppliersFound"], selected.DisplayName, results.Count);
+                if (success && results.Count > 0)
+                {
+                    GridColonisationSuppliers.ItemsSource = results;
+                    GridColonisationSuppliers.Visibility = Visibility.Visible;
+                    TxtColonisationSupplierStatus.Text = string.Format(ops["colonisationSuppliersFound"], selected.DisplayName, results.Count);
+                }
+                else
+                {
+                    GridColonisationSuppliers.ItemsSource = null;
+                    GridColonisationSuppliers.Visibility = Visibility.Collapsed;
+                    TxtColonisationSupplierStatus.Text = success ? ops["spanshTradeEmpty"] : message;
+                }
             }
-            else
+            catch (OperationCanceledException)
             {
-                GridColonisationSuppliers.ItemsSource = null;
-                GridColonisationSuppliers.Visibility = Visibility.Collapsed;
-                TxtColonisationSupplierStatus.Text = success ? ops["spanshTradeEmpty"] : message;
+                // Superseded by a newer supplier search
             }
         });
 
@@ -419,15 +512,8 @@ public partial class MainWindow
     {
         if (string.IsNullOrWhiteSpace(systemName))
             return;
-        try
-        {
-            System.Windows.Clipboard.SetText(systemName);
+        if (TrySetClipboardText(systemName))
             SetStatusBarMessage(string.Format(FlightTranslations.ForLanguage(_uiLanguage)["systemCopied"], systemName));
-        }
-        catch
-        {
-            // Ignore clipboard access errors when another process holds the clipboard lock.
-        }
     }
 
     /// <summary>

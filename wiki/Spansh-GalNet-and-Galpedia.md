@@ -22,7 +22,7 @@ Jump range is clamped safely to **`10–120 LY`**, and completed routes support 
 ### 2. Spansh CSV Route Import
 Import `.csv` exports generated externally from [spansh.co.uk](https://spansh.co.uk):
 - Matches columns automatically by substring (`System` or col `0` fallback, `Distance`, `Body`, `Fuel`/`Tritium`), neutralizing quotes safely with a proper CSV row parser.
-- Enforces safety limits: **`10 MB / 10,000 rows`** on Desktop (`ParseSpanshCsvRoute`), **`2 MB / 5,000 rows`** on Web HUD.
+- Enforces safety limits: **`10 MB / 10,000 rows`** on Desktop (`ParseSpanshCsvRoute`), **`2 MB / 1,000 rows`** on Web HUD display (`Web/js/operations.js`).
 
 ### 3. Spansh Services, Ship/Module Finder & Deep Search (**Navigation → Spansh Services**)
 - **4 Nearest Service Buttons:**

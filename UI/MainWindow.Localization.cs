@@ -187,6 +187,13 @@ public partial class MainWindow
         ApplyTextTree(CockpitOnFootSection, text, flightLabels: true, uppercaseTitles: true);
         ApplyTextTree(CockpitModulesSection, text, flightLabels: true, uppercaseTitles: true);
         ApplyTextTree(ViewNavigation, text, flightLabels: true, uppercaseTitles: true);
+        if (ViewNavigation.BtnToggleSystemMap is not null && ViewNavigation.SystemMapControl is not null)
+        {
+            bool visible = ViewNavigation.SystemMapControl.Visibility == Visibility.Visible;
+            ViewNavigation.BtnToggleSystemMap.Content = visible
+                ? $"{text["systemMapBtn"]}  ▴"
+                : $"{text["systemMapBtn"]}  ▾";
+        }
         UpdateNavigationActionsColumns();
         UpdateGalaxyStatusUi(_galaxyStatus.Current);
     }
@@ -206,6 +213,8 @@ public partial class MainWindow
                     value = value.ToUpper(UiCulture);
                 if (node is TextBlock block)
                     block.Text = value;
+                else if (node is HeaderedContentControl headered && headered.Header is string)
+                    headered.Header = value;
                 else if (node is System.Windows.Controls.ContentControl control && control.Content is string)
                     control.Content = value;
                 else
@@ -232,11 +241,10 @@ public partial class MainWindow
     {
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         UpdateSpanshUi(_spanshSystemDataService.State);
-        if (TxtStatusBarLeft.Text == _readyStatusText)
-        {
-            _readyStatusText = text["readyStatus"];
+        string oldReady = _readyStatusText;
+        _readyStatusText = text["readyStatus"];
+        if (TxtStatusBarLeft.Text == oldReady)
             TxtStatusBarLeft.Text = _readyStatusText;
-        }
         BtnOpenWebHeader.ToolTip = text["openWeb"];
         System.Windows.Automation.AutomationProperties.SetName(BtnOpenWebHeader, text["openWeb"]);
         BtnToggleOverlay.ToolTip = text["overlayTip"];
@@ -286,8 +294,10 @@ public partial class MainWindow
         UpdateThemePresetOptions();
         UpdateBindingsProfileInfo();
         UpdateSpeechQueueUi();
+        RefreshWebCertificateTrustUi();
+        RefreshWhisperStatusUi();
         if (_installedVoiceNames is not null)
-            ApplySpeechVoiceOptions(sv.CmbAlertVoice.SelectedValue as string ?? "");
+            ApplySpeechVoiceOptions(_configService.Current.SpeechVoiceName);
         else
             sv.TxtAlertVoiceStatus.Text = text["searchingVoices"];
     }
@@ -332,7 +342,7 @@ public partial class MainWindow
         SetColumn(GridPassengers, 0, OperationsValue.PassengerType);
         SetColumn(GridPassengers, 1, OperationsValue.PassengerCount);
         SetColumn(GridPassengers, 4, OperationsValue.PassengerExpiry);
-        SetColumn(ViewInventory.GridMarket, 9, OperationsValue.MarketFlags);
+        SetColumn(ViewInventory.GridMarket, 10, OperationsValue.MarketFlags);
         SetNumberColumn(ViewInventory.GridMarket, 2, nameof(MarketCommodityItem.BuyPrice), true);
         SetNumberColumn(ViewInventory.GridMarket, 3, nameof(MarketCommodityItem.SellPrice), true);
         SetNumberColumn(ViewInventory.GridMarket, 4, nameof(MarketCommodityItem.MeanPrice), true);
@@ -344,12 +354,52 @@ public partial class MainWindow
         UpdateExplorationUi(_fileWatcher.State);
         UpdateProfileUi(_fileWatcher.State);
         UpdateMarketUi(_fileWatcher.State);
+        UpdateMaterialTraderSummary(_fileWatcher.State);
+        UpdateCarrierAdvancedUi(_fileWatcher.State);
+        UpdateBgsAndSystemNoteUi(_fileWatcher.State);
+        UpdateLandingPadUi(_fileWatcher.State);
+        UpdateSessionStatsUi(_fileWatcher.State);
+        RefreshJournalHistoryList();
+        if (_viewingHistoricalJournal && _lastHistoricalJournalEntries is not null && ViewActivity.GridJournal is not null)
+            ViewActivity.GridJournal.ItemsSource = _lastHistoricalJournalEntries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
+        if (_lastExpeditionStats is not null && ViewActivity.TxtExpeditionSummary is not null)
+            ViewActivity.TxtExpeditionSummary.Text = FormatExpeditionSummary(_lastExpeditionStats);
         RefreshGalpediaUi();
         var flHealth = FlightTranslations.ForLanguage(_uiLanguage);
         if (TxtServiceHealthTitle is not null)
             TxtServiceHealthTitle.Text = flHealth["svcHealthTitle"];
         if (BtnRefreshServicesHealth is not null)
+        {
             BtnRefreshServicesHealth.ToolTip = flHealth["svcHealthSyncTooltip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnRefreshServicesHealth, flHealth["svcHealthSyncTooltip"]);
+        }
+        if (ServiceHealthStrip is not null)
+            ServiceHealthStrip.ToolTip = flHealth["svcHealthStripTooltip"];
+        if (BtnRefreshGalaxyStatus is not null)
+        {
+            BtnRefreshGalaxyStatus.ToolTip = flHealth["galaxyStatusRefreshTooltip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnRefreshGalaxyStatus, flHealth["galaxyStatusRefreshTooltip"]);
+        }
+        if (BtnCopyRowDetail is not null)
+        {
+            BtnCopyRowDetail.ToolTip = text["rowDetailCopyTip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnCopyRowDetail, text["rowDetailCopyTip"]);
+        }
+        if (BtnRowDetailArdent is not null)
+        {
+            BtnRowDetailArdent.Content = text["rowDetailArdentBtn"];
+            BtnRowDetailArdent.ToolTip = text["rowDetailArdentTip"];
+        }
+        if (BtnPrevRowDetail is not null)
+        {
+            BtnPrevRowDetail.ToolTip = text["rowDetailPrevTip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnPrevRowDetail, text["rowDetailPrevTip"]);
+        }
+        if (BtnNextRowDetail is not null)
+        {
+            BtnNextRowDetail.ToolTip = text["rowDetailNextTip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnNextRowDetail, text["rowDetailNextTip"]);
+        }
         RefreshServiceHealthUi(forceOverlay: ServiceHealthOverlay?.Visibility == Visibility.Visible);
         if (_cockpitRadio is not null)
             RefreshCockpitRadioUi(_cockpitRadio.GetStatus());
@@ -580,6 +630,8 @@ public partial class MainWindow
         }
         UpdateDashboardUi(_fileWatcher.State);
         RefreshAlertsUi();
+        if (_overlayWindow is not null && _overlayWindow.IsVisible)
+            _overlayWindow.UpdateTelemetry(_fileWatcher.State, _uiLanguage);
     }
 
 }

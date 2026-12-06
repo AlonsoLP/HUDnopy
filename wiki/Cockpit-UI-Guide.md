@@ -59,7 +59,7 @@ Configure which telemetry pills, circular gauges, and indicators appear in the p
 
 ## Universal Touch Detail Inspector (`RowDetailOverlay`)
 
-Tapping any Dashboard KPI card, Header Telemetry Module, table/DataGrid row, bottom Status Bar message, or External Services Health card opens a frameless cockpit inspector overlay (translated into all **6 languages** via `DetailPopupTranslations`, 94+ keys):
+Tapping any Dashboard KPI card, Header Telemetry Module, table/DataGrid row, bottom Status Bar message, or External Services Health card opens a frameless cockpit inspector overlay (translated into all **6 languages** via `DetailPopupTranslations`, 117 keys):
 - **Touch & Keyboard Navigation:** Swipe left/right on touchscreens, click **`◀` / `▶`**, or press arrow keys on Desktop to step smoothly across items in the current table or Dashboard cards (`Dashboard` cards show `1/7..7/7`). Row tracking in the Web HUD survives background WebSocket ticks seamlessly by `(tbodyId, rowIndex)`.
 - **Rich Telemetry Enrichers:** Automatically computes hidden/collapsed columns and extra domain metrics (orbital eccentricity, landable/gravity/volcanism/bio-geo/species/exobiology payout & rings for bodies; slot/power/priority/health/engineering for ship modules; G1–G5 capacity & Wishlist target for materials; Ardent Insight search for cargo; destination/expiry for missions; Unhandled event `📋 JSON` copy; full stack trace on Diagnostic Issues).
 - **1-Tap Contextual Action Bar:** Dynamically surfaces context actions like *Copy System*, *Copy JSON / Issue*, *Search in Ardent*, *Read Aloud (TTS)* (on GalNet, Journal, Exploration Events, Surface Events), *Open in Inara*, or *Force Integration Sync*.
@@ -71,7 +71,7 @@ Tapping any Dashboard KPI card, Header Telemetry Module, table/DataGrid row, bot
 
 Click **🪟 Overlay** in the header bar or press **`Ctrl+Alt+O`** to display a lightweight, always-on-top miniature cockpit HUD (`HudOverlayWindow`):
 - Uses Win32 `WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE` with `SWP_FRAMECHANGED` so clicks pass cleanly through to *Elite Dangerous* without ever stealing game focus.
-- Press **`Ctrl+Alt+O`** again to unlock drag repositioning; saved window coordinates are validated against connected displays (`Screen.AllScreens`) so the overlay never strands off-screen.
+- Press **`Ctrl+Alt+O`** again to unlock drag repositioning; saved window coordinates are validated against connected displays using Win32 `EnumDisplayMonitors` + `GetMonitorInfoW` and 64-bit `GetWindowLongPtr`/`SetWindowLongPtr` (with DPI overlap checks) so the overlay never strands off-screen.
 - Shows live Shield/Hull/Fuel bars, active Landing Pad clock/row guidance, next NavRoute jump/distance, High-G warning badge, and surface altitude/vertical speed.
 
 ---
@@ -83,6 +83,7 @@ Settings uses single-open persisted accordions (`SettingsExpandedPanels`) so onl
 1. **Appearance & window (`3`):** *Appearance & window* (`ExpInterfaceAppearance`: Language, Font Scale, Navigation Position, Visual Effects) · *Theme Customization* (`ExpThemeConfig`: 7 presets, custom Primary/Secondary hex, Game HUD/EDHM Import) · *Header Telemetry Modules* (`ExpHeaderModules`: 14 modules + presets).
 2. **Game, files & controls (`2`):** *Paths & Game Files* (`ExpPathsFiles` + Reload button) · *Bindings & Profile* (`ExpPathsControls`).
 3. **Web Server (`4`):** *Connection & QR* (`ExpWebConnect`) · *Network & Access* (`ExpWebNetwork`) · *HTTPS Certificate & Security* (`ExpWebSecurity`) · *Connected Devices & IP Blocklist* (`ExpWebClients`).
+*(All Desktop third-party API keys and webhook URLs in Settings use masked `SecretInputBox` controls with a reveal toggle.)*
 4. **Integrations (`7`):** *Frontier cAPI* · *EDSM* · *Inara* · *EDDN & Community* · *Spansh System Data* · *EliteBGS Watchlist* · *Discord Presence & Webhooks*.
 5. **AI Copilot (`4`):** *AI Provider & Models* · *Behavior & Arrival Briefing* · *Tactical Alerts & Voice Macros* · *Speech Input, Wake Word & Hotkeys*.
 6. **Voice & Audio (`4`):** *Speech Engine (Piper Neural TTS / SAPI)* · *Alert Sounds Volume & Custom Folders* · *4-Channel Audio Mixer & Voice DSP* · *WASAPI Device Routing*.

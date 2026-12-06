@@ -27,9 +27,9 @@ internal static class AlertSpeechTranslations
 
     public static string FormatAlert(AlertNotification alert, string language)
     {
-        string normLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        string normLang = LanguageCatalog.ResolveOrDefault(language);
         var text = ForLanguage(normLang);
-        var culture = CultureInfo.GetCultureInfo(normLang);
+        var culture = LanguageCatalog.GetCulture(normLang);
 
         if (alert.Localization is ActivityAlertLocalization activity)
             return FormatActivityAlert(activity, text, culture);
@@ -42,9 +42,9 @@ internal static class AlertSpeechTranslations
 
     public static string FormatPreview(AlertDefinition definition, AppConfig config, string language)
     {
-        string normLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        string normLang = LanguageCatalog.ResolveOrDefault(language);
         var text = ForLanguage(normLang);
-        var culture = CultureInfo.GetCultureInfo(normLang);
+        var culture = LanguageCatalog.GetCulture(normLang);
 
         return definition.Id switch
         {

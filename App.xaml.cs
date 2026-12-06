@@ -25,6 +25,9 @@ namespace HUDnopy;
 /// </summary>
 public partial class App : System.Windows.Application
 {
+    internal const string SingleInstanceMutexName = "Local\\HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108";
+
+    private Mutex? _singleInstanceMutex;
     private int _crashDialogShown;
     private int _recentDispatcherErrors;
     private long _dispatcherErrorWindowStartTicks;
@@ -33,6 +36,15 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
+        if (!createdNew)
+        {
+            mutex.Dispose();
+            Shutdown(0);
+            return;
+        }
+        _singleInstanceMutex = mutex;
+
         RegisterGlobalExceptionHandlers();
         base.OnStartup(e);
 
@@ -58,6 +70,7 @@ public partial class App : System.Windows.Application
         catch (Exception ex)
         {
             try { _services?.Dispose(); } catch { }
+            ReleaseSingleInstanceMutex();
             HandleFatalException(ex, "App.OnStartup");
             Shutdown(1);
         }
@@ -66,6 +79,7 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         try { _services?.Dispose(); } catch { }
+        ReleaseSingleInstanceMutex();
         base.OnExit(e);
     }
 
@@ -73,7 +87,17 @@ public partial class App : System.Windows.Application
     {
         try { (MainWindow as MainWindow)?.CleanupUiResourcesOnShutdown(); } catch { }
         try { _services?.Dispose(); } catch { }
+        ReleaseSingleInstanceMutex();
         base.OnSessionEnding(e);
+    }
+
+    private void ReleaseSingleInstanceMutex()
+    {
+        var mutex = Interlocked.Exchange(ref _singleInstanceMutex, null);
+        if (mutex is null)
+            return;
+        try { mutex.ReleaseMutex(); } catch { }
+        try { mutex.Dispose(); } catch { }
     }
 
     private void RegisterGlobalExceptionHandlers()
@@ -106,6 +130,11 @@ public partial class App : System.Windows.Application
         {
             var ex = args.ExceptionObject as Exception ?? new Exception(args.ExceptionObject?.ToString() ?? "Unknown fatal error");
             HandleFatalException(ex, $"AppDomain(Terminating={args.IsTerminating})");
+            if (!args.IsTerminating)
+            {
+                try { Current?.Dispatcher.BeginInvoke(() => Current?.Shutdown(1)); }
+                catch { Environment.Exit(1); }
+            }
         };
 
         TaskScheduler.UnobservedTaskException += (_, args) =>
@@ -133,18 +162,48 @@ public partial class App : System.Windows.Application
         {
             if (cur is OutOfMemoryException or StackOverflowException or AccessViolationException)
                 return true;
+            if (cur is AggregateException agg)
+            {
+                foreach (var inner in agg.InnerExceptions)
+                {
+                    if (IsCorruptedStateException(inner))
+                        return true;
+                }
+                return false;
+            }
         }
         return false;
     }
 
     private sealed class WpfBindingErrorTraceListener : TraceListener
     {
-        public override void Write(string? message) { }
+        [ThreadStatic]
+        private static System.Text.StringBuilder? _buffer;
+
+        public override void Write(string? message)
+        {
+            if (string.IsNullOrEmpty(message))
+                return;
+            (_buffer ??= new System.Text.StringBuilder()).Append(message);
+        }
 
         public override void WriteLine(string? message)
         {
-            if (!string.IsNullOrWhiteSpace(message))
-                AppDiagnosticsLogger.Warn("WPF-Binding", message.Trim());
+            string combined;
+            if (_buffer is { Length: > 0 } sb)
+            {
+                if (!string.IsNullOrEmpty(message))
+                    sb.Append(message);
+                combined = sb.ToString();
+                sb.Clear();
+            }
+            else
+            {
+                combined = message ?? "";
+            }
+
+            if (!string.IsNullOrWhiteSpace(combined))
+                AppDiagnosticsLogger.Warn("WPF-Binding", combined.Trim());
         }
     }
 
@@ -177,6 +236,7 @@ public partial class App : System.Windows.Application
         {
             if (Current is { MainWindow: { } brokenWin })
             {
+                try { (brokenWin as MainWindow)?.CleanupUiResourcesOnShutdown(); } catch { }
                 try { brokenWin.Content = null; } catch { }
                 try { brokenWin.Hide(); } catch { }
                 try { Current.MainWindow = null; } catch { }
@@ -203,10 +263,32 @@ public partial class App : System.Windows.Application
         var effectiveCfg = cfg ?? (Current as App)?._activeConfig ?? new AppConfig();
         string sanitizedReport = AppDiagnosticsLogger.BuildSanitizedCrashReport(ex, source, effectiveCfg);
 
+        static void ShowNativeFallback(Exception error)
+        {
+            try
+            {
+                System.Windows.MessageBox.Show(
+                    $"HUDnopy encountered an unexpected error:\n\n{error.GetType().Name}: {AppDiagnosticsLogger.SanitizeText(error.Message)}\n\n" +
+                    $"Diagnostic log:\n{AppDiagnosticsLogger.CurrentLogFilePath}",
+                    $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — Error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            catch
+            {
+                // Never throw from fallback crash dialog
+            }
+        }
+
         try
         {
             var disp = Current?.Dispatcher;
-            if (disp is null || disp.CheckAccess())
+            if (disp is null || disp.HasShutdownStarted || disp.HasShutdownFinished)
+            {
+                ShowNativeFallback(ex);
+                return;
+            }
+            if (disp.CheckAccess())
             {
                 ShowCrashDialog(ex, source, sanitizedReport, effectiveCfg, isFatal);
             }
@@ -220,19 +302,7 @@ public partial class App : System.Windows.Application
         catch (Exception dlgEx)
         {
             AppDiagnosticsLogger.Error("CrashDialog", "Themed exception dialog failed, falling back to native MessageBox.", dlgEx);
-            try
-            {
-                System.Windows.MessageBox.Show(
-                    $"HUDnopy encountered an unexpected error:\n\n{ex.GetType().Name}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}\n\n" +
-                    $"Diagnostic log:\n{AppDiagnosticsLogger.CurrentLogFilePath}",
-                    $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — Error",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error);
-            }
-            catch
-            {
-                // Never throw from fallback crash dialog
-            }
+            ShowNativeFallback(ex);
         }
     }
 
@@ -249,6 +319,7 @@ public partial class App : System.Windows.Application
         var textBrush = ResBrush("HudTextBrush", 242, 245, 250);
         var mutedBrush = ResBrush("HudMutedBrush", 138, 150, 168);
 
+        var ownerWin = !isFatal && Current?.MainWindow is { IsVisible: true } main ? main : null;
         var dialog = new Window
         {
             Title = $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — {(isFatal ? "Error" : "Warning")} ({source})",
@@ -256,10 +327,11 @@ public partial class App : System.Windows.Application
             Height = 460,
             MinWidth = 520,
             MinHeight = 360,
-            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Owner = ownerWin,
+            WindowStartupLocation = ownerWin is not null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
             Background = bg,
             Foreground = textBrush,
-            Topmost = true
+            Topmost = isFatal
         };
 
         var root = new DockPanel { Margin = new Thickness(16) };
@@ -314,9 +386,9 @@ public partial class App : System.Windows.Application
             {
                 string zipPath = AppDiagnosticsLogger.ExportSupportBundle(cfg, crashReportText: sanitizedReport);
                 statusText.Text = $"ZIP exported: {zipPath}";
-                try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zipPath}\"") { UseShellExecute = true }); } catch { }
+                try { using var _ = Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zipPath}\"") { UseShellExecute = true }); } catch { }
                 string issueUrl = AppDiagnosticsLogger.BuildGitHubIssueUrl(ex, source, cfg);
-                Process.Start(new ProcessStartInfo(issueUrl) { UseShellExecute = true });
+                using var issueProc = Process.Start(new ProcessStartInfo(issueUrl) { UseShellExecute = true });
             }
             catch (Exception exportEx)
             {
@@ -341,7 +413,7 @@ public partial class App : System.Windows.Application
             try
             {
                 Directory.CreateDirectory(AppDiagnosticsLogger.LogsDirectory);
-                Process.Start(new ProcessStartInfo(AppDiagnosticsLogger.LogsDirectory) { UseShellExecute = true });
+                using var _ = Process.Start(new ProcessStartInfo(AppDiagnosticsLogger.LogsDirectory) { UseShellExecute = true });
             }
             catch { }
         };
@@ -359,7 +431,9 @@ public partial class App : System.Windows.Application
                 {
                     string? exePath = Environment.ProcessPath;
                     if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
-                        Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+                    {
+                        using var _ = Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+                    }
                 }
                 catch { }
                 dialog.Close();

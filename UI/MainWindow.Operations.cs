@@ -62,7 +62,7 @@ public partial class MainWindow
                 BuildBindingCategoryNavigation();
             else
                 FilterBindingsDeck();
-            _configService.Save();
+            TrySaveConfig("Hide Unassigned Bindings");
             await _webServer.BroadcastStateAsync();
         });
 
@@ -175,7 +175,7 @@ public partial class MainWindow
         if (int.TryParse(TxtMiningMinPercent.Text.Trim(), out int pct))
             _configService.Current.MiningMinPercent = Math.Clamp(pct, 1, 100);
         TxtMiningMinPercent.Text = _configService.Current.MiningMinPercent.ToString();
-        _configService.Save();
+        TrySaveConfig("Mining Filter");
         SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["miningFilterSaved"]);
     }
 
@@ -284,7 +284,7 @@ public partial class MainWindow
             if (_suppressEvents)
                 return;
             _configService.Current.AutoContextDeck = ChkAutoContextDeck.IsChecked == true;
-            _configService.Save();
+            TrySaveConfig("Auto-Context Deck");
             if (_configService.Current.AutoContextDeck)
                 RefreshDesktopDeckLiveStatesIfVisible(_fileWatcher.State);
             await _webServer.BroadcastStateAsync();
@@ -609,7 +609,7 @@ public partial class MainWindow
             }
         }
         if (added)
-            _configService.Save();
+            TrySaveConfig("Add Wishlist Blueprint");
         _lastWishlistSignature = null;
         UpdateEngineeringWishlistUi(_fileWatcher.State);
         ObserveBackgroundTask("Wishlist Broadcast", _webServer.BroadcastStateAsync());
@@ -624,7 +624,7 @@ public partial class MainWindow
             _configService.Current.EngineeringWishlistBlueprints?.Clear();
         }
         if (cleared)
-            _configService.Save();
+            TrySaveConfig("Clear Wishlist");
         _lastWishlistSignature = null;
         UpdateEngineeringWishlistUi(_fileWatcher.State);
         ObserveBackgroundTask("Wishlist Clear Broadcast", _webServer.BroadcastStateAsync());
@@ -634,26 +634,38 @@ public partial class MainWindow
         await RunUiAsync("Find Material Trader", async () =>
         {
             var s = _fileWatcher.State;
+            var fl = FlightTranslations.ForLanguage(_uiLanguage);
             if (s.StarPos is not { Length: 3 })
             {
-                SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["spanshServicesEmpty"]);
+                SetStatusBarMessage($"⚠ {fl["spanshServicesEmpty"]}");
                 return;
             }
 
             ViewInventory.BtnWishlistFindTrader.IsEnabled = false;
             try
             {
-                var (_, results, _) = await _spanshSystemDataService.SearchNearestServicesAsync("material_trader", s.CurrentSystem, s.StarPos);
-                if (results.Count > 0)
+                var (success, results, message) = await _spanshSystemDataService.SearchNearestServicesAsync(
+                    "material_trader", s.CurrentSystem, s.StarPos, _windowLifetimeCts.Token);
+                if (success && results.Count > 0)
                 {
                     var best = results[0];
                     CopySystemToClipboard(best.SystemName);
-                    SetStatusBarMessage($"Material Trader: {best.SystemName} / {best.StationName} ({best.DistanceDisplay})");
+                    SetStatusBarMessage(string.Format(
+                        OperationsTranslations.ForLanguage(_uiLanguage)["wishlistTraderFound"],
+                        best.SystemName,
+                        best.StationName,
+                        best.DistanceDisplay));
                 }
                 else
                 {
-                    SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["spanshServicesEmpty"]);
+                    SetStatusBarMessage(success
+                        ? fl["spanshServicesEmpty"]
+                        : $"⚠ {(string.IsNullOrWhiteSpace(message) ? fl["spanshServicesEmpty"] : message)}");
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled during shutdown
             }
             finally
             {
@@ -673,7 +685,6 @@ public partial class MainWindow
         {
             snapshot = _configService.Current.SurfaceBookmarks?.ToList();
         }
-        ViewNavigation.GridSurfaceBookmarks.ItemsSource = null;
         ViewNavigation.GridSurfaceBookmarks.ItemsSource = snapshot;
     }
 
@@ -700,7 +711,7 @@ public partial class MainWindow
                 CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
             });
         }
-        _configService.Save();
+        TrySaveConfig("Save Surface Bookmark");
         ViewNavigation.TxtBookmarkLabel.Text = "";
         RefreshSurfaceBookmarksUi();
     }
@@ -726,7 +737,7 @@ public partial class MainWindow
             removed = _configService.Current.SurfaceBookmarks?.Remove(bookmark) ?? false;
         }
         if (removed)
-            _configService.Save();
+            TrySaveConfig("Delete Surface Bookmark");
         RefreshSurfaceBookmarksUi();
     }
 
@@ -838,16 +849,17 @@ public partial class MainWindow
             };
 
             var sp = new StackPanel { HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch };
-            sp.Children.Add(new TextBlock
+            var titleBlock = new TextBlock
             {
                 Text = $"{item.Icon}  {item.Title}",
                 FontWeight = FontWeights.Bold,
                 FontSize = 12,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
                 TextAlignment = System.Windows.TextAlignment.Center,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = item.Active ? (item.IsAlert ? dangerBrush : accentBrush) : System.Windows.Media.Brushes.White
-            });
+                TextWrapping = TextWrapping.Wrap
+            };
+            titleBlock.SetResourceReference(TextBlock.ForegroundProperty, item.Active ? (item.IsAlert ? "HudDangerBrush" : "HudAccentBrush") : "HudTextBrush");
+            sp.Children.Add(titleBlock);
             sp.Children.Add(new TextBlock
             {
                 Text = item.Active ? $"● {flight["active"]}" : $"○ {flight["inactive"]}",
@@ -1394,7 +1406,7 @@ public partial class MainWindow
             DefaultExt = ".cer",
             Filter = "X.509 Certificate (*.cer)|*.cer|All files (*.*)|*.*"
         };
-        if (dialog.ShowDialog() != true)
+        if (dialog.ShowDialog(this) != true)
             return;
 
         if (_webServer.TryExportCertificateCer(dialog.FileName, out string result))
@@ -1406,10 +1418,10 @@ public partial class MainWindow
     internal async void BtnRestartWebServer_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Web Server Restart", () => ApplyWebSettingsAsync(useEditedPort: true));
 
-    private async Task ApplyWebSettingsAsync(bool useEditedPort)
+    private async Task ApplyWebSettingsAsync(bool useEditedPort, bool callerOwnsGate = false)
     {
         if (_settingsView is not { } sv) return;
-        if (_applyingWebSettings)
+        if (!callerOwnsGate && _applyingWebSettings)
             return;
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         int port = _configService.Current.WebServerPort;
@@ -1427,17 +1439,17 @@ public partial class MainWindow
             return;
         }
 
-        _applyingWebSettings = true;
-        sv.CmbWebAccessMode.IsEnabled = false;
-        sv.CmbWebVpnInterface.IsEnabled = false;
-        sv.BtnRefreshVpnInterfaces.IsEnabled = false;
-        sv.BtnRestartWebServer.IsEnabled = false;
-        sv.ChkEnableWebServer.IsEnabled = false;
+        if (!callerOwnsGate)
+        {
+            _applyingWebSettings = true;
+            SetWebSettingsControlsEnabled(sv, enabled: false);
+        }
         try
         {
             if (mode == "vpn" && vpnInterfaceId.Length == 0)
             {
                 await _webServer.StopAsync();
+                RefreshWebServerUi();
                 SetStatusBarMessage($"⚠ {text["vpnRequired"]}");
                 return;
             }
@@ -1463,13 +1475,21 @@ public partial class MainWindow
         }
         finally
         {
-            sv.CmbWebAccessMode.IsEnabled = true;
-            sv.CmbWebVpnInterface.IsEnabled = true;
-            sv.BtnRefreshVpnInterfaces.IsEnabled = true;
-            sv.BtnRestartWebServer.IsEnabled = true;
-            sv.ChkEnableWebServer.IsEnabled = true;
-            _applyingWebSettings = false;
+            if (!callerOwnsGate)
+            {
+                SetWebSettingsControlsEnabled(sv, enabled: true);
+                _applyingWebSettings = false;
+            }
         }
+    }
+
+    private static void SetWebSettingsControlsEnabled(HUDnopy.UI.Views.SettingsView sv, bool enabled)
+    {
+        if (sv.CmbWebAccessMode is not null) sv.CmbWebAccessMode.IsEnabled = enabled;
+        if (sv.CmbWebVpnInterface is not null) sv.CmbWebVpnInterface.IsEnabled = enabled;
+        if (sv.BtnRefreshVpnInterfaces is not null) sv.BtnRefreshVpnInterfaces.IsEnabled = enabled;
+        if (sv.BtnRestartWebServer is not null) sv.BtnRestartWebServer.IsEnabled = enabled;
+        if (sv.ChkEnableWebServer is not null) sv.ChkEnableWebServer.IsEnabled = enabled;
     }
 
 
@@ -1508,7 +1528,7 @@ public partial class MainWindow
         ViewInventory.GridMarket.ItemsSource = state.Market.Items;
         UpdateFilterCategories(ViewInventory.CmbMarketCategory, state.Market.Items.Select(item =>
             new FilterOption(MarketCategoryKey(item), string.IsNullOrWhiteSpace(item.DisplayCategory) ? "—" : item.DisplayCategory)));
-        ApplyTableFilters();
+        ApplyMarketFilter();
 
         if (ViewInventory.TxtMarketColonisationSummary is not null)
         {
@@ -1629,7 +1649,6 @@ public partial class MainWindow
 
             return true;
         };
-        view.Refresh();
         ViewInventory.TxtMaterialFilterStatus.Text = string.Format(UiCulture,
             MaterialTranslations.ForLanguage(_uiLanguage)["filtered"], ViewInventory.GridMaterials.Items.Count, _fileWatcher.State.MaterialsInventory.Count);
     }
@@ -1704,9 +1723,18 @@ public partial class MainWindow
             _configService.Current.ThemeName = preset.Name;
             _configService.Current.ThemeAccentHex = preset.AccentHex;
             _configService.Current.ThemeSecondaryHex = preset.SecondaryHex;
-            sv.TxtCustomAccentHex.Text = preset.AccentHex;
-            sv.TxtCustomSecondaryHex.Text = preset.SecondaryHex;
-            _configService.Save();
+            bool prevSuppress = _suppressEvents;
+            _suppressEvents = true;
+            try
+            {
+                sv.TxtCustomAccentHex.Text = preset.AccentHex;
+                sv.TxtCustomSecondaryHex.Text = preset.SecondaryHex;
+            }
+            finally
+            {
+                _suppressEvents = prevSuppress;
+            }
+            TrySaveConfig("Theme Preset");
             _fileWatcher.RefreshState();
             RenderCockpitSystemCards(_fileWatcher.State);
         }
@@ -1749,8 +1777,11 @@ public partial class MainWindow
             return;
 
         string selectedHex = $"#{chosenColor.R:X2}{chosenColor.G:X2}{chosenColor.B:X2}";
-        sv.TxtCustomAccentHex.Text = selectedHex;
-        ApplyCustomAccentHex(selectedHex);
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try { sv.TxtCustomAccentHex.Text = selectedHex; }
+        finally { _suppressEvents = prevSuppress; }
+        ApplyCustomAccentHex(selectedHex, sv.TxtCustomSecondaryHex.Text);
     }
 
     internal void BtnPickSecondaryColor_Click(object sender, RoutedEventArgs e)
@@ -1771,7 +1802,10 @@ public partial class MainWindow
             return;
 
         string selectedHex = $"#{chosenColor.R:X2}{chosenColor.G:X2}{chosenColor.B:X2}";
-        sv.TxtCustomSecondaryHex.Text = selectedHex;
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try { sv.TxtCustomSecondaryHex.Text = selectedHex; }
+        finally { _suppressEvents = prevSuppress; }
         ApplyCustomAccentHex(sv.TxtCustomAccentHex.Text, selectedHex);
     }
 
@@ -1779,9 +1813,10 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         bool ok = GameHudThemeImportService.TryImportGameTheme(out string primary, out string secondary, out string sourceLabel);
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
         string message = ok
-            ? $"✓ Imported HUD theme ({primary} / {secondary}) from {sourceLabel}."
-            : $"⚠ {(string.IsNullOrWhiteSpace(sourceLabel) ? "No Elite Dangerous XML override or EDHM theme found." : sourceLabel)}";
+            ? string.Format(st["themeImportedStatus"], primary, secondary, sourceLabel)
+            : $"⚠ {(string.IsNullOrWhiteSpace(sourceLabel) ? st["themeImportNotFound"] : sourceLabel)}";
         SetStatusBarMessage(message);
         if (!ok || string.IsNullOrWhiteSpace(primary))
             return;
@@ -1806,14 +1841,15 @@ public partial class MainWindow
             return;
         bool visible = ViewNavigation.SystemMapControl.Visibility == Visibility.Visible;
         ViewNavigation.SystemMapControl.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
-        ViewNavigation.BtnToggleSystemMap.Content = visible ? "🗺 2D SYSTEM MAP  ▾" : "🗺 2D SYSTEM MAP  ▴";
+        string label = FlightTranslations.ForLanguage(_uiLanguage)["systemMapBtn"];
+        ViewNavigation.BtnToggleSystemMap.Content = visible ? $"{label}  ▾" : $"{label}  ▴";
     }
 
     private void OnSystemMapBodySelected(ExplorationBodyItem body)
     {
-        if (ViewNavigation.GridExplorationBodies?.ItemsSource is not IEnumerable<ExplorationBodyView> rows)
+        if (ViewNavigation.GridExplorationBodies is null)
             return;
-        var list = rows.ToList();
+        var list = ViewNavigation.GridExplorationBodies.Items.OfType<ExplorationBodyView>().ToList();
         int idx = list.FindIndex(r =>
             ReferenceEquals(r.Body, body) ||
             (!string.IsNullOrEmpty(body.Id) && r.Body.Id == body.Id) ||
@@ -1832,13 +1868,30 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null || sv.ChkEnableAutoUpdateCheck is null)
             return;
         _configService.Current.EnableAutoUpdateCheck = sv.ChkEnableAutoUpdateCheck.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Auto Update Check");
     }
 
     internal async void BtnCheckUpdates_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Check Updates", () => CheckForUpdatesInBackgroundAsync(manualTrigger: true));
 
     private int _checkingUpdates;
+    private (string ReleaseUrl, string LatestVersion)? _pendingUpdateRelease;
+
+    private void ApplyPendingUpdateReleaseUi(HUDnopy.UI.Views.SettingsView sv)
+    {
+        if (sv.BtnOpenLatestRelease is null)
+            return;
+        if (_pendingUpdateRelease is { } pending && !string.IsNullOrWhiteSpace(pending.ReleaseUrl))
+        {
+            sv.BtnOpenLatestRelease.Tag = pending.ReleaseUrl;
+            sv.BtnOpenLatestRelease.Content = $"⬇ {pending.LatestVersion}";
+            sv.BtnOpenLatestRelease.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            sv.BtnOpenLatestRelease.Visibility = Visibility.Collapsed;
+        }
+    }
 
     public async Task CheckForUpdatesInBackgroundAsync(bool manualTrigger = false)
     {
@@ -1847,26 +1900,25 @@ public partial class MainWindow
         if (_settingsView?.BtnCheckUpdates is { } checkBtnPre && manualTrigger)
             checkBtnPre.IsEnabled = false;
         if (manualTrigger)
-            SetStatusBarMessage("🔄 Checking GitHub Releases...");
+            SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["checkingUpdatesStatus"]);
 
         try
         {
             var result = await UpdateCheckService.CheckLatestReleaseAsync();
-            var latestBtn = _settingsView?.BtnOpenLatestRelease;
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             if (result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
             {
-                if (latestBtn is not null)
-                {
-                    latestBtn.Tag = result.ReleaseUrl;
-                    latestBtn.Content = $"⬇ {result.LatestVersion}";
-                    latestBtn.Visibility = Visibility.Visible;
-                }
+                _pendingUpdateRelease = (result.ReleaseUrl, result.LatestVersion ?? "");
+                if (_settingsView is { } sv)
+                    ApplyPendingUpdateReleaseUi(sv);
                 SetStatusBarMessage($"⬆ {result.Message}");
             }
             else
             {
-                if (latestBtn is not null)
-                    latestBtn.Visibility = Visibility.Collapsed;
+                _pendingUpdateRelease = null;
+                if (_settingsView is { } sv)
+                    ApplyPendingUpdateReleaseUi(sv);
                 if (manualTrigger)
                     SetStatusBarMessage(result.Success ? $"✓ {result.Message}" : $"⚠ {result.Message}");
             }
@@ -1947,7 +1999,10 @@ public partial class MainWindow
     {
         if (sender is not System.Windows.Controls.Button { Tag: string rawUrl })
             return;
-        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo))
             return;
         try
         {
@@ -2003,7 +2058,7 @@ public partial class MainWindow
             _configService.Current.ThemeAccentHex = hex;
             _configService.Current.ThemeSecondaryHex = secondaryHex;
             UpdateThemePresetOptions();
-            _configService.Save();
+            TrySaveConfig("Custom Theme Color");
             _fileWatcher.RefreshState();
             RenderCockpitSystemCards(_fileWatcher.State);
             SetStatusBarMessage(string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["colorChanged"], hex));
@@ -2114,20 +2169,24 @@ public partial class MainWindow
             sv.LblExpDiagUnhandled.Text = $"{text["diagnosticsTitle"]} ({distinctCount})";
     }
 
-    internal void ChkCaptureUnhandledEvents_Click(object sender, RoutedEventArgs e)
-    {
-        if (_settingsView is not { } sv) return;
-        if (_suppressEvents)
-            return;
+    internal async void ChkCaptureUnhandledEvents_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Capture Unhandled Events", async () =>
+        {
+            if (_settingsView is not { } sv) return;
+            if (_suppressEvents)
+                return;
 
-        bool enabled = sv.ChkCaptureUnhandledEvents.IsChecked == true;
-        _configService.Current.CaptureUnhandledEvents = enabled;
-        _configService.Save();
-        if (enabled)
-            _fileWatcher.ScanCurrentFolderForUnhandledMessages();
-        else
+            bool enabled = sv.ChkCaptureUnhandledEvents.IsChecked == true;
+            _configService.Current.CaptureUnhandledEvents = enabled;
+            TrySaveConfig("Capture Unhandled Events");
+            if (enabled)
+            {
+                await Task.Run(() => _fileWatcher.ScanCurrentFolderForUnhandledMessages(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+            }
             RefreshUnhandledMessagesUi();
-    }
+        });
 
     internal void ChkWriteUnhandledEventsFile_Click(object sender, RoutedEventArgs e)
     {
@@ -2137,7 +2196,7 @@ public partial class MainWindow
 
         bool enabled = sv.ChkWriteUnhandledEventsFile.IsChecked == true;
         _configService.Current.WriteUnhandledEventsToFile = enabled;
-        _configService.Save();
+        TrySaveConfig("Write Unhandled Events File");
         if (enabled)
             _fileWatcher.SaveUnhandledEventsToFile();
     }
@@ -2149,7 +2208,7 @@ public partial class MainWindow
             return;
 
         _configService.Current.GroupUnhandledEvents = sv.ChkGroupUnhandledEvents.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Group Unhandled Events");
         RefreshUnhandledMessagesUi();
     }
 
@@ -2170,15 +2229,29 @@ public partial class MainWindow
         sv.TxtUnhandledSearch.Focus();
     }
 
-    internal void BtnScanUnhandledFiles_Click(object sender, RoutedEventArgs e)
-    {
-        int count = _fileWatcher.ScanCurrentFolderForUnhandledMessages();
-        RefreshUnhandledMessagesUi();
-        SetStatusBarMessage(string.Format(
-            UiCulture,
-            SettingsTranslations.ForLanguage(_uiLanguage)["unhandledScanned"],
-            count));
-    }
+    internal async void BtnScanUnhandledFiles_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Scan Unhandled Events", async () =>
+        {
+            var scanBtn = (_settingsView?.BtnScanUnhandledFiles) ?? sender as System.Windows.Controls.Button;
+            if (scanBtn is not null)
+                scanBtn.IsEnabled = false;
+            try
+            {
+                int count = await Task.Run(() => _fileWatcher.ScanCurrentFolderForUnhandledMessages(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                RefreshUnhandledMessagesUi();
+                SetStatusBarMessage(string.Format(
+                    UiCulture,
+                    SettingsTranslations.ForLanguage(_uiLanguage)["unhandledScanned"],
+                    count));
+            }
+            finally
+            {
+                if (scanBtn is not null)
+                    scanBtn.IsEnabled = true;
+            }
+        });
 
     internal void BtnCopyUnhandledJson_Click(object sender, RoutedEventArgs e)
     {
@@ -2213,15 +2286,10 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(payload))
             return;
 
-        try
-        {
-            System.Windows.Clipboard.SetText(payload);
+        if (TrySetClipboardText(payload))
             SetStatusBarMessage(text["unhandledCopied"]);
-        }
-        catch (System.Runtime.InteropServices.ExternalException ex)
-        {
-            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
-        }
+        else
+            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], "Clipboard busy")}");
     }
 
     internal void BtnOpenUnhandledFile_Click(object sender, RoutedEventArgs e)
@@ -2258,17 +2326,30 @@ public partial class MainWindow
             });
         });
 
-    internal void BtnExportSupportBundle_Click(object sender, RoutedEventArgs e) =>
-        RunUi("Export Support Bundle", () =>
+    internal async void BtnExportSupportBundle_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Export Support Bundle", async () =>
         {
-            string zipPath = AppDiagnosticsLogger.ExportSupportBundle(_configService.Current);
-            Process.Start(new ProcessStartInfo
+            var exportBtn = (_settingsView?.BtnExportSupportBundle) ?? sender as System.Windows.Controls.Button;
+            if (exportBtn is not null)
+                exportBtn.IsEnabled = false;
+            try
             {
-                FileName = "explorer.exe",
-                Arguments = $"/select,\"{zipPath}\"",
-                UseShellExecute = true
-            });
-            SetStatusBarMessage($"✓ 📦 {Path.GetFileName(zipPath)}");
+                string zipPath = await Task.Run(() => AppDiagnosticsLogger.ExportSupportBundle(_configService.Current), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{zipPath}\"",
+                    UseShellExecute = true
+                });
+                SetStatusBarMessage($"✓ 📦 {Path.GetFileName(zipPath)}");
+            }
+            finally
+            {
+                if (exportBtn is not null)
+                    exportBtn.IsEnabled = true;
+            }
         });
 
     internal void BtnClearUnhandledEvents_Click(object sender, RoutedEventArgs e)
@@ -2442,7 +2523,7 @@ public partial class MainWindow
         if (_suppressEvents || sv.ChkAboutVisualEffects is null)
             return;
         _configService.Current.EnableUiVisualEffects = sv.ChkAboutVisualEffects.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Visual Effects Toggle");
         UpdateAboutVisualEffectsState(playEntrance: false);
     }
 

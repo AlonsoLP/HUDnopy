@@ -23,7 +23,13 @@ namespace HUDnopy.Tests;
 
 internal static partial class Program
 {
-    private sealed record TestCaseResult(string Name, bool Passed, bool Skipped, long ElapsedMs, string? ErrorMessage);
+    private sealed record TestCaseResult(
+        string Name,
+        bool Passed,
+        bool Skipped,
+        long ElapsedMs,
+        string? ShortMessage,
+        string? StackTrace);
 
     private static int _passed;
     private static int _failed;
@@ -32,7 +38,7 @@ internal static partial class Program
     private static string? _junitPath;
     private static readonly List<TestCaseResult> _results = new();
 
-    [GeneratedRegex(@"\{(\d+)(?:,[^}:]+)?(?::[^}]+)?\}")]
+    [GeneratedRegex(@"\{(\d+)(?:,-?\d+)?(?::[^}]+)?\}")]
     private static partial Regex GetFormatPlaceholderRegex();
     private static readonly Regex FormatPlaceholderRegex = GetFormatPlaceholderRegex();
 
@@ -41,10 +47,38 @@ internal static partial class Program
         try { System.Windows.Application.ResourceAssembly = typeof(HUDnopy.App).Assembly; } catch { }
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i].Equals("--filter", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            string arg = args[i];
+            if (arg.Equals("--filter", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length)
+                {
+                    Console.Error.WriteLine("Missing value for --filter.");
+                    return 2;
+                }
                 _filter = args[++i];
-            else if (args[i].Equals("--junit", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            }
+            else if (arg.StartsWith("--filter=", StringComparison.OrdinalIgnoreCase))
+            {
+                _filter = arg["--filter=".Length..];
+            }
+            else if (arg.Equals("--junit", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length)
+                {
+                    Console.Error.WriteLine("Missing value for --junit.");
+                    return 2;
+                }
                 _junitPath = args[++i];
+            }
+            else if (arg.StartsWith("--junit=", StringComparison.OrdinalIgnoreCase))
+            {
+                _junitPath = arg["--junit=".Length..];
+            }
+            else
+            {
+                Console.Error.WriteLine($"Unknown option: {arg}");
+                return 2;
+            }
         }
 
         var totalSw = Stopwatch.StartNew();
@@ -106,6 +140,8 @@ internal static partial class Program
             await RunTestAsync("46. Block H Desktop UI, Localization, Docs & Installer Hardening", TestBlockHDesktopUiLocalizationAndDocsAsync);
             RunTest("47. Architecture Isolation: HUDnopy.Core has 0 WPF/WinForms/Drawing refs & shared metadata", TestCoreArchitectureIsolation);
             await RunTestAsync("48. COVAS Orchestration: AskAsync, 2-step ReAct [[QUERY]], Voice Gate, Vision & HttpAiProviderClient SSE", TestCovasOrchestrationWithStubProviderAsync);
+            RunTest("49. Block 8 MainWindow & Partials Hardening: Radio SelectStation, Nav Waypoint, Inspector Unwrap, Hotkey & Macro", TestBlock8MainWindowAndPartialsHardening);
+            RunTest("50. Block 9 Localization, Contracts, Installer & Docs Hardening", TestBlock9LocalizationContractsInstallerAndDocsHardening);
         }
         finally
         {
@@ -122,7 +158,19 @@ internal static partial class Program
 
         Console.WriteLine();
         Console.WriteLine($"Results: {_passed} passed, {_failed} failed{(_skipped > 0 ? $", {_skipped} skipped" : "")} ({totalSw.ElapsedMilliseconds} ms).");
+        if (!string.IsNullOrWhiteSpace(_filter) && _passed + _failed == 0)
+        {
+            Console.Error.WriteLine($"No tests matched filter \"{_filter}\".");
+            return 2;
+        }
         return _failed == 0 ? 0 : 1;
+    }
+
+    private static string SanitizeXmlText(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return "";
+        return new string(value.Where(System.Xml.XmlConvert.IsXmlChar).ToArray());
     }
 
     private static void WriteJunitXmlReport(string outputPath, long totalMs)
@@ -135,6 +183,7 @@ internal static partial class Program
             new XAttribute("name", "HUDnopy.Tests"),
             new XAttribute("tests", _results.Count),
             new XAttribute("failures", _failed),
+            new XAttribute("errors", 0),
             new XAttribute("skipped", _skipped),
             new XAttribute("time", (totalMs / 1000.0).ToString("0.000", CultureInfo.InvariantCulture)));
 
@@ -142,13 +191,20 @@ internal static partial class Program
         {
             var tc = new XElement("testcase",
                 new XAttribute("classname", "HUDnopy.Tests"),
-                new XAttribute("name", r.Name),
+                new XAttribute("name", SanitizeXmlText(r.Name)),
                 new XAttribute("time", (r.ElapsedMs / 1000.0).ToString("0.000", CultureInfo.InvariantCulture)));
 
             if (r.Skipped)
                 tc.Add(new XElement("skipped"));
             else if (!r.Passed)
-                tc.Add(new XElement("failure", new XAttribute("message", r.ErrorMessage ?? "Test failed")));
+            {
+                var failure = new XElement("failure",
+                    new XAttribute("message", SanitizeXmlText(r.ShortMessage ?? "Test failed")));
+                string sanitizedTrace = SanitizeXmlText(r.StackTrace);
+                if (!string.IsNullOrEmpty(sanitizedTrace))
+                    failure.Value = sanitizedTrace;
+                tc.Add(failure);
+            }
 
             suite.Add(tc);
         }
@@ -165,7 +221,7 @@ internal static partial class Program
         if (!MatchesFilter(name))
         {
             _skipped++;
-            _results.Add(new TestCaseResult(name, true, true, 0, null));
+            _results.Add(new TestCaseResult(name, true, true, 0, null, null));
             return;
         }
 
@@ -176,14 +232,14 @@ internal static partial class Program
             sw.Stop();
             Console.WriteLine($"[PASS] {name} ({sw.ElapsedMilliseconds} ms)");
             _passed++;
-            _results.Add(new TestCaseResult(name, true, false, sw.ElapsedMilliseconds, null));
+            _results.Add(new TestCaseResult(name, true, false, sw.ElapsedMilliseconds, null, null));
         }
         catch (Exception ex)
         {
             sw.Stop();
             Console.WriteLine($"[FAIL] {name}: {ex.Message}");
             _failed++;
-            _results.Add(new TestCaseResult(name, false, false, sw.ElapsedMilliseconds, ex.ToString()));
+            _results.Add(new TestCaseResult(name, false, false, sw.ElapsedMilliseconds, ex.Message, ex.ToString()));
         }
     }
 
@@ -192,7 +248,7 @@ internal static partial class Program
         if (!MatchesFilter(name))
         {
             _skipped++;
-            _results.Add(new TestCaseResult(name, true, true, 0, null));
+            _results.Add(new TestCaseResult(name, true, true, 0, null, null));
             return;
         }
 
@@ -203,14 +259,14 @@ internal static partial class Program
             sw.Stop();
             Console.WriteLine($"[PASS] {name} ({sw.ElapsedMilliseconds} ms)");
             _passed++;
-            _results.Add(new TestCaseResult(name, true, false, sw.ElapsedMilliseconds, null));
+            _results.Add(new TestCaseResult(name, true, false, sw.ElapsedMilliseconds, null, null));
         }
         catch (Exception ex)
         {
             sw.Stop();
             Console.WriteLine($"[FAIL] {name}: {ex.Message}");
             _failed++;
-            _results.Add(new TestCaseResult(name, false, false, sw.ElapsedMilliseconds, ex.ToString()));
+            _results.Add(new TestCaseResult(name, false, false, sw.ElapsedMilliseconds, ex.Message, ex.ToString()));
         }
     }
 
@@ -262,6 +318,8 @@ internal static partial class Program
                         entries[key] = prop.Value.GetString() ?? "";
                     else if (prop.Value.ValueKind == JsonValueKind.Object)
                         Collect(key, prop.Value);
+                    else
+                        throw new InvalidDataException($"Unexpected JSON value kind '{prop.Value.ValueKind}' at {lang}.{sec.Name}.{key}.");
                 }
             }
             Collect("", sec.Value);

@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Windows;
@@ -109,7 +110,13 @@ public static class InputConstraint
         System.Windows.DataObject.AddPastingHandler(tb, OnPasting);
     }
 
-    private static bool _sanitizing;
+    private static readonly HashSet<System.Windows.Controls.TextBox> _sanitizingBoxes = new();
+
+    private static bool AllowsNegativeInt(System.Windows.Controls.TextBox tb)
+    {
+        double min = GetMin(tb);
+        return double.IsNaN(min) || min < 0;
+    }
 
     private static void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
@@ -150,9 +157,21 @@ public static class InputConstraint
             return;
         }
 
+        string current = tb.Text ?? "";
+        int selStart = Math.Clamp(tb.SelectionStart, 0, current.Length);
+        int selLen = Math.Clamp(tb.SelectionLength, 0, current.Length - selStart);
+        int dropIndex = tb.GetCharacterIndexFromPoint(e.GetPosition(tb), snapToText: true);
+        if (dropIndex >= 0 && (selLen == 0 || dropIndex < selStart || dropIndex > selStart + selLen))
+        {
+            selStart = dropIndex;
+            selLen = 0;
+        }
+
         string trimmed = raw.Trim();
-        string candidate = BuildCandidateText(tb, trimmed);
-        if (!IsAllowedCandidate(candidate, GetMode(tb)))
+        var mode = GetMode(tb);
+        bool allowNeg = AllowsNegativeInt(tb);
+        string candidate = current.Remove(selStart, selLen).Insert(selStart, trimmed);
+        if (!IsAllowedCandidate(candidate, mode, allowNeg))
         {
             e.Handled = true;
             return;
@@ -161,17 +180,8 @@ public static class InputConstraint
         if (!string.Equals(raw, trimmed, StringComparison.Ordinal))
         {
             e.Handled = true;
-            string current = tb.Text ?? "";
-            int selStart = Math.Clamp(tb.SelectionStart, 0, current.Length);
-            int selLen = Math.Clamp(tb.SelectionLength, 0, current.Length - selStart);
-            int dropIndex = tb.GetCharacterIndexFromPoint(e.GetPosition(tb), snapToText: true);
-            if (dropIndex >= 0 && (selLen == 0 || dropIndex < selStart || dropIndex > selStart + selLen))
-            {
-                tb.SelectionStart = dropIndex;
-                tb.SelectionLength = 0;
-                selStart = dropIndex;
-                selLen = 0;
-            }
+            tb.SelectionStart = selStart;
+            tb.SelectionLength = selLen;
             string insert = trimmed;
             if (tb.MaxLength > 0)
             {
@@ -186,28 +196,31 @@ public static class InputConstraint
 
     private static void OnTextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_sanitizing || sender is not System.Windows.Controls.TextBox tb)
+        if (sender is not System.Windows.Controls.TextBox tb || _sanitizingBoxes.Contains(tb))
             return;
 
         var mode = GetMode(tb);
+        bool allowNeg = AllowsNegativeInt(tb);
         string text = tb.Text ?? "";
-        if (IsAllowedCandidate(text, mode))
+        if (IsAllowedCandidate(text, mode, allowNeg))
             return;
 
-        string sanitized = SanitizeText(text, mode);
+        string sanitized = SanitizeText(text, mode, allowNeg);
         if (sanitized == text)
             return;
 
-        _sanitizing = true;
+        if (!_sanitizingBoxes.Add(tb))
+            return;
         try
         {
-            int caret = tb.CaretIndex;
+            int rawCaret = Math.Clamp(tb.CaretIndex, 0, text.Length);
+            int adjustedCaret = SanitizeText(text[..rawCaret], mode, allowNeg).Length;
             tb.Text = sanitized;
-            tb.CaretIndex = Math.Clamp(caret, 0, sanitized.Length);
+            tb.CaretIndex = Math.Clamp(adjustedCaret, 0, sanitized.Length);
         }
         finally
         {
-            _sanitizing = false;
+            _sanitizingBoxes.Remove(tb);
         }
     }
 
@@ -217,7 +230,7 @@ public static class InputConstraint
             return;
 
         string candidate = BuildCandidateText(tb, e.Text);
-        if (!IsAllowedCandidate(candidate, GetMode(tb)))
+        if (!IsAllowedCandidate(candidate, GetMode(tb), AllowsNegativeInt(tb)))
             e.Handled = true;
     }
 
@@ -234,7 +247,7 @@ public static class InputConstraint
 
         string trimmed = raw.Trim();
         string candidate = BuildCandidateText(tb, trimmed);
-        if (!IsAllowedCandidate(candidate, GetMode(tb)))
+        if (!IsAllowedCandidate(candidate, GetMode(tb), AllowsNegativeInt(tb)))
         {
             e.CancelCommand();
             return;
@@ -249,96 +262,124 @@ public static class InputConstraint
         if (sender is not System.Windows.Controls.TextBox tb)
             return;
 
+        bool valid = NormalizeAndValidate(tb);
+        SetBorderValid(tb, valid);
+    }
+
+    internal static bool NormalizeAndValidate(System.Windows.Controls.TextBox tb)
+    {
         var mode = GetMode(tb);
         double min = GetMin(tb);
         double max = GetMax(tb);
         bool allowEmpty = GetAllowEmpty(tb);
-        string raw = tb.Text.Trim();
+        string raw = (tb.Text ?? "").Trim();
 
         switch (mode)
         {
             case InputConstraintMode.Int:
-                if (string.IsNullOrEmpty(raw))
+                if (string.IsNullOrEmpty(raw) || raw == "-")
                 {
-                    if (!allowEmpty && !double.IsNaN(min))
-                        tb.Text = ((int)Math.Round(min)).ToString(CultureInfo.InvariantCulture);
-                    SetBorderValid(tb, true);
-                    return;
+                    if (allowEmpty)
+                    {
+                        tb.Text = "";
+                        return true;
+                    }
+                    if (double.IsFinite(min))
+                    {
+                        tb.Text = ((int)Math.Round(Math.Clamp(min, int.MinValue, int.MaxValue))).ToString(CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    if (raw == "-")
+                        tb.Text = "";
+                    return false;
                 }
-                if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intVal))
+                if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long longVal))
                 {
-                    if (!double.IsNaN(min) && intVal < (int)min) intVal = (int)min;
-                    if (!double.IsNaN(max) && intVal > (int)max) intVal = (int)max;
-                    string formatted = intVal.ToString(CultureInfo.InvariantCulture);
+                    long lo = double.IsFinite(min) ? (long)Math.Round(Math.Clamp(min, int.MinValue, int.MaxValue)) : int.MinValue;
+                    long hi = double.IsFinite(max) ? (long)Math.Round(Math.Clamp(max, int.MinValue, int.MaxValue)) : int.MaxValue;
+                    if (hi < lo) hi = lo;
+                    int clamped = (int)Math.Clamp(longVal, lo, hi);
+                    string formatted = clamped.ToString(CultureInfo.InvariantCulture);
                     if (tb.Text != formatted)
                         tb.Text = formatted;
-                    SetBorderValid(tb, true);
+                    return true;
                 }
-                else
+                if (decimal.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out decimal decVal))
                 {
-                    SetBorderValid(tb, false);
+                    decimal lo = double.IsFinite(min) ? (decimal)Math.Round(Math.Clamp(min, int.MinValue, int.MaxValue)) : int.MinValue;
+                    decimal hi = double.IsFinite(max) ? (decimal)Math.Round(Math.Clamp(max, int.MinValue, int.MaxValue)) : int.MaxValue;
+                    if (hi < lo) hi = lo;
+                    int clamped = (int)Math.Clamp(decVal, lo, hi);
+                    string formatted = clamped.ToString(CultureInfo.InvariantCulture);
+                    if (tb.Text != formatted)
+                        tb.Text = formatted;
+                    return true;
                 }
-                break;
+                return false;
 
             case InputConstraintMode.UDecimal:
             case InputConstraintMode.Decimal:
                 if (string.IsNullOrEmpty(raw) || raw is "-" or "." or "," or "-." or "-,")
                 {
                     if (allowEmpty)
+                    {
                         tb.Text = "";
-                    else if (!double.IsNaN(min))
-                        tb.Text = min.ToString(CultureInfo.InvariantCulture);
-                    SetBorderValid(tb, true);
-                    return;
+                        return true;
+                    }
+                    if (double.IsFinite(min))
+                    {
+                        tb.Text = min.ToString("0.########", CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    return false;
                 }
                 string normalized = raw.Replace(',', '.');
                 if (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double dblVal) &&
                     double.IsFinite(dblVal))
                 {
                     double clamped = dblVal;
-                    if (!double.IsNaN(min) && clamped < min) clamped = min;
-                    if (!double.IsNaN(max) && clamped > max) clamped = max;
-                    if (Math.Abs(clamped - dblVal) > 1e-9 || raw.Contains(','))
-                        tb.Text = clamped.ToString("0.####", CultureInfo.InvariantCulture);
-                    SetBorderValid(tb, true);
+                    bool wasClamped = false;
+                    if (double.IsFinite(min) && clamped < min)
+                    {
+                        clamped = min;
+                        wasClamped = true;
+                    }
+                    if (double.IsFinite(max) && clamped > max)
+                    {
+                        clamped = max;
+                        wasClamped = true;
+                    }
+                    if (wasClamped)
+                        tb.Text = clamped.ToString("0.########", CultureInfo.InvariantCulture);
+                    else if (raw.Contains(',') || tb.Text != raw)
+                        tb.Text = normalized;
+                    return true;
                 }
-                else
-                {
-                    SetBorderValid(tb, false);
-                }
-                break;
+                return false;
 
             case InputConstraintMode.HexColor:
                 if (string.IsNullOrEmpty(raw))
-                {
-                    SetBorderValid(tb, allowEmpty);
-                    return;
-                }
+                    return allowEmpty;
                 string hex = raw.StartsWith('#') ? raw.ToUpperInvariant() : "#" + raw.ToUpperInvariant();
                 if (hex.Length <= 7 && tb.Text != hex)
                     tb.Text = hex;
-                bool validHex = hex.Length == 7 && hex[0] == '#' && hex.Skip(1).All(IsHexDigit);
-                SetBorderValid(tb, validHex);
-                break;
+                return hex.Length == 7 && hex[0] == '#' && hex.Skip(1).All(IsHexDigit);
 
             case InputConstraintMode.Url:
                 if (tb.Text != raw)
                     tb.Text = raw;
                 if (string.IsNullOrEmpty(raw))
-                {
-                    SetBorderValid(tb, true);
-                    return;
-                }
-                bool validUrl = Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri) &&
+                    return allowEmpty;
+                return Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri) &&
                     (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
-                SetBorderValid(tb, validUrl);
-                break;
 
             case InputConstraintMode.NoWhitespace:
                 if (tb.Text != raw)
                     tb.Text = raw;
-                SetBorderValid(tb, true);
-                break;
+                return allowEmpty || !string.IsNullOrEmpty(raw);
+
+            default:
+                return true;
         }
     }
 
@@ -353,7 +394,7 @@ public static class InputConstraint
         return current.Remove(start, length).Insert(start, incoming);
     }
 
-    private static bool IsAllowedCandidate(string candidate, InputConstraintMode mode)
+    private static bool IsAllowedCandidate(string candidate, InputConstraintMode mode, bool allowNegative = false)
     {
         if (string.IsNullOrEmpty(candidate))
             return true;
@@ -361,7 +402,14 @@ public static class InputConstraint
         switch (mode)
         {
             case InputConstraintMode.Int:
-                return candidate.All(static c => c is >= '0' and <= '9');
+                for (int i = 0; i < candidate.Length; i++)
+                {
+                    char c = candidate[i];
+                    if (c == '-' && i == 0 && allowNegative) continue;
+                    if (c is >= '0' and <= '9') continue;
+                    return false;
+                }
+                return true;
 
             case InputConstraintMode.UDecimal:
             {
@@ -411,7 +459,7 @@ public static class InputConstraint
         }
     }
 
-    private static string SanitizeText(string text, InputConstraintMode mode)
+    private static string SanitizeText(string text, InputConstraintMode mode, bool allowNegative = false)
     {
         if (string.IsNullOrEmpty(text))
             return "";
@@ -421,7 +469,10 @@ public static class InputConstraint
         {
             case InputConstraintMode.Int:
                 foreach (char c in text)
-                    if (c is >= '0' and <= '9') chars.Append(c);
+                {
+                    if (c == '-' && allowNegative && chars.Length == 0) chars.Append(c);
+                    else if (c is >= '0' and <= '9') chars.Append(c);
+                }
                 return chars.ToString();
 
             case InputConstraintMode.UDecimal:

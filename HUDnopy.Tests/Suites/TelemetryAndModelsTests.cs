@@ -46,11 +46,9 @@ internal static partial class Program
                 """{"timestamp":"2026-11-21T12:00:02Z","event":"DockingGranted","LandingPad":14,"StationName":"Jameson Memorial","StationType":"Orbis"}"""
             ]);
 
-            var cfgSvc = new ConfigService();
-            cfgSvc.Current.JournalFolderPath = tempDir;
-            cfgSvc.Current.CaptureUnhandledEvents = false;
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var eventHub = new GameEventHub();
             using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, eventHub);
             watcher.RefreshStateForTest();
@@ -100,12 +98,10 @@ internal static partial class Program
                 """{"timestamp":"2026-11-22T01:10:00Z","event":"DockingGranted","LandingPad":27,"StationName":"Hutton Orbital","StationType":"Outpost"}"""
             ]);
 
-            var cfgSvc = new ConfigService();
-            cfgSvc.Current.JournalFolderPath = tempDir;
-            cfgSvc.Current.CaptureUnhandledEvents = false;
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             cfgSvc.Current.EnableEdsmSync = false;
             var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var hub = new GameEventHub();
             using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
             watcher.RefreshStateForTest();

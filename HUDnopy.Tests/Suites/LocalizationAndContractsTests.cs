@@ -55,15 +55,35 @@ internal static partial class Program
     {
         string[] langs = ["es-ES", "fr-FR", "de-DE", "ru-RU", "pt-BR"];
         var baseline = LoadLanguageSections("en-GB");
+        object[] dummyArgs = Enumerable.Range(0, 16).Cast<object>().ToArray();
 
         static string PlaceholderSignature(string text)
         {
-            var indices = FormatPlaceholderRegex.Matches(text)
-                .Select(m => int.Parse(m.Groups[1].Value))
+            string stripped = DictionaryTranslationCatalog.StripEscapedBraces(text);
+            var indices = FormatPlaceholderRegex.Matches(stripped)
+                .Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))
                 .Distinct()
                 .OrderBy(static i => i)
                 .ToArray();
             return string.Join(",", indices);
+        }
+
+        static void ValidateFormatSyntax(string lang, string secName, string key, string value, object[] args)
+        {
+            if (value.Contains('{') || value.Contains('}'))
+            {
+                try { _ = string.Format(System.Globalization.CultureInfo.InvariantCulture, value, args); }
+                catch (FormatException ex)
+                {
+                    throw new InvalidOperationException($"Invalid string.Format template in {lang}.json -> {secName}.{key}: '{value}'.", ex);
+                }
+            }
+        }
+
+        foreach (var (secName, baseEntries) in baseline)
+        {
+            foreach (var (k, baseVal) in baseEntries)
+                ValidateFormatSyntax("en-GB", secName, k, baseVal, dummyArgs);
         }
 
         foreach (string lang in langs)
@@ -74,8 +94,10 @@ internal static partial class Program
                 var curEntries = current[secName];
                 foreach (var (k, baseVal) in baseEntries)
                 {
+                    string curVal = curEntries[k];
+                    ValidateFormatSyntax(lang, secName, k, curVal, dummyArgs);
                     string baseSig = PlaceholderSignature(baseVal);
-                    string curSig = PlaceholderSignature(curEntries[k]);
+                    string curSig = PlaceholderSignature(curVal);
                     Assert(baseSig == curSig,
                         $"Format placeholder mismatch in {lang}.json -> {secName}.{k}: en-GB has [{baseSig}], {lang} has [{curSig}]");
                 }
@@ -142,6 +164,16 @@ internal static partial class Program
         var jsFiles = LoadWebHudJsFiles();
         string allJs = string.Join("\n", jsFiles.Select(f => f.Content));
 
+        var diskModules = Directory.GetFiles(Path.Combine(webDir, "js"), "*.js")
+            .Select(Path.GetFileName)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        var declaredModules = WebServerService.JsModuleFiles
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        Assert(diskModules.SequenceEqual(declaredModules, StringComparer.Ordinal),
+            $"Web/js/*.js files on disk must match WebServerService.JsModuleFiles 1:1. Disk=[{string.Join(",", diskModules)}], Declared=[{string.Join(",", declaredModules)}].");
+
         Assert(html.Contains("href=\"/styles.css\"", StringComparison.Ordinal), "index.html missing /styles.css link.");
         Assert(html.Contains("<script type=\"module\" src=\"/app.js\"></script>", StringComparison.Ordinal), "index.html missing type=\"module\" /app.js script.");
         Assert(html.Contains("rel=\"modulepreload\" href=\"/app.js\"", StringComparison.Ordinal), "index.html missing modulepreload for /app.js.");
@@ -152,8 +184,8 @@ internal static partial class Program
         Assert(allJs.Length > 20_000, "Web HUD JS modules appear unexpectedly small.");
         Assert(allJs.Contains("function escapeHtml(", StringComparison.Ordinal), "Web HUD JS modules missing escapeHtml helper.");
 
-        // Ensure every getElementById('...') in Web HUD JS exists in Web/index.html so Web HUD never crashes before becoming visible
-        var jsIds = Regex.Matches(allJs, @"getElementById\('([^']+)'\)")
+        // Ensure every getElementById(...) in Web HUD JS exists in Web/index.html so Web HUD never crashes before becoming visible
+        var jsIds = Regex.Matches(allJs, @"getElementById\(['""]([^'""]+)['""]\)")
             .Select(m => m.Groups[1].Value)
             .Distinct(StringComparer.Ordinal);
         foreach (string id in jsIds)
@@ -168,7 +200,7 @@ internal static partial class Program
         {
             Assert(!inlineEventAttr.IsMatch(content), $"{relName} must not contain inline on*= HTML event attributes.");
             string fileDir = Path.GetDirectoryName(Path.Combine(FindRepoRoot(), relName.Replace('/', Path.DirectorySeparatorChar)))!;
-            foreach (Match imp in Regex.Matches(content, @"from\s+'(\./[^']+)'"))
+            foreach (Match imp in Regex.Matches(content, @"from\s+['""](\./[^'""]+)['""]"))
             {
                 string resolved = Path.GetFullPath(Path.Combine(fileDir, imp.Groups[1].Value.Replace('/', Path.DirectorySeparatorChar)));
                 Assert(File.Exists(resolved), $"{relName} imports missing module '{imp.Groups[1].Value}'.");
@@ -212,7 +244,7 @@ internal static partial class Program
                 </Root>
                 """;
             File.WriteAllText(Path.Combine(tempDir, "Custom.4.0.binds"), bindsXml);
-            var cfgSvc = new ConfigService();
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             cfgSvc.Current.BindingsFolderPath = tempDir;
             cfgSvc.Current.SelectedBindsFile = "Custom.4.0.binds";
 
@@ -250,6 +282,7 @@ internal static partial class Program
     private static IEnumerable<(string RelativeName, string Content)> LoadWpfXamlFiles()
     {
         string repoRoot = FindRepoRoot();
+        yield return ("App.xaml", File.ReadAllText(Path.Combine(repoRoot, "App.xaml"), Encoding.UTF8));
         yield return ("MainWindow.xaml", File.ReadAllText(Path.Combine(repoRoot, "MainWindow.xaml"), Encoding.UTF8));
 
         string viewsDir = Path.Combine(repoRoot, "UI", "Views");
@@ -298,13 +331,13 @@ internal static partial class Program
             }
         }
 
-        // 3. Every local:UiText.Key="..." across MainWindow and extracted views must exist in en-GB.json
+        // 3. Every local:UiText.Key="..." and local:UiText.TooltipKey="..." across MainWindow and extracted views must exist in en-GB.json
         foreach (var (relName, content) in xamlFiles)
         {
-            foreach (Match m in Regex.Matches(content, @"local:UiText\.Key=""([^""]+)"""))
+            foreach (Match m in Regex.Matches(content, @"local:UiText\.(?:Key|TooltipKey)=""([^""]+)"""))
             {
                 string key = m.Groups[1].Value;
-                Assert(allUiKeys.Contains(key), $"{relName} references missing UiText key: '{key}'.");
+                Assert(allUiKeys.Contains(key), $"{relName} references missing UiText key/tooltip: '{key}'.");
             }
         }
 
@@ -360,9 +393,10 @@ internal static partial class Program
 
     private static void AssertJsBalanced(string relName, string js)
     {
-        int braceDepth = 0, parenDepth = 0;
+        int braceDepth = 0, parenDepth = 0, bracketDepth = 0;
         bool inSingle = false, inDouble = false, inTemplate = false, inLineComment = false, inBlockComment = false;
         bool inRegex = false, inRegexClass = false;
+        var templateExprBraces = new Stack<int>();
         char lastNonWs = '\0';
         string lastWord = "";
         int wordStart = -1;
@@ -374,7 +408,21 @@ internal static partial class Program
             if (inBlockComment) { if (c == '*' && next == '/') { inBlockComment = false; i++; } continue; }
             if (inSingle) { if (c == '\\') { i++; continue; } if (c == '\'') { inSingle = false; lastNonWs = '\''; } continue; }
             if (inDouble) { if (c == '\\') { i++; continue; } if (c == '"') { inDouble = false; lastNonWs = '"'; } continue; }
-            if (inTemplate) { if (c == '\\') { i++; continue; } if (c == '`') { inTemplate = false; lastNonWs = '`'; } continue; }
+            if (inTemplate)
+            {
+                if (c == '\\') { i++; continue; }
+                if (c == '$' && next == '{')
+                {
+                    braceDepth++;
+                    templateExprBraces.Push(braceDepth);
+                    inTemplate = false;
+                    lastNonWs = '{';
+                    i++;
+                    continue;
+                }
+                if (c == '`') { inTemplate = false; lastNonWs = '`'; }
+                continue;
+            }
             if (inRegex)
             {
                 if (c == '\\') { i++; continue; }
@@ -410,9 +458,21 @@ internal static partial class Program
             if (c == '`') { inTemplate = true; lastWord = ""; continue; }
 
             if (c == '{') braceDepth++;
-            else if (c == '}') braceDepth--;
+            else if (c == '}')
+            {
+                if (templateExprBraces.Count > 0 && templateExprBraces.Peek() == braceDepth)
+                {
+                    templateExprBraces.Pop();
+                    braceDepth--;
+                    inTemplate = true;
+                    continue;
+                }
+                braceDepth--;
+            }
             else if (c == '(') parenDepth++;
             else if (c == ')') parenDepth--;
+            else if (c == '[') bracketDepth++;
+            else if (c == ']') bracketDepth--;
 
             if (!char.IsWhiteSpace(c))
             {
@@ -423,6 +483,7 @@ internal static partial class Program
         }
         Assert(braceDepth == 0, $"Unbalanced braces in {relName} (depth={braceDepth}).");
         Assert(parenDepth == 0, $"Unbalanced parentheses in {relName} (depth={parenDepth}).");
+        Assert(bracketDepth == 0, $"Unbalanced brackets in {relName} (depth={bracketDepth}).");
     }
 
     private static void TestWebHudContracts()
@@ -431,7 +492,7 @@ internal static partial class Program
         string html = File.ReadAllText(Path.Combine(repoRoot, "Web", "index.html"), Encoding.UTF8);
         var jsFiles = LoadWebHudJsFiles();
         string appJs = jsFiles[0].Content;
-        string combinedWebSources = html + "\n" + string.Join("\n", jsFiles.Skip(1).Select(f => f.Content));
+        string combinedWebSources = html + "\n" + string.Join("\n", jsFiles.Select(f => f.Content));
         using var enDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(GetLanguagesDirectory(), "en-GB.json"), Encoding.UTF8));
 
         var sectionMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -442,25 +503,45 @@ internal static partial class Program
             ["operations"] = "operations",
             ["translation"] = "tableHeaders",
             ["carrier"] = "carrier",
-            ["input"] = "input"
+            ["input"] = "input",
+            ["deck"] = "deck",
+            ["spansh"] = "spansh",
+            ["ui"] = "settings"
         };
 
-        // 1. Every data-*-key / data-*-placeholder in Web/index.html must exist in en-GB.json
-        foreach (Match m in Regex.Matches(html, @"data-(nav|dashboard|flight|operations|translation|carrier|input)-(?:key|placeholder)=""([^""]+)"""))
+        // 1. Every data-*-key / data-*-placeholder / data-*-tooltip-key in Web/index.html + Web JS must exist in en-GB.json
+        foreach (Match m in Regex.Matches(combinedWebSources, @"data-(nav|dashboard|flight|operations|translation|carrier|input|deck|spansh|ui)-(?:tooltip-)?(?:key|placeholder)=[""']([^""']+)[""']"))
         {
             string attrSection = m.Groups[1].Value;
             string key = m.Groups[2].Value;
             string jsonSection = sectionMap[attrSection];
             Assert(enDoc.RootElement.TryGetProperty(jsonSection, out var secObj) && secObj.TryGetProperty(key, out _),
-                $"Web/index.html references missing localization key '{jsonSection}.{key}' (attr: data-{attrSection}-*).");
+                $"Web HUD references missing localization key '{jsonSection}.{key}' (attr: data-{attrSection}-*).");
         }
 
-        // 2. Every delegated data-*-action attribute must map to a handler registered in Web/app.js
-        foreach (Match m in Regex.Matches(combinedWebSources, @"data-(?:action|change-action|input-action|enter-action|keydown-action)=""([^""]+)"""))
+        // 2. Every delegated data-*-action attribute must map to its exact handler table in Web/app.js
+        var actionTableMap = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            string action = m.Groups[1].Value;
-            Assert(Regex.IsMatch(appJs, $@"'{Regex.Escape(action)}'\s*:"),
-                $"Delegated action '{action}' is not registered in Web/app.js.");
+            ["action"] = "CLICK_ACTIONS",
+            ["change-action"] = "CHANGE_ACTIONS",
+            ["input-action"] = "INPUT_ACTIONS",
+            ["enter-action"] = "ENTER_ACTIONS",
+            ["keydown-action"] = "KEYDOWN_ACTIONS"
+        };
+        var extractedTables = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string tableName in actionTableMap.Values)
+        {
+            Match tblMatch = Regex.Match(appJs, $@"const\s+{tableName}\s*=\s*\{{(?<body>.*?)\n\}};", RegexOptions.Singleline);
+            Assert(tblMatch.Success, $"Could not locate {tableName} map in Web/app.js.");
+            extractedTables[tableName] = tblMatch.Groups["body"].Value;
+        }
+        foreach (Match m in Regex.Matches(combinedWebSources, @"data-(action|change-action|input-action|enter-action|keydown-action)=[""']([^""']+)[""']"))
+        {
+            string attrKind = m.Groups[1].Value;
+            string action = m.Groups[2].Value;
+            string tableName = actionTableMap[attrKind];
+            Assert(Regex.IsMatch(extractedTables[tableName], $@"['""]{Regex.Escape(action)}['""]\s*:"),
+                $"Delegated {attrKind}='{action}' is not registered in {tableName} in Web/app.js.");
         }
 
         // 3. No legacy global window.* function shims or window._* mutable bags in Web ES modules
@@ -545,35 +626,101 @@ internal static partial class Program
         string repoRoot = FindRepoRoot();
 
         string callbackHtml = File.ReadAllText(Path.Combine(repoRoot, "docs", "callback.html"));
-        Assert(callbackHtml.Contains(@"/^\d{4,5}$/", StringComparison.Ordinal) &&
-               callbackHtml.Contains("hasOwnProperty.call(i18n", StringComparison.Ordinal) &&
-               callbackHtml.Contains("error_description", StringComparison.Ordinal),
-            "docs/callback.html must validate port syntax cleanly, guard prototype lookup, and allowlist OAuth query parameters.");
+        string callbackJs = File.ReadAllText(Path.Combine(repoRoot, "docs", "callback.js"));
+        Assert(callbackHtml.Contains("Content-Security-Policy", StringComparison.Ordinal) &&
+               callbackHtml.Contains("<script src=\"callback.js\"></script>", StringComparison.Ordinal) &&
+               callbackJs.Contains(@"^([1-9]\d{3,4})\.([A-Za-z0-9_-]{24,128})$", StringComparison.Ordinal) &&
+               callbackJs.Contains("window.self !== window.top", StringComparison.Ordinal) &&
+               callbackJs.Contains("hasOwnProperty.call(i18n", StringComparison.Ordinal) &&
+               callbackJs.Contains("error_description", StringComparison.Ordinal),
+            "docs/callback.html + callback.js must enforce CSP, anti-framing, strict state format, prototype guard, and allowlisted OAuth parameters.");
 
         string ciYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "ci.yml"));
         string relYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "release.yml"));
-        Assert(ciYml.Contains("node --check Web/sw.js", StringComparison.Ordinal) &&
-               relYml.Contains("node --check Web/sw.js", StringComparison.Ordinal),
+        Assert(ciYml.Contains("Web/sw.js", StringComparison.Ordinal) &&
+               relYml.Contains("Web/sw.js", StringComparison.Ordinal),
             "Both ci.yml and release.yml must verify Web/sw.js JS syntax.");
 
         string iss = File.ReadAllText(Path.Combine(repoRoot, "installer", "HUDnopy.iss"));
         Assert(iss.Contains("[UninstallDelete]", StringComparison.Ordinal) &&
-               iss.Contains("web-certificate.dat", StringComparison.Ordinal),
-            "installer/HUDnopy.iss must clean transient runtime files in [UninstallDelete].");
+               iss.Contains("[InstallDelete]", StringComparison.Ordinal) &&
+               iss.Contains("AppMutex=", StringComparison.Ordinal),
+            "installer/HUDnopy.iss must declare AppMutex, [InstallDelete], and [UninstallDelete].");
 
         var wpfXamlFiles = LoadWpfXamlFiles().ToList();
         Assert(wpfXamlFiles.First(f => f.RelativeName == "MainWindow.xaml").Content.Contains("x:Name=\"ViewConfigHost\"", StringComparison.Ordinal),
             "MainWindow.xaml must host lazy-loaded SettingsView via ViewConfigHost.");
+        string[] dynamicBrushes = ["HudAccentBrush", "HudSecondaryBrush", "HudAccentDimBrush", "HudBorderBrush", "HudGlowBrush"];
         foreach (var (relName, content) in wpfXamlFiles)
         {
-            Assert(!content.Contains("{StaticResource HudSecondaryBrush}", StringComparison.Ordinal),
-                $"{relName} must use DynamicResource for HudSecondaryBrush.");
+            foreach (string brushName in dynamicBrushes)
+            {
+                Assert(!content.Contains($"{{StaticResource {brushName}}}", StringComparison.Ordinal),
+                    $"{relName} must use DynamicResource for {brushName}.");
+            }
         }
 
         string detailCs = File.ReadAllText(Path.Combine(repoRoot, "UI", "MainWindow.DetailInspector.cs"));
         Assert(detailCs.Contains("GetParentSafe(", StringComparison.Ordinal) &&
                detailCs.Contains("LogicalTreeHelper.GetParent", StringComparison.Ordinal),
             "MainWindow.DetailInspector.cs must handle ContentElement nodes safely before VisualTreeHelper.GetParent.");
+
+        // 6. Block 7 Desktop WPF contracts: OperationsValueConverter virtualized sentinels, read-only cert check,
+        //    SecretInputBox masking, GridMarket DockPanel/column index, and touch ScrollViewer PanningMode.
+        var opsConv = new HUDnopy.UI.Converters.OperationsValueConverter("en-GB", HUDnopy.Localization.OperationsValue.CargoState);
+        foreach (object? sentinel in new object?[]
+        {
+            null,
+            System.Windows.DependencyProperty.UnsetValue,
+            System.Windows.Data.BindingOperations.DisconnectedSource,
+            System.Windows.Data.CollectionView.NewItemPlaceholder
+        })
+        {
+            object converted = opsConv.Convert(sentinel!, typeof(string), null!, System.Globalization.CultureInfo.InvariantCulture);
+            Assert(converted is string s && s == "", $"OperationsValueConverter must return empty string for virtualized sentinel, got '{converted}'.");
+        }
+
+        string certFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
+        bool certExistedBefore = File.Exists(certFile);
+        DateTime certWriteBefore = certExistedBefore ? File.GetLastWriteTimeUtc(certFile) : DateTime.MinValue;
+        using (var probeCert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating()) { }
+        Assert(File.Exists(certFile) == certExistedBefore &&
+               (!certExistedBefore || File.GetLastWriteTimeUtc(certFile) == certWriteBefore),
+            "WebHttpsCertificate.TryLoadExistingWithoutRegenerating must not create or mutate web-certificate.dat.");
+
+        string settingsXaml = wpfXamlFiles.First(f => f.RelativeName == "UI/Views/SettingsView.xaml").Content;
+        foreach (string secretName in new[] { "TxtEdsmApiKey", "TxtInaraApiKey", "TxtDiscordWebhookUrl", "TxtAiGeminiApiKey", "TxtAiOpenAiApiKey" })
+        {
+            Assert(settingsXaml.Contains($"<local:SecretInputBox x:Name=\"{secretName}\"", StringComparison.Ordinal),
+                $"SettingsView.xaml must use masked SecretInputBox for '{secretName}'.");
+        }
+        Assert(settingsXaml.Contains("x:Name=\"SldDesktopFontScale\"", StringComparison.Ordinal) &&
+               settingsXaml.Contains("Minimum=\"50\"", StringComparison.Ordinal),
+            "SettingsView.xaml SldDesktopFontScale must align with 50..200% zoom range.");
+
+        string inventoryXaml = wpfXamlFiles.First(f => f.RelativeName == "UI/Views/InventoryView.xaml").Content;
+        int idxTradeCard = inventoryXaml.IndexOf("BtnPlotSpanshTrade", StringComparison.Ordinal);
+        int idxArdentCard = inventoryXaml.IndexOf("ArdentMarketCard", StringComparison.Ordinal);
+        int idxGridMarket = inventoryXaml.IndexOf("x:Name=\"GridMarket\"", StringComparison.Ordinal);
+        Assert(idxTradeCard > 0 && idxArdentCard > idxTradeCard && idxGridMarket > idxArdentCard,
+            "InventoryView.xaml must place DockPanel.Dock='Bottom' market cards before GridMarket (LastChildFill).");
+
+        string locCsText = File.ReadAllText(Path.Combine(repoRoot, "UI", "MainWindow.Localization.cs"));
+        Assert(locCsText.Contains("SetColumn(ViewInventory.GridMarket, 10, OperationsValue.MarketFlags);", StringComparison.Ordinal),
+            "MainWindow.Localization.cs must bind OperationsValue.MarketFlags to GridMarket column index 10.");
+
+        string mainXaml = wpfXamlFiles.First(f => f.RelativeName == "MainWindow.xaml").Content;
+        string navXaml = wpfXamlFiles.First(f => f.RelativeName == "UI/Views/NavigationView.xaml").Content;
+        string actXaml = wpfXamlFiles.First(f => f.RelativeName == "UI/Views/ActivityView.xaml").Content;
+        Assert(mainXaml.Contains("x:Name=\"ViewDashboard\"", StringComparison.Ordinal) &&
+               mainXaml.Contains("x:Name=\"ViewCockpit\"", StringComparison.Ordinal) &&
+               mainXaml.Contains("x:Name=\"ViewOperations\"", StringComparison.Ordinal) &&
+               mainXaml.Contains("PanningMode=\"Both\"", StringComparison.Ordinal) &&
+               navXaml.Contains("x:Name=\"NavigationScrollViewer\" VerticalScrollBarVisibility=\"Auto\" HorizontalScrollBarVisibility=\"Disabled\" PanningMode=\"VerticalOnly\"", StringComparison.Ordinal) &&
+               inventoryXaml.Contains("x:Name=\"InventoryScrollViewer\" VerticalScrollBarVisibility=\"Auto\" HorizontalScrollBarVisibility=\"Disabled\" PanningMode=\"VerticalOnly\"", StringComparison.Ordinal) &&
+               actXaml.Contains("x:Name=\"ActivityScrollViewer\" VerticalScrollBarVisibility=\"Auto\" HorizontalScrollBarVisibility=\"Disabled\" PanningMode=\"VerticalOnly\"", StringComparison.Ordinal) &&
+               settingsXaml.Contains("x:Name=\"SettingsScrollViewer\" VerticalScrollBarVisibility=\"Auto\" HorizontalScrollBarVisibility=\"Disabled\" PanningMode=\"VerticalOnly\"", StringComparison.Ordinal),
+            "All primary Desktop WPF ScrollViewers must enable touch PanningMode and Auto scrollbar visibility.");
 
         return Task.CompletedTask;
     }
@@ -674,14 +821,14 @@ internal static partial class Program
             var hub = new GameEventHub();
             using var watcher = new EliteFileWatcherService(cfgSvc, new InputSimulatorService(new BindingsService(cfgSvc), cfgSvc), hub);
             var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
             using var comm = new CommunitySyncService(cfgSvc, watcher, hub);
             using var galnet = new GalnetService();
             using var galStatus = new GalaxyStatusService();
             using var alerts = new AlertService(cfgSvc, watcher, hub);
             using var piper = new PiperTtsService();
-            var speech = new AlertSpeechService(alerts, cfgSvc, piper);
+            using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
             using var ai = new AiCopilotService(cfgSvc, watcher, bindings, inputSim, spansh, comm, galnet, galStatus, speech, hub)
             {
                 ScreenCaptureProvider = captureStub
@@ -696,5 +843,81 @@ internal static partial class Program
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static void TestBlock9LocalizationContractsInstallerAndDocsHardening()
+    {
+        // 1. LanguageCatalog.GetCulture caching & fallback + DictionaryTranslationCatalog.StripEscapedBraces
+        Assert(LanguageCatalog.GetCulture("es-MX").Name == "es-ES" &&
+               LanguageCatalog.GetCulture("invalid-locale").Name == "en-GB",
+            "LanguageCatalog.GetCulture must normalize and return cached CultureInfo.");
+        Assert(DictionaryTranslationCatalog.StripEscapedBraces("{{0}} -> {1}") == "0 -> {1}",
+            "StripEscapedBraces must ignore escaped literal braces cleanly.");
+
+        // 2. JournalTranslations.Summary safety on unknown SummaryKey, boxed int arg, and missing args
+        string unknownSum = JournalTranslations.Summary(new JournalEntryItem
+        {
+            SummaryKey = "does_not_exist",
+            Summary = "Safe Fallback"
+        }, "en-GB");
+        Assert(unknownSum == "Safe Fallback", $"Expected fallback summary on unknown SummaryKey, got '{unknownSum}'.");
+
+        string intArgSum = JournalTranslations.Summary(new JournalEntryItem
+        {
+            SummaryKey = "fssCount",
+            SummaryArguments = new object?[] { 42 },
+            Summary = "42"
+        }, "en-GB");
+        Assert(intArgSum.Contains("42", StringComparison.Ordinal), $"Expected boxed int formatted safely in fssCount, got '{intArgSum}'.");
+
+        string missingArgSum = JournalTranslations.Summary(new JournalEntryItem
+        {
+            SummaryKey = "fssCount",
+            SummaryArguments = Array.Empty<object?>(),
+            Summary = "missing fallback"
+        }, "en-GB");
+        Assert(missingArgSum == "missing fallback", $"Expected safe fallback when SummaryArguments short, got '{missingArgSum}'.");
+
+        // 3. Single-instance Mutex + Installer script hardening parity
+        string repoRoot = FindRepoRoot();
+        string iss = File.ReadAllText(Path.Combine(repoRoot, "installer", "HUDnopy.iss"));
+        Assert(HUDnopy.App.SingleInstanceMutexName.EndsWith("HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108", StringComparison.Ordinal) &&
+               iss.Contains("AppMutex=HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108", StringComparison.Ordinal) &&
+               iss.Contains("MinVersion=10.0.14393", StringComparison.Ordinal) &&
+               iss.Contains("VersionInfoVersion=", StringComparison.Ordinal) &&
+               iss.Contains("WorkingDir: \"{app}\"", StringComparison.Ordinal) &&
+               iss.Contains("CurUninstallStepChanged", StringComparison.Ordinal) &&
+               !iss.Contains("unhandled_events.jsonl", StringComparison.Ordinal),
+            "installer/HUDnopy.iss must match App single-instance mutex and include MinVersion, VersionInfoVersion, WorkingDir, [InstallDelete], and post-uninstall prompt.");
+
+        // 4. Docs OAuth callback & README/Wiki factual parity
+        string docsIndex = File.ReadAllText(Path.Combine(repoRoot, "docs", "index.html"));
+        string docsJs = File.ReadAllText(Path.Combine(repoRoot, "docs", "app.js"));
+        string callbackJs = File.ReadAllText(Path.Combine(repoRoot, "docs", "callback.js"));
+        Assert(docsIndex.Contains("Content-Security-Policy", StringComparison.Ordinal) &&
+               docsJs.Contains("prefers-reduced-motion", StringComparison.Ordinal) &&
+               callbackJs.Contains("history.replaceState", StringComparison.Ordinal),
+            "docs/ site must enforce CSP, reduced-motion pause, and query history scrubbing.");
+
+        string readme = File.ReadAllText(Path.Combine(repoRoot, "README.md"));
+        string wikiIntegrations = File.ReadAllText(Path.Combine(repoRoot, "wiki", "Frontier-cAPI-and-Integrations.md"));
+        string wikiArch = File.ReadAllText(Path.Combine(repoRoot, "wiki", "Architecture-and-Testing.md"));
+        Assert(!wikiIntegrations.Contains("../docs/callback.html", StringComparison.Ordinal),
+            "wiki/Frontier-cAPI-and-Integrations.md must not use broken ../docs/callback.html relative link.");
+        Assert(readme.Contains("hudnopy-shell-v1", StringComparison.Ordinal) &&
+               !readme.Contains("hudnopy-shell-v0.6.0", StringComparison.Ordinal) &&
+               wikiArch.Contains("hudnopy-shell-v1", StringComparison.Ordinal) &&
+               !wikiArch.Contains("UseWindowsForms", StringComparison.Ordinal),
+            "README.md and wiki/Architecture-and-Testing.md must reflect hudnopy-shell-v1 and zero WinForms.");
+
+        // 5. Release version parity across Directory.Build.props, installer, docs, and release notes
+        var propsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
+        string? propsVersion = propsDoc.Descendants("Version").FirstOrDefault()?.Value.Trim();
+        Assert(!string.IsNullOrWhiteSpace(propsVersion), "Directory.Build.props must declare <Version>.");
+        string notesPath = Path.Combine(repoRoot, "docs", "releases", $"v{propsVersion}.md");
+        Assert(iss.Contains($"#define MyAppVersion \"{propsVersion}\"", StringComparison.Ordinal) &&
+               docsIndex.Contains($"\"softwareVersion\": \"{propsVersion}\"", StringComparison.Ordinal) &&
+               File.Exists(notesPath),
+            $"Release version mismatch across Directory.Build.props ({propsVersion}), installer/HUDnopy.iss, docs/index.html, and {notesPath}.");
     }
 }

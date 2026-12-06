@@ -70,7 +70,7 @@ public class BindingsService
         new("SetSpeed100", "Velocidad 100% (Máxima)", "Vuelo y Navegación", "⏫", "Key_Numpad_8"),
         new("OrbitLinesToggle", "Líneas Orbitales", "Vuelo y Navegación", "🌐", "Key_Equals"),
 
-        // Sistemas de Nave
+        // Ship Systems
         new("LandingGearToggle", "Tren de Aterrizaje", "Sistemas de Nave", "🛬", "Key_L"),
         new("ToggleCargoScoop", "Colector de Carga (Cargo Scoop)", "Sistemas de Nave", "📦", "Key_Home"),
         new("ShipSpotLightToggle", "Luces de la Nave", "Sistemas de Nave", "💡", "Key_Insert"),
@@ -78,7 +78,7 @@ public class BindingsService
         new("PlayerHUDModeToggle", "Modo HUD (Combate / Análisis)", "Sistemas de Nave", "🎛", "Key_M"),
         new("ToggleButtonUpInput", "Navegación Silenciosa (Silent Running)", "Sistemas de Nave", "🔇", "Key_Delete"),
 
-        // Combate y Defensas
+        // Combat & Defenses
         new("DeployHardpointToggle", "Desplegar / Plegar Anclajes", "Combate y Defensas", "⚔", "Key_U"),
         new("DeployHeatSink", "Eyector Térmico (Heatsink)", "Combate y Defensas", "❄", "Key_V"),
         new("UseShieldCell", "Célula de Escudo (SCB)", "Combate y Defensas", "🛡", "Key_C"),
@@ -93,7 +93,7 @@ public class BindingsService
         new("IncreaseWeaponsPower", "Energía a Armas (WEP +)", "Energía (Pips)", "⚔", "Key_RightArrow"),
         new("ResetPowerDistribution", "Equilibrar Energía (RST)", "Energía (Pips)", "⚖", "Key_DownArrow"),
 
-        // Paneles e Interfaz
+        // Panels & Interface
         new("GalaxyMapOpen", "Mapa de la Galaxia", "Paneles e Interfaz", "🌌", "Key_1", "Key_LeftShift"),
         new("SystemMapOpen", "Mapa del Sistema", "Paneles e Interfaz", "🪐", "Key_2", "Key_LeftShift"),
         new("ExplorationFSSEnter", "Escáner Espectro Completo (FSS)", "Paneles e Interfaz", "📡", "Key_Apostrophe"),
@@ -110,7 +110,7 @@ public class BindingsService
         new("ToggleCargoScoop_Buggy", "Colector de carga SRV", "Vehículo SRV", "📦", "Key_Home"),
         new("RecallDismissShip", "Llamar / Despedir Nave", "Vehículo SRV", "🚀", ""),
 
-        // A Pie (Odyssey)
+        // On Foot (Odyssey)
         new("HumanoidToggleFlashlightButton", "Linterna del traje", "A Pie (Odyssey)", "🔦", "Key_T"),
         new("HumanoidToggleNightVisionButton", "Visión nocturna traje", "A Pie (Odyssey)", "👁", "Key_N"),
         new("HumanoidToggleShieldsButton", "Escudos del traje", "A Pie (Odyssey)", "🛡", "Key_C"),
@@ -118,7 +118,7 @@ public class BindingsService
         new("HumanoidOpenAccessPanelButton", "Rueda de acceso", "A Pie (Odyssey)", "⚙", "Key_Q"),
         new("HumanoidClearAuthorityLevel", "Limpiar perfil escaneado", "A Pie (Odyssey)", "🧹", ""),
 
-        // DSS y Caza (SLF)
+        // DSS & Fighter (SLF)
         new("ExplorationSAAExitThirdPerson", "Salir de escáner DSS", "DSS y Caza (SLF)", "📡", "Key_Backspace"),
         new("ExplorationSAAChangeScannedAreaViewToggle", "Alternar vista DSS", "DSS y Caza (SLF)", "🪐", "Key_M"),
         new("OrderAggressiveBehaviour", "Caza: Atacar objetivo", "DSS y Caza (SLF)", "⚔", ""),

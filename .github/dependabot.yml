@@ -4,13 +4,16 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
 
   - package-ecosystem: "nuget"
     directories:
       - "/"
       - "/HUDnopy.Core"
+      - "/HUDnopy.Tests"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
     ignore:
       # Keep System.Speech and ProtectedData on .NET 10 LTS (10.x) until HUDnopy targets .NET 11+
       - dependency-name: "System.Speech"

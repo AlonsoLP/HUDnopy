@@ -401,9 +401,11 @@ public partial class MainWindow
         await RunUiAsync("Toggle Web HUD Server", async () =>
         {
             if (_settingsView is not { } sv) return;
-            if (sv.ChkEnableWebServer is null || !sv.ChkEnableWebServer.IsEnabled)
+            if (_applyingWebSettings || sv.ChkEnableWebServer is null || !sv.ChkEnableWebServer.IsEnabled)
                 return;
-            sv.ChkEnableWebServer.IsEnabled = false;
+
+            _applyingWebSettings = true;
+            SetWebSettingsControlsEnabled(sv, enabled: false);
             try
             {
                 try
@@ -423,7 +425,7 @@ public partial class MainWindow
                     string vpnId = sv.CmbWebVpnInterface.SelectedValue as string ?? "";
                     if (mode != _configService.Current.WebAccessMode ||
                         (mode == "vpn" && (vpnId.Length == 0 || vpnId != _configService.Current.WebVpnInterfaceId)))
-                        await ApplyWebSettingsAsync(useEditedPort: false);
+                        await ApplyWebSettingsAsync(useEditedPort: false, callerOwnsGate: true);
                     else
                         await _webServer.StartAsync();
                 }
@@ -436,8 +438,8 @@ public partial class MainWindow
             }
             finally
             {
-                if (sv.ChkEnableWebServer is not null)
-                    sv.ChkEnableWebServer.IsEnabled = true;
+                SetWebSettingsControlsEnabled(sv, enabled: true);
+                _applyingWebSettings = false;
             }
         });
 
@@ -448,7 +450,7 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
         _configService.Current.EnableEddnUpload = sv.ChkEnableEddnUpload.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("EDDN Toggle");
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
     }
@@ -459,11 +461,12 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
         _configService.Current.EnableEdsmSync = sv.ChkEnableEdsmSync.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("EDSM Toggle");
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
-        if (_configService.Current.EnableEdsmSync && !string.IsNullOrWhiteSpace(_fileWatcher.State.CurrentSystem))
-            _ = _communitySync.FetchEdsmDiscoveryAndFactionsAsync(_fileWatcher.State.CurrentSystem);
+        string curSys = _fileWatcher.State.CurrentSystem;
+        if (_configService.Current.EnableEdsmSync && !string.IsNullOrWhiteSpace(curSys) && curSys != "---")
+            ObserveBackgroundTask("EDSM Toggle Sync", _communitySync.FetchEdsmDiscoveryAndFactionsAsync(curSys));
     }
 
     internal void ChkEnableInaraSync_Click(object sender, RoutedEventArgs e)
@@ -472,7 +475,7 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
         _configService.Current.EnableInaraSync = sv.ChkEnableInaraSync.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Inara Toggle");
         UpdateCommunitySyncVisibility();
         RefreshCommunitySyncStatus();
     }
@@ -496,14 +499,40 @@ public partial class MainWindow
             sv.BtnTestCommunitySync.Visibility = (edsm || inara) ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    internal void TxtCommunitySyncCredential_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView is not { } sv)
+            return;
+        SaveCommunitySyncCredentialsFromUi(sv);
+    }
+
+    private bool SaveCommunitySyncCredentialsFromUi(HUDnopy.UI.Views.SettingsView sv)
+    {
+        string edsmCmdr = sv.TxtEdsmCommander.Text.Trim();
+        string edsmKey = sv.TxtEdsmApiKey.Text.Trim();
+        string inaraCmdr = sv.TxtInaraCommander.Text.Trim();
+        string inaraKey = sv.TxtInaraApiKey.Text.Trim();
+
+        bool changed = !string.Equals(_configService.Current.EdsmCommanderName, edsmCmdr, StringComparison.Ordinal) ||
+                       !string.Equals(_configService.Current.EdsmApiKey, edsmKey, StringComparison.Ordinal) ||
+                       !string.Equals(_configService.Current.InaraCommanderName, inaraCmdr, StringComparison.Ordinal) ||
+                       !string.Equals(_configService.Current.InaraApiKey, inaraKey, StringComparison.Ordinal);
+        if (!changed)
+            return false;
+
+        _configService.Current.EdsmCommanderName = edsmCmdr;
+        _configService.Current.EdsmApiKey = edsmKey;
+        _configService.Current.InaraCommanderName = inaraCmdr;
+        _configService.Current.InaraApiKey = inaraKey;
+        TrySaveConfig("Community Sync Credentials");
+        RefreshCommunitySyncStatus();
+        return true;
+    }
+
     internal void BtnSaveCommunitySync_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv) return;
-        _configService.Current.EdsmCommanderName = sv.TxtEdsmCommander.Text.Trim();
-        _configService.Current.EdsmApiKey = sv.TxtEdsmApiKey.Text.Trim();
-        _configService.Current.InaraCommanderName = sv.TxtInaraCommander.Text.Trim();
-        _configService.Current.InaraApiKey = sv.TxtInaraApiKey.Text.Trim();
-        _configService.Save();
+        SaveCommunitySyncCredentialsFromUi(sv);
         RefreshCommunitySyncStatus();
         SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["communitySyncSaved"]}");
     }
@@ -554,9 +583,18 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         _configService.Current.EnableFrontierCapi = sv.ChkEnableFrontierCapi.IsChecked == true;
         _configService.Current.FrontierCapiClientId = (sv.TxtFrontierClientId.Text ?? "").Trim();
-        if (int.TryParse((sv.TxtFrontierCallbackPort.Text ?? "").Trim(), out int port) && port is >= 1024 and <= 65535)
+        string rawPort = (sv.TxtFrontierCallbackPort.Text ?? "").Trim();
+        if (int.TryParse(rawPort, out int port) && port is >= 1024 and <= 65535)
+        {
             _configService.Current.FrontierCapiCallbackPort = port;
-        _configService.Save();
+        }
+        else if (!string.IsNullOrEmpty(rawPort))
+        {
+            var text = SettingsTranslations.ForLanguage(_uiLanguage);
+            sv.TxtFrontierCallbackPort.Text = _configService.Current.FrontierCapiCallbackPort.ToString();
+            SetStatusBarMessage($"⚠ {text["invalidPort"]}: {text["invalidPortMessage"]}");
+        }
+        TrySaveConfig("Frontier cAPI Config");
     }
 
     private void RefreshFrontierCapiUi()
@@ -570,32 +608,42 @@ public partial class MainWindow
         sv.TxtFrontierRedirectUri.Text = FrontierCapiService.PublicRedirectUri;
 
         bool connected = _frontierCapi.IsConnected;
-        sv.BtnFrontierSyncNow.IsEnabled = connected;
-        sv.BtnFrontierDisconnect.IsEnabled = connected;
+        bool busy = Volatile.Read(ref _frontierCapiOpsInFlight) != 0;
+        sv.BtnFrontierAuthorize.IsEnabled = !busy;
+        sv.BtnFrontierSyncNow.IsEnabled = connected && !busy;
+        sv.BtnFrontierDisconnect.IsEnabled = connected && !busy;
         RefreshServiceHealthUi();
     }
+
+    private int _frontierCapiOpsInFlight;
 
     internal async void BtnFrontierAuthorize_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Frontier cAPI Authorize", async () =>
         {
             if (_settingsView is not { } sv) return;
+            if (Interlocked.CompareExchange(ref _frontierCapiOpsInFlight, 1, 0) != 0)
+                return;
             SaveFrontierCapiConfig();
-            sv.BtnFrontierAuthorize.IsEnabled = false;
+            RefreshFrontierCapiUi();
             try
             {
                 var (ok, msg) = await _frontierCapi.AuthorizeAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
                 RefreshFrontierCapiUi();
                 if (ok)
                 {
                     var (syncOk, syncSummary) = await _frontierCapi.SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked);
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
                     SetStatusBarMessage(syncOk ? $"✓ {syncSummary}" : $"⚠ {syncSummary}");
-                    RefreshFrontierCapiUi();
                 }
             }
             finally
             {
-                sv.BtnFrontierAuthorize.IsEnabled = true;
+                Interlocked.Exchange(ref _frontierCapiOpsInFlight, 0);
+                RefreshFrontierCapiUi();
             }
         });
 
@@ -603,17 +651,21 @@ public partial class MainWindow
         await RunUiAsync("Frontier cAPI Sync", async () =>
         {
             if (_settingsView is not { } sv) return;
+            if (Interlocked.CompareExchange(ref _frontierCapiOpsInFlight, 1, 0) != 0)
+                return;
             SaveFrontierCapiConfig();
-            sv.BtnFrontierSyncNow.IsEnabled = false;
+            RefreshFrontierCapiUi();
             try
             {
                 var (ok, summary) = await _frontierCapi.SyncAllAsync(includeDockedEndpoints: _fileWatcher.State.Docked);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 SetStatusBarMessage(ok ? $"✓ {summary}" : $"⚠ {summary}");
-                RefreshFrontierCapiUi();
             }
             finally
             {
-                sv.BtnFrontierSyncNow.IsEnabled = _frontierCapi.IsConnected;
+                Interlocked.Exchange(ref _frontierCapiOpsInFlight, 0);
+                RefreshFrontierCapiUi();
             }
         });
 
@@ -630,20 +682,33 @@ public partial class MainWindow
     {
         if (ViewNavigation.CarrierCargoCard is not null && ViewNavigation.GridCarrierCargo is not null)
         {
-            var unifiedCarrier = UnifiedDataMerger.BuildUnifiedCarrierInventory(s.CarrierCargo, s.CarrierMarketOrders);
-            ViewNavigation.CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (unifiedCarrier.Count > 0)
+            if (s.CarrierCargo.Count == 0 && s.CarrierMarketOrders.Count == 0)
             {
-                string sig = string.Join('|', unifiedCarrier.Select(static r => $"{r.Commodity}:{r.StockDisplay}:{r.OrderType}:{r.MarketSummary}"));
-                if (!string.Equals(sig, _lastCarrierCargoSignature, StringComparison.Ordinal))
+                ViewNavigation.CarrierCargoCard.Visibility = Visibility.Collapsed;
+                if (_lastCarrierCargoSignature.Length > 0 || ViewNavigation.GridCarrierCargo.ItemsSource is not null)
                 {
-                    _lastCarrierCargoSignature = sig;
-                    ViewNavigation.GridCarrierCargo.ItemsSource = unifiedCarrier;
+                    _lastCarrierCargoSignature = "";
+                    ViewNavigation.GridCarrierCargo.ItemsSource = null;
                 }
             }
             else
             {
-                _lastCarrierCargoSignature = "";
+                var unifiedCarrier = UnifiedDataMerger.BuildUnifiedCarrierInventory(s.CarrierCargo, s.CarrierMarketOrders);
+                ViewNavigation.CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (unifiedCarrier.Count > 0)
+                {
+                    string sig = string.Join('|', unifiedCarrier.Select(static r => $"{r.Commodity}:{r.StockDisplay}:{r.OrderType}:{r.MarketSummary}"));
+                    if (!string.Equals(sig, _lastCarrierCargoSignature, StringComparison.Ordinal))
+                    {
+                        _lastCarrierCargoSignature = sig;
+                        ViewNavigation.GridCarrierCargo.ItemsSource = unifiedCarrier;
+                    }
+                }
+                else if (_lastCarrierCargoSignature.Length > 0 || ViewNavigation.GridCarrierCargo.ItemsSource is not null)
+                {
+                    _lastCarrierCargoSignature = "";
+                    ViewNavigation.GridCarrierCargo.ItemsSource = null;
+                }
             }
         }
 
@@ -722,7 +787,10 @@ public partial class MainWindow
     // External Integrations v0.3.0 (Per-API Opt-In Toggles & Handlers)
     // =========================================================================
 
-    private void SyncIntegrationsUiFromConfig()
+    private string _lastSyncedEliteBgsFactions = "";
+    private string _lastSyncedDiscordWebhook = "";
+
+    private void SyncIntegrationsUiFromConfig(bool forceOverwriteEditableText = false)
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents)
@@ -738,7 +806,7 @@ public partial class MainWindow
             if (sv.ChkEnableFrontierCapi is not null) sv.ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
             UpdateCommunitySyncVisibility();
             RefreshFrontierCapiUi();
-            LoadV3IntegrationsConfigToUi(cfg);
+            LoadV3IntegrationsConfigToUi(cfg, forceOverwriteEditableText);
         }
         finally
         {
@@ -746,18 +814,38 @@ public partial class MainWindow
         }
     }
 
-    private void LoadV3IntegrationsConfigToUi(AppConfig cfg)
+    private void LoadV3IntegrationsConfigToUi(AppConfig cfg, bool forceOverwriteEditableText = false)
     {
         if (_settingsView is not { } sv) return;
         if (sv.ChkEdsmAnnounceFirstDiscovery is not null) sv.ChkEdsmAnnounceFirstDiscovery.IsChecked = cfg.EdsmAnnounceFirstDiscovery;
         if (sv.ChkEnableEliteBgsWatchlist is not null) sv.ChkEnableEliteBgsWatchlist.IsChecked = cfg.EnableEliteBgsWatchlist;
-        if (sv.TxtEliteBgsFactions is not null) sv.TxtEliteBgsFactions.Text = cfg.EliteBgsWatchedFactions ?? "";
+        if (sv.TxtEliteBgsFactions is not null)
+        {
+            string bgsVal = cfg.EliteBgsWatchedFactions ?? "";
+            if (forceOverwriteEditableText ||
+                (!sv.TxtEliteBgsFactions.IsKeyboardFocusWithin &&
+                 string.Equals(sv.TxtEliteBgsFactions.Text, _lastSyncedEliteBgsFactions, StringComparison.Ordinal)))
+            {
+                sv.TxtEliteBgsFactions.Text = bgsVal;
+                _lastSyncedEliteBgsFactions = bgsVal;
+            }
+        }
         if (sv.ChkEnableArdentMarketApi is not null) sv.ChkEnableArdentMarketApi.IsChecked = cfg.EnableArdentMarketApi;
         if (sv.ChkEnableGalpedia is not null) sv.ChkEnableGalpedia.IsChecked = cfg.EnableGalpedia;
         if (sv.ChkEnableEdastroDssa is not null) sv.ChkEnableEdastroDssa.IsChecked = cfg.EnableEdastroDssa;
         if (sv.ChkEnableCanonnUpload is not null) sv.ChkEnableCanonnUpload.IsChecked = cfg.EnableCanonnUpload;
         if (sv.ChkEnableDiscord is not null) sv.ChkEnableDiscord.IsChecked = cfg.EnableDiscord;
-        if (sv.TxtDiscordWebhookUrl is not null) sv.TxtDiscordWebhookUrl.Text = cfg.DiscordWebhookUrl ?? "";
+        if (sv.TxtDiscordWebhookUrl is not null)
+        {
+            string hookVal = cfg.DiscordWebhookUrl ?? "";
+            if (forceOverwriteEditableText ||
+                (!sv.TxtDiscordWebhookUrl.IsKeyboardFocusWithin &&
+                 string.Equals(sv.TxtDiscordWebhookUrl.Text, _lastSyncedDiscordWebhook, StringComparison.Ordinal)))
+            {
+                sv.TxtDiscordWebhookUrl.Text = hookVal;
+                _lastSyncedDiscordWebhook = hookVal;
+            }
+        }
         if (sv.ChkDiscordWebhookElw is not null) sv.ChkDiscordWebhookElw.IsChecked = cfg.DiscordWebhookOnElw;
         if (sv.ChkDiscordWebhookCarrier is not null) sv.ChkDiscordWebhookCarrier.IsChecked = cfg.DiscordWebhookOnCarrierJump;
         if (sv.ChkDiscordWebhookBgs is not null) sv.ChkDiscordWebhookBgs.IsChecked = cfg.DiscordWebhookOnBgsAlert;
@@ -791,7 +879,7 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
         _configService.Current.EdsmAnnounceFirstDiscovery = sv.ChkEdsmAnnounceFirstDiscovery.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("EDSM First Discovery");
     }
 
     private void RunUi(string actionName, Action action, bool showModalOnError = false)
@@ -849,7 +937,7 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Error("BackgroundTask", $"Unhandled error in {name}.", ex);
-                _ = Dispatcher.BeginInvoke(() => SetStatusBarMessage($"⚠ {name}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}"));
+                BeginUiDispatch(() => SetStatusBarMessage($"⚠ {name}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}"));
             }
         }
     }
@@ -857,6 +945,8 @@ public partial class MainWindow
     internal async void BtnFetchInaraProfile_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Inara Profile", async () =>
         {
+            if (_settingsView is { } sv)
+                SaveCommunitySyncCredentialsFromUi(sv);
             var btn = sender as System.Windows.Controls.Control;
             if (btn is { IsEnabled: false }) return;
             if (btn is not null) btn.IsEnabled = false;
@@ -877,6 +967,8 @@ public partial class MainWindow
     internal async void BtnFetchInaraCgs_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Inara CGs", async () =>
         {
+            if (_settingsView is { } sv)
+                SaveCommunitySyncCredentialsFromUi(sv);
             var btn = sender as System.Windows.Controls.Control;
             if (btn is { IsEnabled: false }) return;
             if (btn is not null) btn.IsEnabled = false;
@@ -935,12 +1027,12 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
         _configService.Current.EnableEliteBgsWatchlist = sv.ChkEnableEliteBgsWatchlist.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("EliteBGS Toggle");
         UpdateV3IntegrationsVisibility();
         if (_configService.Current.EnableEliteBgsWatchlist)
         {
-            _ = _eliteBgsWatchlist.RefreshAsync();
-            _ = _galaxyStatus.RefreshAsync();
+            ObserveBackgroundTask("EliteBGS Refresh", _eliteBgsWatchlist.RefreshAsync());
+            ObserveBackgroundTask("Galaxy Status Refresh", _galaxyStatus.RefreshAsync());
         }
     }
 
@@ -953,8 +1045,10 @@ public partial class MainWindow
             if (btn is not null) btn.IsEnabled = false;
             try
             {
-                _configService.Current.EliteBgsWatchedFactions = (sv.TxtEliteBgsFactions.Text ?? "").Trim();
-                _configService.Save();
+                string factions = (sv.TxtEliteBgsFactions.Text ?? "").Trim();
+                _configService.Current.EliteBgsWatchedFactions = factions;
+                _lastSyncedEliteBgsFactions = factions;
+                TrySaveConfig("EliteBGS Watchlist");
                 var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
                 RefreshV3IntegrationsStatus();
                 SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
@@ -998,7 +1092,7 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
         _configService.Current.EnableArdentMarketApi = sv.ChkEnableArdentMarketApi.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Ardent Market Toggle");
     }
 
     internal void ChkEnableGalpedia_Click(object sender, RoutedEventArgs e)
@@ -1006,7 +1100,7 @@ public partial class MainWindow
         if (_suppressEvents || _settingsView is not { } sv) return;
         bool enabled = sv.ChkEnableGalpedia.IsChecked == true;
         _configService.Current.EnableGalpedia = enabled;
-        _configService.Save();
+        TrySaveConfig("Galpedia Toggle");
         if (ViewNavigation.GalpediaCard is not null)
             ViewNavigation.GalpediaCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (enabled && _fileWatcher.State.Docked && !string.IsNullOrWhiteSpace(_fileWatcher.State.StationName))
@@ -1016,7 +1110,9 @@ public partial class MainWindow
     }
 
     private long _ardentMarketSeq;
-    private long _spanshDeepSearchSeq;
+    private long _spanshBodiesSearchSeq;
+    private long _spanshCarriersSearchSeq;
+    private long _discordToggleSeq;
 
     internal async void BtnSearchArdentMarket_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Ardent Market", async () =>
@@ -1025,10 +1121,10 @@ public partial class MainWindow
             string commodity = (ViewInventory.TxtArdentCommodity?.Text ?? "").Trim();
             string mode = (ViewInventory.CmbArdentMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "sell";
             if (ViewInventory.TxtArdentMarketStatus is not null)
-                ViewInventory.TxtArdentMarketStatus.Text = "Ardent Insight...";
+                ViewInventory.TxtArdentMarketStatus.Text = OperationsTranslations.ForLanguage(_uiLanguage)["ardentSearching"];
 
             var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, mode);
-            if (seq != Volatile.Read(ref _ardentMarketSeq))
+            if (seq != Volatile.Read(ref _ardentMarketSeq) || _isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
             if (ViewInventory.TxtArdentMarketStatus is not null)
                 ViewInventory.TxtArdentMarketStatus.Text = msg;
@@ -1044,7 +1140,7 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
         _configService.Current.EnableEdastroDssa = sv.ChkEnableEdastroDssa.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("EDAstro DSSA Toggle");
     }
 
     internal void ChkEnableCanonnUpload_Click(object sender, RoutedEventArgs e)
@@ -1052,26 +1148,34 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
         _configService.Current.EnableCanonnUpload = sv.ChkEnableCanonnUpload.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Canonn Upload Toggle");
     }
 
     internal async void BtnSearchSpanshBodies_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Bodies", async () =>
         {
-            long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
+            long seq = Interlocked.Increment(ref _spanshBodiesSearchSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshBodiesCts);
             string query = (ViewNavigation.TxtSpanshBodyQuery?.Text ?? "").Trim();
             var st = _fileWatcher.State;
             if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                ViewNavigation.TxtSpanshDeepSearchStatus.Text = "Spansh Bodies...";
-            var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos);
-            if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
-                return;
-            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
-            if (ViewNavigation.GridSpanshBodiesSearch is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["spanshBodiesSearching"];
+            try
             {
-                ViewNavigation.GridSpanshBodiesSearch.ItemsSource = ok && results.Count > 0 ? results : null;
-                ViewNavigation.GridSpanshBodiesSearch.Visibility = ok && results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos, ct: ct);
+                if (seq != Volatile.Read(ref _spanshBodiesSearchSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
+                if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+                if (ViewNavigation.GridSpanshBodiesSearch is not null)
+                {
+                    ViewNavigation.GridSpanshBodiesSearch.ItemsSource = ok && results.Count > 0 ? results : null;
+                    ViewNavigation.GridSpanshBodiesSearch.Visibility = ok && results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer bodies search
             }
         });
 
@@ -1080,44 +1184,60 @@ public partial class MainWindow
     internal async void BtnSearchSpanshCarriers_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Carriers", async () =>
         {
-            long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
+            long seq = Interlocked.Increment(ref _spanshCarriersSearchSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshCarriersCts);
             string service = (ViewNavigation.CmbSpanshCarrierService?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Vista Genomics";
             var st = _fileWatcher.State;
             if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                ViewNavigation.TxtSpanshDeepSearchStatus.Text = "Spansh Fleet Carriers...";
-            var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos);
-            if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
-                return;
-            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
-            if (ViewNavigation.GridSupportCarriers is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["spanshCarriersSearching"];
+            try
             {
-                var rows = ok && results.Count > 0
-                    ? results.Select(static r => new SupportCarrierRow(r.Callsign, "—", r.SystemName, r.DistanceDisplay, r.ServicesSummary, "Spansh")).ToList()
-                    : null;
-                ViewNavigation.GridSupportCarriers.ItemsSource = rows;
-                ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+                var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos, ct: ct);
+                if (seq != Volatile.Read(ref _spanshCarriersSearchSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
+                if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+                if (ViewNavigation.GridSupportCarriers is not null)
+                {
+                    var rows = ok && results.Count > 0
+                        ? results.Select(static r => new SupportCarrierRow(r.Callsign, "—", r.SystemName, r.DistanceDisplay, r.ServicesSummary, "Spansh")).ToList()
+                        : null;
+                    ViewNavigation.GridSupportCarriers.ItemsSource = rows;
+                    ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer carrier/DSSA query
             }
         });
 
     internal async void BtnFetchNearestDssa_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("EDAstro DSSA", async () =>
         {
-            long seq = Interlocked.Increment(ref _spanshDeepSearchSeq);
+            long seq = Interlocked.Increment(ref _spanshCarriersSearchSeq);
+            var ct = ResetSpanshQueryToken(ref _spanshCarriersCts);
             if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                ViewNavigation.TxtSpanshDeepSearchStatus.Text = "EDAstro DSSA...";
-            var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync();
-            if (seq != Volatile.Read(ref _spanshDeepSearchSeq))
-                return;
-            if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
-                ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
-            if (ViewNavigation.GridSupportCarriers is not null)
+                ViewNavigation.TxtSpanshDeepSearchStatus.Text = FlightTranslations.ForLanguage(_uiLanguage)["dssaSearching"];
+            try
             {
-                var rows = ok && carriers.Count > 0
-                    ? carriers.Select(static c => new SupportCarrierRow(c.Callsign, c.Name, c.SystemName, c.DistanceDisplay, c.Region, "DSSA")).ToList()
-                    : null;
-                ViewNavigation.GridSupportCarriers.ItemsSource = rows;
-                ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+                var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync(ct: ct);
+                if (seq != Volatile.Read(ref _spanshCarriersSearchSeq) || ct.IsCancellationRequested || _isExplicitExit)
+                    return;
+                if (ViewNavigation.TxtSpanshDeepSearchStatus is not null)
+                    ViewNavigation.TxtSpanshDeepSearchStatus.Text = msg;
+                if (ViewNavigation.GridSupportCarriers is not null)
+                {
+                    var rows = ok && carriers.Count > 0
+                        ? carriers.Select(static c => new SupportCarrierRow(c.Callsign, c.Name, c.SystemName, c.DistanceDisplay, c.Region, "DSSA")).ToList()
+                        : null;
+                    ViewNavigation.GridSupportCarriers.ItemsSource = rows;
+                    ViewNavigation.GridSupportCarriers.Visibility = rows is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer carrier/DSSA query
             }
         });
 
@@ -1125,12 +1245,25 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (_suppressEvents) return;
-        _configService.Current.EnableDiscord = sv.ChkEnableDiscord.IsChecked == true;
-        _configService.Save();
+        bool enabled = sv.ChkEnableDiscord.IsChecked == true;
+        _configService.Current.EnableDiscord = enabled;
+        TrySaveConfig("Discord Toggle");
         UpdateV3IntegrationsVisibility();
-        if (_configService.Current.EnableDiscord)
-            _ = _discord.RefreshPresenceAsync();
+        long seq = Interlocked.Increment(ref _discordToggleSeq);
+        if (enabled)
+        {
+            ObserveBackgroundTask("Discord Enable IPC", RefreshDiscordGuardedAsync(seq));
+        }
         else
+        {
+            _discord.DisconnectIpc();
+        }
+    }
+
+    private async Task RefreshDiscordGuardedAsync(long seq)
+    {
+        await _discord.RefreshPresenceAsync();
+        if (seq != Volatile.Read(ref _discordToggleSeq) && !_configService.Current.EnableDiscord)
             _discord.DisconnectIpc();
     }
 
@@ -1141,15 +1274,17 @@ public partial class MainWindow
         _configService.Current.DiscordWebhookOnElw = sv.ChkDiscordWebhookElw.IsChecked == true;
         _configService.Current.DiscordWebhookOnCarrierJump = sv.ChkDiscordWebhookCarrier.IsChecked == true;
         _configService.Current.DiscordWebhookOnBgsAlert = sv.ChkDiscordWebhookBgs.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Discord Webhook Events");
     }
 
     internal void BtnSaveDiscordWebhook_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv) return;
-        _configService.Current.DiscordWebhookUrl = (sv.TxtDiscordWebhookUrl.Text ?? "").Trim();
-        _configService.Save();
-        SetStatusBarMessage("✓ Discord Webhook URL saved.");
+        string url = (sv.TxtDiscordWebhookUrl.Text ?? "").Trim();
+        _configService.Current.DiscordWebhookUrl = url;
+        _lastSyncedDiscordWebhook = url;
+        if (TrySaveConfig("Discord Webhook URL"))
+            SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["discordWebhookSaved"]}");
     }
 
     internal async void BtnTestDiscordWebhook_Click(object sender, RoutedEventArgs e) =>
@@ -1202,6 +1337,20 @@ public partial class MainWindow
     }
 
     private string _lastServiceHealthSignature = "";
+    private readonly Dictionary<string, string?> _lastReportedExternalServiceErrors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(System.Windows.Media.Color Color, byte Alpha), System.Windows.Media.Brush> _frozenHealthBrushes = new();
+    private readonly System.Threading.SemaphoreSlim _startupSyncGate = new(1, 1);
+
+    private System.Windows.Media.Brush GetFrozenAlphaBrush(System.Windows.Media.Color baseColor, byte alpha)
+    {
+        var key = (baseColor, alpha);
+        if (_frozenHealthBrushes.TryGetValue(key, out var cached))
+            return cached;
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
+        brush.Freeze();
+        _frozenHealthBrushes[key] = brush;
+        return brush;
+    }
 
     private void RefreshServiceHealthUi(bool forceOverlay = false)
     {
@@ -1223,10 +1372,16 @@ public partial class MainWindow
 
         foreach (var svc in items)
         {
-            if (svc.Status == "error")
-                _alertService.ReportExternalServiceError(svc.Name, svc.Detail);
-            else
-                _alertService.ClearExternalServiceError(svc.Name);
+            string? errReason = svc.Status == "error" ? svc.Detail : null;
+            if (!_lastReportedExternalServiceErrors.TryGetValue(svc.Name, out string? prevReason) ||
+                !string.Equals(prevReason, errReason, StringComparison.Ordinal))
+            {
+                _lastReportedExternalServiceErrors[svc.Name] = errReason;
+                if (errReason is not null)
+                    _alertService.ReportExternalServiceError(svc.Name, errReason);
+                else
+                    _alertService.ClearExternalServiceError(svc.Name);
+            }
         }
 
         string sig = $"{_uiLanguage}|{_desktopFontScale:0.00}|{_configService.Current.ThemeAccentHex}|{_configService.Current.ThemeSecondaryHex}|" +
@@ -1249,22 +1404,21 @@ public partial class MainWindow
                  ?? System.Windows.Media.Color.FromRgb(138, 150, 168)
         };
 
-        System.Windows.Media.Brush StatusBorderBrush(string status)
-        {
-            var c = StatusBaseColor(status);
-            return new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(200, c.R, c.G, c.B));
-        }
-
-        System.Windows.Media.Brush StatusFillBrush(string status, byte alpha)
-        {
-            var c = StatusBaseColor(status);
-            return new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(alpha, c.R, c.G, c.B));
-        }
+        System.Windows.Media.Brush StatusBorderBrush(string status) => GetFrozenAlphaBrush(StatusBaseColor(status), 200);
+        System.Windows.Media.Brush StatusFillBrush(string status, byte alpha) => GetFrozenAlphaBrush(StatusBaseColor(status), alpha);
 
         ServiceHealthStrip.Children.Clear();
         var enabled = items.Where(static i => i.Enabled).ToList();
         if (enabled.Count == 0)
         {
+            var offText = new TextBlock
+            {
+                Text = "APIs: OFF",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            offText.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
             var offPill = new Border
             {
                 Background = StatusFillBrush("off", 34),
@@ -1272,14 +1426,7 @@ public partial class MainWindow
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(8, 2, 8, 2),
-                Child = new TextBlock
-                {
-                    Text = "APIs: OFF",
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.SemiBold,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
+                Child = offText
             };
             ServiceHealthStrip.Children.Add(offPill);
         }
@@ -1287,6 +1434,14 @@ public partial class MainWindow
         {
             foreach (var item in enabled)
             {
+                var pillText = new TextBlock
+                {
+                    Text = item.Name,
+                    FontSize = 10,
+                    FontWeight = FontWeights.Bold,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                pillText.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
                 var pill = new Border
                 {
                     Background = StatusFillBrush(item.Status, 58),
@@ -1296,14 +1451,7 @@ public partial class MainWindow
                     Padding = new Thickness(8, 2, 8, 2),
                     Margin = new Thickness(0, 0, 5, 0),
                     ToolTip = $"{item.Name}: {item.Detail}",
-                    Child = new TextBlock
-                    {
-                        Text = item.Name,
-                        Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
-                        FontSize = 10,
-                        FontWeight = FontWeights.Bold,
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
+                    Child = pillText
                 };
                 ServiceHealthStrip.Children.Add(pill);
             }
@@ -1349,23 +1497,25 @@ public partial class MainWindow
                     }
                     ShowStandaloneDetailOverlay(dp["externalService"], serviceSnapshot.Name, svcFields, svcActions);
                 };
-                var stack = new StackPanel();
-                stack.Children.Add(new TextBlock
+                var cardTitle = new TextBlock
                 {
                     Text = item.Name,
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
                     FontWeight = FontWeights.Bold,
                     FontSize = 11.5 * scale
-                });
-                stack.Children.Add(new TextBlock
+                };
+                cardTitle.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
+                var cardDetail = new TextBlock
                 {
                     Text = item.Detail,
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
                     Opacity = 0.85,
                     FontSize = 10.5 * scale,
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 3, 0, 0)
-                });
+                };
+                cardDetail.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
+                var stack = new StackPanel();
+                stack.Children.Add(cardTitle);
+                stack.Children.Add(cardDetail);
                 card.Child = stack;
                 ServiceHealthCardsGrid.Children.Add(card);
             }
@@ -1427,101 +1577,115 @@ public partial class MainWindow
             return;
         }
 
-        var cfg = _configService.Current;
-        var s = _fileWatcher.State;
-        var tasks = new List<Task>();
-
-        if (cfg.EnableFrontierCapi && _frontierCapi.IsConnected)
-            tasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: s.Docked));
-
-        if (cfg.EnableEliteBgsWatchlist)
-            tasks.Add(_eliteBgsWatchlist.RefreshAsync());
-
-        if (cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
-        {
-            tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem));
-            tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem));
-        }
-
-        if (cfg.EnableInaraSync)
-        {
-            tasks.Add(_communitySync.FetchInaraCommanderProfileAsync());
-            if (s.CommunityGoals.Count == 0)
-                tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync());
-            if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
-                tasks.Add(_communitySync.SyncCommanderAsync());
-        }
-
-        if (cfg.EnableEdastroDssa)
-            tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos));
-
-        if (cfg.EnableDiscord)
-            tasks.Add(_discord.RefreshPresenceAsync());
-
-        tasks.Add(_galnetService.RefreshAsync(_uiLanguage));
-
-        if (!forceOverlay && cfg.EnableAutoUpdateCheck)
-            tasks.Add(CheckForUpdatesInBackgroundAsync(manualTrigger: false));
-
-        if (tasks.Count > 0)
-        {
-            try
-            {
-                await Task.WhenAll(tasks);
-            }
-            catch
-            {
-                // Individual service tasks handle and report their own status
-            }
-        }
-
-        if (shutdownToken.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
+        if (!await _startupSyncGate.WaitAsync(forceOverlay ? 30000 : 0, shutdownToken))
             return;
-
-        RefreshServiceHealthUi(forceOverlay: forceOverlay);
-
-        // Single automatic delayed retry (15 s) for any enabled service that failed or stayed empty on startup
-        if (allowDelayedRetry && !_startupRetryScheduled && HttpClientHeaderDefaults.TestHttpHandlerFactory is null)
+        try
         {
-            var postState = _fileWatcher.State;
-            bool missingFrontier = cfg.EnableFrontierCapi && _frontierCapi.IsConnected && !_frontierCapi.HasSyncedFleetCarrier;
-            bool missingEdsm = cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(postState.CurrentSystem) && postState.CurrentSystem != "---" && postState.EdsmDiscoveryIntel is null;
-            bool missingInara = cfg.EnableInaraSync && postState.InaraProfile is null;
-            bool missingBgs = cfg.EnableEliteBgsWatchlist && postState.WatchedBgsFactions.Count == 0;
-            bool missingGalnet = _galnetService.Articles.Count == 0;
+            if (shutdownToken.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
 
-            if (missingFrontier || missingEdsm || missingInara || missingBgs || missingGalnet)
+            var cfg = _configService.Current;
+            var s = _fileWatcher.State;
+            var tasks = new List<Task>();
+
+            if (cfg.EnableFrontierCapi && _frontierCapi.IsConnected)
+                tasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: s.Docked));
+
+            if (cfg.EnableEliteBgsWatchlist)
+                tasks.Add(_eliteBgsWatchlist.RefreshAsync());
+
+            if (cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
             {
-                _startupRetryScheduled = true;
-                ObserveBackgroundTask("Delayed Integrations Retry", Task.Run(async () =>
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(15), shutdownToken).ConfigureAwait(false);
-                    if (shutdownToken.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
-                        return;
-                    var retryTasks = new List<Task>();
-                    var latest = _fileWatcher.State;
-                    if (cfg.EnableFrontierCapi && _frontierCapi.IsConnected && !_frontierCapi.HasSyncedFleetCarrier)
-                        retryTasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: latest.Docked));
-                    if (cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(latest.CurrentSystem) && latest.CurrentSystem != "---" && latest.EdsmDiscoveryIntel is null)
-                    {
-                        retryTasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(latest.CurrentSystem));
-                        retryTasks.Add(_communitySync.FetchEdsmSystemIntelAsync(latest.CurrentSystem));
-                    }
-                    if (cfg.EnableInaraSync && latest.InaraProfile is null)
-                        retryTasks.Add(_communitySync.FetchInaraCommanderProfileAsync());
-                    if (cfg.EnableEliteBgsWatchlist && latest.WatchedBgsFactions.Count == 0)
-                        retryTasks.Add(_eliteBgsWatchlist.RefreshAsync());
-                    if (_galnetService.Articles.Count == 0)
-                        retryTasks.Add(_galnetService.RefreshAsync(_uiLanguage));
-
-                    if (retryTasks.Count > 0)
-                    {
-                        try { await Task.WhenAll(retryTasks).ConfigureAwait(false); } catch { }
-                        if (!shutdownToken.IsCancellationRequested && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
-                            await Dispatcher.InvokeAsync(() => RefreshServiceHealthUi(forceOverlay: false));
-                    }
-                }, shutdownToken));
+                tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem));
+                tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem));
             }
+
+            if (cfg.EnableInaraSync)
+            {
+                tasks.Add(_communitySync.FetchInaraCommanderProfileAsync());
+                if (s.CommunityGoals.Count == 0)
+                    tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync());
+                if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
+                    tasks.Add(_communitySync.SyncCommanderAsync());
+            }
+
+            if (cfg.EnableEdastroDssa)
+                tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos));
+
+            if (cfg.EnableDiscord)
+                tasks.Add(_discord.RefreshPresenceAsync());
+
+            tasks.Add(_galnetService.RefreshAsync(_uiLanguage));
+
+            if (!forceOverlay && cfg.EnableAutoUpdateCheck)
+                tasks.Add(CheckForUpdatesInBackgroundAsync(manualTrigger: false));
+
+            if (tasks.Count > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(tasks);
+                }
+                catch
+                {
+                    // Individual service tasks handle and report their own status
+                }
+            }
+
+            if (shutdownToken.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+
+            RefreshServiceHealthUi(forceOverlay: forceOverlay);
+
+            // Single automatic delayed retry (15 s) for any enabled service that failed or stayed empty on startup
+            if (allowDelayedRetry && !_startupRetryScheduled && HttpClientHeaderDefaults.TestHttpHandlerFactory is null)
+            {
+                var postState = _fileWatcher.State;
+                bool missingFrontier = cfg.EnableFrontierCapi && _frontierCapi.IsConnected && !_frontierCapi.HasSyncedFleetCarrier;
+                bool missingEdsm = cfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(postState.CurrentSystem) && postState.CurrentSystem != "---" && postState.EdsmDiscoveryIntel is null;
+                bool missingInara = cfg.EnableInaraSync && postState.InaraProfile is null;
+                bool missingBgs = cfg.EnableEliteBgsWatchlist && postState.WatchedBgsFactions.Count == 0;
+                bool missingGalnet = _galnetService.Articles.Count == 0;
+
+                if (missingFrontier || missingEdsm || missingInara || missingBgs || missingGalnet)
+                {
+                    _startupRetryScheduled = true;
+                    ObserveBackgroundTask("Delayed Integrations Retry", Task.Run(async () =>
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(15), shutdownToken).ConfigureAwait(false);
+                        if (shutdownToken.IsCancellationRequested || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                            return;
+                        var latestCfg = _configService.Current;
+                        string latestLang = _uiLanguage;
+                        var retryTasks = new List<Task>();
+                        var latest = _fileWatcher.State;
+                        if (latestCfg.EnableFrontierCapi && _frontierCapi.IsConnected && !_frontierCapi.HasSyncedFleetCarrier)
+                            retryTasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: latest.Docked));
+                        if (latestCfg.EnableEdsmSync && !string.IsNullOrWhiteSpace(latest.CurrentSystem) && latest.CurrentSystem != "---" && latest.EdsmDiscoveryIntel is null)
+                        {
+                            retryTasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(latest.CurrentSystem));
+                            retryTasks.Add(_communitySync.FetchEdsmSystemIntelAsync(latest.CurrentSystem));
+                        }
+                        if (latestCfg.EnableInaraSync && latest.InaraProfile is null)
+                            retryTasks.Add(_communitySync.FetchInaraCommanderProfileAsync());
+                        if (latestCfg.EnableEliteBgsWatchlist && latest.WatchedBgsFactions.Count == 0)
+                            retryTasks.Add(_eliteBgsWatchlist.RefreshAsync());
+                        if (_galnetService.Articles.Count == 0)
+                            retryTasks.Add(_galnetService.RefreshAsync(latestLang));
+
+                        if (retryTasks.Count > 0)
+                        {
+                            try { await Task.WhenAll(retryTasks).ConfigureAwait(false); } catch { }
+                            if (!shutdownToken.IsCancellationRequested && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                                BeginUiDispatch(() => RefreshServiceHealthUi(forceOverlay: false));
+                        }
+                    }, shutdownToken));
+                }
+            }
+        }
+        finally
+        {
+            try { _startupSyncGate.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -1536,27 +1700,46 @@ public partial class MainWindow
         if (sv.BtnTrustWebCertificate is null || _webServer is null)
             return;
 
+        var sText = SettingsTranslations.ForLanguage(_uiLanguage);
         if (!_webServer.IsRunning)
         {
             sv.BtnTrustWebCertificate.IsEnabled = false;
-            sv.BtnTrustWebCertificate.Content = "🔒 Trust HTTPS Cert (PWA)";
+            sv.BtnTrustWebCertificate.Content = sText["webTrustCertBtn"];
             return;
         }
 
         sv.BtnTrustWebCertificate.IsEnabled = true;
         bool trusted = _webServer.IsCertificateTrusted;
-        sv.BtnTrustWebCertificate.Content = trusted ? "🔓 Remove Trusted HTTPS Cert" : "🔒 Trust HTTPS Cert (PWA)";
+        sv.BtnTrustWebCertificate.Content = trusted ? sText["webUntrustCertBtn"] : sText["webTrustCertBtn"];
     }
 
     internal async void BtnTrustWebCertificate_Click(object sender, RoutedEventArgs e) =>
-        await RunUiAsync("Trust HTTPS Certificate", () =>
+        await RunUiAsync("Trust HTTPS Certificate", async () =>
         {
-            bool ok = _webServer.IsCertificateTrusted
-                ? _webServer.TryUntrustCertificate(out string msg)
-                : _webServer.TryTrustCertificate(out msg);
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
-            RefreshWebCertificateTrustUi();
-            return Task.CompletedTask;
+            if (_settingsView is not { } sv || sv.BtnTrustWebCertificate is null)
+                return;
+
+            sv.BtnTrustWebCertificate.IsEnabled = false;
+            try
+            {
+                bool wasTrusted = _webServer.IsCertificateTrusted;
+                var (ok, msg) = await Task.Run(() =>
+                {
+                    bool result = wasTrusted
+                        ? _webServer.TryUntrustCertificate(out string m)
+                        : _webServer.TryTrustCertificate(out m);
+                    return (result, m);
+                }, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+                RefreshWebServerUi();
+            }
+            finally
+            {
+                if (_settingsView is { } svPost && svPost.BtnTrustWebCertificate is not null)
+                    svPost.BtnTrustWebCertificate.IsEnabled = _webServer.IsRunning;
+            }
         });
 
 }

@@ -20,6 +20,9 @@ config.json.bak
 web-certificate.dat
 frontier_capi.dat
 *.cer
+*.pfx
+*.pem
+*.key
 unhandled_events.jsonl
 galpedia_cache.json
 Spansh/

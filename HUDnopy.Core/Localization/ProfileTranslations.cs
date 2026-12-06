@@ -31,12 +31,12 @@ internal static class ProfileTranslations
 
     public static ProfileValueView Present(ProfileValueItem item, string language)
     {
-        string resolvedLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        string resolvedLang = LanguageCatalog.ResolveOrDefault(language);
         var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
         var fields = DictionaryTranslationCatalog.GetOrFallback(FieldCatalog, resolvedLang);
         string category = text.TryGetValue(item.CategoryKey, out var translated) ? translated : item.Category;
         string value = item.BooleanValue.HasValue ? text[item.BooleanValue.Value ? "yes" : "no"] :
-            item.IsNumber ? item.Value.Replace(".", CultureInfo.GetCultureInfo(resolvedLang).NumberFormat.NumberDecimalSeparator, StringComparison.Ordinal) :
+            item.IsNumber ? item.Value.Replace(".", LanguageCatalog.GetCulture(resolvedLang).NumberFormat.NumberDecimalSeparator, StringComparison.Ordinal) :
             item.Value;
         string name = item.CategoryKey is "Rank" or "Progress" or "Reputation" or "Statistics"
             ? string.Join(" / ", item.Name.Split(" / ").Select(part => TranslateField(part, fields)))

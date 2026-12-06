@@ -14,8 +14,8 @@
 
 ### Option 1 — Official Windows Releases
 Download from [GitHub Releases](https://github.com/AlonsoLP/HUDnopy/releases/latest):
-- **Per-User Installer (`HUDnopy-v0.6.0-Setup.exe`):** Built with Inno Setup 6 (`PrivilegesRequired=lowest`), installs per-user under `%LocalAppData%\Programs\HUDnopy` with no admin/UAC prompt, creates Start Menu and optional Desktop icons, preserves `config.json` across upgrades, and removes transient runtime artifacts (`web-certificate.dat`, `unhandled_events.jsonl`, `*.tmp`) on uninstall.
-- **Portable Archive (`HUDnopy-v0.6.0-win-x64-portable.zip`):** Self-contained Windows x64 ReadyToRun archive; extract to any writable folder and launch `HUDnopy.exe`.
+- **Per-User Installer (`HUDnopy-v0.7.0-Setup.exe`):** Built with Inno Setup 6 (`PrivilegesRequired=lowest`, `MinVersion=10.0.14393`, single-instance `AppMutex`), installs per-user under `%LocalAppData%\Programs\HUDnopy` with no admin/UAC prompt, creates Start Menu and optional Desktop icons, cleans obsolete binaries/`Web/` files cleanly across upgrades (`[InstallDelete]`) while preserving `config.json*` and paired `web-certificate.dat`, and optionally prompts to remove personal data on interactive uninstall.
+- **Portable Archive (`HUDnopy-v0.7.0-win-x64-portable.zip`):** Self-contained Windows x64 ReadyToRun archive; extract to any writable folder and launch `HUDnopy.exe`.
 - *(Windows SmartScreen note)* Because open-source builds are unsigned, Windows SmartScreen may show an initial prompt (**More info → Run anyway**). Verify integrity anytime with `SHA256SUMS.txt` attached to each release.
 
 ### Option 2 — Build & Test from Source
@@ -25,7 +25,7 @@ cd HUDnopy
 dotnet run --project HUDnopy.csproj
 ```
 
-To produce a Release build and execute all **48 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
+To produce a Release build and execute all **50 automated test suites** (`HUDnopy.Tests`, zero third-party test framework dependencies):
 ```powershell
 dotnet build HUDnopy.csproj -c Release
 dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
@@ -42,7 +42,7 @@ HUDnopy probes directory write access using a GUID-unique test file (`ConfigServ
 | `config.json` / `config.json.bak` | App settings, alerts, Deck tabs, themes & API settings | Atomic `.tmp` + `File.Move`; **third-party API keys & Discord Webhook URL encrypted at rest via Windows DPAPI** (`dpapi:<base64>`, fail-closed on encryption error) |
 | `frontier_capi.dat` | Frontier cAPI OAuth 2.0 + PKCE access/refresh tokens | **Windows DPAPI** (`CurrentUser`) encrypted binary; plaintext byte buffers zeroed immediately after save/load |
 | `web-certificate.dat` | Self-signed RSA-2048 HTTPS certificate for Web HUD & PWA | Serialized creation under `CertCacheLock`, atomic `.tmp` write, `UserKeySet` disposal cleanup |
-| `logs/hudnopy-YYYY-MM-DD.log` | Sanitized daily diagnostic logs & Support ZIPs | Always written under `%LocalAppData%\HUDnopy\logs\` (30-day rolling pruning) |
+| `logs/hudnopy-YYYY-MM-DD.log` | Sanitized daily diagnostic logs & Support ZIPs | Always written under `%LocalAppData%\HUDnopy\logs\` (7-day rolling pruning, up to 3 × 5 MB parts/day) |
 | `cache/galpedia.json` | Optional Galpedia Wikipedia/station cache | `%LocalAppData%\HUDnopy\cache\` (atomic write, HTTPS-allowlist checked on load) |
 | `piper/` & `whisper/` | Optional offline Piper Neural TTS & Whisper STT engines/models | App directory or `%LocalAppData%\HUDnopy\` |
 | `sounds/` | Optional user custom alert audio folders | Scanned for the 8 NAudio-supported extensions |
@@ -67,17 +67,17 @@ On first launch (`HasCompletedFirstRunWizard == false`), HUDnopy opens a 4-step 
 
 ### 7 Built-In HUD Theme Presets (**Settings → Appearance & window → Theme**)
 
-| Preset Name *(ES / Catalog)* | Primary Accent (`HudAccentBrush`) | Secondary Accent (`HudSecondaryBrush`) |
+| Preset Name | Primary Accent (`HudAccentBrush`) | Secondary Accent (`HudSecondaryBrush`) |
 | --- | --- | --- |
-| **Classic HUD Orange** *(Naranja HUD (Clásico))* | `#FF7100` | `#FFB300` |
-| **Deep Amber** *(Ámbar Profundo)* | `#FF9800` | `#FFD54F` |
-| **Imperial Cyan** *(Cian Imperial)* | `#00E5FF` | `#80D8FF` |
-| **Federation Blue** *(Azul Federación)* | `#2979FF` | `#82B1FF` |
-| **Alliance Green** *(Verde Alianza)* | `#00E676` | `#69F0AE` |
-| **Tactical Alert Red** *(Rojo Alerta Táctica)* | `#FF1744` | `#FF8A80` |
-| **Guardian Violet** *(Violeta Guardian)* | `#D500F9` | `#EA80FC` |
+| **Classic HUD Orange** | `#FF7100` | `#FFB300` |
+| **Deep Amber** | `#FF9800` | `#FFD54F` |
+| **Imperial Cyan** | `#00E5FF` | `#80D8FF` |
+| **Federation Blue** | `#2979FF` | `#82B1FF` |
+| **Alliance Green** | `#00E676` | `#69F0AE` |
+| **Tactical Alert Red** | `#FF1744` | `#FF8A80` |
+| **Guardian Violet** | `#D500F9` | `#EA80FC` |
 
-You can also customize **Primary** and **Secondary** hex colors manually (using a native color picker with `#RRGGBB` input validation) or tune **Desktop HUD Font Scale** seamlessly via **`Ctrl + Mouse Wheel`** or the Appearance slider. Whenever a hidden sub-tab or collapsible Settings accordion is expanded (`ScheduleDesktopFontScale`), HUDnopy syncs the active zoom scale automatically without double-scaling inherited text.
+You can also customize **Primary** and **Secondary** hex colors manually (using a native color picker with `#RRGGBB` input validation) or tune **Desktop HUD Font Scale** seamlessly (`50–200%`, `5%` steps) via **`Ctrl + Mouse Wheel`** or the Appearance slider. Third-party API keys and Discord webhook URLs in Desktop Settings are protected by `SecretInputBox` masked inputs with an explicit reveal toggle. Whenever a hidden sub-tab or collapsible Settings accordion is expanded (`ScheduleDesktopFontScale`), HUDnopy syncs the active zoom scale automatically without double-scaling inherited text.
 
 ### Automatic Game HUD / EDHM Color Import (`GameHudThemeImportService`)
 Clicking **Import Game HUD Theme** searches these 4 real game configuration paths in priority order (skipping unmodified identity orange XML matrices and enforcing a perceptual luminance floor `>= 0.14` for readability):
@@ -92,6 +92,6 @@ Clicking **Import Game HUD Theme** searches these 4 real game configuration path
 
 - **Touchscreen Ergonomics Everywhere:** All interactive buttons, combo boxes, steppers (`40×40 px`), expanders (`MinHeight="40"`), and text boxes (`MinHeight="38"`+ across Desktop WPF and `>= 38px` in Web HUD) are sized for fingers and touch displays.
 - **`InputConstraint` Validation:** Numeric fields, `#RRGGBB` hex inputs, URLs, coordinates, and search boxes reject invalid characters/formats cleanly across paste, drag-and-drop (preserving `IsReadOnly` and undo stacks), and IME composition.
-- **Holographic `Settings → About`:** Displays the animated `HUDnopy.png` orbital emblem (`24 FPS`, automatically stopped when not visible for 0% idle CPU/GPU usage), an instant **`✨ Visual effects`** toggle (`EnableUiVisualEffects`), a clickable **`v0.6.0`** badge opening GitHub Releases, an opt-in **Update Checker**, **Copy System Info**, and 3 collapsible info accordions (*Ecosystem*, *Environment & Tech Stack*, *License & Legal*).
+- **Holographic `Settings → About`:** Displays the animated `HUDnopy.png` orbital emblem (`24 FPS`, automatically stopped when not visible for 0% idle CPU/GPU usage), an instant **`✨ Visual effects`** toggle (`EnableUiVisualEffects`), a clickable **`v0.7.0`** badge opening GitHub Releases, an opt-in **Update Checker**, **Copy System Info**, and 3 collapsible info accordions (*Ecosystem*, *Environment & Tech Stack*, *License & Legal*).
 
 > Next: explore every view and clickable element in **[Cockpit UI & Navigation Guide](Cockpit-UI-Guide.md)**.

@@ -10,9 +10,12 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
@@ -41,6 +44,8 @@ public sealed class FirstRunWizardWindow : Window
     private int _stepIndex;
     private bool _importedGameTheme;
     private readonly Func<(string? Accent, string? Secondary)>? _importedThemeGetter;
+    private readonly DispatcherTimer _pathCheckTimer;
+    private int _pathCheckSeq;
 
     public FirstRunWizardWindow(ConfigService configService, Window? owner = null, WebServerService? webServer = null)
     {
@@ -49,12 +54,12 @@ public sealed class FirstRunWizardWindow : Window
         if (owner is not null) Owner = owner;
 
         Title = $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} — Setup Wizard";
-        Width = 600;
-        Height = 470;
-        MinWidth = 520;
-        MinHeight = 420;
+        Width = 620;
+        Height = 500;
+        MinWidth = 560;
+        MinHeight = 460;
         WindowStartupLocation = owner is not null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen;
-        ResizeMode = ResizeMode.NoResize;
+        ResizeMode = ResizeMode.CanResizeWithGrip;
         SetResourceReference(BackgroundProperty, "HudBgBrush");
         SetResourceReference(ForegroundProperty, "HudTextBrush");
 
@@ -115,19 +120,43 @@ public sealed class FirstRunWizardWindow : Window
         // Step 2: Elite Dangerous paths with native FolderBrowserDialog pickers
         _txtJournal = MakeTextBox(_configService.Current.JournalFolderPath);
         _txtBinds = MakeTextBox(_configService.Current.BindingsFolderPath);
-        var lblJournal = MakeMutedLabel("");
-        var lblBinds = MakeMutedLabel("");
-        void RefreshPathStatus()
+        var lblJournal = MakeMutedLabel("Elite Dangerous Journal folder (Checking...):");
+        var lblBinds = MakeMutedLabel("Bindings folder (Checking...):");
+        async Task RefreshPathStatusAsync()
         {
-            lblJournal.Text = $"Elite Dangerous Journal folder ({(Directory.Exists(_txtJournal.Text.Trim()) ? "✓ Detected" : "⚠ Folder not found yet")}):";
-            lblBinds.Text = $"Bindings folder ({(Directory.Exists(_txtBinds.Text.Trim()) ? "✓ Detected" : "⚠ Folder not found yet")}):";
+            int seq = Interlocked.Increment(ref _pathCheckSeq);
+            string jPath = _txtJournal.Text.Trim();
+            string bPath = _txtBinds.Text.Trim();
+            (bool jOk, bool bOk) = await Task.Run(() =>
+                (!string.IsNullOrWhiteSpace(jPath) && Directory.Exists(jPath),
+                 !string.IsNullOrWhiteSpace(bPath) && Directory.Exists(bPath)));
+            if (seq != Volatile.Read(ref _pathCheckSeq))
+                return;
+            lblJournal.Text = $"Elite Dangerous Journal folder ({(jOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
+            lblBinds.Text = $"Bindings folder ({(bOk ? "✓ Detected" : "⚠ Folder not found yet")}):";
         }
-        _txtJournal.TextChanged += (_, _) => RefreshPathStatus();
-        _txtBinds.TextChanged += (_, _) => RefreshPathStatus();
-        RefreshPathStatus();
+        _pathCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _pathCheckTimer.Tick += (_, _) =>
+        {
+            _pathCheckTimer.Stop();
+            _ = RefreshPathStatusAsync();
+        };
+        Closed += (_, _) =>
+        {
+            _pathCheckTimer.Stop();
+            Interlocked.Increment(ref _pathCheckSeq);
+        };
+        void SchedulePathCheck()
+        {
+            _pathCheckTimer.Stop();
+            _pathCheckTimer.Start();
+        }
+        _txtJournal.TextChanged += (_, _) => SchedulePathCheck();
+        _txtBinds.TextChanged += (_, _) => SchedulePathCheck();
+        _ = RefreshPathStatusAsync();
 
-        var journalRow = BuildFolderPickerRow(_txtJournal, "Select Elite Dangerous Journal folder", RefreshPathStatus);
-        var bindsRow = BuildFolderPickerRow(_txtBinds, "Select Elite Dangerous Bindings folder", RefreshPathStatus);
+        var journalRow = BuildFolderPickerRow(_txtJournal, "Select Elite Dangerous Journal folder", () => _ = RefreshPathStatusAsync());
+        var bindsRow = BuildFolderPickerRow(_txtBinds, "Select Elite Dangerous Bindings folder", () => _ = RefreshPathStatusAsync());
 
         var step2 = new StackPanel();
         step2.Children.Add(lblJournal);
@@ -139,17 +168,31 @@ public sealed class FirstRunWizardWindow : Window
         _cmbTheme = new System.Windows.Controls.ComboBox
         {
             MinHeight = 38,
-            Width = 260,
+            Width = 280,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Left
         };
-        int matchedPresetIdx = 0;
+        int matchedPresetIdx = -1;
         for (int i = 0; i < ConfigService.Presets.Count; i++)
         {
             var preset = ConfigService.Presets[i];
-            _cmbTheme.Items.Add(new ComboBoxItem { Content = preset.Name, Tag = preset });
-            if (string.Equals(preset.AccentHex, _configService.Current.ThemeAccentHex, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(preset.AccentHex, _configService.Current.ThemeAccentHex, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(preset.SecondaryHex, _configService.Current.ThemeSecondaryHex, StringComparison.OrdinalIgnoreCase))
+            {
                 matchedPresetIdx = i;
+                break;
+            }
         }
+        if (matchedPresetIdx < 0)
+        {
+            _cmbTheme.Items.Add(new ComboBoxItem
+            {
+                Content = $"Custom ({_configService.Current.ThemeAccentHex} / {_configService.Current.ThemeSecondaryHex})",
+                Tag = null
+            });
+            matchedPresetIdx = 0;
+        }
+        foreach (var preset in ConfigService.Presets)
+            _cmbTheme.Items.Add(new ComboBoxItem { Content = preset.Name, Tag = preset });
         _cmbTheme.SelectedIndex = matchedPresetIdx;
         string? importedAccentHex = null;
         string? importedSecondaryHex = null;
@@ -180,13 +223,10 @@ public sealed class FirstRunWizardWindow : Window
             }
         };
         _importedThemeGetter = () => (importedAccentHex, importedSecondaryHex);
-        _chkWebHud = new System.Windows.Controls.CheckBox
-        {
-            Content = "Auto-start embedded Web HUD server (for tablet / second monitor)",
-            IsChecked = _configService.Current.AutoStartWebServer,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
-        _chkWebHud.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        _chkWebHud = MakeCheckBox(
+            "Auto-start embedded Web HUD server (for tablet / second monitor)",
+            _configService.Current.AutoStartWebServer,
+            new Thickness(0, 12, 0, 0));
 
         var txtCertStatus = MakeMutedLabel("");
         var btnTrustCert = new System.Windows.Controls.Button
@@ -198,7 +238,7 @@ public sealed class FirstRunWizardWindow : Window
             Margin = new Thickness(0, 8, 0, 2)
         };
         btnTrustCert.SetResourceReference(StyleProperty, "HudButtonStyle");
-        void RefreshWizardCertUi()
+        void RefreshWizardCertUi(bool updateStatusText = true)
         {
             bool trusted;
             if (_webServer is { IsRunning: true })
@@ -209,12 +249,8 @@ public sealed class FirstRunWizardWindow : Window
             {
                 try
                 {
-                    var allAddresses = WebServerService.GetNetworkInterfaces()
-                        .SelectMany(static item => item.Addresses)
-                        .Distinct()
-                        .ToArray();
-                    var existingCert = WebHttpsCertificate.LoadOrCreate(allAddresses);
-                    trusted = WebHttpsCertificate.IsTrustedInCurrentUserRoot(existingCert);
+                    using var existingCert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating();
+                    trusted = existingCert is not null && WebHttpsCertificate.IsTrustedInCurrentUserRoot(existingCert);
                 }
                 catch
                 {
@@ -226,7 +262,7 @@ public sealed class FirstRunWizardWindow : Window
                 trusted = false;
             }
             btnTrustCert.Content = trusted ? "🔓 Remove Trusted HTTPS Cert" : "🔒 Trust HTTPS Cert (PWA)";
-            if (trusted)
+            if (updateStatusText && trusted)
                 txtCertStatus.Text = "✓ Local HTTPS certificate is trusted in Windows (PWA ready).";
         }
         RefreshWizardCertUi();
@@ -254,7 +290,7 @@ public sealed class FirstRunWizardWindow : Window
                         : WebHttpsCertificate.TrustInCurrentUserRoot(cert, out msg);
                 }
                 txtCertStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
-                RefreshWizardCertUi();
+                RefreshWizardCertUi(updateStatusText: false);
             }
             catch (Exception ex)
             {
@@ -265,20 +301,14 @@ public sealed class FirstRunWizardWindow : Window
         var step3 = BuildStepPanel("Choose a cockpit HUD theme or import your in-game colors:", _cmbTheme, btnImportGame, _txtThemeImportStatus, _chkWebHud, btnTrustCert, txtCertStatus);
 
         // Step 4: Optional AI & Updates (100% opt-in)
-        _chkAiCopilot = new System.Windows.Controls.CheckBox
-        {
-            Content = "Enable COVAS AI Copilot (configure Ollama/Gemini/OpenAI later in Settings)",
-            IsChecked = _configService.Current.EnableAiCopilot,
-            Margin = new Thickness(0, 8, 0, 8)
-        };
-        _chkAiCopilot.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        _chkUpdateCheck = new System.Windows.Controls.CheckBox
-        {
-            Content = "Check GitHub Releases on startup for new HUDnopy versions (opt-in)",
-            IsChecked = _configService.Current.EnableAutoUpdateCheck,
-            Margin = new Thickness(0, 4, 0, 0)
-        };
-        _chkUpdateCheck.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        _chkAiCopilot = MakeCheckBox(
+            "Enable COVAS AI Copilot (configure Ollama/Gemini/OpenAI later in Settings)",
+            _configService.Current.EnableAiCopilot,
+            new Thickness(0, 8, 0, 8));
+        _chkUpdateCheck = MakeCheckBox(
+            "Check GitHub Releases on startup for new HUDnopy versions (opt-in)",
+            _configService.Current.EnableAutoUpdateCheck,
+            new Thickness(0, 4, 0, 0));
         var step4 = BuildStepPanel(
             "All external integrations (Spansh, EDSM, Inara, Frontier cAPI, Discord, AI) are strictly opt-in and can be toggled anytime in Settings:",
             _chkAiCopilot, _chkUpdateCheck);
@@ -286,7 +316,14 @@ public sealed class FirstRunWizardWindow : Window
         _steps = [step1, step2, step3, step4];
         var bodyHost = new Grid();
         foreach (var s in _steps) bodyHost.Children.Add(s);
-        root.Children.Add(bodyHost);
+        var bodyScroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            PanningMode = PanningMode.VerticalOnly,
+            Content = bodyHost
+        };
+        root.Children.Add(bodyScroll);
 
         Content = root;
         ShowStep(0);
@@ -350,7 +387,26 @@ public sealed class FirstRunWizardWindow : Window
             AppDiagnosticsLogger.Warn("Wizard", $"Failed to save wizard configuration: {ex.Message}");
         }
         DialogResult = true;
-        Close();
+    }
+
+    private static System.Windows.Controls.CheckBox MakeCheckBox(string label, bool isChecked, Thickness margin)
+    {
+        var tb = new TextBlock
+        {
+            Text = label,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var cb = new System.Windows.Controls.CheckBox
+        {
+            Content = tb,
+            IsChecked = isChecked,
+            MinHeight = 38,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = margin
+        };
+        cb.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        return cb;
     }
 
     private static StackPanel BuildStepPanel(string intro, params UIElement[] controls)
@@ -375,9 +431,9 @@ public sealed class FirstRunWizardWindow : Window
             Text = initial ?? "",
             MinHeight = 38,
             Padding = new Thickness(8, 5, 8, 5),
-            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(8, 10, 14)),
             VerticalContentAlignment = VerticalAlignment.Center
         };
+        tb.SetResourceReference(BackgroundProperty, "HudBgBrush");
         tb.SetResourceReference(ForegroundProperty, "HudTextBrush");
         tb.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         return tb;

@@ -98,6 +98,51 @@ public partial class MainWindow : Window
     private MenuItem? _trayItemReload;
     private MenuItem? _trayItemExit;
     private Action<AppConfig>? _configChangedHandler;
+    private readonly List<Action> _serviceUnsubscribers = new();
+
+    private void TrackUnsubscribe(Action unsubscribe) => _serviceUnsubscribers.Add(unsubscribe);
+
+    private bool TrySetClipboardText(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                System.Windows.Clipboard.SetText(text);
+                return true;
+            }
+            catch (System.Runtime.InteropServices.COMException ex) when (attempt < 2)
+            {
+                AppDiagnosticsLogger.Warn("Clipboard", $"Clipboard busy on attempt {attempt + 1}: {ex.Message}");
+                System.Threading.Thread.Sleep(25);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("Clipboard", $"Failed to copy text to clipboard: {ex.Message}");
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private bool TrySaveConfig(string context)
+    {
+        try
+        {
+            _configService.Save();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Config", $"Failed to save configuration ({context}): {ex.Message}");
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                SetStatusBarMessage($"⚠ {ex.Message}");
+            return false;
+        }
+    }
 
     private void BeginUiDispatch(Action action)
     {
@@ -142,7 +187,7 @@ public partial class MainWindow : Window
     private string? _alertToastId;
 
     private WpfTrayIcon? _trayIcon;
-    private bool _isExplicitExit = false;
+    private volatile bool _isExplicitExit;
     private bool _trayBalloonShown = false;
     private bool _suppressEvents = false;
     private bool _refreshingVpnInterfaces;
@@ -176,6 +221,7 @@ public partial class MainWindow : Window
 
     private SettingsView? _settingsView;
     internal bool IsSettingsViewLoaded => _settingsView is not null;
+    internal SettingsView? SettingsViewForSmokeTest => _settingsView;
     internal void OpenSettingsViewForSmokeTest() => SwitchView(7);
     internal void SelectViewForSmokeTest(int index) => SwitchView(index);
 
@@ -199,6 +245,7 @@ public partial class MainWindow : Window
         RefreshDiagnosticIssuesUi();
         RefreshAudioMixerUi();
         RefreshAiMemoryPreview();
+        ApplyPendingUpdateReleaseUi(sv);
         sv.ApplyControlWidths(_desktopFontScale);
         Dispatcher.BeginInvoke(
             new Action(() =>
@@ -250,44 +297,152 @@ public partial class MainWindow : Window
         AddHandler(System.Windows.Controls.Expander.CollapsedEvent, new RoutedEventHandler(OnExpanderCollapsed));
 
         if (ViewNavigation.SystemMapControl is not null)
+        {
             ViewNavigation.SystemMapControl.BodySelected += OnSystemMapBodySelected;
+            TrackUnsubscribe(() =>
+            {
+                if (ViewNavigation.SystemMapControl is not null)
+                    ViewNavigation.SystemMapControl.BodySelected -= OnSystemMapBodySelected;
+            });
+        }
         AddHandler(DataGridRow.MouseLeftButtonUpEvent, new System.Windows.Input.MouseButtonEventHandler(OnAnyDataGridRowTapped), handledEventsToo: true);
         InitializeTrayIcon();
-        _alertSpeechService.SpeechFailed += message => BeginUiDispatch(() => SetStatusBarMessage($"⚠ {message}"));
-        _alertSpeechService.SpeakingStateChanged += speaking => BeginUiDispatch(() => UpdateAiAudioVisualizer(speaking));
-        _communitySync.SyncStatusChanged += () => BeginUiDispatch(RefreshCommunitySyncStatus);
-        _communitySync.EdsmSystemIntelUpdated += intel => BeginUiDispatch(() => ApplyEdsmSystemIntel(intel));
-        _communitySync.EdsmDiscoveryUpdated += intel => BeginUiDispatch(() => ApplyEdsmDiscoveryIntel(intel));
-        _frontierCapi.StatusChanged += () => BeginUiDispatch(RefreshFrontierCapiUi);
-        _galaxyStatus.StatusUpdated += snap => BeginUiDispatch(() => UpdateGalaxyStatusUi(snap));
-        _galnetService.ArticlesUpdated += () => BeginUiDispatch(RefreshGalnetUi);
-        _galpedia.EntryUpdated += () => BeginUiDispatch(RefreshGalpediaUi);
-        _eliteBgsWatchlist.WatchlistUpdated += items => BeginUiDispatch(() => UpdateEliteBgsWatchlistUi(items));
-        _discord.StatusChanged += () => BeginUiDispatch(RefreshV3IntegrationsStatus);
-        _aiCopilot.CopilotMessageAdded += (speaker, msg) => BeginUiDispatch(() => AppendProactiveAiChatLine(speaker, msg));
-        _aiCopilot.CopilotStreamChunk += chunk => BeginUiDispatch(() => AppendAiStreamChunk(chunk));
-        _aiCopilot.VoiceTranscriptReady += transcript => BeginUiDispatch(() => HandleAiVoiceTranscriptReady(transcript));
-        _aiCopilot.ConfigProposalSuggested += proposal => BeginUiDispatch(() => { ShowCovasProposalPopup(proposal); _ = _webServer.BroadcastStateAsync(); });
-        _aiCopilot.ConfigProposalApplied += () => BeginUiDispatch(() => { SyncConfigProposalToUi(); _ = _webServer.BroadcastStateAsync(); });
-        _aiCopilot.SpanshRouteRequested += (mode, dest) => BeginUiDispatch(() => ExecuteSpanshRouteFromAi(mode, dest));
-        _aiCopilot.SpanshServiceRequested += svc => BeginUiDispatch(() => ExecuteSpanshServiceFromAi(svc));
-        _aiCopilot.CopySystemRequested += sys => BeginUiDispatch(() => CopySystemToClipboard(sys));
-        _aiCopilot.SurfaceBookmarkSaveRequested += label => BeginUiDispatch(() => HandleAiSurfaceBookmarkSave(label));
-        _aiCopilot.SurfaceNavigateRequested += target => BeginUiDispatch(() => HandleAiSurfaceNavigate(target));
-        _aiCopilot.SpanshItemRequested += (query, lyr) => BeginUiDispatch(() => HandleAiSpanshItemSearch(query, lyr));
-        _aiCopilot.ExportShipRequested += target => BeginUiDispatch(() => HandleAiExportShip(target));
-        _aiCopilot.UiNavigationRequested += target => BeginUiDispatch(() => HandleAiUiNavigation(target));
-        _aiCopilot.SpanshTradeRequested += () => BeginUiDispatch(() => BtnPlotSpanshTrade_Click(this, new RoutedEventArgs()));
-        _aiCopilot.SpanshMiningRequested += mineral => BeginUiDispatch(() => HandleAiSpanshMining(mineral));
-        _aiCopilot.ColonisationSupplierRequested += () => BeginUiDispatch(() => BtnFindColonisationSupplier_Click(this, new RoutedEventArgs()));
-        _aiCopilot.WishlistAddRequested += bpId => BeginUiDispatch(() => HandleAiWishlistAdd(bpId));
-        _aiCopilot.TritiumCalcRequested += ly => BeginUiDispatch(() => HandleAiTritiumCalc(ly));
-        _aiCopilot.MemoryChanged += () => BeginUiDispatch(RefreshAiMemoryPreview);
-        _cockpitRadio.StatusChanged += status => BeginUiDispatch(() =>
+
+        Action<string> speechFailedHandler = message => BeginUiDispatch(() => SetStatusBarMessage($"⚠ {message}"));
+        _alertSpeechService.SpeechFailed += speechFailedHandler;
+        TrackUnsubscribe(() => _alertSpeechService.SpeechFailed -= speechFailedHandler);
+
+        Action<bool> speakingChangedHandler = speaking => BeginUiDispatch(() => UpdateAiAudioVisualizer(speaking));
+        _alertSpeechService.SpeakingStateChanged += speakingChangedHandler;
+        TrackUnsubscribe(() => _alertSpeechService.SpeakingStateChanged -= speakingChangedHandler);
+
+        Action communitySyncChangedHandler = () => BeginUiDispatch(RefreshCommunitySyncStatus);
+        _communitySync.SyncStatusChanged += communitySyncChangedHandler;
+        TrackUnsubscribe(() => _communitySync.SyncStatusChanged -= communitySyncChangedHandler);
+
+        Action<EdsmSystemIntel> edsmIntelHandler = intel => BeginUiDispatch(() => ApplyEdsmSystemIntel(intel));
+        _communitySync.EdsmSystemIntelUpdated += edsmIntelHandler;
+        TrackUnsubscribe(() => _communitySync.EdsmSystemIntelUpdated -= edsmIntelHandler);
+
+        Action<EdsmSystemDiscoveryIntel> edsmDiscoveryHandler = intel => BeginUiDispatch(() => ApplyEdsmDiscoveryIntel(intel));
+        _communitySync.EdsmDiscoveryUpdated += edsmDiscoveryHandler;
+        TrackUnsubscribe(() => _communitySync.EdsmDiscoveryUpdated -= edsmDiscoveryHandler);
+
+        Action frontierCapiHandler = () => BeginUiDispatch(RefreshFrontierCapiUi);
+        _frontierCapi.StatusChanged += frontierCapiHandler;
+        TrackUnsubscribe(() => _frontierCapi.StatusChanged -= frontierCapiHandler);
+
+        Action<GalaxyStatusSnapshot> galaxyStatusHandler = snap => BeginUiDispatch(() => UpdateGalaxyStatusUi(snap));
+        _galaxyStatus.StatusUpdated += galaxyStatusHandler;
+        TrackUnsubscribe(() => _galaxyStatus.StatusUpdated -= galaxyStatusHandler);
+
+        Action galnetUpdatedHandler = () => BeginUiDispatch(RefreshGalnetUi);
+        _galnetService.ArticlesUpdated += galnetUpdatedHandler;
+        TrackUnsubscribe(() => _galnetService.ArticlesUpdated -= galnetUpdatedHandler);
+
+        Action galpediaUpdatedHandler = () => BeginUiDispatch(RefreshGalpediaUi);
+        _galpedia.EntryUpdated += galpediaUpdatedHandler;
+        TrackUnsubscribe(() => _galpedia.EntryUpdated -= galpediaUpdatedHandler);
+
+        Action<IReadOnlyList<EliteBgsFactionWatchItem>> bgsWatchlistHandler = items => BeginUiDispatch(() => UpdateEliteBgsWatchlistUi(items));
+        _eliteBgsWatchlist.WatchlistUpdated += bgsWatchlistHandler;
+        TrackUnsubscribe(() => _eliteBgsWatchlist.WatchlistUpdated -= bgsWatchlistHandler);
+
+        Action discordStatusHandler = () => BeginUiDispatch(RefreshV3IntegrationsStatus);
+        _discord.StatusChanged += discordStatusHandler;
+        TrackUnsubscribe(() => _discord.StatusChanged -= discordStatusHandler);
+
+        Action<string, string> aiMessageAddedHandler = (speaker, msg) => BeginUiDispatch(() => AppendProactiveAiChatLine(speaker, msg));
+        _aiCopilot.CopilotMessageAdded += aiMessageAddedHandler;
+        TrackUnsubscribe(() => _aiCopilot.CopilotMessageAdded -= aiMessageAddedHandler);
+
+        Action<string> aiStreamChunkHandler = chunk => BeginUiDispatch(() => AppendAiStreamChunk(chunk));
+        _aiCopilot.CopilotStreamChunk += aiStreamChunkHandler;
+        TrackUnsubscribe(() => _aiCopilot.CopilotStreamChunk -= aiStreamChunkHandler);
+
+        Action<string> aiVoiceTranscriptHandler = transcript => BeginUiDispatch(() => HandleAiVoiceTranscriptReady(transcript));
+        _aiCopilot.VoiceTranscriptReady += aiVoiceTranscriptHandler;
+        TrackUnsubscribe(() => _aiCopilot.VoiceTranscriptReady -= aiVoiceTranscriptHandler);
+
+        Action<AiConfigProposal> aiProposalSuggestedHandler = proposal => BeginUiDispatch(() =>
+        {
+            ShowCovasProposalPopup(proposal);
+            ObserveBackgroundTask("COVAS Proposal Broadcast", _webServer.BroadcastStateAsync());
+        });
+        _aiCopilot.ConfigProposalSuggested += aiProposalSuggestedHandler;
+        TrackUnsubscribe(() => _aiCopilot.ConfigProposalSuggested -= aiProposalSuggestedHandler);
+
+        Action aiProposalAppliedHandler = () => BeginUiDispatch(() =>
+        {
+            SyncConfigProposalToUi();
+            ObserveBackgroundTask("COVAS Applied Broadcast", _webServer.BroadcastStateAsync());
+        });
+        _aiCopilot.ConfigProposalApplied += aiProposalAppliedHandler;
+        TrackUnsubscribe(() => _aiCopilot.ConfigProposalApplied -= aiProposalAppliedHandler);
+
+        Action<string, string> aiSpanshRouteHandler = (mode, dest) => BeginUiDispatch(() => ExecuteSpanshRouteFromAi(mode, dest));
+        _aiCopilot.SpanshRouteRequested += aiSpanshRouteHandler;
+        TrackUnsubscribe(() => _aiCopilot.SpanshRouteRequested -= aiSpanshRouteHandler);
+
+        Action<string> aiSpanshServiceHandler = svc => BeginUiDispatch(() => ExecuteSpanshServiceFromAi(svc));
+        _aiCopilot.SpanshServiceRequested += aiSpanshServiceHandler;
+        TrackUnsubscribe(() => _aiCopilot.SpanshServiceRequested -= aiSpanshServiceHandler);
+
+        Action<string> aiCopySystemHandler = sys => BeginUiDispatch(() => CopySystemToClipboard(sys));
+        _aiCopilot.CopySystemRequested += aiCopySystemHandler;
+        TrackUnsubscribe(() => _aiCopilot.CopySystemRequested -= aiCopySystemHandler);
+
+        Action<string> aiBookmarkSaveHandler = label => BeginUiDispatch(() => HandleAiSurfaceBookmarkSave(label));
+        _aiCopilot.SurfaceBookmarkSaveRequested += aiBookmarkSaveHandler;
+        TrackUnsubscribe(() => _aiCopilot.SurfaceBookmarkSaveRequested -= aiBookmarkSaveHandler);
+
+        Action<string> aiSurfaceNavigateHandler = target => BeginUiDispatch(() => HandleAiSurfaceNavigate(target));
+        _aiCopilot.SurfaceNavigateRequested += aiSurfaceNavigateHandler;
+        TrackUnsubscribe(() => _aiCopilot.SurfaceNavigateRequested -= aiSurfaceNavigateHandler);
+
+        Action<string, bool> aiSpanshItemHandler = (query, lyr) => BeginUiDispatch(() => HandleAiSpanshItemSearch(query, lyr));
+        _aiCopilot.SpanshItemRequested += aiSpanshItemHandler;
+        TrackUnsubscribe(() => _aiCopilot.SpanshItemRequested -= aiSpanshItemHandler);
+
+        Action<string> aiExportShipHandler = target => BeginUiDispatch(() => HandleAiExportShip(target));
+        _aiCopilot.ExportShipRequested += aiExportShipHandler;
+        TrackUnsubscribe(() => _aiCopilot.ExportShipRequested -= aiExportShipHandler);
+
+        Action<string> aiUiNavHandler = target => BeginUiDispatch(() => HandleAiUiNavigation(target));
+        _aiCopilot.UiNavigationRequested += aiUiNavHandler;
+        TrackUnsubscribe(() => _aiCopilot.UiNavigationRequested -= aiUiNavHandler);
+
+        Action aiSpanshTradeHandler = () => BeginUiDispatch(() => BtnPlotSpanshTrade_Click(this, new RoutedEventArgs()));
+        _aiCopilot.SpanshTradeRequested += aiSpanshTradeHandler;
+        TrackUnsubscribe(() => _aiCopilot.SpanshTradeRequested -= aiSpanshTradeHandler);
+
+        Action<string> aiSpanshMiningHandler = mineral => BeginUiDispatch(() => HandleAiSpanshMining(mineral));
+        _aiCopilot.SpanshMiningRequested += aiSpanshMiningHandler;
+        TrackUnsubscribe(() => _aiCopilot.SpanshMiningRequested -= aiSpanshMiningHandler);
+
+        Action aiColonisationSupplierHandler = () => BeginUiDispatch(() => BtnFindColonisationSupplier_Click(this, new RoutedEventArgs()));
+        _aiCopilot.ColonisationSupplierRequested += aiColonisationSupplierHandler;
+        TrackUnsubscribe(() => _aiCopilot.ColonisationSupplierRequested -= aiColonisationSupplierHandler);
+
+        Action<string> aiWishlistAddHandler = bpId => BeginUiDispatch(() => HandleAiWishlistAdd(bpId));
+        _aiCopilot.WishlistAddRequested += aiWishlistAddHandler;
+        TrackUnsubscribe(() => _aiCopilot.WishlistAddRequested -= aiWishlistAddHandler);
+
+        Action<double> aiTritiumCalcHandler = ly => BeginUiDispatch(() => HandleAiTritiumCalc(ly));
+        _aiCopilot.TritiumCalcRequested += aiTritiumCalcHandler;
+        TrackUnsubscribe(() => _aiCopilot.TritiumCalcRequested -= aiTritiumCalcHandler);
+
+        Action aiMemoryChangedHandler = () => BeginUiDispatch(RefreshAiMemoryPreview);
+        _aiCopilot.MemoryChanged += aiMemoryChangedHandler;
+        TrackUnsubscribe(() => _aiCopilot.MemoryChanged -= aiMemoryChangedHandler);
+
+        Action<RadioStatusSnapshot> radioStatusHandler = status => BeginUiDispatch(() =>
         {
             RefreshCockpitRadioUi(status);
             RefreshHeaderModules(_fileWatcher.State);
         });
+        _cockpitRadio.StatusChanged += radioStatusHandler;
+        TrackUnsubscribe(() => _cockpitRadio.StatusChanged -= radioStatusHandler);
         _headerClockTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _headerClockTimer.Tick += (_, _) =>
         {
@@ -315,7 +470,10 @@ public partial class MainWindow : Window
         ApplyDeckLabels();
 
         _fileWatcher.StateUpdated += OnShipStateUpdated;
-        _fileWatcher.UnhandledMessagesUpdated += () => BeginUiDispatch(RefreshUnhandledMessagesUi);
+        Action unhandledUpdatedHandler = () => BeginUiDispatch(RefreshUnhandledMessagesUi);
+        _fileWatcher.UnhandledMessagesUpdated += unhandledUpdatedHandler;
+        TrackUnsubscribe(() => _fileWatcher.UnhandledMessagesUpdated -= unhandledUpdatedHandler);
+
         AppDiagnosticsLogger.TechnicalStateSnapshotProvider = () =>
         {
             var st = _fileWatcher.State;
@@ -325,13 +483,32 @@ public partial class MainWindow : Window
         };
         AppDiagnosticsLogger.RecentIssuesChanged += OnRecentIssuesChanged;
         _spanshSystemDataService.StateChanged += OnSpanshDataChanged;
-        _alertService.AlertsChanged += () => BeginUiDispatch(RefreshAlertsUi);
-        _alertService.AlertRaised += alert => BeginUiDispatch(() => ShowAlertToast(alert));
-        _alertSoundService.PlaybackFailed += message => BeginUiDispatch(() => SetStatusBarMessage($"⚠ {message}"));
-        _bindingsService.BindingsUpdated += _ => BeginUiDispatch(RefreshBindingsUi);
-        _webServer.ServerStatusChanged += () => BeginUiDispatch(RefreshWebServerUi);
-        _webServer.StatusBarMessageReceived += msg => BeginUiDispatch(() => SetStatusBarMessage(msg, mirrorToWeb: false));
-        services.GameEvents.JournalEventReceived += ev =>
+
+        Action alertsChangedHandler = () => BeginUiDispatch(RefreshAlertsUi);
+        _alertService.AlertsChanged += alertsChangedHandler;
+        TrackUnsubscribe(() => _alertService.AlertsChanged -= alertsChangedHandler);
+
+        Action<AlertNotification> alertRaisedHandler = alert => BeginUiDispatch(() => ShowAlertToast(alert));
+        _alertService.AlertRaised += alertRaisedHandler;
+        TrackUnsubscribe(() => _alertService.AlertRaised -= alertRaisedHandler);
+
+        Action<string> soundPlaybackFailedHandler = message => BeginUiDispatch(() => SetStatusBarMessage($"⚠ {message}"));
+        _alertSoundService.PlaybackFailed += soundPlaybackFailedHandler;
+        TrackUnsubscribe(() => _alertSoundService.PlaybackFailed -= soundPlaybackFailedHandler);
+
+        Action<List<GameBinding>> bindingsUpdatedHandler = _ => BeginUiDispatch(RefreshBindingsUi);
+        _bindingsService.BindingsUpdated += bindingsUpdatedHandler;
+        TrackUnsubscribe(() => _bindingsService.BindingsUpdated -= bindingsUpdatedHandler);
+
+        Action webServerStatusHandler = () => BeginUiDispatch(RefreshWebServerUi);
+        _webServer.ServerStatusChanged += webServerStatusHandler;
+        TrackUnsubscribe(() => _webServer.ServerStatusChanged -= webServerStatusHandler);
+
+        Action<string> webStatusMsgHandler = msg => BeginUiDispatch(() => SetStatusBarMessage(msg, mirrorToWeb: false));
+        _webServer.StatusBarMessageReceived += webStatusMsgHandler;
+        TrackUnsubscribe(() => _webServer.StatusBarMessageReceived -= webStatusMsgHandler);
+
+        Action<GameJournalEvent> journalEventReceivedHandler = ev =>
         {
             if (!ev.IsHistorical && string.Equals(ev.EventType, "LoadGame", StringComparison.OrdinalIgnoreCase))
             {
@@ -339,6 +516,8 @@ public partial class MainWindow : Window
                     ObserveBackgroundTask("LoadGame Integrations Sync", TriggerStartupIntegrationsSyncAsync(forceOverlay: false, allowDelayedRetry: true)));
             }
         };
+        services.GameEvents.JournalEventReceived += journalEventReceivedHandler;
+        TrackUnsubscribe(() => services.GameEvents.JournalEventReceived -= journalEventReceivedHandler);
         _configChangedHandler = _ => BeginUiDispatch(() =>
         {
             RefreshHeaderOptions();
@@ -370,7 +549,7 @@ public partial class MainWindow : Window
         {
             ObserveBackgroundTask("Startup Integrations Sync", TriggerStartupIntegrationsSyncAsync());
             Task loadVoicesTask = LoadAlertSpeechVoicesAsync(_configService.Current.SpeechVoiceName);
-            if (_configService.Current.AutoStartWebServer)
+            if (_configService.Current.AutoStartWebServer && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
             {
                 try
                 {
@@ -379,7 +558,8 @@ public partial class MainWindow : Window
                 catch (Exception webEx)
                 {
                     AppDiagnosticsLogger.Error("WebServer", "Failed to auto-start Kestrel web server on startup.", webEx);
-                    SetStatusBarMessage($"⚠ Web HUD: {webEx.Message}");
+                    if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                        SetStatusBarMessage($"⚠ Web HUD: {webEx.Message}");
                 }
             }
 
@@ -392,9 +572,12 @@ public partial class MainWindow : Window
                 AppDiagnosticsLogger.Warn("Speech", $"Failed to enumerate system speech voices: {voiceEx.Message}");
             }
 
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+
             RefreshWebServerUi();
             ApplyDesktopFontScale(_configService.Current.DesktopFontScalePercent / 100d);
-            if (_configService.Current.StartMinimizedToTray)
+            if (_configService.Current.StartMinimizedToTray && OwnedWindows.Count == 0 && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
             {
                 MinimizeToTray();
             }
@@ -403,48 +586,60 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
-        var iconHandle = CreateHudTrayIcon();
-        var contextMenu = new ContextMenu
+        Icon? iconHandle = null;
+        try
         {
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(4)
-        };
-        contextMenu.SetResourceReference(BackgroundProperty, "HudPanelBrush");
-        contextMenu.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
-        contextMenu.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        _trayMenu = contextMenu;
+            iconHandle = CreateHudTrayIcon();
+            var contextMenu = new ContextMenu
+            {
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4)
+            };
+            contextMenu.SetResourceReference(BackgroundProperty, "HudPanelBrush");
+            contextMenu.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
+            contextMenu.SetResourceReference(ForegroundProperty, "HudTextBrush");
+            _trayMenu = contextMenu;
 
-        var itemOpen = new MenuItem { Header = "Abrir Panel Principal", FontWeight = FontWeights.Bold, MinHeight = 38 };
-        itemOpen.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        itemOpen.Click += (_, _) => RestoreFromTray();
-        _trayItemOpen = itemOpen;
+            var itemOpen = new MenuItem { Header = "Abrir Panel Principal", FontWeight = FontWeights.Bold, MinHeight = 38 };
+            itemOpen.SetResourceReference(ForegroundProperty, "HudTextBrush");
+            itemOpen.Click += (_, _) => RestoreFromTray();
+            _trayItemOpen = itemOpen;
 
-        var itemOpenWeb = new MenuItem { Header = "Abrir Interfaz Web en Navegador", MinHeight = 38 };
-        itemOpenWeb.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        itemOpenWeb.Click += (_, _) => BtnOpenWeb_Click(this, new RoutedEventArgs());
-        _trayItemWeb = itemOpenWeb;
+            var itemOpenWeb = new MenuItem { Header = "Abrir Interfaz Web en Navegador", MinHeight = 38 };
+            itemOpenWeb.SetResourceReference(ForegroundProperty, "HudTextBrush");
+            itemOpenWeb.Click += (_, _) => BtnOpenWeb_Click(this, new RoutedEventArgs());
+            _trayItemWeb = itemOpenWeb;
 
-        var itemReload = new MenuItem { Header = "Recargar Archivos del Juego", MinHeight = 38 };
-        itemReload.SetResourceReference(ForegroundProperty, "HudTextBrush");
-        itemReload.Click += (_, _) => BtnReloadFiles_Click(this, new RoutedEventArgs());
-        _trayItemReload = itemReload;
+            var itemReload = new MenuItem { Header = "Recargar Archivos del Juego", MinHeight = 38 };
+            itemReload.SetResourceReference(ForegroundProperty, "HudTextBrush");
+            itemReload.Click += (_, _) => BtnReloadFiles_Click(this, new RoutedEventArgs());
+            _trayItemReload = itemReload;
 
-        var itemExit = new MenuItem { Header = "Salir", MinHeight = 38 };
-        itemExit.SetResourceReference(ForegroundProperty, "HudDangerBrush");
-        itemExit.Click += (_, _) => ExitApplicationDefinitively();
-        _trayItemExit = itemExit;
+            var itemExit = new MenuItem { Header = "Salir", MinHeight = 38 };
+            itemExit.SetResourceReference(ForegroundProperty, "HudDangerBrush");
+            itemExit.Click += (_, _) => ExitApplicationDefinitively();
+            _trayItemExit = itemExit;
 
-        contextMenu.Items.Add(itemOpen);
-        contextMenu.Items.Add(itemOpenWeb);
-        contextMenu.Items.Add(itemReload);
-        contextMenu.Items.Add(new Separator());
-        contextMenu.Items.Add(itemExit);
+            contextMenu.Items.Add(itemOpen);
+            contextMenu.Items.Add(itemOpenWeb);
+            contextMenu.Items.Add(itemReload);
+            contextMenu.Items.Add(new Separator());
+            contextMenu.Items.Add(itemExit);
 
-        _trayIcon = new WpfTrayIcon(iconHandle, "HUDnopy")
+            _trayIcon = new WpfTrayIcon(iconHandle, "HUDnopy")
+            {
+                ContextMenu = contextMenu
+            };
+            iconHandle = null; // Ownership transferred to WpfTrayIcon
+            _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        }
+        catch
         {
-            ContextMenu = contextMenu
-        };
-        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+            iconHandle?.Dispose();
+            _trayIcon?.Dispose();
+            _trayIcon = null;
+            throw;
+        }
     }
 
     private static Icon CreateHudTrayIcon()
@@ -537,45 +732,55 @@ public partial class MainWindow : Window
 
     internal void CleanupUiResourcesOnShutdown()
     {
+        static void SafeStep(Action step)
+        {
+            try { step(); } catch { }
+        }
+
         _isExplicitExit = true;
         AppDiagnosticsLogger.TechnicalStateSnapshotProvider = null;
-        AppDiagnosticsLogger.RecentIssuesChanged -= OnRecentIssuesChanged;
-        _fileWatcher.StateUpdated -= OnShipStateUpdated;
-        _spanshSystemDataService.StateChanged -= OnSpanshDataChanged;
+        SafeStep(() => AppDiagnosticsLogger.RecentIssuesChanged -= OnRecentIssuesChanged);
+        SafeStep(() => _fileWatcher.StateUpdated -= OnShipStateUpdated);
+        SafeStep(() => _spanshSystemDataService.StateChanged -= OnSpanshDataChanged);
         if (_configChangedHandler is not null)
         {
-            _configService.ConfigChanged -= _configChangedHandler;
+            SafeStep(() => _configService.ConfigChanged -= _configChangedHandler);
             _configChangedHandler = null;
         }
-        try { _windowLifetimeCts.Cancel(); } catch { }
+        foreach (var unsub in _serviceUnsubscribers)
+            SafeStep(unsub);
+        _serviceUnsubscribers.Clear();
+
+        SafeStep(() => _windowLifetimeCts.Cancel());
 
         // Stop UI timers immediately and flush any pending debounced config saves before shutdown
-        _headerClockTimer?.Stop();
-        _searchDebounceTimer?.Stop();
+        SafeStep(() => _headerClockTimer?.Stop());
+        SafeStep(() => _searchDebounceTimer?.Stop());
         _pendingSearchAction = null;
-        _fontZoomApplyTimer?.Stop();
+        SafeStep(() => _fontZoomApplyTimer?.Stop());
         bool flushPendingSave = false;
         if (_fontZoomSaveTimer is { IsEnabled: true })
         {
-            _fontZoomSaveTimer.Stop();
+            SafeStep(() => _fontZoomSaveTimer.Stop());
             flushPendingSave = true;
         }
         if (_radioVolumeSaveTimer is { IsEnabled: true })
         {
-            _radioVolumeSaveTimer.Stop();
+            SafeStep(() => _radioVolumeSaveTimer.Stop());
             flushPendingSave = true;
         }
         if (_alertThresholdSaveTimer is { IsEnabled: true })
         {
-            _alertThresholdSaveTimer.Stop();
+            SafeStep(() => _alertThresholdSaveTimer.Stop());
             flushPendingSave = true;
         }
-        _alertBannerPreviewTimer?.Stop();
-        _alertToastTimer?.Stop();
+        SafeStep(() => _alertBannerPreviewTimer?.Stop());
+        SafeStep(() => _alertToastTimer?.Stop());
+        SafeStep(() => _aiStreamUiFlushTimer?.Stop());
         if (flushPendingSave)
-            _configService.Save();
+            TrySaveConfig("Shutdown Flush");
 
-        _trayIcon?.Dispose();
+        SafeStep(() => _trayIcon?.Dispose());
         _trayIcon = null;
         _trayMenu = null;
         _trayItemOpen = null;
@@ -583,16 +788,22 @@ public partial class MainWindow : Window
         _trayItemReload = null;
         _trayItemExit = null;
 
-        try { _routeDetailEnrichCts?.Cancel(); } catch { }
-        _routeDetailEnrichCts?.Dispose();
+        SafeStep(() => _routeDetailEnrichCts?.Cancel());
+        SafeStep(() => _routeDetailEnrichCts?.Dispose());
         _routeDetailEnrichCts = null;
+        CancelAllSpanshCts();
+        SafeStep(() => _activeAiTurnCts?.Cancel());
+        SafeStep(() => _activeAiTurnCts?.Dispose());
+        _activeAiTurnCts = null;
 
-        // UI-thread-bound cleanup first
-        StopAiHandsFree();
-        StopMicrophonePresenceMonitor();
-        CleanupAiVoiceRecorder();
-        UnregisterGlobalPttHotkey();
-        CloseOverlayWindow();
+        // UI-thread-bound cleanup
+        SafeStep(StopAiHandsFree);
+        SafeStep(StopMicrophonePresenceMonitor);
+        SafeStep(CleanupAiVoiceRecorder);
+        SafeStep(UnregisterGlobalPttHotkey);
+        SafeStep(CloseOverlayWindow);
+        SafeStep(() => _hotkeyHwndSource?.Dispose());
+        _hotkeyHwndSource = null;
     }
 
     private async void ExitApplicationDefinitively()
@@ -746,7 +957,7 @@ public partial class MainWindow : Window
             sv.TxtFrontierClientId.Text = Guid.TryParse(cfg.FrontierCapiClientId?.Trim(), out _) ? cfg.FrontierCapiClientId.Trim() : "";
             sv.TxtFrontierCallbackPort.Text = Math.Clamp(cfg.FrontierCapiCallbackPort, 1024, 65535).ToString();
             RefreshFrontierCapiUi();
-            LoadV3IntegrationsConfigToUi(cfg);
+            LoadV3IntegrationsConfigToUi(cfg, forceOverwriteEditableText: true);
             sv.ChkEnableAiCopilot.IsChecked = cfg.EnableAiCopilot;
             sv.CmbAiActiveProvider.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiActiveProvider) ? "ollama" : cfg.AiActiveProvider;
             sv.CmbAiPersonality.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiPersonality) ? "covas" : cfg.AiPersonality;
@@ -848,7 +1059,7 @@ public partial class MainWindow : Window
         {
             _suppressEvents = prevSuppress;
         }
-        RestoreSettingsExpandedPanels();
+        RestoreSettingsExpandedPanels(sv);
     }
 
     private void ApplyNavigationLabels()
@@ -1000,8 +1211,15 @@ public partial class MainWindow : Window
 
     private void ScheduleDesktopFontScale(DependencyObject root)
     {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
         Dispatcher.BeginInvoke(
-            new Action(() => ApplyDesktopFontScale(_desktopFontScale, root)),
+            new Action(() =>
+            {
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                ApplyDesktopFontScale(_desktopFontScale, root);
+            }),
             System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
@@ -1037,7 +1255,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RestoreSettingsExpandedPanels()
+    private void RestoreSettingsExpandedPanels(SettingsView sv)
     {
         var saved = _configService?.Current.SettingsExpandedPanels;
         if (saved is null || saved.Count == 0)
@@ -1049,7 +1267,7 @@ public partial class MainWindow : Window
             foreach (var (_, panelName) in saved)
             {
                 if (!string.IsNullOrWhiteSpace(panelName) &&
-                    FindName(panelName) is System.Windows.Controls.Expander exp)
+                    sv.FindName(panelName) is System.Windows.Controls.Expander exp)
                 {
                     exp.IsExpanded = true;
                 }
@@ -1188,27 +1406,29 @@ public partial class MainWindow : Window
         text.FontSize = baseline.BaseSize * _desktopFontScale;
     }
 
-    private static IEnumerable<FrameworkElement> EnumerateVisualElements(DependencyObject node)
+    private static IEnumerable<FrameworkElement> EnumerateVisualElements(DependencyObject root)
     {
-        if (node is FrameworkElement element)
+        var stack = new Stack<DependencyObject>();
+        stack.Push(root);
+        while (stack.Count > 0)
         {
-            if (element.Visibility == Visibility.Collapsed)
-                yield break;
-            yield return element;
-        }
+            var node = stack.Pop();
+            if (node is FrameworkElement element)
+            {
+                if (element.Visibility == Visibility.Collapsed)
+                    continue;
+                yield return element;
+            }
 
-        int childCount = VisualTreeHelper.GetChildrenCount(node);
-        if (childCount == 0 && node is HeaderedContentControl { Header: DependencyObject headerObj })
-        {
-            foreach (FrameworkElement child in EnumerateVisualElements(headerObj))
-                yield return child;
-            yield break;
-        }
+            int childCount = VisualTreeHelper.GetChildrenCount(node);
+            if (childCount == 0 && node is HeaderedContentControl { Header: DependencyObject headerObj })
+            {
+                stack.Push(headerObj);
+                continue;
+            }
 
-        for (int i = 0; i < childCount; i++)
-        {
-            foreach (FrameworkElement child in EnumerateVisualElements(VisualTreeHelper.GetChild(node, i)))
-                yield return child;
+            for (int i = childCount - 1; i >= 0; i--)
+                stack.Push(VisualTreeHelper.GetChild(node, i));
         }
     }
 
@@ -1230,13 +1450,15 @@ public partial class MainWindow : Window
         if (_settingsView is not { } sv)
             return;
 
-        int percent = (int)sv.SldDesktopFontScale.Value;
+        int percent = (int)Math.Round(sv.SldDesktopFontScale.Value);
         sv.TxtDesktopFontScale.Text = $"{percent} %";
         ApplyDesktopFontScalePercent(percent, fromSlider: true);
     }
 
     private void ApplyDesktopFontScalePercent(int percent, bool fromSlider)
     {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
         percent = Math.Clamp(percent, 50, 200);
         if (_settingsView is { } sv)
         {
@@ -1262,6 +1484,8 @@ public partial class MainWindow : Window
             _fontZoomApplyTimer.Tick += (_, _) =>
             {
                 _fontZoomApplyTimer.Stop();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 ApplyDesktopFontScale(_pendingFontScalePercent / 100d);
             };
         }
@@ -1279,7 +1503,9 @@ public partial class MainWindow : Window
             _fontZoomSaveTimer.Tick += (_, _) =>
             {
                 _fontZoomSaveTimer.Stop();
-                _configService.Save();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                TrySaveConfig("Desktop Font Scale");
             };
         }
         _fontZoomSaveTimer.Stop();
@@ -1292,29 +1518,52 @@ public partial class MainWindow : Window
         {
             _fontZoomWheelDelta = 0;
             DependencyObject? source = e.OriginalSource as DependencyObject;
-            while (source is not null && source is not (System.Windows.Controls.DataGrid or System.Windows.Controls.ListBox))
-                source = GetVisualParent(source);
-            if (source is FrameworkElement listOrGrid)
+            while (source is not null &&
+                   source is not (System.Windows.Controls.DataGrid or System.Windows.Controls.ListBox or ScrollViewer or System.Windows.Controls.TextBox))
             {
-                var inner = EnumerateVisualElements(listOrGrid).OfType<ScrollViewer>().FirstOrDefault();
-                bool canScroll = inner is not null &&
-                    inner.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled &&
-                    (e.Delta > 0
-                        ? inner.VerticalOffset > 0
-                        : inner.VerticalOffset < inner.ScrollableHeight);
-                if (!canScroll)
+                source = GetVisualParent(source);
+            }
+
+            if (source is FrameworkElement scrollableControl)
+            {
+                ScrollViewer? inner = scrollableControl switch
                 {
-                    DependencyObject? parent = GetVisualParent(listOrGrid);
+                    ScrollViewer sv => sv,
+                    System.Windows.Controls.TextBox tb when tb.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled =>
+                        EnumerateVisualElements(tb).OfType<ScrollViewer>().FirstOrDefault(),
+                    System.Windows.Controls.DataGrid or System.Windows.Controls.ListBox =>
+                        EnumerateVisualElements(scrollableControl).OfType<ScrollViewer>().FirstOrDefault(),
+                    _ => null
+                };
+
+                if (inner is not null)
+                {
+                    DependencyObject? parent = GetVisualParent(scrollableControl);
                     while (parent is not null && parent is not ScrollViewer)
                         parent = GetVisualParent(parent);
+
                     if (parent is ScrollViewer outer)
                     {
-                        e.Handled = true;
-                        outer.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+                        bool canScroll = scrollableControl is System.Windows.Controls.TextBox txtBox
+                            ? txtBox.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled &&
+                              txtBox.ExtentHeight > txtBox.ViewportHeight &&
+                              (e.Delta > 0
+                                  ? txtBox.VerticalOffset > 0
+                                  : txtBox.VerticalOffset + txtBox.ViewportHeight < txtBox.ExtentHeight - 0.5)
+                            : inner.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled &&
+                              (e.Delta > 0
+                                  ? inner.VerticalOffset > 0
+                                  : inner.VerticalOffset < inner.ScrollableHeight);
+
+                        if (!canScroll)
                         {
-                            RoutedEvent = Mouse.MouseWheelEvent,
-                            Source = outer
-                        });
+                            e.Handled = true;
+                            outer.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+                            {
+                                RoutedEvent = Mouse.MouseWheelEvent,
+                                Source = outer
+                            });
+                        }
                     }
                 }
             }
@@ -1328,7 +1577,7 @@ public partial class MainWindow : Window
         if (steps != 0)
         {
             int currentPercent = _settingsView is { } sv
-                ? (int)sv.SldDesktopFontScale.Value
+                ? (int)Math.Round(sv.SldDesktopFontScale.Value)
                 : Math.Clamp(_configService.Current.DesktopFontScalePercent, 50, 200);
             int nextPercent = Math.Clamp(currentPercent + steps * 5, 50, 200);
             if (_settingsView is not null)
@@ -1399,7 +1648,7 @@ public partial class MainWindow : Window
              !currentRoute.Select(RouteRowKey).SequenceEqual(s.NavRoute.Select(RouteRowKey))))
             ViewNavigation.GridNavRoute.ItemsSource = s.NavRoute;
 
-        // Bodega y Diario
+        // Cargo and Journal
         if (!ReferenceEquals(ViewInventory.GridCargo.ItemsSource, s.CargoInventory))
             ViewInventory.GridCargo.ItemsSource = s.CargoInventory;
 
@@ -1495,8 +1744,13 @@ public partial class MainWindow : Window
         var explorationRows = rows
             .Where(entry => explorationEventTypes.Contains(entry.EventType, StringComparer.Ordinal))
             .ToList();
-        ViewActivity.GridExplorationEvents.ItemsSource = explorationRows;
-        ViewActivity.GridExplorationEvents.SelectedItem = explorationRows.FirstOrDefault(row => ReferenceEquals(row.Entry, explorationSelected));
+        if (ViewActivity.GridExplorationEvents.ItemsSource is not IReadOnlyList<JournalEntryView> curExpRows ||
+            curExpRows.Count != explorationRows.Count ||
+            !curExpRows.Select(static r => r.Entry).SequenceEqual(explorationRows.Select(static r => r.Entry)))
+        {
+            ViewActivity.GridExplorationEvents.ItemsSource = explorationRows;
+            ViewActivity.GridExplorationEvents.SelectedItem = explorationRows.FirstOrDefault(row => ReferenceEquals(row.Entry, explorationSelected));
+        }
         var explorationText = ExplorationTranslations.ForLanguage(_uiLanguage);
         ViewActivity.TxtExplorationEventsStatus.Text = explorationRows.Count == 0
             ? explorationText["milestonesEmpty"]

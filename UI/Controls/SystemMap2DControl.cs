@@ -10,6 +10,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -27,15 +28,59 @@ namespace HUDnopy.UI.Controls;
 /// </summary>
 public sealed class SystemMap2DControl : Border
 {
+    private static readonly SolidColorBrush BgBrush = CreateFrozenBrush(255, 8, 11, 16);
+    private static readonly SolidColorBrush SpineBrush = CreateFrozenBrush(85, 255, 255, 255);
+    private static readonly SolidColorBrush LeftTreeBrush = CreateFrozenBrush(145, 226, 232, 240);
+    private static readonly SolidColorBrush BracketBrush = CreateFrozenBrush(145, 255, 195, 75);
+    private static readonly SolidColorBrush RingOuterBrush = CreateFrozenBrush(230, 238, 222, 184);
+    private static readonly SolidColorBrush RingInnerBrush = CreateFrozenBrush(145, 200, 182, 145);
+    private static readonly SolidColorBrush CrossBrush = CreateFrozenBrush(225, 241, 245, 249);
+    private static readonly SolidColorBrush RockBrush = CreateFrozenBrush(215, 203, 213, 225);
+    private static readonly SolidColorBrush DimRockBrush = CreateFrozenBrush(150, 148, 163, 184);
+    private static readonly SolidColorBrush FallbackGrayBrush = CreateFrozenBrush(255, Colors.Gray.R, Colors.Gray.G, Colors.Gray.B);
+    private static readonly RotateTransform RingRotate = CreateFrozenRotate(-18);
+    private static readonly DoubleCollection BioDash = CreateFrozenDash(2, 2);
+    private static readonly ConcurrentDictionary<string, SolidColorBrush> ParsedBrushCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<uint, SolidColorBrush> AlphaBrushCache = new();
+
     private readonly ScrollViewer _scroll;
     private readonly Canvas _canvas;
     private string _lastSignature = "";
+    private System.Windows.Point? _pressPoint;
+    private ExplorationBodyItem? _pressedBody;
 
     public event Action<ExplorationBodyItem>? BodySelected;
 
+    private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static RotateTransform CreateFrozenRotate(double angle)
+    {
+        var rt = new RotateTransform(angle);
+        rt.Freeze();
+        return rt;
+    }
+
+    private static DoubleCollection CreateFrozenDash(params double[] values)
+    {
+        var col = new DoubleCollection(values);
+        col.Freeze();
+        return col;
+    }
+
+    private static SolidColorBrush GetAlphaBrush(System.Windows.Media.Color c, byte alpha)
+    {
+        uint key = ((uint)alpha << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+        return AlphaBrushCache.GetOrAdd(key, k => CreateFrozenBrush((byte)(k >> 24), (byte)(k >> 16), (byte)(k >> 8), (byte)k));
+    }
+
     public SystemMap2DControl()
     {
-        Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(8, 11, 16));
+        Background = BgBrush;
         BorderThickness = new Thickness(1);
         SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         Padding = new Thickness(8);
@@ -47,6 +92,7 @@ public sealed class SystemMap2DControl : Border
             Content = _canvas,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            PanningMode = PanningMode.Both,
             MaxHeight = 280
         };
         root.Children.Add(_scroll);
@@ -71,24 +117,40 @@ public sealed class SystemMap2DControl : Border
         foreach (var b in bodies)
         {
             sigHash.Add(b.Id);
+            sigHash.Add(b.BodyId);
             sigHash.Add(b.BodyName, StringComparer.Ordinal);
             sigHash.Add(b.PlanetClass, StringComparer.Ordinal);
-            sigHash.Add(b.StarType, StringComparer.Ordinal);
+            sigHash.Add(b.StarType ?? "", StringComparer.Ordinal);
             sigHash.Add(b.WasMapped);
             sigHash.Add(b.HasCompletedMapping);
             sigHash.Add(b.BiologicalSignalCount);
             sigHash.Add(b.DataSource, StringComparer.Ordinal);
-            sigHash.Add(b.Parents.Count);
+            sigHash.Add(b.Parents?.Count ?? 0);
             sigHash.Add(b.DirectParentBodyId);
+            sigHash.Add(b.DirectParentType, StringComparer.Ordinal);
+            sigHash.Add(b.HostStarBodyId);
+            sigHash.Add(b.ParentPlanetBodyId);
             sigHash.Add(b.BarycentreId);
+            sigHash.Add(b.Atmosphere, StringComparer.Ordinal);
             sigHash.Add(b.AtmosphereType, StringComparer.Ordinal);
             sigHash.Add(b.SurfaceGravity);
             sigHash.Add(b.Landable);
             sigHash.Add(b.TerraformState, StringComparer.Ordinal);
-            sigHash.Add(b.Stations.Count);
-            foreach (string st in b.Stations)
-                sigHash.Add(st, StringComparer.Ordinal);
-            sigHash.Add(b.Rings.Count);
+            sigHash.Add(b.Stations?.Count ?? 0);
+            if (b.Stations is not null)
+            {
+                foreach (string st in b.Stations)
+                    sigHash.Add(st, StringComparer.Ordinal);
+            }
+            sigHash.Add(b.Rings?.Count ?? 0);
+            if (b.Rings is not null)
+            {
+                foreach (var rg in b.Rings)
+                {
+                    sigHash.Add(rg.Name, StringComparer.Ordinal);
+                    sigHash.Add(rg.RingClass, StringComparer.Ordinal);
+                }
+            }
         }
         string sig = $"{systemName}|{bodies.Count}|{sigHash.ToHashCode()}";
         if (string.Equals(sig, _lastSignature, StringComparison.Ordinal))
@@ -101,10 +163,6 @@ public sealed class SystemMap2DControl : Border
         _canvas.Width = layout.CanvasWidth;
         _canvas.Height = layout.CanvasHeight;
 
-        var spineBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(85, 255, 255, 255));
-        var leftTreeBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(145, 226, 232, 240));
-        var bracketBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(145, 255, 195, 75));
-
         // 1. Left-hand orthogonal stellar barycentre tree bus
         foreach (var sl in layout.SafeSpineLines)
         {
@@ -114,7 +172,7 @@ public sealed class SystemMap2DControl : Border
                 Y1 = sl.Y1,
                 X2 = sl.X2,
                 Y2 = sl.Y2,
-                Stroke = leftTreeBrush,
+                Stroke = LeftTreeBrush,
                 StrokeThickness = 1.4,
                 IsHitTestVisible = false
             });
@@ -144,8 +202,9 @@ public sealed class SystemMap2DControl : Border
                         Y1 = prev.Y,
                         X2 = n.X - n.RadiusPx - curPad,
                         Y2 = n.Y,
-                        Stroke = spineBrush,
-                        StrokeThickness = 1.2
+                        Stroke = SpineBrush,
+                        StrokeThickness = 1.2,
+                        IsHitTestVisible = false
                     });
                 }
                 lastHorizByBand[n.StarBandIndex] = i;
@@ -166,8 +225,9 @@ public sealed class SystemMap2DControl : Border
                         Y1 = prevInCol.Y + prevInCol.RadiusPx,
                         X2 = n.X,
                         Y2 = n.Y - n.RadiusPx,
-                        Stroke = spineBrush,
-                        StrokeThickness = 1.1
+                        Stroke = SpineBrush,
+                        StrokeThickness = 1.1,
+                        IsHitTestVisible = false
                     });
                     lastMoonByParent[n.ParentIndex] = i;
                 }
@@ -180,8 +240,9 @@ public sealed class SystemMap2DControl : Border
                         Y1 = parent.Y,
                         X2 = n.X - n.RadiusPx,
                         Y2 = n.Y,
-                        Stroke = spineBrush,
-                        StrokeThickness = 1.1
+                        Stroke = SpineBrush,
+                        StrokeThickness = 1.1,
+                        IsHitTestVisible = false
                     });
                     lastMoonByParent[n.ParentIndex] = i;
                 }
@@ -196,8 +257,9 @@ public sealed class SystemMap2DControl : Border
                         Y1 = prevSub.Y + prevSub.RadiusPx,
                         X2 = n.X,
                         Y2 = n.Y - n.RadiusPx,
-                        Stroke = spineBrush,
-                        StrokeThickness = 1.1
+                        Stroke = SpineBrush,
+                        StrokeThickness = 1.1,
+                        IsHitTestVisible = false
                     });
                     lastMoonByParent[n.ParentIndex] = i;
                 }
@@ -207,17 +269,17 @@ public sealed class SystemMap2DControl : Border
         // 3. Binary pair top brackets (┌───┐)
         foreach (var br in layout.Brackets)
         {
-            _canvas.Children.Add(new Line { X1 = br.X1, Y1 = br.AnchorY1, X2 = br.X1, Y2 = br.TopY, Stroke = bracketBrush, StrokeThickness = 1.3 });
-            _canvas.Children.Add(new Line { X1 = br.X1, Y1 = br.TopY, X2 = br.X2, Y2 = br.TopY, Stroke = bracketBrush, StrokeThickness = 1.3 });
-            _canvas.Children.Add(new Line { X1 = br.X2, Y1 = br.TopY, X2 = br.X2, Y2 = br.AnchorY2, Stroke = bracketBrush, StrokeThickness = 1.3 });
+            _canvas.Children.Add(new Line { X1 = br.X1, Y1 = br.AnchorY1, X2 = br.X1, Y2 = br.TopY, Stroke = BracketBrush, StrokeThickness = 1.3, IsHitTestVisible = false });
+            _canvas.Children.Add(new Line { X1 = br.X1, Y1 = br.TopY, X2 = br.X2, Y2 = br.TopY, Stroke = BracketBrush, StrokeThickness = 1.3, IsHitTestVisible = false });
+            _canvas.Children.Add(new Line { X1 = br.X2, Y1 = br.TopY, X2 = br.X2, Y2 = br.AnchorY2, Stroke = BracketBrush, StrokeThickness = 1.3, IsHitTestVisible = false });
         }
 
         // 3b. Binary moon left-side vertical brackets
         foreach (var mb in layout.SafeMoonBrackets)
         {
-            _canvas.Children.Add(new Line { X1 = mb.AnchorX1, Y1 = mb.Y1, X2 = mb.LeftX, Y2 = mb.Y1, Stroke = bracketBrush, StrokeThickness = 1.25 });
-            _canvas.Children.Add(new Line { X1 = mb.LeftX, Y1 = mb.Y1, X2 = mb.LeftX, Y2 = mb.Y2, Stroke = bracketBrush, StrokeThickness = 1.25 });
-            _canvas.Children.Add(new Line { X1 = mb.LeftX, Y1 = mb.Y2, X2 = mb.AnchorX2, Y2 = mb.Y2, Stroke = bracketBrush, StrokeThickness = 1.25 });
+            _canvas.Children.Add(new Line { X1 = mb.AnchorX1, Y1 = mb.Y1, X2 = mb.LeftX, Y2 = mb.Y1, Stroke = BracketBrush, StrokeThickness = 1.25, IsHitTestVisible = false });
+            _canvas.Children.Add(new Line { X1 = mb.LeftX, Y1 = mb.Y1, X2 = mb.LeftX, Y2 = mb.Y2, Stroke = BracketBrush, StrokeThickness = 1.25, IsHitTestVisible = false });
+            _canvas.Children.Add(new Line { X1 = mb.LeftX, Y1 = mb.Y2, X2 = mb.AnchorX2, Y2 = mb.Y2, Stroke = BracketBrush, StrokeThickness = 1.25, IsHitTestVisible = false });
         }
 
         // 4. Draw nodes (Barycentres ×, Asteroid Belts, Stars, Planets, Moons, Sub-moons, and Station icons)
@@ -252,6 +314,7 @@ public sealed class SystemMap2DControl : Border
                         new GradientStop(System.Windows.Media.Color.FromArgb(0, glowColor.R, glowColor.G, glowColor.B), 1.0)
                     }
                 };
+                coronaBrush.Freeze();
                 double glowR = n.RadiusPx * 1.48;
                 var corona = new Ellipse
                 {
@@ -273,7 +336,7 @@ public sealed class SystemMap2DControl : Border
                 {
                     Width = (n.RadiusPx + 3.2) * 2,
                     Height = (n.RadiusPx + 3.2) * 2,
-                    Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(140, atmColor.R, atmColor.G, atmColor.B)),
+                    Stroke = GetAlphaBrush(atmColor, 140),
                     StrokeThickness = 2.0,
                     Opacity = opacity,
                     IsHitTestVisible = false
@@ -291,7 +354,7 @@ public sealed class SystemMap2DControl : Border
                     Height = (n.RadiusPx + 5.5) * 2,
                     Stroke = ParseBrush("#00E676"),
                     StrokeThickness = 1.2,
-                    StrokeDashArray = new DoubleCollection { 2, 2 },
+                    StrokeDashArray = BioDash,
                     Opacity = 0.85,
                     IsHitTestVisible = false
                 };
@@ -304,10 +367,11 @@ public sealed class SystemMap2DControl : Border
             if (n.IsStar && !n.FillHex.Equals("#0B0E17", StringComparison.OrdinalIgnoreCase))
             {
                 var c = fill.Color;
-                var coreColor = n.Body.StarType.ToUpperInvariant() is "L" or "T" or "Y"
+                var starTypeUpper = (n.Body.StarType ?? "").ToUpperInvariant();
+                var coreColor = starTypeUpper is "L" or "T" or "Y"
                     ? System.Windows.Media.Color.FromRgb((byte)Math.Min(255, c.R + 70), (byte)Math.Min(255, c.G + 45), (byte)Math.Min(255, c.B + 70))
                     : Colors.White;
-                orbFill = new RadialGradientBrush
+                var starBrush = new RadialGradientBrush
                 {
                     GradientOrigin = new System.Windows.Point(0.38, 0.38),
                     GradientStops =
@@ -317,10 +381,12 @@ public sealed class SystemMap2DControl : Border
                         new GradientStop(System.Windows.Media.Color.FromRgb((byte)(c.R * 0.65), (byte)(c.G * 0.65), (byte)(c.B * 0.65)), 1.0)
                     }
                 };
+                starBrush.Freeze();
+                orbFill = starBrush;
             }
             else if (n.IsEarthLike)
             {
-                orbFill = new LinearGradientBrush
+                var earthBrush = new LinearGradientBrush
                 {
                     StartPoint = new System.Windows.Point(0.1, 0.1),
                     EndPoint = new System.Windows.Point(0.9, 0.9),
@@ -333,6 +399,8 @@ public sealed class SystemMap2DControl : Border
                         new GradientStop(System.Windows.Media.Color.FromRgb(120, 105, 72), 1.0)
                     }
                 };
+                earthBrush.Freeze();
+                orbFill = earthBrush;
             }
 
             string tipText = $"{n.Body.BodyName} ({n.Body.BodyType}) [{n.Body.DataSource}]";
@@ -347,14 +415,13 @@ public sealed class SystemMap2DControl : Border
                 Stroke = stroke,
                 StrokeThickness = n.IsStar ? 1.0 : n.IsHighGravity ? 2.4 : 1.3,
                 Opacity = opacity,
-                Cursor = System.Windows.Input.Cursors.Hand,
-                ToolTip = tipText
+                IsHitTestVisible = false
             };
-            var captured = n.Body;
-            orb.MouseLeftButtonUp += (_, _) => ShowBodyDetail(captured);
             Canvas.SetLeft(orb, n.X - n.RadiusPx);
             Canvas.SetTop(orb, n.Y - n.RadiusPx);
             _canvas.Children.Add(orb);
+
+            AddInteractiveHitTarget(n.X, n.Y, Math.Max(n.RadiusPx * 2, 38), tipText, n.Body);
 
             if (n.HasRings)
             {
@@ -363,11 +430,11 @@ public sealed class SystemMap2DControl : Border
                 {
                     Width = n.RadiusPx * 3.3,
                     Height = n.RadiusPx * 0.95,
-                    Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(230, 238, 222, 184)),
+                    Stroke = RingOuterBrush,
                     StrokeThickness = n.IsStar ? 2.6 : 2.1,
                     Opacity = opacity,
                     RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
-                    RenderTransform = new RotateTransform(-18),
+                    RenderTransform = RingRotate,
                     IsHitTestVisible = false
                 };
                 Canvas.SetLeft(outerRing, n.X - outerRing.Width / 2);
@@ -378,11 +445,11 @@ public sealed class SystemMap2DControl : Border
                 {
                     Width = n.RadiusPx * 2.65,
                     Height = n.RadiusPx * 0.72,
-                    Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(145, 200, 182, 145)),
+                    Stroke = RingInnerBrush,
                     StrokeThickness = 1.2,
                     Opacity = opacity,
                     RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
-                    RenderTransform = new RotateTransform(-18),
+                    RenderTransform = RingRotate,
                     IsHitTestVisible = false
                 };
                 Canvas.SetLeft(innerRing, n.X - innerRing.Width / 2);
@@ -397,9 +464,44 @@ public sealed class SystemMap2DControl : Border
         }
     }
 
+    private void AddInteractiveHitTarget(double cx, double cy, double diameter, string tipText, ExplorationBodyItem body)
+    {
+        var hit = new Ellipse
+        {
+            Width = diameter,
+            Height = diameter,
+            Fill = System.Windows.Media.Brushes.Transparent,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = tipText
+        };
+        hit.MouseLeftButtonDown += (_, e) =>
+        {
+            _pressPoint = e.GetPosition(_canvas);
+            _pressedBody = body;
+        };
+        hit.MouseLeftButtonUp += (_, e) =>
+        {
+            if (ReferenceEquals(_pressedBody, body) && _pressPoint is { } start)
+            {
+                var end = e.GetPosition(_canvas);
+                double dx = end.X - start.X;
+                double dy = end.Y - start.Y;
+                if (dx * dx + dy * dy <= 36.0) // <= 6 px drag tolerance
+                {
+                    e.Handled = true;
+                    ShowBodyDetail(body);
+                }
+            }
+            _pressPoint = null;
+            _pressedBody = null;
+        };
+        Canvas.SetLeft(hit, cx - diameter / 2.0);
+        Canvas.SetTop(hit, cy - diameter / 2.0);
+        _canvas.Children.Add(hit);
+    }
+
     private void DrawBarycentreNode(SystemMapNode n)
     {
-        var crossBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(225, 241, 245, 249));
         const double arm = 5.5;
         _canvas.Children.Add(new Line
         {
@@ -407,7 +509,7 @@ public sealed class SystemMap2DControl : Border
             Y1 = n.Y - arm,
             X2 = n.X + arm,
             Y2 = n.Y + arm,
-            Stroke = crossBrush,
+            Stroke = CrossBrush,
             StrokeThickness = 1.8,
             ToolTip = $"{n.Body.BodyName}"
         });
@@ -417,7 +519,7 @@ public sealed class SystemMap2DControl : Border
             Y1 = n.Y + arm,
             X2 = n.X + arm,
             Y2 = n.Y - arm,
-            Stroke = crossBrush,
+            Stroke = CrossBrush,
             StrokeThickness = 1.8,
             ToolTip = $"{n.Body.BodyName}"
         });
@@ -425,8 +527,6 @@ public sealed class SystemMap2DControl : Border
 
     private void DrawAsteroidBeltNode(SystemMapNode n)
     {
-        var rockBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(215, 203, 213, 225));
-        var dimRockBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(150, 148, 163, 184));
         (double dx, double dy, double r, bool bright)[] rocks =
         [
             (-2.0, -13.0, 1.8, false),
@@ -445,7 +545,7 @@ public sealed class SystemMap2DControl : Border
             {
                 Width = r * 2,
                 Height = r * 2,
-                Fill = bright ? rockBrush : dimRockBrush,
+                Fill = bright ? RockBrush : DimRockBrush,
                 ToolTip = $"{n.Body.BodyName} ({n.Body.BodyType})"
             };
             Canvas.SetLeft(dot, n.X + dx - r);
@@ -467,6 +567,7 @@ public sealed class SystemMap2DControl : Border
             double angle = (i * 60 - 30) * Math.PI / 180.0;
             hexPoints.Add(new System.Windows.Point(bx + r * Math.Cos(angle), by + r * Math.Sin(angle)));
         }
+        hexPoints.Freeze();
 
         var hex = new Polygon
         {
@@ -474,11 +575,8 @@ public sealed class SystemMap2DControl : Border
             Fill = ParseBrush("#0F172A"),
             Stroke = ParseBrush("#FBBF24"),
             StrokeThickness = 1.4,
-            ToolTip = tipText,
-            Cursor = System.Windows.Input.Cursors.Hand
+            IsHitTestVisible = false
         };
-        var captured = n.Body;
-        hex.MouseLeftButtonUp += (_, _) => ShowBodyDetail(captured);
         _canvas.Children.Add(hex);
 
         var coreDot = new Ellipse
@@ -491,6 +589,8 @@ public sealed class SystemMap2DControl : Border
         Canvas.SetLeft(coreDot, bx - 1.8);
         Canvas.SetTop(coreDot, by - 1.8);
         _canvas.Children.Add(coreDot);
+
+        AddInteractiveHitTarget(bx, by, 38, tipText, n.Body);
     }
 
     private void ShowBodyDetail(ExplorationBodyItem b)
@@ -500,13 +600,20 @@ public sealed class SystemMap2DControl : Border
 
     private static SolidColorBrush ParseBrush(string hex)
     {
-        try
+        if (string.IsNullOrWhiteSpace(hex))
+            return FallbackGrayBrush;
+        return ParsedBrushCache.GetOrAdd(hex, static h =>
         {
-            return new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex));
-        }
-        catch
-        {
-            return new SolidColorBrush(Colors.Gray);
-        }
+            try
+            {
+                if (System.Windows.Media.ColorConverter.ConvertFromString(h) is System.Windows.Media.Color c)
+                    return CreateFrozenBrush(c.A, c.R, c.G, c.B);
+            }
+            catch
+            {
+                // Ignore invalid color string
+            }
+            return FallbackGrayBrush;
+        });
     }
 }

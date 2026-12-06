@@ -23,11 +23,12 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -42,16 +43,30 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Get-ChildItem -Path Web/app.js, Web/js/*.js | ForEach-Object {
+            Write-Host "Checking ES module syntax: $($_.FullName)"
             Get-Content -Raw $_.FullName | node --input-type=module --check
           }
-          node --check Web/sw.js
-          node --check docs/i18n.js
-          node --check docs/app.js
+          foreach ($classicJs in @('Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
+            Write-Host "Checking JS syntax: $classicJs"
+            node --check $classicJs
+          }
 
-      - name: Build HUDnopy (Release)
+      - name: Build HUDnopy.Core standalone (Release)
         shell: pwsh
-        run: dotnet build HUDnopy.csproj -c Release
+        run: dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release -warnaserror
+
+      - name: Build HUDnopy & HUDnopy.Tests (Release)
+        shell: pwsh
+        run: dotnet build HUDnopy.Tests/HUDnopy.Tests.csproj -c Release -warnaserror
 
       - name: Run HUDnopy.Tests
         shell: pwsh
-        run: dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release
+        run: dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-build -- --junit TestResults/hudnopy-tests.xml
+
+      - name: Upload JUnit test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hudnopy-junit-report
+          path: TestResults/hudnopy-tests.xml
+          if-no-files-found: warn

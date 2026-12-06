@@ -48,7 +48,7 @@ Track Engineer invite/unlock progress (restored automatically from the **20 most
 | `odyssey_suit_g5` | **Odyssey** | **Artemis / Maverick / Dominator Suit G4 → G5** |
 | `odyssey_weapon_g5` | **Odyssey** | **Odyssey Personal Weapon G4 → G5** |
 
-*(Custom material targets can also be toggled or adjusted manually per material from the Materials table or Web HUD `/api/wishlist/update`.)*
+*(Evaluates live Grade 5 ship recipes and Odyssey G4 → G5 recipes `5/5/5/12/12`. Custom material targets can also be toggled or adjusted manually per material from the Materials table or Web HUD `/api/wishlist/update`.)*
 
 ---
 

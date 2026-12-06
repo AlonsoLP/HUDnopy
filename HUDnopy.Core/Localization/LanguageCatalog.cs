@@ -8,7 +8,9 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -22,6 +24,12 @@ internal static class LanguageCatalog
 {
     public static IReadOnlyList<string> Languages { get; } =
         Array.AsReadOnly(new[] { "en-GB", "es-ES", "fr-FR", "de-DE", "ru-RU", "pt-BR" });
+
+    private static readonly FrozenDictionary<string, CultureInfo> Cultures =
+        Languages.ToFrozenDictionary(
+            lang => lang,
+            CultureInfo.GetCultureInfo,
+            StringComparer.OrdinalIgnoreCase);
 
     private static readonly IReadOnlyDictionary<string, JsonElement> Documents = Load();
 
@@ -41,6 +49,9 @@ internal static class LanguageCatalog
 
     public static string ResolveOrDefault(string? language) =>
         TryNormalize(language, out string normalized) ? normalized : "en-GB";
+
+    public static CultureInfo GetCulture(string? language) =>
+        Cultures[ResolveOrDefault(language)];
 
     public static JsonElement GetSection(string language, string section)
     {

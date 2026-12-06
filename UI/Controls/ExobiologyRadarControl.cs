@@ -25,6 +25,11 @@ public sealed class ExobiologyRadarControl : Border
     private static readonly SolidColorBrush GridBrush = CreateFrozenBrush(45, 255, 255, 255);
     private static readonly SolidColorBrush ClearFillBrush = CreateFrozenBrush(24, 0, 230, 118);
     private static readonly SolidColorBrush DangerFillBrush = CreateFrozenBrush(36, 255, 46, 76);
+    private static readonly SolidColorBrush RadarBgBrush = CreateFrozenBrush(255, 8, 12, 18);
+    private static readonly System.Windows.Media.FontFamily MonoFont = new("Consolas");
+    private static readonly DoubleCollection RefDash = CreateFrozenDash(3, 3);
+    private static readonly EllipseGeometry CanvasClipGeometry = CreateFrozenClip();
+    private static readonly PointCollection CenterArrowPoints = CreateFrozenArrow(85, 85);
 
     private readonly Canvas _canvas;
     private string _lastSignature = "";
@@ -36,12 +41,33 @@ public sealed class ExobiologyRadarControl : Border
         return brush;
     }
 
+    private static DoubleCollection CreateFrozenDash(params double[] values)
+    {
+        var col = new DoubleCollection(values);
+        col.Freeze();
+        return col;
+    }
+
+    private static EllipseGeometry CreateFrozenClip()
+    {
+        var g = new EllipseGeometry(new System.Windows.Point(85, 85), 85, 85);
+        g.Freeze();
+        return g;
+    }
+
+    private static PointCollection CreateFrozenArrow(double cx, double cy)
+    {
+        var pts = new PointCollection { new(cx, cy - 8), new(cx - 5, cy + 6), new(cx, cy + 3), new(cx + 5, cy + 6) };
+        pts.Freeze();
+        return pts;
+    }
+
     public ExobiologyRadarControl()
     {
         Width = 173;
         Height = 173;
         CornerRadius = new CornerRadius(86.5);
-        Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(8, 12, 18));
+        Background = RadarBgBrush;
         BorderThickness = new Thickness(1.5);
         SetResourceReference(BorderBrushProperty, "HudBorderBrush");
         ClipToBounds = true;
@@ -50,7 +76,7 @@ public sealed class ExobiologyRadarControl : Border
         {
             Width = 170,
             Height = 170,
-            Clip = new EllipseGeometry(new System.Windows.Point(85, 85), 85, 85)
+            Clip = CanvasClipGeometry
         };
         Child = _canvas;
     }
@@ -108,8 +134,8 @@ public sealed class ExobiologyRadarControl : Border
         double pxPerMeter = 74.0 / maxDist;
 
         // Crosshair & reference range ring
-        _canvas.Children.Add(new Line { X1 = cx, Y1 = 6, X2 = cx, Y2 = 164, Stroke = GridBrush, StrokeThickness = 1 });
-        _canvas.Children.Add(new Line { X1 = 6, Y1 = cy, X2 = 164, Y2 = cy, Stroke = GridBrush, StrokeThickness = 1 });
+        _canvas.Children.Add(new Line { X1 = cx, Y1 = 6, X2 = cx, Y2 = 164, Stroke = GridBrush, StrokeThickness = 1, IsHitTestVisible = false });
+        _canvas.Children.Add(new Line { X1 = 6, Y1 = cy, X2 = 164, Y2 = cy, Stroke = GridBrush, StrokeThickness = 1, IsHitTestVisible = false });
 
         double refR = Math.Min(76, req * pxPerMeter);
         var refRing = new Ellipse
@@ -118,7 +144,8 @@ public sealed class ExobiologyRadarControl : Border
             Height = refR * 2,
             Stroke = GridBrush,
             StrokeThickness = 1,
-            StrokeDashArray = new DoubleCollection { 3, 3 }
+            StrokeDashArray = RefDash,
+            IsHitTestVisible = false
         };
         Canvas.SetLeft(refRing, cx - refR);
         Canvas.SetTop(refRing, cy - refR);
@@ -132,15 +159,17 @@ public sealed class ExobiologyRadarControl : Border
         {
             Text = "N",
             Foreground = accentBrush,
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = MonoFont,
             FontSize = 9.5,
-            FontWeight = FontWeights.Bold
+            FontWeight = FontWeights.Bold,
+            IsHitTestVisible = false
         };
         Canvas.SetLeft(northLbl, nx - 3.5);
         Canvas.SetTop(northLbl, ny - 6.0);
         _canvas.Children.Add(northLbl);
 
-        // Sample points & minimum diversity exclusion circles
+        // Pass 1: Minimum diversity exclusion circles (non-hit-testable so later circles never block earlier sample tooltips)
+        double radPx = req * pxPerMeter;
         foreach (var pt in tracker.SamplePoints)
         {
             double safeRx = double.IsFinite(pt.RelativeX) ? pt.RelativeX : 0;
@@ -151,25 +180,37 @@ public sealed class ExobiologyRadarControl : Border
             bool clear = safeDist >= req;
             var ringBrush = clear ? okBrush : dangerBrush;
 
-            double radPx = req * pxPerMeter;
             var circle = new Ellipse
             {
                 Width = radPx * 2,
                 Height = radPx * 2,
                 Stroke = ringBrush,
                 StrokeThickness = 1.4,
-                Fill = clear ? ClearFillBrush : DangerFillBrush
+                Fill = clear ? ClearFillBrush : DangerFillBrush,
+                IsHitTestVisible = false
             };
             Canvas.SetLeft(circle, sx - radPx);
             Canvas.SetTop(circle, sy - radPx);
             _canvas.Children.Add(circle);
+        }
+
+        // Pass 2: Sample points & labels above all exclusion rings
+        foreach (var pt in tracker.SamplePoints)
+        {
+            double safeRx = double.IsFinite(pt.RelativeX) ? pt.RelativeX : 0;
+            double safeRy = double.IsFinite(pt.RelativeY) ? pt.RelativeY : 0;
+            double safeDist = double.IsFinite(pt.DistanceMeters) ? pt.DistanceMeters : 0;
+            double sx = cx + safeRx * pxPerMeter;
+            double sy = cy - safeRy * pxPerMeter;
+            bool clear = safeDist >= req;
+            var ringBrush = clear ? okBrush : dangerBrush;
 
             var dot = new Ellipse
             {
                 Width = 8,
                 Height = 8,
                 Fill = ringBrush,
-                ToolTip = $"Sample #{pt.Index}: {pt.DistanceMeters:0} m / {req:0} m"
+                ToolTip = $"Sample #{pt.Index}: {safeDist:0} m / {req:0} m"
             };
             Canvas.SetLeft(dot, sx - 4);
             Canvas.SetTop(dot, sy - 4);
@@ -180,7 +221,8 @@ public sealed class ExobiologyRadarControl : Border
                 Text = $"#{pt.Index}",
                 Foreground = ringBrush,
                 FontSize = 9.5,
-                FontWeight = FontWeights.Bold
+                FontWeight = FontWeights.Bold,
+                IsHitTestVisible = false
             };
             Canvas.SetLeft(lbl, sx + 5);
             Canvas.SetTop(lbl, sy - 7);
@@ -190,10 +232,11 @@ public sealed class ExobiologyRadarControl : Border
         // Player heading arrow at center (heading-up)
         var arrow = new Polygon
         {
-            Points = new PointCollection { new(cx, cy - 8), new(cx - 5, cy + 6), new(cx, cy + 3), new(cx + 5, cy + 6) },
+            Points = CenterArrowPoints,
             Fill = accentBrush,
             Stroke = System.Windows.Media.Brushes.White,
-            StrokeThickness = 0.8
+            StrokeThickness = 0.8,
+            IsHitTestVisible = false
         };
         _canvas.Children.Add(arrow);
     }

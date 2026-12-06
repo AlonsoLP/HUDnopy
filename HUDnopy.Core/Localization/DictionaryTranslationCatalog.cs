@@ -20,8 +20,11 @@ namespace HUDnopy.Localization;
 /// </summary>
 internal static partial class DictionaryTranslationCatalog
 {
-    [GeneratedRegex(@"\{\d+(?::[^}]+)?\}")]
+    [GeneratedRegex(@"\{(\d+)(?:,-?\d+)?(?::[^}]+)?\}")]
     private static partial Regex PlaceholderRegex();
+
+    internal static string StripEscapedBraces(string value) =>
+        value.Replace("{{", "", StringComparison.Ordinal).Replace("}}", "", StringComparison.Ordinal);
 
     private static readonly object[] DummyFormatArgs = Enumerable.Range(0, 16).Cast<object>().ToArray();
 
@@ -80,13 +83,28 @@ internal static partial class DictionaryTranslationCatalog
             foreach (var (key, value) in text)
             {
                 string sourceValue = source[key];
-                if (sourceValue.Contains('{') || value.Contains('{') || value.Contains('}'))
+                var actualIndices = new HashSet<int>();
+                if (sourceValue.Contains('{') || sourceValue.Contains('}') || value.Contains('{') || value.Contains('}'))
                 {
-                    var expected = PlaceholderRegex().Matches(sourceValue).Select(m => m.Value).Order();
-                    var actual = PlaceholderRegex().Matches(value).Select(m => m.Value).Order();
+                    var expected = PlaceholderRegex().Matches(StripEscapedBraces(sourceValue))
+                        .Select(m => m.Value).Order();
+                    var actualMatches = PlaceholderRegex().Matches(StripEscapedBraces(value));
+                    foreach (Match match in actualMatches)
+                    {
+                        if (int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int idx))
+                            actualIndices.Add(idx);
+                    }
+                    var actual = actualMatches.Select(m => m.Value).Order();
                     if (!expected.SequenceEqual(actual))
                         throw new InvalidDataException($"Format placeholders in '{section}' do not match baseline: {language}/{key}.");
-                    _ = string.Format(CultureInfo.InvariantCulture, value, DummyFormatArgs);
+                    try
+                    {
+                        _ = string.Format(CultureInfo.InvariantCulture, value, DummyFormatArgs);
+                    }
+                    catch (FormatException exception)
+                    {
+                        throw new InvalidDataException($"Invalid format template in '{section}': {language}/{key}.", exception);
+                    }
                 }
 
                 if (requiredKeyPlaceholders is not null &&
@@ -95,7 +113,7 @@ internal static partial class DictionaryTranslationCatalog
                 {
                     for (int i = 0; i < expectedCount; i++)
                     {
-                        if (!value.Contains($"{{{i}", StringComparison.Ordinal))
+                        if (!actualIndices.Contains(i))
                             throw new InvalidDataException($"Missing format placeholder {i} for '{key}' in '{section}' ({language}).");
                     }
                     try

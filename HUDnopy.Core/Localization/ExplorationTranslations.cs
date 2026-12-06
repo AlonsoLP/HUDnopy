@@ -31,7 +31,7 @@ internal static class ExplorationTranslations
     public static ExplorationBodyView Present(ExplorationBodyItem body, string language)
     {
         var text = ForLanguage(language);
-        var culture = CultureInfo.GetCultureInfo(LanguageCatalog.ResolveOrDefault(language));
+        var culture = LanguageCatalog.GetCulture(language);
         string Number(double value, string format) => value.ToString(format, culture);
         string List(IEnumerable<string> values, string empty = "—")
         {

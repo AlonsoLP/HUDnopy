@@ -22,6 +22,46 @@ namespace HUDnopy;
 public partial class MainWindow
 {
     private System.Windows.Threading.DispatcherTimer? _radioVolumeSaveTimer;
+    private string _lastRadioPresetsSig = "";
+    private string _lastAudioDeviceLang = "";
+    private readonly List<(string Label, double Value, System.Windows.Media.Color? Color)> _avionicsBgsSegs = new(6);
+    private readonly List<(string Label, double Value, System.Windows.Media.Color? Color)> _avionicsMiningSegs = new(6);
+    private readonly List<(string Label, double Value, System.Windows.Media.Color? Color)> _avionicsCargoSegs = new(6);
+    private readonly List<(string Label, double Value, System.Windows.Media.Color? Color)> _avionicsColSegs = new(1);
+
+    private static bool IsRadioActiveOrConnecting(RadioStatusSnapshot s) =>
+        s.IsPlaying || s.SignalState is "connecting" or "reconnecting";
+
+    private void RefreshAudioOutputDevicesUi(bool forceReload = false)
+    {
+        if (_settingsView is not { } sv || _configService is null)
+            return;
+
+        if (!forceReload && sv.CmbAudioDeviceRadio.ItemsSource is not null &&
+            string.Equals(_lastAudioDeviceLang, _uiLanguage, StringComparison.Ordinal))
+            return;
+
+        _lastAudioDeviceLang = _uiLanguage;
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        var cfg = _configService.Current;
+        var devices = AudioPlaybackHelper.GetOutputDevices(fl["audioDeviceDefault"]);
+
+        bool prev = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            sv.CmbAudioDeviceRadio.ItemsSource = devices;
+            sv.CmbAudioDeviceVoice.ItemsSource = devices;
+            sv.CmbAudioDeviceAlerts.ItemsSource = devices;
+            sv.CmbAudioDeviceRadio.SelectedValue = cfg.AudioRadioOutputDeviceId ?? "";
+            sv.CmbAudioDeviceVoice.SelectedValue = cfg.AudioVoiceOutputDeviceId ?? "";
+            sv.CmbAudioDeviceAlerts.SelectedValue = cfg.AudioAlertsOutputDeviceId ?? "";
+        }
+        finally
+        {
+            _suppressEvents = prev;
+        }
+    }
 
     /// <summary>
     /// Refreshes the Cockpit Radio station list, DSP presets, mixer sliders, and active stream status.
@@ -108,16 +148,7 @@ public partial class MainWindow
 
             sv.CmbVoiceDspMode.SelectedValue = AudioPlaybackHelper.NormalizeVoiceDspMode(cfg.AudioVoiceDspMode);
 
-            if (sv.CmbAudioDeviceRadio.ItemsSource is null)
-            {
-                var devices = AudioPlaybackHelper.GetOutputDevices(fl["audioDeviceDefault"]);
-                sv.CmbAudioDeviceRadio.ItemsSource = devices;
-                sv.CmbAudioDeviceVoice.ItemsSource = devices;
-                sv.CmbAudioDeviceAlerts.ItemsSource = devices;
-                sv.CmbAudioDeviceRadio.SelectedValue = cfg.AudioRadioOutputDeviceId ?? "";
-                sv.CmbAudioDeviceVoice.SelectedValue = cfg.AudioVoiceOutputDeviceId ?? "";
-                sv.CmbAudioDeviceAlerts.SelectedValue = cfg.AudioAlertsOutputDeviceId ?? "";
-            }
+            RefreshAudioOutputDevicesUi(forceReload: false);
         }
         finally
         {
@@ -132,7 +163,8 @@ public partial class MainWindow
         TextBlock? valueText,
         System.Windows.Controls.Button? muteBtn,
         int savedVolume,
-        bool muted)
+        bool muted,
+        bool updateSliderValue = true)
     {
         double activeOpacity = muted ? 0.35 : 1.0;
         if (muteBtn is not null)
@@ -145,7 +177,8 @@ public partial class MainWindow
         {
             slider.IsEnabled = !muted;
             slider.Opacity = activeOpacity;
-            slider.Value = muted ? 0 : savedVolume;
+            if (updateSliderValue)
+                slider.Value = muted ? 0 : savedVolume;
         }
         if (minusBtn is not null)
         {
@@ -231,10 +264,10 @@ public partial class MainWindow
             case "voice": cfg.AudioVoiceMuted = !cfg.AudioVoiceMuted; break;
             case "alerts": cfg.AudioAlertsMuted = !cfg.AudioAlertsMuted; break;
         }
-        _configService.Save();
+        TrySaveConfig("Audio Mute Channel");
         _cockpitRadio?.RefreshMixerGain();
         RefreshAudioMixerUi();
-        _ = _webServer.BroadcastStateAsync();
+        ObserveBackgroundTask("Audio Mute Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void CmbVoiceDspMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -242,8 +275,8 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null || _settingsView is not { } sv || sv.CmbVoiceDspMode.SelectedValue is not string mode)
             return;
         _configService.Current.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(mode);
-        _configService.Save();
-        _ = _webServer.BroadcastStateAsync();
+        TrySaveConfig("Voice DSP Mode");
+        ObserveBackgroundTask("Voice DSP Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void ChkAudioSfxOptions_Click(object sender, RoutedEventArgs e)
@@ -252,8 +285,8 @@ public partial class MainWindow
             return;
         _configService.Current.AudioRogerBeepEnabled = sv.ChkAudioRogerBeep.IsChecked == true;
         _configService.Current.AudioDeckClickEnabled = sv.ChkAudioDeckClick.IsChecked == true;
-        _configService.Save();
-        _ = _webServer.BroadcastStateAsync();
+        TrySaveConfig("Audio SFX Options");
+        ObserveBackgroundTask("Audio SFX Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void CmbAudioDevice_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -267,7 +300,8 @@ public partial class MainWindow
             case "voice": _configService.Current.AudioVoiceOutputDeviceId = devId; break;
             case "alerts": _configService.Current.AudioAlertsOutputDeviceId = devId; break;
         }
-        _configService.Save();
+        TrySaveConfig("Audio Output Device");
+        ObserveBackgroundTask("Audio Device Broadcast", _webServer.BroadcastStateAsync());
     }
 
     private void RefreshCockpitRadioPresetsUi()
@@ -275,9 +309,17 @@ public partial class MainWindow
         if (ViewActivity.RadioPresetsPanel is null || _cockpitRadio is null)
             return;
 
-        ViewActivity.RadioPresetsPanel.Children.Clear();
         var presets = _cockpitRadio.GetPresetStations();
         string curId = _cockpitRadio.GetStatus().StationId;
+        var sigSb = new System.Text.StringBuilder(_uiLanguage).Append('|').Append(curId);
+        for (int i = 0; i < presets.Count; i++)
+            sigSb.Append('|').Append(presets[i].Id);
+        string sig = sigSb.ToString();
+        if (string.Equals(sig, _lastRadioPresetsSig, StringComparison.Ordinal) && ViewActivity.RadioPresetsPanel.Children.Count == presets.Count)
+            return;
+        _lastRadioPresetsSig = sig;
+
+        ViewActivity.RadioPresetsPanel.Children.Clear();
         for (int i = 0; i < presets.Count; i++)
         {
             var st = presets[i];
@@ -287,12 +329,12 @@ public partial class MainWindow
             {
                 Content = $"CH {i + 1} · {shortName}",
                 Tag = st.Id,
-                Style = (Style)FindResource("HudButtonStyle"),
                 MinHeight = 38,
                 Padding = new Thickness(10, 4, 10, 4),
                 Margin = new Thickness(0, 0, 6, 6),
                 ToolTip = $"{_cockpitRadio.GetFrequencyMhz(st.Id)} MHz · {st.Name}"
             };
+            btn.SetResourceReference(StyleProperty, "HudButtonStyle");
             if (isCurrent)
             {
                 btn.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty, "HudAccentBrush");
@@ -355,7 +397,7 @@ public partial class MainWindow
         }
 
         if (ViewActivity.BtnRadioPlayStop is not null)
-            ViewActivity.BtnRadioPlayStop.Content = status.IsPlaying ? "■ Stop" : "▶ Play";
+            ViewActivity.BtnRadioPlayStop.Content = IsRadioActiveOrConnecting(status) ? "■ Stop" : "▶ Play";
 
         string sleepSuffix = status.SleepTimerRemainingMinutes > 0 ? $" · ⏱ {status.SleepTimerRemainingMinutes} min" : "";
         if (ViewActivity.TxtRadioStatus is not null)
@@ -381,9 +423,11 @@ public partial class MainWindow
             _suppressEvents = true;
             try
             {
-                ApplySliderMuteState(ViewActivity.SldRadioVolume, ViewActivity.BtnStepRadioMinus, ViewActivity.BtnStepRadioPlus, ViewActivity.TxtRadioVolumeVal, ViewActivity.BtnMuteRadioPanel, status.VolumePercent, _configService.Current.AudioRadioMuted);
+                bool skipPanelWrite = ViewActivity.SldRadioVolume.IsMouseCaptureWithin;
+                ApplySliderMuteState(ViewActivity.SldRadioVolume, ViewActivity.BtnStepRadioMinus, ViewActivity.BtnStepRadioPlus, ViewActivity.TxtRadioVolumeVal, ViewActivity.BtnMuteRadioPanel, status.VolumePercent, _configService.Current.AudioRadioMuted, updateSliderValue: !skipPanelWrite);
                 var sv = _settingsView;
-                ApplySliderMuteState(sv?.SldMixerRadio, sv?.BtnStepMixerRadioMinus, sv?.BtnStepMixerRadioPlus, sv?.TxtMixerRadioVal, sv?.BtnMuteRadio, status.VolumePercent, _configService.Current.AudioRadioMuted);
+                bool skipMixerWrite = sv?.SldMixerRadio is not null && sv.SldMixerRadio.IsMouseCaptureWithin;
+                ApplySliderMuteState(sv?.SldMixerRadio, sv?.BtnStepMixerRadioMinus, sv?.BtnStepMixerRadioPlus, sv?.TxtMixerRadioVal, sv?.BtnMuteRadio, status.VolumePercent, _configService.Current.AudioRadioMuted, updateSliderValue: !skipMixerWrite);
             }
             finally
             {
@@ -402,6 +446,8 @@ public partial class MainWindow
 
     private void UpdateAiAudioVisualizer(bool isSpeaking)
     {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
         var fl = FlightTranslations.ForLanguage(_uiLanguage);
         bool micActive = _isRecordingAiVoice || _aiHandsFreeActive;
         ViewActivity.AiAudioVisualizer?.SetState(
@@ -431,55 +477,102 @@ public partial class MainWindow
 
         if (ViewNavigation.BgsInfluenceBar is not null)
         {
-            var facs = (s.SystemFactions ?? new List<SystemFactionItem>())
-                .Where(static f => f.InfluencePercent > 0)
-                .OrderByDescending(static f => f.InfluencePercent)
-                .Take(6)
-                .Select(static f => (f.Name, f.InfluencePercent, (System.Windows.Media.Color?)null))
-                .ToList();
-            ViewNavigation.BgsInfluenceBar.Update(facs, totalOverride: 100.0);
+            _avionicsBgsSegs.Clear();
+            if (s.SystemFactions is { Count: > 0 } factions)
+            {
+                // Top 6 positive-influence factions via insertion into small list (zero LINQ allocations per tick)
+                for (int i = 0; i < factions.Count; i++)
+                {
+                    var f = factions[i];
+                    if (f.InfluencePercent <= 0) continue;
+                    int insertIdx = _avionicsBgsSegs.Count;
+                    while (insertIdx > 0 && _avionicsBgsSegs[insertIdx - 1].Value < f.InfluencePercent)
+                        insertIdx--;
+                    if (insertIdx < 6)
+                    {
+                        _avionicsBgsSegs.Insert(insertIdx, (f.Name, f.InfluencePercent, null));
+                        if (_avionicsBgsSegs.Count > 6)
+                            _avionicsBgsSegs.RemoveAt(6);
+                    }
+                }
+            }
+            ViewNavigation.BgsInfluenceBar.Update(_avionicsBgsSegs, totalOverride: 100.0);
         }
 
         if (MiningRefinedBar is not null)
         {
-            var mins = (s.MiningSession?.RefinedByMineral ?? new List<MiningRefinedItem>())
-                .Where(static m => m.Tons > 0)
-                .OrderByDescending(static m => m.Tons)
-                .Take(6)
-                .Select(static m => (m.Mineral, (double)m.Tons, (System.Windows.Media.Color?)null))
-                .ToList();
-            MiningRefinedBar.Update(mins);
+            _avionicsMiningSegs.Clear();
+            if (s.MiningSession?.RefinedByMineral is { Count: > 0 } minerals)
+            {
+                for (int i = 0; i < minerals.Count; i++)
+                {
+                    var m = minerals[i];
+                    if (m.Tons <= 0) continue;
+                    double tons = m.Tons;
+                    int insertIdx = _avionicsMiningSegs.Count;
+                    while (insertIdx > 0 && _avionicsMiningSegs[insertIdx - 1].Value < tons)
+                        insertIdx--;
+                    if (insertIdx < 6)
+                    {
+                        _avionicsMiningSegs.Insert(insertIdx, (m.Mineral, tons, null));
+                        if (_avionicsMiningSegs.Count > 6)
+                            _avionicsMiningSegs.RemoveAt(6);
+                    }
+                }
+            }
+            MiningRefinedBar.Update(_avionicsMiningSegs);
         }
 
         if (ColonisationProgressBar is not null)
         {
+            _avionicsColSegs.Clear();
             var res = s.Colonisation?.Resources;
             if (res is { Count: > 0 })
             {
-                double req = res.Sum(static r => (double)Math.Max(0, r.RequiredAmount));
-                double prov = res.Sum(static r => (double)Math.Max(0, Math.Min(r.ProvidedAmount, r.RequiredAmount)));
-                ColonisationProgressBar.Update(
-                    new List<(string, double, System.Windows.Media.Color?)>
+                double req = 0;
+                double prov = 0;
+                for (int i = 0; i < res.Count; i++)
+                {
+                    var r = res[i];
+                    if (r.RequiredAmount > 0)
                     {
-                        (fl["colonisationDelivered"], prov, System.Windows.Media.Color.FromRgb(0, 230, 118))
-                    },
-                    totalOverride: Math.Max(req, 1));
+                        req += r.RequiredAmount;
+                        if (r.ProvidedAmount > 0)
+                            prov += Math.Min(r.ProvidedAmount, r.RequiredAmount);
+                    }
+                }
+                _avionicsColSegs.Add((fl["colonisationDelivered"], prov, System.Windows.Media.Color.FromRgb(0, 230, 118)));
+                ColonisationProgressBar.Update(_avionicsColSegs, totalOverride: Math.Max(req, 1));
             }
             else
             {
-                ColonisationProgressBar.Update(Array.Empty<(string, double, System.Windows.Media.Color?)>());
+                ColonisationProgressBar.Update(_avionicsColSegs);
             }
         }
 
         if (ViewInventory.CargoHoldBar is not null)
         {
-            var cargoSegs = (s.CargoInventory ?? new List<CargoItem>())
-                .Where(static c => c.Count > 0)
-                .OrderByDescending(static c => c.Count)
-                .Take(6)
-                .Select(static c => (string.IsNullOrWhiteSpace(c.DisplayName) ? c.Name : c.DisplayName, (double)c.Count, (System.Windows.Media.Color?)null))
-                .ToList();
-            ViewInventory.CargoHoldBar.Update(cargoSegs, totalOverride: s.CargoCapacity > 0 ? s.CargoCapacity : (double?)null);
+            _avionicsCargoSegs.Clear();
+            if (s.CargoInventory is { Count: > 0 } cargo)
+            {
+                for (int i = 0; i < cargo.Count; i++)
+                {
+                    var c = cargo[i];
+                    if (c.Count <= 0) continue;
+                    double count = c.Count;
+                    int insertIdx = _avionicsCargoSegs.Count;
+                    while (insertIdx > 0 && _avionicsCargoSegs[insertIdx - 1].Value < count)
+                        insertIdx--;
+                    if (insertIdx < 6)
+                    {
+                        string label = string.IsNullOrWhiteSpace(c.DisplayName) ? c.Name : c.DisplayName;
+                        _avionicsCargoSegs.Insert(insertIdx, (label, count, null));
+                        if (_avionicsCargoSegs.Count > 6)
+                            _avionicsCargoSegs.RemoveAt(6);
+                    }
+                }
+            }
+            ViewInventory.CargoHoldBar.Update(_avionicsCargoSegs, totalOverride: s.CargoCapacity > 0 ? s.CargoCapacity : (double?)null);
         }
     }
 
@@ -488,13 +581,11 @@ public partial class MainWindow
         {
             if (_suppressEvents || _cockpitRadio is null || ViewActivity.CmbRadioStation?.SelectedValue is not string stationId)
                 return;
-            _configService.Current.RadioLastStationId = stationId;
-            _configService.Save();
-            if (_cockpitRadio.GetStatus().IsPlaying)
-            {
+            if (IsRadioActiveOrConnecting(_cockpitRadio.GetStatus()))
                 await _cockpitRadio.PlayAsync(stationId);
-                await _webServer.BroadcastStateAsync();
-            }
+            else
+                _cockpitRadio.SelectStation(stationId);
+            await _webServer.BroadcastStateAsync();
         });
 
     internal async void BtnRadioPlayStop_Click(object sender, RoutedEventArgs e) =>
@@ -502,7 +593,7 @@ public partial class MainWindow
         {
             if (_cockpitRadio is null)
                 return;
-            if (_cockpitRadio.GetStatus().IsPlaying)
+            if (IsRadioActiveOrConnecting(_cockpitRadio.GetStatus()))
             {
                 _cockpitRadio.Stop();
             }
@@ -534,7 +625,10 @@ public partial class MainWindow
     private void RadioVolumeSaveTimer_Tick(object? sender, EventArgs e)
     {
         _radioVolumeSaveTimer?.Stop();
-        _configService.Save();
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        TrySaveConfig("Radio Volume");
+        ObserveBackgroundTask("Radio Volume Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void ChkRadioAutoDuck_Click(object sender, RoutedEventArgs e)
@@ -542,9 +636,9 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null || ViewActivity.ChkRadioAutoDuck is null)
             return;
         _configService.Current.RadioAutoDuckEnabled = ViewActivity.ChkRadioAutoDuck.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Radio Auto-Duck");
         _cockpitRadio?.RefreshDuckingState();
-        _ = _webServer.BroadcastStateAsync();
+        ObserveBackgroundTask("Radio Auto-Duck Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void ChkRadioOptions_Click(object sender, RoutedEventArgs e)
@@ -554,9 +648,9 @@ public partial class MainWindow
         if (ViewActivity.ChkRadioSquelch is not null) _configService.Current.RadioSquelchEnabled = ViewActivity.ChkRadioSquelch.IsChecked == true;
         if (ViewActivity.ChkRadioCombatDuck is not null) _configService.Current.RadioCombatDuckEnabled = ViewActivity.ChkRadioCombatDuck.IsChecked == true;
         if (ViewActivity.ChkRadioWitchspaceStatic is not null) _configService.Current.RadioWitchspaceStaticEnabled = ViewActivity.ChkRadioWitchspaceStatic.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Radio Options");
         _cockpitRadio?.RefreshDuckingState();
-        _ = _webServer.BroadcastStateAsync();
+        ObserveBackgroundTask("Radio Options Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal async void BtnRadioPrev_Click(object sender, RoutedEventArgs e) =>
@@ -598,7 +692,7 @@ public partial class MainWindow
         if (_suppressEvents || _cockpitRadio is null || ViewActivity.CmbRadioDspMode?.SelectedValue is not string mode)
             return;
         _cockpitRadio.SetDspMode(mode);
-        _ = _webServer.BroadcastStateAsync();
+        ObserveBackgroundTask("Radio DSP Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void CmbRadioSleepTimer_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -606,7 +700,7 @@ public partial class MainWindow
         if (_suppressEvents || _cockpitRadio is null || ViewActivity.CmbRadioSleepTimer?.SelectedValue is not string raw || !int.TryParse(raw, out int mins))
             return;
         _cockpitRadio.SetSleepTimerMinutes(mins);
-        _ = _webServer.BroadcastStateAsync();
+        ObserveBackgroundTask("Radio Sleep Timer Broadcast", _webServer.BroadcastStateAsync());
     }
 }
 

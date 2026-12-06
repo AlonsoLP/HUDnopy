@@ -36,12 +36,23 @@ namespace HUDnopy;
 /// </summary>
 public partial class MainWindow
 {
-    private void OnSpanshDataChanged(SpanshSystemDataState state)
-    {
-        if (Dispatcher.HasShutdownStarted)
-            return;
+    private string _lastSpanshStationsSignature = "";
+    private string _lastPowerplaySummaryText = "";
+    private (string UiLang, long NetCredits, double CreditsPerHour, int SystemsVisited, double TotalDistanceLy, int BodiesScanned, int OrganicsAnalysed, int MissionsCompleted)? _lastSessionStatsKey;
+    private (long? Balance, string UiLang)? _lastCarrierRunwayKey;
+    private long _journalHistorySeq;
+    private IReadOnlyList<JournalEntryItem>? _lastHistoricalJournalEntries;
 
-        Dispatcher.BeginInvoke(() => UpdateSpanshUi(state));
+    private void OnSpanshDataChanged(SpanshSystemDataState state) =>
+        BeginUiDispatch(() => UpdateSpanshUi(state));
+
+    internal static RouteWaypoint? ResolveNextNavWaypoint(IReadOnlyList<RouteWaypoint> navRoute, int currentWaypointIndex)
+    {
+        if (navRoute.Count == 0)
+            return null;
+        if (currentWaypointIndex >= 0)
+            return currentWaypointIndex + 1 < navRoute.Count ? navRoute[currentWaypointIndex + 1] : null;
+        return navRoute.FirstOrDefault(static waypoint => !waypoint.IsCurrentSystem);
     }
 
     private void UpdateSpanshUi(SpanshSystemDataState state)
@@ -68,7 +79,14 @@ public partial class MainWindow
         ViewNavigation.GridSpanshStations.Columns[5].Header = tableHeaders["economy"];
         ViewNavigation.GridSpanshStations.Columns[6].Header = tableHeaders["details"];
         ViewNavigation.GridSpanshStations.Columns[7].Header = tableHeaders["source"];
-        ViewNavigation.GridSpanshStations.ItemsSource = unifiedStations;
+        string stationsSig = unifiedStations.Count == 0
+            ? ""
+            : string.Join('|', unifiedStations.Select(static r => $"{r.Name}:{r.Type}:{r.BodyName}:{r.ArrivalDistance}:{r.ControllingFaction}:{r.Economy}:{r.Services}:{r.IsDocked}:{r.DataSource}"));
+        if (!string.Equals(stationsSig, _lastSpanshStationsSignature, StringComparison.Ordinal))
+        {
+            _lastSpanshStationsSignature = stationsSig;
+            ViewNavigation.GridSpanshStations.ItemsSource = unifiedStations;
+        }
         ViewNavigation.GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshServiceHealthUi();
     }
@@ -111,7 +129,7 @@ public partial class MainWindow
         if (_suppressEvents || _settingsView is not { } sv)
             return;
         _configService.Current.EnableSpanshSystemData = sv.ChkEnableSpanshSystemData.IsChecked == true;
-        _configService.Save();
+        TrySaveConfig("Toggle Wishlist");
     }
 
 
@@ -135,19 +153,21 @@ public partial class MainWindow
                 : !string.IsNullOrEmpty(s.BodyName)
                     ? $"{text["body"]}: {s.BodyName}"
                     : hasSessionData ? text["deepSpace"] : "---";
-        var currentWaypointIndex = s.NavRoute.FindIndex(waypoint => waypoint.IsCurrentSystem);
-        var nextWaypoint = currentWaypointIndex >= 0 && currentWaypointIndex + 1 < s.NavRoute.Count
-            ? s.NavRoute[currentWaypointIndex + 1]
-            : s.NavRoute.FirstOrDefault(waypoint => !waypoint.IsCurrentSystem);
-        TxtDashboardRoute.Text = nextWaypoint == null
+        var currentWaypointIndex = s.NavRoute.FindIndex(static waypoint => waypoint.IsCurrentSystem);
+        var nextWaypoint = ResolveNextNavWaypoint(s.NavRoute, currentWaypointIndex);
+        string routeText = nextWaypoint == null
             ? text["noNextJump"]
             : $"{nextWaypoint.StarSystem} · {nextWaypoint.StepDistanceLy.ToString("0.0", culture)} {text["lightYears"]} · {text["remainingJumps"]}: {Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, currentWaypointIndex))}";
+        if (!string.Equals(TxtDashboardRoute.Text, routeText, StringComparison.Ordinal))
+            TxtDashboardRoute.Text = routeText;
         RefreshHeaderModules(s);
 
         var entry = s.RecentEvents.Count > 0 ? JournalTranslations.Present(s.RecentEvents[0], _uiLanguage) : null;
-        TxtDashboardActivity.Text = entry is null
+        string activityText = entry is null
             ? text["waitingEvents"]
             : $"{entry.Timestamp} · {entry.EventType}: {entry.Summary}";
+        if (!string.Equals(TxtDashboardActivity.Text, activityText, StringComparison.Ordinal))
+            TxtDashboardActivity.Text = activityText;
     }
 
 
@@ -160,7 +180,7 @@ public partial class MainWindow
         TxtPipEng.Text = s.HasStatusTelemetry ? s.PipsEng.ToString("0.0", culture) : "---";
         TxtPipWep.Text = s.HasStatusTelemetry ? s.PipsWep.ToString("0.0", culture) : "---";
 
-        // Matriz de sistemas en Cabina
+        // Cockpit ship systems matrix
         RenderCockpitSystemCards(s);
 
         // Navigation
@@ -333,7 +353,7 @@ public partial class MainWindow
             }
         }
 
-        _configService.Save();
+        TrySaveConfig("Toggle Wishlist");
     }
 
 
@@ -351,7 +371,7 @@ public partial class MainWindow
         }
         else
         {
-            string station = string.IsNullOrWhiteSpace(s.CarrierMaterialsStation) ? "Portanaves" : s.CarrierMaterialsStation;
+            string station = string.IsNullOrWhiteSpace(s.CarrierMaterialsStation) ? flight["fcFallbackName"] : s.CarrierMaterialsStation;
             ViewNavigation.TxtCarrierMaterialsStatus.Text = string.Format(culture, flight["fcMaterialsCount"], station, s.CarrierMaterials.Count);
         }
 
@@ -385,11 +405,9 @@ public partial class MainWindow
 
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
-        if (!double.TryParse(
-                routeText.Replace(',', '.'),
-                System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out double totalLy) || !double.IsFinite(totalLy) || totalLy <= 0)
+        if (!(double.TryParse(routeText, System.Globalization.NumberStyles.Float, culture, out double totalLy) ||
+              double.TryParse(routeText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out totalLy)) ||
+            !double.IsFinite(totalLy) || totalLy <= 0)
         {
             ViewNavigation.TxtCarrierTritiumResult.Text = flight["tritiumPrompt"];
             return;
@@ -439,9 +457,14 @@ public partial class MainWindow
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (ViewNavigation.TxtPowerplaySummary is not null)
         {
-            ViewNavigation.TxtPowerplaySummary.Text = string.IsNullOrWhiteSpace(s.PowerplaySummary)
+            string ppText = string.IsNullOrWhiteSpace(s.PowerplaySummary)
                 ? flight["bgsNoPowerplay"]
                 : string.Format(flight["bgsPowerplay"], s.PowerplaySummary);
+            if (!string.Equals(ppText, _lastPowerplaySummaryText, StringComparison.Ordinal))
+            {
+                _lastPowerplaySummaryText = ppText;
+                ViewNavigation.TxtPowerplaySummary.Text = ppText;
+            }
         }
 
         if (ViewNavigation.GridSystemFactions is not null)
@@ -455,35 +478,41 @@ public partial class MainWindow
             }
         }
 
+        bool validSystem = !string.IsNullOrWhiteSpace(s.CurrentSystem) &&
+                           !string.Equals(s.CurrentSystem.Trim(), "---", StringComparison.Ordinal);
+
         if (ViewNavigation.TxtSystemNote is not null &&
             !string.Equals(_lastSystemNoteLoaded, s.CurrentSystem, StringComparison.OrdinalIgnoreCase))
         {
             _lastSystemNoteLoaded = s.CurrentSystem;
-            ViewNavigation.TxtSystemNote.Text = s.CurrentSystemNote ?? "";
+            ViewNavigation.TxtSystemNote.Text = validSystem ? (s.CurrentSystemNote ?? "") : "";
         }
 
-        if (!string.IsNullOrWhiteSpace(s.CurrentSystem) &&
+        if (validSystem &&
             !string.Equals(_lastEdsmIntelSystem, s.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
             _configService.Current.EnableEdsmSync)
         {
             _lastEdsmIntelSystem = s.CurrentSystem;
-            _ = _communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem);
+            ObserveBackgroundTask("EDSM System Intel", _communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem));
         }
 
-        if (!string.IsNullOrWhiteSpace(s.CurrentSystem) &&
+        if (validSystem &&
             !string.Equals(_lastEdsmDiscoverySystem, s.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
             _configService.Current.EnableEdsmSync)
         {
             _lastEdsmDiscoverySystem = s.CurrentSystem;
-            _ = _communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem);
+            ObserveBackgroundTask("EDSM Discovery Sync", _communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem));
         }
     }
 
     internal void BtnSaveSystemNote_Click(object sender, RoutedEventArgs e)
     {
         string sys = _fileWatcher.State.CurrentSystem;
-        if (string.IsNullOrWhiteSpace(sys))
+        if (string.IsNullOrWhiteSpace(sys) || string.Equals(sys.Trim(), "---", StringComparison.Ordinal))
+        {
+            SetStatusBarMessage($"⚠ {FlightTranslations.ForLanguage(_uiLanguage)["noteSystemUnknown"]}");
             return;
+        }
 
         string note = ViewNavigation.TxtSystemNote.Text.Trim();
         lock (ConfigService.StateSyncRoot)
@@ -494,10 +523,10 @@ public partial class MainWindow
             else
                 _configService.Current.SystemNotes[sys] = note;
         }
-        _configService.Save();
+        TrySaveConfig("Save System Note");
         _fileWatcher.SyncCurrentSystemNote();
         if (_configService.Current.EnableEdsmSync)
-            _ = _communitySync.SetEdsmSystemCommentAsync(sys, note);
+            ObserveBackgroundTask("EDSM System Comment", _communitySync.SetEdsmSystemCommentAsync(sys, note));
         SetStatusBarMessage(string.Format(FlightTranslations.ForLanguage(_uiLanguage)["noteSaved"], sys));
     }
 
@@ -505,7 +534,7 @@ public partial class MainWindow
         await RunUiAsync("EDSM Intel", async () =>
         {
             string sys = _fileWatcher.State.CurrentSystem;
-            if (string.IsNullOrWhiteSpace(sys))
+            if (string.IsNullOrWhiteSpace(sys) || string.Equals(sys.Trim(), "---", StringComparison.Ordinal))
                 return;
             _lastEdsmIntelSystem = sys;
             var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys);
@@ -544,7 +573,7 @@ public partial class MainWindow
                 _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 _configService.Current.SystemNotes[intel.SystemName] = intel.RemoteComment;
             }
-            _configService.Save();
+            TrySaveConfig("EDSM Intel Note");
             _fileWatcher.SyncCurrentSystemNote();
         }
     }
@@ -555,9 +584,14 @@ public partial class MainWindow
         if (TxtSessionStatsSummary is null)
             return;
 
+        var st = s.SessionStats;
+        var key = (_uiLanguage, st.NetCredits, st.CreditsPerHour, st.SystemsVisited, st.TotalDistanceLy, st.BodiesScanned, st.OrganicsAnalysed, st.MissionsCompleted);
+        if (_lastSessionStatsKey == key)
+            return;
+        _lastSessionStatsKey = key;
+
         var dash = DashboardTranslations.ForLanguage(_uiLanguage);
         var culture = UiCulture;
-        var st = s.SessionStats;
         string sign = st.NetCredits >= 0 ? "+" : "";
         TxtSessionStatsSummary.Text = string.Format(
             culture,
@@ -582,6 +616,7 @@ public partial class MainWindow
             return;
 
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
         var options = new List<FilterOption> { new("", ops["journalLiveSession"]) };
         string folder = _configService.Current.JournalFolderPath;
         if (Directory.Exists(folder))
@@ -592,12 +627,12 @@ public partial class MainWindow
                     .OrderByDescending(static f => f.LastWriteTimeUtc)
                     .Take(30))
                 {
-                    options.Add(new FilterOption(file.FullName, $"{file.Name} ({file.LastWriteTime:dd/MM HH:mm})"));
+                    options.Add(new FilterOption(file.FullName, $"{file.Name} ({file.LastWriteTime.ToString("g", culture)})"));
                 }
             }
             catch
             {
-                // Ignorar error de acceso
+                // Ignore directory access errors
             }
         }
 
@@ -620,23 +655,38 @@ public partial class MainWindow
         RefreshJournalHistoryList();
     }
 
-    internal void CmbJournalHistoryFiles_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressEvents || _fileWatcher is null || ViewActivity.CmbJournalHistoryFiles is null || ViewActivity.GridJournal is null)
-            return;
-
-        string selectedPath = ViewActivity.CmbJournalHistoryFiles.SelectedValue as string ?? "";
-        if (string.IsNullOrWhiteSpace(selectedPath))
+    internal async void CmbJournalHistoryFiles_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        await RunUiAsync("Load Historical Journal", async () =>
         {
-            _viewingHistoricalJournal = false;
-            UpdateJournalUi(_fileWatcher.State);
-            return;
-        }
+            if (_suppressEvents || _fileWatcher is null || ViewActivity.CmbJournalHistoryFiles is null || ViewActivity.GridJournal is null)
+                return;
 
-        _viewingHistoricalJournal = true;
-        var entries = EliteFileWatcherService.LoadHistoricalJournal(selectedPath);
-        ViewActivity.GridJournal.ItemsSource = entries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
-    }
+            long seq = Interlocked.Increment(ref _journalHistorySeq);
+            string selectedPath = ViewActivity.CmbJournalHistoryFiles.SelectedValue as string ?? "";
+            if (string.IsNullOrWhiteSpace(selectedPath))
+            {
+                _viewingHistoricalJournal = false;
+                _lastHistoricalJournalEntries = null;
+                UpdateJournalUi(_fileWatcher.State);
+                return;
+            }
+
+            ViewActivity.CmbJournalHistoryFiles.IsEnabled = false;
+            try
+            {
+                var entries = await Task.Run(() => EliteFileWatcherService.LoadHistoricalJournal(selectedPath), _windowLifetimeCts.Token);
+                if (seq != Volatile.Read(ref _journalHistorySeq) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+
+                _viewingHistoricalJournal = true;
+                _lastHistoricalJournalEntries = entries;
+                ViewActivity.GridJournal.ItemsSource = entries.Select(entry => JournalTranslations.Present(entry, _uiLanguage)).ToList();
+            }
+            finally
+            {
+                ViewActivity.CmbJournalHistoryFiles.IsEnabled = true;
+            }
+        });
 
     internal void BtnExportJournalCsv_Click(object sender, RoutedEventArgs e)
     {
@@ -657,7 +707,7 @@ public partial class MainWindow
             DefaultExt = asJson ? ".json" : ".csv",
             Filter = asJson ? "JSON (*.json)|*.json" : "CSV (*.csv)|*.csv"
         };
-        if (dialog.ShowDialog() != true)
+        if (dialog.ShowDialog(this) != true)
             return;
 
         try
@@ -716,8 +766,8 @@ public partial class MainWindow
                 ? $"{(int)age.TotalHours}h {age.Minutes:D2}m"
                 : $"{Math.Max(0, (int)age.TotalMinutes)}m";
 
-            string utcStr = tickUtc.ToString("yyyy-MM-dd HH:mm");
-            string localStr = tickUtc.ToLocalTime().ToString("HH:mm");
+            string utcStr = tickUtc.ToString("yyyy-MM-dd HH:mm", UiCulture);
+            string localStr = tickUtc.ToLocalTime().ToString("t", UiCulture);
             tickShort = $"{localStr} ({elapsed})";
             tickFull = string.Format(flight["bgsTickInfo"], utcStr, localStr, elapsed);
         }
@@ -807,24 +857,29 @@ public partial class MainWindow
 
         if (ViewNavigation.TxtCarrierUpkeepRunway is not null)
         {
-            if (s.Carrier?.Balance is long bal && bal > 0)
+            var runwayKey = (s.Carrier?.Balance, _uiLanguage);
+            if (_lastCarrierRunwayKey != runwayKey)
             {
-                // Base Fleet Carrier upkeep is 5,000,000 CR/week (core hull); typical equipped carriers range 10-25M/week.
-                const double baseWeeklyUpkeep = 5_000_000.0;
-                const double typicalWeeklyUpkeep = 15_000_000.0;
-                double weeksBase = bal / baseWeeklyUpkeep;
-                double weeksTypical = bal / typicalWeeklyUpkeep;
-                double monthsTypical = weeksTypical / 4.345;
-                ViewNavigation.TxtCarrierUpkeepRunway.Text = string.Format(
-                    culture,
-                    flight["carrierUpkeepRunway"],
-                    Math.Floor(weeksBase).ToString("N0", culture),
-                    Math.Floor(weeksTypical).ToString("N0", culture),
-                    monthsTypical.ToString("0.0", culture));
-            }
-            else
-            {
-                ViewNavigation.TxtCarrierUpkeepRunway.Text = "";
+                _lastCarrierRunwayKey = runwayKey;
+                if (s.Carrier?.Balance is long bal && bal > 0)
+                {
+                    // Base Fleet Carrier upkeep is 5,000,000 CR/week (core hull); typical equipped carriers range 10-25M/week.
+                    const double baseWeeklyUpkeep = 5_000_000.0;
+                    const double typicalWeeklyUpkeep = 15_000_000.0;
+                    double weeksBase = bal / baseWeeklyUpkeep;
+                    double weeksTypical = bal / typicalWeeklyUpkeep;
+                    double monthsTypical = weeksTypical / 4.345;
+                    ViewNavigation.TxtCarrierUpkeepRunway.Text = string.Format(
+                        culture,
+                        flight["carrierUpkeepRunway"],
+                        Math.Floor(weeksBase).ToString("N0", culture),
+                        Math.Floor(weeksTypical).ToString("N0", culture),
+                        monthsTypical.ToString("0.0", culture));
+                }
+                else
+                {
+                    ViewNavigation.TxtCarrierUpkeepRunway.Text = "";
+                }
             }
         }
 
@@ -884,21 +939,7 @@ public partial class MainWindow
                 var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(folder);
                 _lastExpeditionStats = stats;
 
-                var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-                var culture = UiCulture;
-                ViewActivity.TxtExpeditionSummary.Text = string.Format(
-                    culture,
-                    ops["expeditionSummary"],
-                    stats.JournalsScanned,
-                    stats.TotalJumps.ToString("N0", culture),
-                    stats.TotalDistanceLy.ToString("N1", culture),
-                    stats.UniqueSystems.ToString("N0", culture),
-                    stats.EarthLikeWorlds,
-                    stats.WaterWorlds,
-                    stats.AmmoniaWorlds,
-                    stats.OrganicsAnalysed,
-                    stats.MissionsCompleted,
-                    stats.TotalBountiesAndSalesCredits.ToString("N0", culture));
+                ViewActivity.TxtExpeditionSummary.Text = FormatExpeditionSummary(stats);
                 ViewActivity.TxtExpeditionSummary.Visibility = Visibility.Visible;
                 if (ViewActivity.BtnExportExpeditionMarkdown is not null)
                     ViewActivity.BtnExportExpeditionMarkdown.IsEnabled = stats.JournalsScanned > 0;
@@ -908,6 +949,25 @@ public partial class MainWindow
                 ViewActivity.BtnAnalyzeExpeditionHistory.IsEnabled = true;
             }
         });
+
+    private string FormatExpeditionSummary(ExpeditionStatsSnapshot stats)
+    {
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+        return string.Format(
+            culture,
+            ops["expeditionSummary"],
+            stats.JournalsScanned,
+            stats.TotalJumps.ToString("N0", culture),
+            stats.TotalDistanceLy.ToString("N1", culture),
+            stats.UniqueSystems.ToString("N0", culture),
+            stats.EarthLikeWorlds,
+            stats.WaterWorlds,
+            stats.AmmoniaWorlds,
+            stats.OrganicsAnalysed,
+            stats.MissionsCompleted,
+            stats.TotalBountiesAndSalesCredits.ToString("N0", culture));
+    }
 
     internal void BtnExportExpeditionMarkdown_Click(object sender, RoutedEventArgs e)
     {
@@ -919,7 +979,7 @@ public partial class MainWindow
             Filter = "Markdown (*.md)|*.md",
             FileName = $"HUDnopy-Expedition-{DateTime.Now:yyyyMMdd}.md"
         };
-        if (dialog.ShowDialog() != true)
+        if (dialog.ShowDialog(this) != true)
             return;
 
         try
@@ -945,21 +1005,16 @@ public partial class MainWindow
 
         if (url.Length > 2000)
         {
-            try
-            {
-                System.Windows.Clipboard.SetText(url);
-                SetStatusBarMessage("📋 Loadout URL (>2000 chars) copied to clipboard");
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("Loadout.Export", $"Failed to copy long loadout URL: {ex.Message}");
-                SetStatusBarMessage($"⚠ {ex.Message}");
-            }
+            if (TrySetClipboardText(url))
+                SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["loadoutUrlCopied"]);
+            else
+                SetStatusBarMessage($"⚠ {FlightTranslations.ForLanguage(_uiLanguage)["loadoutExportUnavailable"]}");
             return;
         }
 
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.IsDefaultPort ||
             !string.IsNullOrEmpty(uri.UserInfo))
         {
             SetStatusBarMessage($"⚠ {FlightTranslations.ForLanguage(_uiLanguage)["loadoutExportUnavailable"]}");

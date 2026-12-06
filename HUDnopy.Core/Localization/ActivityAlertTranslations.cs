@@ -131,9 +131,9 @@ internal static class ActivityAlertTranslations
 
     public static string Format(string language, string key, params object[] arguments)
     {
-        string resolvedLang = LanguageCatalog.TryNormalize(language, out string normalized) ? normalized : "en-GB";
+        string resolvedLang = LanguageCatalog.ResolveOrDefault(language);
         var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
-        var culture = CultureInfo.GetCultureInfo(resolvedLang);
+        var culture = LanguageCatalog.GetCulture(resolvedLang);
         object[] resolved = arguments.Select(argument => argument switch
         {
             LocalizedAlertArgument localized => text[localized.Key],

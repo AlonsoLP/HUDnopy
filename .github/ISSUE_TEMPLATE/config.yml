@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: HUDnopy Wiki & Guides
+    url: https://github.com/AlonsoLP/HUDnopy/wiki
+    about: Setup instructions for Piper TTS, COVAS AI, Frontier cAPI, Control Deck, and Web MFD.
+  - name: Diagnostics & Troubleshooting
+    url: https://github.com/AlonsoLP/HUDnopy/wiki/Diagnostics-and-Troubleshooting
+    about: Check common solutions for Frontier journals, SSL pairing, audio devices, and logs before opening an issue.

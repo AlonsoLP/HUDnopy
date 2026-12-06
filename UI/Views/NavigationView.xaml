@@ -6,7 +6,7 @@
              xmlns:local="clr-namespace:HUDnopy"
              xmlns:controls="clr-namespace:HUDnopy.UI.Controls"
              mc:Ignorable="d">
-    <ScrollViewer x:Name="NavigationScrollViewer" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer x:Name="NavigationScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
         <StackPanel>
         <Border x:Name="NavigationSystemSection" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
             <Grid Tag="460" SizeChanged="ResponsiveSplit_SizeChanged">
@@ -62,7 +62,7 @@
                         <Button MinHeight="42" Content="📡 Escáner FSS" local:UiText.Key="fss" Style="{StaticResource HudButtonStyle}" Margin="3,0,3,6" Click="BtnAction_Click" Tag="ExplorationFSSEnter" />
                         <Button MinHeight="42" Content="🧭 Siguiente Sistema" local:UiText.Key="nextSystem" Style="{StaticResource HudButtonStyle}" Margin="3,0,3,6" Click="BtnAction_Click" Tag="TargetNextRouteSystem" />
                     </UniformGrid>
-                    <!-- Cuaderno de Bitácora: Nota por Sistema + Inteligencia EDSM -->
+                    <!-- Flight Logbook: System Note + EDSM Intelligence -->
                     <Border x:Name="SystemNoteCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,6">
@@ -78,7 +78,7 @@
                             <TextBox x:Name="TxtSystemNote" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" Padding="8,6" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48" />
                         </StackPanel>
                     </Border>
-                    <!-- Galpedia: Historia y Lore de la Estación -->
+                    <!-- Galpedia: Station History and Lore -->
                     <Border x:Name="GalpediaCard" Visibility="Collapsed" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,6">
@@ -100,11 +100,11 @@
                 </StackPanel>
 
                 <StackPanel Grid.Row="0" Grid.Column="2">
-                    <!-- Facciones del Sistema (BGS + EliteBGS + EDSM) y Powerplay 2.0 -->
+                    <!-- System Factions (BGS + EliteBGS + EDSM) and Powerplay 2.0 -->
                     <Border x:Name="SystemFactionsCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,6">
-                                <Button x:Name="BtnRefreshEliteBgs" DockPanel.Dock="Right" Content="🔄" ToolTip="Actualizar BGS" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="8,0,0,0" Visibility="Collapsed" Click="BtnRefreshEliteBgs_Click" />
+                                <Button x:Name="BtnRefreshEliteBgs" DockPanel.Dock="Right" Content="🔄" local:UiText.TooltipKey="bgsRefreshTooltip" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="8,0,0,0" Visibility="Collapsed" Click="BtnRefreshEliteBgs_Click" />
                                 <TextBlock Text="FACCIONES DEL SISTEMA (BGS) Y POWERPLAY" local:UiText.Key="bgsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
                             </DockPanel>
                             <TextBlock x:Name="TxtPowerplaySummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4" />
@@ -223,7 +223,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <!-- Calculadora de Tritio del Portanaves (#41) -->
+                <!-- Fleet Carrier Tritium Calculator -->
                 <Border x:Name="CarrierTritiumCard" Style="{StaticResource CarrierCard}" Margin="0,12,0,10">
                     <StackPanel>
                         <TextBlock Text="CALCULADORA DE TRITIO PARA RUTAS DE PORTANAVES" local:UiText.Key="tritiumCalcTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
@@ -236,7 +236,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Mercado de Bartender del Portanaves (FCMaterials.json) (#40) -->
+                <!-- Fleet Carrier Bartender Market (FCMaterials.json) -->
                 <Border x:Name="CarrierMaterialsCard" Style="{StaticResource CarrierCard}" Margin="0,4,0,0">
                     <StackPanel>
                         <TextBlock Text="MERCADO DE BARTENDER DEL PORTANAVES (FCMaterials.json)" local:UiText.Key="fcMaterialsTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
@@ -255,7 +255,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Carga y Mercado unificados del Portanaves (Journal + Frontier cAPI) -->
+                <!-- Unified Fleet Carrier Cargo and Market (Journal + Frontier cAPI) -->
                 <Border x:Name="CarrierCargoCard" Style="{StaticResource CarrierCard}" Visibility="Collapsed" Margin="0,10,0,0">
                     <StackPanel>
                         <TextBlock Text="BODEGA Y MERCADO DEL PORTANAVES (Frontier cAPI)" local:UiText.Key="carrierCargoTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
@@ -276,7 +276,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Servicios activos del Portanaves (Frontier cAPI /fleetcarrier) -->
+                <!-- Active Fleet Carrier Services (Frontier cAPI /fleetcarrier) -->
                 <Border x:Name="CarrierServicesCard" Style="{StaticResource CarrierCard}" Visibility="Collapsed" Margin="0,10,0,0">
                     <StackPanel>
                         <TextBlock Text="SERVICIOS ACTIVOS DEL PORTANAVES (Frontier cAPI)" local:UiText.Key="carrierServicesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" />
@@ -303,7 +303,8 @@
                           BorderBrush="#22FFFFFF"
                           GridLinesVisibility="Horizontal"
                           HorizontalGridLinesBrush="#18FFFFFF"
-                          HeadersVisibility="Column">
+                          HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}">
                     <DataGrid.Resources>
                         <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                             <Setter Property="Background" Value="#0E131A" />
@@ -327,14 +328,7 @@
                                 </Trigger>
                             </Style.Triggers>
                         </Style>
-                        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
-                            <Setter Property="Background" Value="#161D28" />
-                            <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
-                            <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
-                            <Setter Property="FontWeight" Value="Bold" />
-                            <Setter Property="Padding" Value="10,8" />
-                        </Style>
-                        <Style x:Key="RouteCenteredHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                        <Style x:Key="RouteCenteredHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
                             <Setter Property="HorizontalContentAlignment" Value="Center" />
                         </Style>
                         <Style x:Key="RouteCenteredCellStyle" TargetType="TextBlock">
@@ -371,13 +365,13 @@
                         <TextBlock Text="ASISTENTE DE RUTAS SPANSH (NEUTRONES / RICHES / EXOMASTERY / PORTANAVES)" local:UiText.Key="spanshRouteTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,8" />
                         <WrapPanel Margin="0,0,0,8">
                             <ComboBox x:Name="CmbSpanshRouteMode" Width="180" SelectedValuePath="Tag" SelectedIndex="0" Margin="0,0,8,6">
-                                <ComboBoxItem Content="⚡ Neutrones" Tag="neutron" />
-                                <ComboBoxItem Content="💎 Road to Riches" Tag="riches" />
-                                <ComboBoxItem Content="🌿 Exomastery" Tag="exomastery" />
-                                <ComboBoxItem Content="🚢 Portanaves" Tag="carrier" />
-                                <ComboBoxItem Content="🧪 Ammonia Worlds" Tag="ammonia" />
-                                <ComboBoxItem Content="📸 Tourist" Tag="tourist" />
-                                <ComboBoxItem Content="🌌 Galaxy Plotter" Tag="galaxy" />
+                                <ComboBoxItem Content="⚡ Neutrones" local:UiText.Key="spanshModeNeutron" Tag="neutron" />
+                                <ComboBoxItem Content="💎 Road to Riches" local:UiText.Key="spanshModeRiches" Tag="riches" />
+                                <ComboBoxItem Content="🌿 Exomastery" local:UiText.Key="spanshModeExomastery" Tag="exomastery" />
+                                <ComboBoxItem Content="🚢 Portanaves" local:UiText.Key="spanshModeCarrier" Tag="carrier" />
+                                <ComboBoxItem Content="🧪 Ammonia Worlds" local:UiText.Key="spanshModeAmmonia" Tag="ammonia" />
+                                <ComboBoxItem Content="📸 Tourist" local:UiText.Key="spanshModeTourist" Tag="tourist" />
+                                <ComboBoxItem Content="🌌 Galaxy Plotter" local:UiText.Key="spanshModeGalaxy" Tag="galaxy" />
                             </ComboBox>
                             <TextBlock Text="Destino:" local:UiText.Key="spanshRouteDest" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
                             <TextBox x:Name="TxtSpanshRouteDest" Width="180" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" />
@@ -420,8 +414,8 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                 <DockPanel Margin="0,0,0,4">
-                                    <TextBlock x:Name="TxtExobiologyTrackerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" TextWrapping="Wrap" />
                                     <TextBlock x:Name="TxtExobiologyTrackerDistance" DockPanel.Dock="Right" Foreground="{StaticResource HudTextBrush}" FontWeight="Bold" Margin="10,0,0,0" />
+                                    <TextBlock x:Name="TxtExobiologyTrackerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" TextWrapping="Wrap" />
                                 </DockPanel>
                                 <ProgressBar x:Name="BarExobiologyDistance" Height="10" Minimum="0" Maximum="100" Foreground="{DynamicResource HudOkBrush}" Background="#05070A" BorderBrush="#33FFFFFF" />
                             </StackPanel>
@@ -441,16 +435,9 @@
                           RowBackground="#0E131A"
                           AlternatingRowBackground="#131922"
                           BorderBrush="#22FFFFFF"
-                          HeadersVisibility="Column">
-                    <DataGrid.Resources>
-                        <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource HudDataGridHeaderStyle}">
-                            <Setter Property="Background" Value="#161D28" />
-                            <Setter Property="Foreground" Value="{DynamicResource HudAccentBrush}" />
-                            <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
-                            <Setter Property="FontWeight" Value="Bold" />
-                            <Setter Property="Padding" Value="10,8" />
-                        </Style>
-                    </DataGrid.Resources>
+                          HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}"
+                          CellStyle="{StaticResource HudDataGridCellStyle}">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Cuerpo" local:TableHeader.Key="body" Binding="{Binding Body.HierarchyName}" Width="2*" MinWidth="160" />
                         <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding Body.BodyType}" Width="1.5*" MinWidth="140" />
@@ -598,17 +585,17 @@
                     <StackPanel>
                         <TextBlock Text="BUSCADOR DE SERVICIOS CERCANOS (SPANSH)" local:UiText.Key="spanshServicesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
                         <WrapPanel Margin="0,0,0,8">
-                            <Button Content="🔄 Material Trader" Tag="material_trader" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
-                            <Button Content="🧬 Tech Broker" Tag="tech_broker" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
-                            <Button Content="⚖ Interstellar Factors" Tag="interstellar_factors" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
-                            <Button Content="⛽ Tritio" Tag="tritium" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="🔄 Material Trader" local:UiText.Key="spanshSvcMaterialTrader" Tag="material_trader" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="🧬 Tech Broker" local:UiText.Key="spanshSvcTechBroker" Tag="tech_broker" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="⚖ Interstellar Factors" local:UiText.Key="spanshSvcInterstellarFactors" Tag="interstellar_factors" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,6,6" Click="BtnSearchSpanshService_Click" />
+                            <Button Content="⛽ Tritio" local:UiText.Key="spanshSvcTritium" Tag="tritium" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnSearchSpanshService_Click" />
                         </WrapPanel>
                         <WrapPanel Margin="0,0,0,8">
                             <ComboBox x:Name="CmbSpanshItemType" Width="105" SelectedIndex="0" Margin="0,0,6,6">
                                 <ComboBoxItem Content="Módulo" local:UiText.Key="spanshTypeModule" Tag="module" />
                                 <ComboBoxItem Content="Nave" local:UiText.Key="spanshTypeShip" Tag="ship" />
                             </ComboBox>
-                            <TextBox x:Name="TxtSpanshItemQuery" Width="210" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" ToolTip="Ej: 5A Frame Shift Drive (SCO) o Anaconda" />
+                            <TextBox x:Name="TxtSpanshItemQuery" Width="210" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" local:UiText.TooltipKey="spanshItemPlaceholder" />
                             <CheckBox x:Name="ChkSpanshLyrDiscount" Content="Li Yong-Rui (-15%)" Foreground="{StaticResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,8,6" />
                             <Button x:Name="BtnSearchSpanshItem" Content="🔍 Buscar" local:UiText.Key="spanshSearchItem" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,0,6" Click="BtnSearchSpanshItem_Click" />
                         </WrapPanel>
@@ -629,12 +616,12 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Buscador avanzado de Cuerpos, Fleet Carriers (Spansh) y DSSA (EDAstro) -->
+                <!-- Advanced Body Search, Fleet Carriers (Spansh) and DSSA (EDAstro) -->
                 <Border x:Name="SpanshAdvancedSearchCard" Background="{StaticResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
                     <StackPanel>
                         <TextBlock Text="EXPLORACIÓN PROFUNDA: CUERPOS, PORTANAVES (SPANSH) Y DSSA (EDASTRO)" local:UiText.Key="spanshDeepSearchTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,8" />
                         <WrapPanel Margin="0,0,0,8">
-                            <TextBox x:Name="TxtSpanshBodyQuery" Width="180" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" ToolTip="Ej: Selenium, Polonium, Antimony" />
+                            <TextBox x:Name="TxtSpanshBodyQuery" Width="180" Margin="0,0,6,6" Padding="6,4" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" local:UiText.TooltipKey="spanshBodyPlaceholder" />
                             <Button x:Name="BtnSearchSpanshBodies" Content="🪐 Buscar Cuerpos (Material)" local:UiText.Key="spanshSearchBodiesBtn" Style="{StaticResource HudButtonStyle}" Padding="8,4" Margin="0,0,10,6" Click="BtnSearchSpanshBodies_Click" />
                             <ComboBox x:Name="CmbSpanshCarrierService" Width="155" SelectedIndex="0" Margin="0,0,6,6">
                                 <ComboBoxItem Content="Vista Genomics" Tag="Vista Genomics" />

@@ -27,7 +27,7 @@ When `DockingGranted` arrives at a rotational starport (`Coriolis`, `Orbis`, or 
 
 Unlike external overlays, Combat telemetry lives directly inside **`Flight → Combat`** across Desktop and Web HUD:
 - **Live Target Telemetry (`ShipTargeted`):** Pilot name, combat rank, ship hull model, legal status (*Wanted* / *Clean*, triggering `wanted-target` alert if bounty `>= 200,000 CR`), active shield & hull integrity %, and targeted subsystem — resets cleanly between targets so stale bounties never leak.
-- **Combat Session Stats:** Kill counter, combat bonds, bounties earned, and session duration (resettable anytime from UI or COVAS `[[ACTION:RESET_SESSION|combat]]`).
+- **Combat Session Stats:** Kill counter, combat bonds, bounties earned, and session duration (resettable anytime from UI — with 2-tap confirmation on Web HUD — or COVAS `[[ACTION:RESET_SESSION|combat]]`).
 - **Massacre Stack Tracker:** Aggregates active pirate/faction massacre missions per target faction so you can stack wing/solo missions cleanly without over-committing kills to one faction.
 
 ---

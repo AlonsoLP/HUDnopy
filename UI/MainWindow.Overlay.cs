@@ -10,6 +10,7 @@
 using System;
 using System.Windows;
 using System.Windows.Interop;
+using HUDnopy.Localization;
 using HUDnopy.Services;
 using HUDnopy.UI;
 
@@ -44,7 +45,8 @@ public partial class MainWindow
                     BtnToggleOverlay.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
                     BtnToggleOverlay.SetResourceReference(ForegroundProperty, "HudTextBrush");
                 }
-                _configService.Save();
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    TrySaveConfig("Overlay Close");
             };
             _overlayWindow.UpdateTelemetry(_fileWatcher.State, _uiLanguage);
             _overlayWindow.Show();
@@ -52,22 +54,24 @@ public partial class MainWindow
 
             BtnToggleOverlay.SetResourceReference(BackgroundProperty, "HudAccentBrush");
             BtnToggleOverlay.SetResourceReference(ForegroundProperty, "HudBgBrush");
-            string overlayMode = _overlayWindow.IsClickThrough ? "Click-Through Locked" : "Unlocked/Drag";
+            var st = SettingsTranslations.ForLanguage(_uiLanguage);
+            string overlayMode = _overlayWindow.IsClickThrough ? st["overlayModeLocked"] : st["overlayModeUnlocked"];
             if (hotkeyOk)
-                SetStatusBarMessage($"🪟 Overlay active ({overlayMode} · {_configService.Current.OverlayToggleHotkey})");
+                SetStatusBarMessage(string.Format(st["overlayActiveStatus"], overlayMode, _configService.Current.OverlayToggleHotkey));
             else
-                SetStatusBarMessage($"⚠ Overlay active ({overlayMode}), but hotkey {_configService.Current.OverlayToggleHotkey} could not be registered (already in use by another app).");
+                SetStatusBarMessage(string.Format(st["overlayHotkeyFailedStatus"], overlayMode, _configService.Current.OverlayToggleHotkey));
         });
 
     private void ToggleOverlayClickThroughFromHotkey()
     {
-        if (_overlayWindow is null)
+        if (_overlayWindow is null || _isExplicitExit || Dispatcher.HasShutdownStarted)
             return;
         _overlayWindow.SetClickThrough(!_overlayWindow.IsClickThrough);
-        _configService.Save();
+        TrySaveConfig("Overlay Hotkey Toggle");
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
         SetStatusBarMessage(_overlayWindow.IsClickThrough
-            ? "🔒 Overlay locked (Click-Through enabled)"
-            : "🔓 Overlay unlocked (Drag to reposition)");
+            ? st["overlayLockedStatus"]
+            : st["overlayUnlockedStatus"]);
     }
 
     private void CloseOverlayWindow()
@@ -90,12 +94,16 @@ public partial class MainWindow
             _hotkeyHwndSource ??= HwndSource.FromHwnd(hwnd);
             if (_hotkeyHwndSource is null) return false;
             _hotkeyHwndSource.RemoveHook(OverlayHotKeyWndProc);
-            _hotkeyHwndSource.AddHook(OverlayHotKeyWndProc);
             if (_overlayHotkeyRegistered)
+            {
                 UnregisterHotKey(hwnd, OverlayHotKeyId);
-            var (mods, vk) = ParseGlobalHotkey(_configService.Current.OverlayToggleHotkey);
+                _overlayHotkeyRegistered = false;
+            }
+            var (mods, vk) = ParseGlobalHotkey(_configService.Current.OverlayToggleHotkey, "Ctrl+Alt+O");
             _overlayHotkeyRegistered = RegisterHotKey(hwnd, OverlayHotKeyId, mods, vk);
-            if (!_overlayHotkeyRegistered)
+            if (_overlayHotkeyRegistered)
+                _hotkeyHwndSource.AddHook(OverlayHotKeyWndProc);
+            else
                 AppDiagnosticsLogger.Warn("Overlay", $"Global hotkey '{_configService.Current.OverlayToggleHotkey}' could not be registered (already in use).");
             return _overlayHotkeyRegistered;
         }
@@ -125,10 +133,10 @@ public partial class MainWindow
 
     private IntPtr OverlayHotKeyWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == 0x0312 && wParam.ToInt32() == OverlayHotKeyId)
+        if (msg == 0x0312 && wParam == (IntPtr)OverlayHotKeyId)
         {
             handled = true;
-            ToggleOverlayClickThroughFromHotkey();
+            BeginUiDispatch(ToggleOverlayClickThroughFromHotkey);
         }
         return IntPtr.Zero;
     }

@@ -32,9 +32,9 @@ Base payouts shown in **Credits (`CR`)**; **First Footfall** multiplies payouts 
 | Genus | CCR Distance | Base Payout | Notable High-Value Species |
 | --- | --- | --- | --- |
 | **Electricae** | **1,000 m** | `6,284,600 CR` | Radialem / Pluma |
-| **Osseus** | **800 m** | `3,157,200 CR` | Discus (`12.93M`),Spiralis, Pellebantus |
+| **Osseus** | **800 m** | `3,156,300 CR` | Discus (`12.93M`), Spiralis, Pellebantus |
 | **Tubus** | **800 m** | `5,727,600 CR` | Cavas (`11.88M`), Rosarium (`2.64M`), Sororibus |
-| **Stratum** | **500 m** | `1,361,500 CR` | **Tectonicas (`19,010,800 CR` → `95.05M` FF!)**, **Cucumisis (`16,202,800 CR`)** |
+| **Stratum** | **500 m** | `1,362,000 CR` | **Tectonicas (`19,010,800 CR` → `95.05M` FF!)**, **Cucumisis (`16,202,800 CR`)** |
 | **Fonticulua** | **500 m** | `1,901,080 CR` | **Fluctus (`20,000,000 CR`)**, Segmentatus (`19.01M`), Lapida |
 | **Bacterium** | **500 m** | `1,000,000 CR` | **Informem (`8,418,000 CR`)**, Volu (`7.77M`), Verrata |
 | **Cactoida** | **300 m** | `3,667,600 CR` | Vermis (`16,202,800 CR`), Pullulanta, Lapis |
@@ -42,7 +42,7 @@ Base payouts shown in **Credits (`CR`)**; **First Footfall** multiplies payouts 
 | **Tussock** | **200 m** | `2,832,500 CR` | **Stigmasis (`19,010,800 CR`)**, Virgam (`14.31M`), Serrati |
 | **Aleoida** | **150 m** | `3,385,200 CR` | **Gravis (`12,934,900 CR`)**, Laminiae, Coronamus |
 | **Clypeus** | **150 m** | `8,418,000 CR` | **Speculumi (`16,202,800 CR`)**, Margaritus (`11.88M`), Lacrimam |
-| **Concha** | **150 m** | `7,774,700 CR` | **Biconcavis (`16,777,215 CR`)**, Labiata, Aureolas |
+| **Concha** | **150 m** | `7,774,700 CR` | **Biconcavis (`19,010,800 CR`)**, Labiata, Aureolas |
 | **Frutexa** | **150 m** | `1,632,500 CR` | **Flammasis (`10,326,000 CR`)**, Collum (`1.64M`), Fera |
 | **Recepta** | **150 m** | `12,934,900 CR` | **Deltahedronix (`16,202,800 CR`)**, Umbrux, Conditivus (`14.31M`) |
 | **Fumerola** | **100 m** | `7,528,000 CR` | Extremus (`16,202,800 CR`), Aquatis, Carbosis |
@@ -84,4 +84,4 @@ HUDnopy computes accurate scan + DSS mapping payouts matching Frontier's live cu
   - **Rocky / Icy / Other Gas Giants:** `300` *(+ `93,328` if terraformable)*
 - **DSS Mapping Multipliers & Floor Ordering:**
   - *First Discovery + First Mapped:* `×3.699622554` · *First Mapped only:* `×8.0956` · *Already Mapped:* `×3.3333333333` · *Efficiency Target Bonus:* `×1.25`.
-  - Applies the **minimum `500 CR` body value floor** strictly *after* mapping/efficiency multipliers and *before* the **`×2.6` First Discovery** multiplier (matching live in-game Universal Cartographics payouts).
+  - Applies the **minimum `500 CR` body value floor** strictly *after* mapping/efficiency multipliers and *before* the **First Discovery** multiplier (**`×2.6`** for planets, **`×1.5`** for stars — matching live in-game Universal Cartographics payouts).

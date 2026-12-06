@@ -80,6 +80,68 @@ internal static class WebHttpsCertificate
         }
     }
 
+    /// <summary>
+    /// Attempts to load an existing valid certificate from cache or disk without deleting,
+    /// regenerating, or mutating <c>web-certificate.dat</c>.
+    /// </summary>
+    public static X509Certificate2? TryLoadExistingWithoutRegenerating()
+    {
+        lock (CertCacheLock)
+        {
+            if (_inMemoryCachedCert is { } cached &&
+                cached.Cert.HasPrivateKey &&
+                cached.Cert.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7))
+            {
+                byte[] cachedPfx = cached.Cert.Export(X509ContentType.Pfx);
+                try
+                {
+                    return X509CertificateLoader.LoadPkcs12(cachedPfx, null, X509KeyStorageFlags.UserKeySet);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(cachedPfx);
+                }
+            }
+
+            string path = ResolveCertificatePath();
+            if (!File.Exists(path))
+                return null;
+
+            try
+            {
+                byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+                try
+                {
+                    var stored = JsonSerializer.Deserialize<StoredCertificate>(plaintext);
+                    if (stored is null || string.IsNullOrWhiteSpace(stored.Pfx))
+                        return null;
+
+                    byte[] pfx = Convert.FromBase64String(stored.Pfx);
+                    try
+                    {
+                        var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
+                        if (certificate.HasPrivateKey && certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7))
+                            return certificate;
+                        certificate.Dispose();
+                        return null;
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(pfx);
+                    }
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(plaintext);
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
     public static X509Certificate2 LoadOrCreate(IEnumerable<IPAddress> addresses)
     {
         string[] required = addresses.Select(address => address.ToString()).Distinct(StringComparer.Ordinal).ToArray();

@@ -43,8 +43,21 @@ public sealed class WpfThemeApplier : IHudThemeApplier
     {
         try
         {
-            var accentColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(accentHex);
-            var secondaryColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(secondaryHex);
+            if (string.IsNullOrWhiteSpace(accentHex) || string.IsNullOrWhiteSpace(secondaryHex))
+            {
+                AppDiagnosticsLogger.Warn("ConfigService", "Invalid HUD theme color HEX: empty value.");
+                return;
+            }
+
+            if (System.Windows.Media.ColorConverter.ConvertFromString(accentHex.Trim()) is not System.Windows.Media.Color rawAccent ||
+                System.Windows.Media.ColorConverter.ConvertFromString(secondaryHex.Trim()) is not System.Windows.Media.Color rawSecondary)
+            {
+                AppDiagnosticsLogger.Warn("ConfigService", "Invalid HUD theme color HEX: unrecognized color format.");
+                return;
+            }
+
+            var accentColor = System.Windows.Media.Color.FromRgb(rawAccent.R, rawAccent.G, rawAccent.B);
+            var secondaryColor = System.Windows.Media.Color.FromRgb(rawSecondary.R, rawSecondary.G, rawSecondary.B);
 
             var dimColor = System.Windows.Media.Color.FromArgb(45, accentColor.R, accentColor.G, accentColor.B);
             var borderColor = System.Windows.Media.Color.FromArgb(140, accentColor.R, accentColor.G, accentColor.B);

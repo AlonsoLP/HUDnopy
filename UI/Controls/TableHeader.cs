@@ -21,5 +21,5 @@ public static class TableHeader
 
     public static string? GetKey(DependencyObject target) => (string?)target.GetValue(KeyProperty);
 
-    public static void SetKey(DependencyObject target, string value) => target.SetValue(KeyProperty, value);
+    public static void SetKey(DependencyObject target, string? value) => target.SetValue(KeyProperty, value);
 }

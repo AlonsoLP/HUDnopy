@@ -19,12 +19,12 @@ public static class UiText
     public static readonly DependencyProperty KeyProperty = DependencyProperty.RegisterAttached(
         "Key", typeof(string), typeof(UiText));
 
-    public static void SetKey(DependencyObject target, string value) => target.SetValue(KeyProperty, value);
+    public static void SetKey(DependencyObject target, string? value) => target.SetValue(KeyProperty, value);
     public static string? GetKey(DependencyObject target) => (string?)target.GetValue(KeyProperty);
 
     public static readonly DependencyProperty TooltipKeyProperty = DependencyProperty.RegisterAttached(
         "TooltipKey", typeof(string), typeof(UiText));
 
-    public static void SetTooltipKey(DependencyObject target, string value) => target.SetValue(TooltipKeyProperty, value);
+    public static void SetTooltipKey(DependencyObject target, string? value) => target.SetValue(TooltipKeyProperty, value);
     public static string? GetTooltipKey(DependencyObject target) => (string?)target.GetValue(TooltipKeyProperty);
 }

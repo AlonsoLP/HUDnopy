@@ -8,7 +8,7 @@
 ; -----------------------------------------------------------------------------
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.0"
+  #define MyAppVersion "0.7.0"
 #endif
 
 #ifndef MyAppTag
@@ -19,6 +19,14 @@
   #define PublishDir "..\publish\win-x64"
 #endif
 
+#define DashPos Pos("-", MyAppVersion)
+#if DashPos > 0
+  #define MyAppBaseVersion Copy(MyAppVersion, 1, DashPos - 1)
+#else
+  #define MyAppBaseVersion MyAppVersion
+#endif
+#define MyAppVersionNumeric MyAppBaseVersion + ".0"
+
 #define MyAppName "HUDnopy"
 #define MyAppPublisher "AlonsoLP"
 #define MyAppURL "https://github.com/AlonsoLP/HUDnopy"
@@ -26,13 +34,16 @@
 
 [Setup]
 AppId={{8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108}
+AppMutex=HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
+VersionInfoVersion={#MyAppVersionNumeric}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
+MinVersion=10.0.14393
 ; Per-user installation (%LocalAppData%\Programs\HUDnopy) avoids UAC prompts
 ; and ensures config.json and web-certificate.dat remain writable next to the executable.
 PrivilegesRequired=lowest
@@ -63,18 +74,46 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; Clean obsolete binaries and Web HUD modules on upgrade while preserving config.json* and web-certificate.dat.
+Type: filesandordirs; Name: "{app}\Web"
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\*.pdb"
+Type: files; Name: "{app}\Audio\alert-sound-library.json"
+
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [UninstallDelete]
-Type: files; Name: "{app}\web-certificate.dat"
-Type: files; Name: "{app}\unhandled_events.jsonl"
+; Keep config.json* and web-certificate.dat on default uninstall/reinstall so paired tablets remain trusted.
 Type: files; Name: "{app}\*.tmp"
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  LocalDataDir: string;
+begin
+  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
+  begin
+    LocalDataDir := ExpandConstant('{localappdata}\HUDnopy');
+    if MsgBox(
+      'Do you also want to remove personal HUDnopy configuration, pairing TLS certificates, logs, cAPI tokens, and downloaded Piper/Whisper data?',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    begin
+      DeleteFile(ExpandConstant('{app}\config.json'));
+      DeleteFile(ExpandConstant('{app}\config.json.bak'));
+      DeleteFile(ExpandConstant('{app}\web-certificate.dat'));
+      if DirExists(LocalDataDir) then
+        DelTree(LocalDataDir, True, True, True);
+      RemoveDir(ExpandConstant('{app}'));
+    end;
+  end;
+end;

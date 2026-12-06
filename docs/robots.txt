@@ -1,3 +1,5 @@
+# For GitHub Pages project sites, place this file at the origin root (alonsolp.github.io/robots.txt) per RFC 9309;
+# docs/callback.html also enforces <meta name="robots" content="noindex, nofollow">.
 User-agent: *
 Allow: /
 Disallow: /HUDnopy/callback.html
