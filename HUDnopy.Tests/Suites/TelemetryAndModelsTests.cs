@@ -147,6 +147,10 @@ internal static partial class Program
         var clamped = new AppConfig { WebServerPort = 80, DesktopFontScalePercent = 500, AlertSoundVolumePercent = -20, MiningMinPercent = 0 };
         Assert(clamped.WebServerPort == 1024 && clamped.DesktopFontScalePercent == 200 && clamped.AlertSoundVolumePercent == 0 && clamped.MiningMinPercent == 1,
             "AppConfig field-backed clamping failed.");
+        var minScale = new AppConfig { DesktopFontScalePercent = 30 };
+        var midLowScale = new AppConfig { DesktopFontScalePercent = 55 };
+        Assert(minScale.DesktopFontScalePercent == 50 && midLowScale.DesktopFontScalePercent == 55,
+            "AppConfig.DesktopFontScalePercent must align with the 50..200% UI zoom range.");
 
         // Unknown/legacy JSON fields must not break deserialization
         string legacyJson = """{"InterfaceLanguage":"fr-FR","LegacyRemovedField":true,"ObsoleteCounter":999}""";

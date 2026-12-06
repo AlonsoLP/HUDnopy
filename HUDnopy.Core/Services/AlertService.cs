@@ -39,6 +39,8 @@ public sealed partial class AlertService : IDisposable
     private StateSnapshot? _previousState;
     private bool _initializedMissionConditions;
     private bool _wasExoCanSampleNext;
+    private bool _exoClearedHysteresis;
+    private int _lastExoSamplesCount;
     private bool _wasLimpetsReminderActive;
     private bool _wasHighGravityActive;
     private bool _wasRouteFuelWarningActive;
@@ -66,6 +68,14 @@ public sealed partial class AlertService : IDisposable
     private bool _lastTargetHadShields;
     private string _lastTargetKey = "";
     private string _lastWantedTargetKey = "";
+    private string _lastMassacreTargetKey = "";
+    private string _lastKnownPilotTargetKey = "";
+    private DateTimeOffset _lastUnderAttackUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastPipAdvisorUtc = DateTimeOffset.MinValue;
+    private string _lastPipAdviceCode = "";
+    private int _lastPipAdviceUrgency;
+
+    public TacticalEncounterService? TacticalEncounters { get; set; }
     private string _lastRouteFinalSystem = "";
     private bool _hadActiveRoute;
     private volatile bool _inCombatNow;
@@ -87,6 +97,8 @@ public sealed partial class AlertService : IDisposable
     private readonly Dictionary<string, int> _warnedDamagedModuleLevel = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _warnedFullMaterials = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, string> _lastCgState = new();
+    private readonly HashSet<string> _warnedAnomalyBodies = new(StringComparer.OrdinalIgnoreCase);
+    private string _lastHgeNotifiedSystem = "";
 
     public IReadOnlyList<AlertNotification> Alerts
     {
@@ -390,6 +402,8 @@ public sealed partial class AlertService : IDisposable
         _inCombatNow = false;
         _hasIllicitCargoOrPassengers = false;
         _wasExoCanSampleNext = false;
+        _exoClearedHysteresis = false;
+        _lastExoSamplesCount = 0;
         _wasLimpetsReminderActive = false;
         _wasHighGravityActive = false;
         _wasRouteFuelWarningActive = false;
@@ -428,6 +442,8 @@ public sealed partial class AlertService : IDisposable
         _lastMissionsRef = null;
         _lastMissionsCount = -1;
         _lastCgState.Clear();
+        _warnedAnomalyBodies.Clear();
+        _lastHgeNotifiedSystem = "";
         _warnedDamagedModuleLevel.Clear();
         _warnedFullMaterials.Clear();
     }
@@ -455,6 +471,57 @@ public sealed partial class AlertService : IDisposable
             "externalServiceError",
             serviceName,
             reason);
+    }
+
+    public void NotifyPluginAlert(string title, string message)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(message))
+            return;
+        string cleanTitle = string.IsNullOrWhiteSpace(title) ? "Plugin" : title.Trim();
+        NotifyActivity(
+            "plugin-alert",
+            cleanTitle,
+            $"{cleanTitle}: {message.Trim()}",
+            AlertSeverity.Information,
+            DateTimeOffset.Now,
+            "pluginAlertTitle",
+            "pluginAlertBody",
+            cleanTitle,
+            message.Trim());
+    }
+
+    /// <summary>
+    /// Emits a localized HUD/voice notification for a watched BGS faction post-tick delta or state shift.
+    /// </summary>
+    public void NotifyBgsWatchlistChange(BgsWatchChangeEvent change)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || change is null || string.IsNullOrWhiteSpace(change.FactionName))
+            return;
+
+        string deltaStr = change.DeltaPercent > 0
+            ? $"+{change.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
+            : $"{change.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%";
+        string stateDisplay = string.Equals(change.PreviousState, change.CurrentState, StringComparison.OrdinalIgnoreCase) ||
+                              string.IsNullOrWhiteSpace(change.PreviousState)
+            ? (string.IsNullOrWhiteSpace(change.CurrentState) ? "None" : change.CurrentState)
+            : $"{change.PreviousState} -> {change.CurrentState}";
+        var severity = string.Equals(change.ChangeKind, "conflict", StringComparison.OrdinalIgnoreCase)
+            ? AlertSeverity.Warning
+            : AlertSeverity.Information;
+
+        NotifyActivity(
+            "bgs-watchlist-change",
+            $"BGS: {change.FactionName}",
+            $"{change.FactionName} ({change.SystemName}): {change.CurrentInfluencePercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}% ({deltaStr}) · {stateDisplay}",
+            severity,
+            DateTimeOffset.Now,
+            "bgsWatchlistChangeTitle",
+            "bgsWatchlistChangeBody",
+            change.FactionName,
+            change.SystemName,
+            $"{change.CurrentInfluencePercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%",
+            deltaStr,
+            stateDisplay);
     }
 
     /// <summary>

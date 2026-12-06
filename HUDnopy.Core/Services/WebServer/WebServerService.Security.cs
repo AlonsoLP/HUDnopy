@@ -341,18 +341,40 @@ public partial class WebServerService
                         return;
                     }
                 }
+                bool isHardwareLoopbackReadOnly = _configService.Current.EnableHardwareApi &&
+                    IsLoopbackIp(remoteIp) &&
+                    HttpMethods.IsGet(context.Request.Method) &&
+                    (context.Request.Path == "/api/hardware/state" ||
+                     context.Request.Path.StartsWithSegments("/api/hardware/icon", StringComparison.OrdinalIgnoreCase) ||
+                     context.Request.Path == "/ws/hardware");
+                bool isWingHostWs = _configService.Current.EnableWingSync &&
+                    string.Equals(_configService.Current.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase) &&
+                    context.WebSockets.IsWebSocketRequest &&
+                    context.Request.Path == "/ws/wing" &&
+                    string.IsNullOrEmpty(context.Request.Headers.Origin.ToString());
                 if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
                     context.WebSockets.IsWebSocketRequest)
                 {
                     string origin = context.Request.Headers.Origin.ToString();
                     string expectedOrigin = $"https://{context.Request.Host.Value}";
-                    if (!string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
+                    bool allowOriginlessHardwareWs = context.Request.Path == "/ws/hardware" &&
+                        isHardwareLoopbackReadOnly &&
+                        string.IsNullOrEmpty(origin);
+                    if (!allowOriginlessHardwareWs && !isWingHostWs && !string.Equals(origin, expectedOrigin, StringComparison.OrdinalIgnoreCase))
                     {
                         context.Response.StatusCode = StatusCodes.Status403Forbidden;
                         return;
                     }
                 }
-                if (access is not null && context.Request.Path != "/login" && context.Request.Path != "/favicon.ico" &&
+                bool isObsLoopbackReadOnly = _configService.Current.EnableObsOverlay &&
+                    IsLoopbackIp(remoteIp) &&
+                    HttpMethods.IsGet(context.Request.Method) &&
+                    (context.Request.Path == "/obs-overlay" ||
+                     context.Request.Path == "/obs-overlay.js" ||
+                     context.Request.Path == "/api/obs-state");
+
+                if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isWingHostWs && access is not null &&
+                    context.Request.Path != "/login" && context.Request.Path != "/favicon.ico" &&
                     context.Request.Path != "/manifest.json" && context.Request.Path != "/sw.js" && context.Request.Path != "/icon.svg" &&
                     access.GetExpiry(context.Request.Cookies["hudnopy-session"]) is null)
                 {

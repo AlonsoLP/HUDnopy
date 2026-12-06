@@ -46,7 +46,9 @@ public partial class WebServerService
         PrecompressedAsset webUiJs,
         FrozenDictionary<string, PrecompressedAsset> webUiJsModules,
         PrecompressedAsset? webUiSwJs,
-        PrecompressedAsset? webUiIconSvg)
+        PrecompressedAsset? webUiIconSvg,
+        PrecompressedAsset? obsHtmlAsset = null,
+        PrecompressedAsset? obsJsAsset = null)
     {
             app.MapGet("/login", async context =>
             {
@@ -102,6 +104,66 @@ public partial class WebServerService
             });
 
             app.MapGet("/", context => webUiHtml.WriteAsync(context));
+
+            app.MapGet("/obs-overlay", context =>
+            {
+                if (!_configService.Current.EnableObsOverlay || obsHtmlAsset is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return Task.CompletedTask;
+                }
+                return obsHtmlAsset.WriteAsync(context);
+            });
+
+            app.MapGet("/obs-overlay.js", context =>
+            {
+                if (!_configService.Current.EnableObsOverlay || obsJsAsset is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return Task.CompletedTask;
+                }
+                return obsJsAsset.WriteAsync(context);
+            });
+
+            app.MapGet("/api/obs-state", async context =>
+            {
+                if (!_configService.Current.EnableObsOverlay)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                var cfg = _configService.Current;
+                var st = _fileWatcher.State;
+                var radio = CockpitRadio?.GetStatus();
+                var (prompt, reply, replyUtc) = _aiCopilot.LastCovasExchange;
+                int hullPct = st.HasHullTelemetry ? (int)Math.Round(Math.Clamp(st.HullHealth, 0, 100)) : -1;
+                int fuelPct = st.FuelMax > 0 ? (int)Math.Round(Math.Clamp(st.FuelMain / st.FuelMax * 100.0, 0, 100)) : -1;
+
+                await WriteJsonAsync(context, new
+                {
+                    accentHex = cfg.ThemeAccentHex,
+                    secondaryHex = cfg.ThemeSecondaryHex,
+                    isGameDetected = st.IsGameDetected,
+                    shipName = st.ShipName,
+                    shipType = st.ShipType,
+                    currentSystem = st.CurrentSystem,
+                    bodyName = st.BodyName,
+                    stationName = st.StationName,
+                    hullPercent = hullPct,
+                    fuelPercent = fuelPct,
+                    shieldsUp = st.ShieldsUp,
+                    unsoldExobiologyCredits = st.UnsoldExobiologyCredits,
+                    unsoldCartographyCredits = st.UnsoldCartographyCredits,
+                    sessionNetCredits = st.SessionStats.NetCredits,
+                    sessionSystemsVisited = st.SessionStats.SystemsVisited,
+                    radioStation = radio?.IsPlaying == true ? radio.StationName : "Standby",
+                    radioNowPlaying = radio?.NowPlaying ?? "",
+                    lastCovasPrompt = prompt,
+                    lastCovasReply = reply,
+                    lastCovasTimeUtc = replyUtc > DateTimeOffset.MinValue ? replyUtc.ToString("O") : ""
+                }, camelCase: true);
+            });
 
             app.MapGet("/styles.css", context => webUiCss.WriteAsync(context));
 
@@ -333,6 +395,31 @@ public partial class WebServerService
                 await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
             });
 
+            app.MapGet("/api/spansh/factions", async (HttpContext context) =>
+            {
+                if (SpanshFactionsDump is null || !_configService.Current.EnableSpanshFactionsDump)
+                {
+                    await WriteJsonAsync(context, new
+                    {
+                        success = false,
+                        message = "Spansh factions dump is disabled in Settings.",
+                        status = SpanshFactionsDump?.GetStatus(),
+                        results = Array.Empty<object>()
+                    }, camelCase: true);
+                    return;
+                }
+                string query = context.Request.Query["q"].ToString();
+                var results = SpanshFactionsDump.SearchFactions(query, 25);
+                var status = SpanshFactionsDump.GetStatus();
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    message = $"Found {results.Count}",
+                    status,
+                    results
+                }, camelCase: true);
+            });
+
             app.MapGet("/api/ardent/market", async (HttpContext context) =>
             {
                 if (_ardentMarket is null)
@@ -526,6 +613,8 @@ public partial class WebServerService
                 var st = _fileWatcher.State;
                 long usedMass = st.Carrier is { Capacity: > 0, FreeSpace: >= 0 } fc ? Math.Max(0, fc.Capacity.Value - fc.FreeSpace.Value) : 0;
                 var (ok, waypoints, msg) = await _spanshSystemDataService.PlotSpanshRouteAsync(string.IsNullOrWhiteSpace(mode) ? "neutron" : mode, st.CurrentSystem, toSys, range, usedMass, context.RequestAborted);
+                if (ok && waypoints.Count > 0)
+                    SetActiveSpanshRoute(waypoints);
                 await WriteJsonAsync(context, new { success = ok, message = msg, waypoints }, camelCase: true);
             });
 
@@ -835,6 +924,12 @@ public partial class WebServerService
                     int? minPct = JsonElementExtensions.GetInt(doc.RootElement, "minPercent");
                     if (minPct is not null)
                         _configService.Current.MiningMinPercent = Math.Clamp(minPct.Value, 1, 100);
+                    string? cores = JsonElementExtensions.GetStr(doc.RootElement, "cores");
+                    if (cores is not null)
+                    {
+                        string trimmedCores = cores.Trim();
+                        _configService.Current.MiningTargetCores = trimmedCores.Length > 256 ? trimmedCores[..256] : trimmedCores;
+                    }
                     _configService.Save();
                 }
                 _ = BroadcastStateAsync();
@@ -842,7 +937,8 @@ public partial class WebServerService
                 {
                     success = true,
                     targets = _configService.Current.MiningTargetMinerals,
-                    minPercent = _configService.Current.MiningMinPercent
+                    minPercent = _configService.Current.MiningMinPercent,
+                    cores = _configService.Current.MiningTargetCores
                 });
             });
 
@@ -955,6 +1051,356 @@ public partial class WebServerService
                 _ = BroadcastStateAsync();
                 var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, _fileWatcher.State);
                 await WriteJsonAsync(context, new { success = true, rows }, camelCase: true);
+            });
+
+            app.MapPost("/api/wishlist/shopping-trip", async (HttpContext context) =>
+            {
+                bool loadRoute = false;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null)
+                        loadRoute = GetOptionalBool(doc.RootElement, "loadRoute") == true;
+                }
+
+                List<string> blueprintIds;
+                lock (ConfigService.StateSyncRoot)
+                    blueprintIds = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? [];
+
+                var plan = await EngineeringShoppingPlannerService.PlanShoppingTripAsync(
+                    blueprintIds,
+                    _fileWatcher.State,
+                    _spanshSystemDataService,
+                    context.RequestAborted);
+                if (plan.Success && loadRoute && plan.Waypoints.Count > 0)
+                    SetActiveSpanshRoute(plan.Waypoints);
+
+                await WriteJsonAsync(context, plan, camelCase: true);
+            });
+
+            app.MapGet("/api/exploration/boxel", async (HttpContext context) =>
+            {
+                var st = _fileWatcher.State;
+                var view = BuildBoxelWebView(st);
+                await WriteJsonAsync(context, new { success = view is not null, boxel = view }, camelCase: true);
+            });
+
+            app.MapPost("/api/exploration/boxel-check", async (HttpContext context) =>
+            {
+                var st = _fileWatcher.State;
+                if (!_spanshSystemDataService.IsEnabled)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Spansh is disabled.", candidates = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                if (!BoxelSurveyService.TryParseProceduralSystem(st.CurrentSystem, out var info) || info is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Current system is not procedural.", candidates = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, st);
+                var (pre, _) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+                var toCheck = pre.Where(static c => !c.IsCurrent && !c.VisitedLocally).Select(static c => c.SystemName).Take(5).ToArray();
+                var extKnown = await BoxelSurveyService.CheckKnownSystemsSpanshAsync(toCheck, _spanshSystemDataService, context.RequestAborted);
+                var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12, extKnown);
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    nextCandidate = next,
+                    candidates = candidates.Select(static c => new
+                    {
+                        systemName = c.SystemName,
+                        index = c.Index,
+                        isCurrent = c.IsCurrent,
+                        visitedLocally = c.VisitedLocally,
+                        knownExternally = c.KnownExternally,
+                        statusBadge = c.StatusBadge
+                    }).ToArray()
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/surface/tactical-sites", async (HttpContext context) =>
+            {
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    recommendedId = SurfaceSiteTacticalCatalog.RecommendSiteId(_fileWatcher.State),
+                    sites = SurfaceSiteTacticalCatalog.All
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/colonisation/raven-sync", async (HttpContext context) =>
+            {
+                if (_ravenColonial is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Raven Colonial service unavailable." }, camelCase: true);
+                    return;
+                }
+                var (ok, msg) = await _ravenColonial.SyncProjectAsync(force: true, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, status = _ravenColonial.LastStatus }, camelCase: true);
+            });
+
+            app.MapPost("/api/pips/preset", async (HttpContext context) =>
+            {
+                string preset = "balanced";
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null)
+                        preset = JsonElementExtensions.GetStr(doc.RootElement, "preset") ?? "balanced";
+                }
+
+                string[] seq = PipAdvisorEngine.GetPresetSequence(preset);
+                bool ok = true;
+                string lastMsg = "";
+                foreach (string step in seq)
+                {
+                    var (stepOk, msg) = await _inputSimulator.ExecuteActionAsync(step, context.RequestAborted);
+                    lastMsg = msg;
+                    if (!stepOk)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    await Task.Delay(55, context.RequestAborted);
+                }
+                await WriteJsonAsync(context, new { success = ok, preset, message = ok ? preset : lastMsg }, camelCase: true);
+            });
+
+            app.MapGet("/api/tactical/encounters", async (HttpContext context) =>
+            {
+                if (_tacticalEncounters is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, count = 0, items = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    count = _tacticalEncounters.Count,
+                    items = _tacticalEncounters.GetRecent(50)
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/tactical/watchlist", async (HttpContext context) =>
+            {
+                if (_tacticalEncounters is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Tactical encounter service unavailable." }, camelCase: true);
+                    return;
+                }
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." }, camelCase: true);
+                    return;
+                }
+                string? pilot = JsonElementExtensions.GetStr(doc.RootElement, "pilotName");
+                string? tag = JsonElementExtensions.GetStr(doc.RootElement, "tag");
+                string? notes = JsonElementExtensions.GetStr(doc.RootElement, "notes");
+                bool ok = _tacticalEncounters.SetWatchlistTag(pilot, tag, notes);
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = ok,
+                    record = _tacticalEncounters.Lookup(pilot)
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/tactical/encounters/export", async (HttpContext context) =>
+            {
+                string csv = _tacticalEncounters?.ExportCsv() ?? "Pilot,Role,Ship,Faction,System,TimesSeen,Interdictions,Kills,WatchlistTag,Notes,LastSeenUtc\n";
+                context.Response.ContentType = "text/csv; charset=utf-8";
+                context.Response.Headers.ContentDisposition = "attachment; filename=\"hudnopy-tactical-encounters.csv\"";
+                await context.Response.WriteAsync(csv, Encoding.UTF8, context.RequestAborted);
+            });
+
+            app.MapGet("/api/session/ledger", async (HttpContext context) =>
+            {
+                await WriteJsonAsync(context, new
+                {
+                    success = _sessionLedger is not null,
+                    ledger = _sessionLedger?.GetSnapshot()
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/session/ledger/archive", async (HttpContext context) =>
+            {
+                if (_sessionLedger is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Session ledger unavailable." }, camelCase: true);
+                    return;
+                }
+                bool archived = _sessionLedger.ArchiveAndResetSession();
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    archived,
+                    ledger = _sessionLedger.GetSnapshot()
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/session/ledger/export", async (HttpContext context) =>
+            {
+                string format = context.Request.Query["format"].ToString().Trim().ToLowerInvariant();
+                if (format == "md" || format == "markdown")
+                {
+                    string md = _sessionLedger?.ExportMarkdown() ?? "# HUDnopy Session Profitability Ledger\n";
+                    context.Response.ContentType = "text/markdown; charset=utf-8";
+                    context.Response.Headers.ContentDisposition = "attachment; filename=\"hudnopy-session-ledger.md\"";
+                    await context.Response.WriteAsync(md, Encoding.UTF8, context.RequestAborted);
+                    return;
+                }
+                string csv = _sessionLedger?.ExportCsv() ?? "Scope,ActivityOrSession,NetCredits,CreditsPerHour,EventCount,RareMaterials,DurationMinutes\n";
+                context.Response.ContentType = "text/csv; charset=utf-8";
+                context.Response.Headers.ContentDisposition = "attachment; filename=\"hudnopy-session-ledger.csv\"";
+                await context.Response.WriteAsync(csv, Encoding.UTF8, context.RequestAborted);
+            });
+
+            app.MapGet("/api/recorder/status", async (HttpContext context) =>
+            {
+                await WriteJsonAsync(context, new
+                {
+                    success = _flightRecorder is not null,
+                    status = _flightRecorder?.GetStatus()
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/recorder/record/toggle", async (HttpContext context) =>
+            {
+                if (_flightRecorder is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Flight recorder unavailable." }, camelCase: true);
+                    return;
+                }
+                var cur = _flightRecorder.GetStatus();
+                bool ok;
+                string msg;
+                if (cur.IsRecording)
+                {
+                    var (stopped, path, frames) = _flightRecorder.StopRecording();
+                    ok = stopped;
+                    msg = stopped ? $"Saved {Path.GetFileName(path)} ({frames} frames)." : "Not recording.";
+                }
+                else
+                {
+                    var (started, startMsg, _) = _flightRecorder.StartRecording();
+                    ok = started;
+                    msg = startMsg;
+                }
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = ok,
+                    message = msg,
+                    status = _flightRecorder.GetStatus()
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/recorder/replay/control", async (HttpContext context) =>
+            {
+                if (_flightRecorder is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Flight recorder unavailable." }, camelCase: true);
+                    return;
+                }
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." }, camelCase: true);
+                    return;
+                }
+                string action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "").Trim().ToLowerInvariant();
+                if (action == "pause")
+                    _flightRecorder.PauseReplay();
+                else if (action == "resume")
+                    _flightRecorder.ResumeReplay();
+                else if (action == "stop")
+                    _flightRecorder.StopReplay();
+                else if (action == "speed")
+                {
+                    double speed = JsonElementExtensions.GetDouble(doc.RootElement, "speed") ?? 1.0;
+                    _flightRecorder.SetReplaySpeed(speed);
+                }
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = true, status = _flightRecorder.GetStatus() }, camelCase: true);
+            });
+
+            app.MapGet("/api/plugins", async (HttpContext context) =>
+            {
+                if (_declarativePlugins is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, plugins = Array.Empty<object>(), widgets = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    plugins = _declarativePlugins.GetPluginSummaries(),
+                    widgets = _declarativePlugins.GetRenderedWidgets(_fileWatcher.State)
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/plugins/toggle", async (HttpContext context) =>
+            {
+                if (_declarativePlugins is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Plugin engine unavailable." }, camelCase: true);
+                    return;
+                }
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." }, camelCase: true);
+                    return;
+                }
+                string? id = JsonElementExtensions.GetStr(doc.RootElement, "id");
+                bool enabled = doc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+                bool ok = _declarativePlugins.SetPluginEnabled(id, enabled);
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = ok,
+                    plugins = _declarativePlugins.GetPluginSummaries()
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/plugins/reload", async (HttpContext context) =>
+            {
+                _declarativePlugins?.ReloadPlugins();
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new
+                {
+                    success = _declarativePlugins is not null,
+                    plugins = _declarativePlugins?.GetPluginSummaries() ?? Array.Empty<PluginSummaryItem>()
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/hardware/state", async context =>
+            {
+                if (!_configService.Current.EnableHardwareApi)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                await WriteJsonAsync(context, dto, camelCase: true);
+            });
+
+            app.MapGet("/api/hardware/icon/{key}", async (HttpContext context, string key) =>
+            {
+                if (!_configService.Current.EnableHardwareApi)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                string svg = HardwareTelemetrySnapshotBuilder.BuildSvgIcon(key, dto);
+                context.Response.ContentType = "image/svg+xml; charset=utf-8";
+                context.Response.Headers.CacheControl = "no-store";
+                await context.Response.WriteAsync(svg, Encoding.UTF8, context.RequestAborted);
             });
 
             app.MapPost("/api/ai/vision", async (HttpContext context) =>
@@ -1186,6 +1632,204 @@ public partial class WebServerService
                         ? $"{msg} ({source})"
                         : $"{msg} ({source})\n  {stack.Replace("\n", "\n  ")}");
                 await WriteJsonAsync(context, new { ok = true });
+            });
+
+            app.MapPost("/api/macro/cancel", async (HttpContext context) =>
+            {
+                bool cancelled = _inputSimulator.CancelActiveMacro();
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = true, cancelled });
+            });
+
+            app.MapPost("/api/voice-macros", async (HttpContext context) =>
+            {
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." });
+                    return;
+                }
+
+                var root = doc.RootElement;
+                string action = (JsonElementExtensions.GetStr(root, "action") ?? "add").Trim().ToLowerInvariant();
+                int index = root.TryGetProperty("index", out var idxProp) && idxProp.ValueKind == JsonValueKind.Number && idxProp.TryGetInt32(out int idxVal)
+                    ? idxVal
+                    : -1;
+                string trigger = (JsonElementExtensions.GetStr(root, "triggerPhrase") ?? "").Trim();
+                string rawSteps = (JsonElementExtensions.GetStr(root, "steps") ?? "").Trim();
+                string confirm = (JsonElementExtensions.GetStr(root, "spokenConfirmation") ?? "").Trim();
+
+                if (action == "reset")
+                {
+                    lock (ConfigService.StateSyncRoot)
+                        _configService.Current.AiVoiceMacros = VoiceMacroDefinition.CreateDefaults();
+                    _configService.Save();
+                    VoiceMacrosUpdated?.Invoke();
+                    _ = BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = true, message = "Voice macros reset." });
+                    return;
+                }
+
+                if (action == "delete")
+                {
+                    bool removed = false;
+                    lock (ConfigService.StateSyncRoot)
+                    {
+                        var list = _configService.Current.AiVoiceMacros;
+                        if (list is not null && index >= 0 && index < list.Count)
+                        {
+                            list.RemoveAt(index);
+                            removed = true;
+                        }
+                    }
+                    if (!removed)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Macro index not found." });
+                        return;
+                    }
+                    _configService.Save();
+                    VoiceMacrosUpdated?.Invoke();
+                    _ = BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = true, message = "Macro removed." });
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(trigger) || trigger.Length > 200)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Trigger phrase must be 1..200 characters." });
+                    return;
+                }
+
+                var (validSteps, normalizedSteps, stepsError) = InputSimulatorService.ValidateAndNormalizeMacroSteps(rawSteps);
+                if (!validSteps)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = stepsError });
+                    return;
+                }
+
+                bool limitReached = false;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var list = _configService.Current.AiVoiceMacros ??= new List<VoiceMacroDefinition>();
+                    var entry = new VoiceMacroDefinition
+                    {
+                        TriggerPhrase = trigger,
+                        Steps = normalizedSteps,
+                        SpokenConfirmation = confirm.Length > 200 ? confirm[..200] : confirm
+                    };
+                    if (action == "update" && index >= 0 && index < list.Count)
+                        list[index] = entry;
+                    else if (list.Count >= 24)
+                        limitReached = true;
+                    else
+                        list.Add(entry);
+                }
+                if (limitReached)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Maximum of 24 voice macros reached." });
+                    return;
+                }
+                _configService.Save();
+                VoiceMacrosUpdated?.Invoke();
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = true, message = "Macro saved." });
+            });
+
+            app.MapGet("/api/logbook/entries", async (HttpContext context) =>
+            {
+                var entries = CommanderLogbook?.GetEntries() ?? Array.Empty<CommanderLogbookEntry>();
+                await WriteJsonAsync(context, new { success = true, entries }, camelCase: true);
+            });
+
+            app.MapPost("/api/logbook/generate", async (HttpContext context) =>
+            {
+                if (CommanderLogbook is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "Logbook service unavailable." });
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                string scope = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "scope") ?? "session") : "session";
+                bool useAi = doc is not null &&
+                             doc.RootElement.TryGetProperty("useAi", out var aiProp) &&
+                             aiProp.ValueKind == JsonValueKind.True;
+
+                var (ok, entry, msg) = await CommanderLogbook.GenerateEntryAsync(scope, useAi, context.RequestAborted);
+                _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = ok, entry, message = msg }, camelCase: true);
+            });
+
+            app.MapPost("/api/logbook/delete", async (HttpContext context) =>
+            {
+                if (CommanderLogbook is null)
+                {
+                    await WriteJsonAsync(context, new { success = false });
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                string? id = doc is not null ? JsonElementExtensions.GetStr(doc.RootElement, "id") : null;
+                bool deleted = CommanderLogbook.DeleteEntry(id);
+                if (deleted)
+                    _ = BroadcastStateAsync();
+                await WriteJsonAsync(context, new { success = deleted });
+            });
+
+            app.MapGet("/api/screenshots/recent", async (HttpContext context) =>
+            {
+                var recent = ScreenshotManager?.GetRecentScreenshots() ?? Array.Empty<ProcessedScreenshotItem>();
+                await WriteJsonAsync(context, new { success = true, recent }, camelCase: true);
+            });
+
+            app.MapGet("/api/powerplay/tactical", async (HttpContext context) =>
+            {
+                var pp = PowerplayTactical?.Current ?? PowerplayTacticalSnapshot.Empty;
+                await WriteJsonAsync(context, new { success = true, powerplay = pp }, camelCase: true);
+            });
+
+            app.MapGet("/api/bgs/watchlist", async (HttpContext context) =>
+            {
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    items = _fileWatcher.State.WatchedBgsFactions,
+                    recentChanges = _eliteBgsWatchlist?.RecentChanges ?? Array.Empty<BgsWatchChangeEvent>(),
+                    lastTickUtc = _galaxyStatus.Current.LastBgsTickUtc
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/wing/status", async (HttpContext context) =>
+            {
+                var wing = WingSync?.Current ?? WingSyncSnapshot.Empty;
+                await WriteJsonAsync(context, new { success = true, wing }, camelCase: true);
+            });
+
+            app.Map("/ws/wing", async (HttpContext context) =>
+            {
+                var cfg = _configService.Current;
+                if (!cfg.EnableWingSync ||
+                    !string.Equals(cfg.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase) ||
+                    WingSync is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                if (!context.WebSockets.IsWebSocketRequest)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
+
+                using var ws = await context.WebSockets.AcceptWebSocketAsync();
+                await WingSync.HandleHostSocketAsync(ws, context.RequestAborted).ConfigureAwait(false);
             });
     }
 }

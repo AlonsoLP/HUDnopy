@@ -44,6 +44,8 @@ internal sealed class AiQueryExecutor
     private readonly Func<CockpitRadioService?> _getCockpitRadio;
     private readonly Func<string?> _getWebHudStatus;
     private readonly Action<string> _onCopySystem;
+    private readonly Func<SpanshFactionsDumpService?>? _getSpanshFactionsDump;
+    private readonly Action? _onLlmTurn;
 
     private readonly Dictionary<string, (DateTimeOffset ExpiresUtc, string Result)> _queryCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _externalQueryLock = new();
@@ -73,7 +75,9 @@ internal sealed class AiQueryExecutor
         Func<GalpediaService?> getGalpedia,
         Func<CockpitRadioService?> getCockpitRadio,
         Func<string?> getWebHudStatus,
-        Action<string> onCopySystem)
+        Action<string> onCopySystem,
+        Func<SpanshFactionsDumpService?>? getSpanshFactionsDump = null,
+        Action? onLlmTurn = null)
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
@@ -91,6 +95,8 @@ internal sealed class AiQueryExecutor
         _getCockpitRadio = getCockpitRadio;
         _getWebHudStatus = getWebHudStatus;
         _onCopySystem = onCopySystem;
+        _getSpanshFactionsDump = getSpanshFactionsDump;
+        _onLlmTurn = onLlmTurn;
     }
 
     internal string? GetRecentExternalQuerySummary()
@@ -167,6 +173,7 @@ internal sealed class AiQueryExecutor
             ("user", sb.ToString())
         };
 
+        _onLlmTurn?.Invoke();
         var (ok, secondReply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, followUpMessages, thinkingBudget: 0, streamSpeaker: streamSpeaker, ct: ct);
         if (!ok || string.IsNullOrWhiteSpace(secondReply))
             return string.Join("\n", results);
@@ -234,6 +241,7 @@ internal sealed class AiQueryExecutor
                 "CARGO_BEST_SELL" => await QueryCargoBestSellArdentAsync(ct).ConfigureAwait(false),
                 "DSSA" => await QueryDssaNearestAsync(ct).ConfigureAwait(false),
                 "BGS" => await QueryEliteBgsWatchlistAsync(ct).ConfigureAwait(false),
+                "FACTION" => (false, QuerySpanshFactionReport(param)),
                 "INARA" => await QueryInaraReadAsync(param, ct).ConfigureAwait(false),
                 "LOGBOOK" => (false, SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, ct: ct).ConfigureAwait(false))),
                 "CAPI_JOURNAL" => (false, SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false))),
@@ -648,6 +656,47 @@ internal sealed class AiQueryExecutor
             return "No hay volcado de Spansh cargado para el sistema actual.";
         int landables = snap.Bodies.Count(static b => b.IsLandable == true);
         return $"Spansh ({snap.Name}): {snap.BodyCount} cuerpos ({landables} aterrizables), {snap.StationCount} estaciones.";
+    }
+
+    internal string? TryGetReadySpanshSystemSummary()
+    {
+        if (!_configService.Current.EnableSpanshSystemData)
+            return null;
+        var snap = _spanshService.State.Snapshot;
+        if (snap is null)
+            return null;
+        int landables = snap.Bodies.Count(static b => b.IsLandable == true);
+        string topStations = snap.Stations.Count > 0
+            ? " | Estaciones: " + string.Join(", ", snap.Stations.Take(6).Select(static st => $"{st.Name} ({st.Type})"))
+            : "";
+        return $"Spansh caché ({snap.Name}): {snap.BodyCount} cuerpos ({landables} aterrizables), {snap.StationCount} estaciones{topStations}.";
+    }
+
+    internal string QuerySpanshFactionReport(string query)
+    {
+        var cfg = _configService.Current;
+        if (!cfg.EnableSpanshFactionsDump)
+            return "El volcado local de facciones Spansh está desactivado en Ajustes -> Integraciones.";
+        var svc = _getSpanshFactionsDump?.Invoke();
+        if (svc is null)
+            return "Índice de facciones Spansh no disponible.";
+
+        string clean = (query ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(clean))
+            return "Especifica el nombre de la facción a consultar.";
+
+        var fac = svc.FindFaction(clean);
+        if (fac is null)
+            return $"No se encontró ninguna facción llamada '{clean}' en el índice local de Spansh.";
+
+        string topSys = fac.Systems.Count == 0
+            ? "sin presencias registradas"
+            : string.Join(", ", fac.Systems.Take(6).Select(static sys =>
+                $"{sys.SystemName} ({sys.InfluencePercent:0.0}%, {sys.State}{(sys.IsControlling ? ", controla" : "")})"));
+
+        return SanitizeExternalText(
+            $"Facción '{fac.Name}' ({(string.IsNullOrWhiteSpace(fac.Allegiance) ? "?" : fac.Allegiance)} / {(string.IsNullOrWhiteSpace(fac.Government) ? "?" : fac.Government)}): " +
+            $"{fac.SystemCount} sistemas ({fac.ControlledCount} controlados). Principales: {topSys}.");
     }
 
     private async Task<(bool Cacheable, string Result)> QueryEdsmTrafficAsync(string systemName, CancellationToken ct = default)

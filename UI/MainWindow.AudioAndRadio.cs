@@ -53,9 +53,11 @@ public partial class MainWindow
             sv.CmbAudioDeviceRadio.ItemsSource = devices;
             sv.CmbAudioDeviceVoice.ItemsSource = devices;
             sv.CmbAudioDeviceAlerts.ItemsSource = devices;
+            sv.CmbAudioDeviceHaptics.ItemsSource = devices;
             sv.CmbAudioDeviceRadio.SelectedValue = cfg.AudioRadioOutputDeviceId ?? "";
             sv.CmbAudioDeviceVoice.SelectedValue = cfg.AudioVoiceOutputDeviceId ?? "";
             sv.CmbAudioDeviceAlerts.SelectedValue = cfg.AudioAlertsOutputDeviceId ?? "";
+            sv.CmbAudioDeviceHaptics.SelectedValue = cfg.HapticOutputDeviceId ?? "";
         }
         finally
         {
@@ -299,6 +301,7 @@ public partial class MainWindow
             case "radio": _configService.Current.AudioRadioOutputDeviceId = devId; break;
             case "voice": _configService.Current.AudioVoiceOutputDeviceId = devId; break;
             case "alerts": _configService.Current.AudioAlertsOutputDeviceId = devId; break;
+            case "haptics": _configService.Current.HapticOutputDeviceId = devId; break;
         }
         TrySaveConfig("Audio Output Device");
         ObserveBackgroundTask("Audio Device Broadcast", _webServer.BroadcastStateAsync());

@@ -89,6 +89,7 @@ import {
   searchWebColonisationSupplier,
   searchWebSpanshBodies,
   searchWebSpanshCarriers,
+  searchWebSpanshFactions,
   searchWebSpanshItem,
   searchWebSpanshMining,
   searchWebSpanshService,
@@ -97,7 +98,32 @@ import {
   toggleWebAutoContextDeck,
   toggleWebIssuesOverlay,
   toggleWebServiceHealthOverlay,
-  updateWebWishlist
+  updateWebWishlist,
+  generateWebLogbook,
+  copyWebLogbookFormat,
+  downloadWebLogbookMarkdown,
+  deleteWebLogbookEntry,
+  applyWebPipPreset,
+  saveWebWatchlistTag,
+  exportWebEncountersCsv,
+  archiveWebSessionLedger,
+  exportWebSessionLedgerCsv,
+  toggleWebFlightRecording,
+  controlWebFlightReplay,
+  onWebLogbookEntrySelected,
+  runWebTimedMacroSteps,
+  cancelWebTimedMacro,
+  addWebMacroSelectedAction,
+  addWebMacroSelectedDelay,
+  loadWebMacroPreset,
+  saveWebTimedMacro,
+  deleteWebTimedMacro,
+  resetWebTimedMacros,
+  planWebShoppingTrip,
+  loadWebShoppingTripRoute,
+  copyNextWebBoxel,
+  checkWebBoxelSpansh,
+  syncWebRavenColonial
 } from './js/operations.js';
 import {
   closeWebRowDetail,
@@ -115,7 +141,12 @@ import {
   navigateWebBookmark,
   saveWebSurfaceBookmark,
   targetWebLastExoSample,
-  toggleWebSystemMap
+  toggleWebSystemMap,
+  toggleWebSystemMapMode,
+  setWebSystemMapFilter,
+  controlWebRouteStarMap,
+  selectWebSurfaceSite,
+  resetWebSurfaceSiteChecklist
 } from './js/avionics-maps.js';
 import {
   dismissActiveAlertBanner,
@@ -144,12 +175,23 @@ const CLICK_ACTIONS = {
   'speak-galpedia': el => speakWebGalpedia(el.dataset.arg === 'true'),
   'lookup-galpedia': () => lookupWebGalpedia(),
   'refresh-elite-bgs': () => refreshWebEliteBgs(),
+  'search-spansh-factions': () => searchWebSpanshFactions(),
   'plot-spansh-route': () => plotWebSpanshRoute(),
   'trigger-click': el => {
     const targetId = el.dataset.targetId;
     if (targetId) document.getElementById(targetId)?.click();
   },
   'toggle-system-map': () => toggleWebSystemMap(),
+  'toggle-system-map-mode': () => toggleWebSystemMapMode(),
+  'filter-system-map': el => setWebSystemMapFilter(el.dataset.arg || 'all'),
+  'route-map-mode': () => controlWebRouteStarMap('route-map-mode'),
+  'route-map-zoom-in': () => controlWebRouteStarMap('route-map-zoom-in'),
+  'route-map-zoom-out': () => controlWebRouteStarMap('route-map-zoom-out'),
+  'route-map-reset': () => controlWebRouteStarMap('route-map-reset'),
+  'copy-next-boxel': () => copyNextWebBoxel(),
+  'check-boxel-spansh': () => checkWebBoxelSpansh(),
+  'sync-raven-colonial': () => syncWebRavenColonial(),
+  'reset-surface-site-checklist': () => resetWebSurfaceSiteChecklist(),
   'target-last-exo': () => targetWebLastExoSample(),
   'save-surface-bookmark': () => saveWebSurfaceBookmark(),
   'nav-bookmark': el => {
@@ -170,6 +212,8 @@ const CLICK_ACTIONS = {
   'toggle-material-wishlist': () => toggleSelectedWebMaterialWishlist(),
   'update-wishlist': el => { if (el.dataset.arg) updateWebWishlist(el.dataset.arg); },
   'find-wishlist-trader': () => findWebWishlistTrader(),
+  'plan-shopping-trip': () => planWebShoppingTrip(false),
+  'load-shopping-trip-route': () => loadWebShoppingTripRoute(),
   'plot-spansh-trade': () => plotWebSpanshTrade(),
   'search-ardent-market': () => searchWebArdentMarket(),
   'speak-galnet': el => speakWebGalnet(el.dataset.arg === 'true'),
@@ -204,7 +248,28 @@ const CLICK_ACTIONS = {
   'search-ardent-row-detail': () => searchArdentFromRowDetail(),
   'copy-row-detail': () => copyWebRowDetail(),
   'close-row-detail': () => closeWebRowDetail(),
-  'open-row-detail-covas': () => openWebRowDetailInCovas()
+  'open-row-detail-covas': () => openWebRowDetailInCovas(),
+  'generate-logbook': el => generateWebLogbook(el.dataset.arg === 'true'),
+  'copy-logbook-md': () => copyWebLogbookFormat('md'),
+  'copy-logbook-inara': () => copyWebLogbookFormat('inara'),
+  'download-logbook-md': () => downloadWebLogbookMarkdown(),
+  'delete-logbook-entry': () => deleteWebLogbookEntry(),
+  'run-timed-macro': el => runWebTimedMacroSteps(el.dataset.steps || ''),
+  'cancel-timed-macro': () => cancelWebTimedMacro(),
+  'web-macro-add-action': () => addWebMacroSelectedAction(),
+  'web-macro-add-delay': () => addWebMacroSelectedDelay(),
+  'web-macro-load-preset': () => loadWebMacroPreset(),
+  'web-macro-save': () => saveWebTimedMacro(),
+  'delete-timed-macro': el => deleteWebTimedMacro(el.dataset.index ?? -1),
+  'web-macro-reset': () => resetWebTimedMacros(),
+  'pip-preset': el => applyWebPipPreset(el.dataset.preset || ''),
+  'save-watchlist-tag': () => saveWebWatchlistTag(),
+  'export-encounters-csv': () => exportWebEncountersCsv(),
+  'archive-session-ledger': () => archiveWebSessionLedger(),
+  'export-session-ledger-csv': () => exportWebSessionLedgerCsv(),
+  'recorder-toggle': () => toggleWebFlightRecording(),
+  'replay-pause-toggle': () => controlWebFlightReplay(state.lastPayload?.flightRecorder?.isPaused ? 'resume' : 'pause'),
+  'replay-stop': () => controlWebFlightReplay('stop')
 };
 
 const CHANGE_ACTIONS = {
@@ -219,7 +284,11 @@ const CHANGE_ACTIONS = {
   'set-radio-sleep': el => setWebRadioSleep(el.value),
   'update-radio-options': () => updateWebRadioOptions(),
   'toggle-local-radio-mirror': el => toggleWebLocalRadioMirror(!!el.checked),
-  'journal-history-change': () => onWebJournalHistoryChange()
+  'journal-history-change': () => onWebJournalHistoryChange(),
+  'select-logbook-entry': () => onWebLogbookEntrySelected(),
+  'surface-site-change': el => selectWebSurfaceSite(el.value),
+  'replay-speed-change': el => controlWebFlightReplay('speed', el.value),
+  'market-filter': () => { if (state.lastPayload) renderMarket(state.lastPayload); }
 };
 
 const INPUT_ACTIONS = {
@@ -229,7 +298,8 @@ const INPUT_ACTIONS = {
 
 const ENTER_ACTIONS = {
   'lookup-galpedia': () => lookupWebGalpedia(),
-  'send-ai-prompt': () => sendWebAiPrompt()
+  'send-ai-prompt': () => sendWebAiPrompt(),
+  'search-spansh-factions': () => searchWebSpanshFactions()
 };
 
 const KEYDOWN_ACTIONS = {

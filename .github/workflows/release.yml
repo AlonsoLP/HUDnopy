@@ -183,7 +183,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
-          $notesFile = "docs/releases/$tag.md"
+          $notesFile = ".github/releases/$tag.md"
           if (Test-Path $notesFile) {
             Copy-Item -Path $notesFile -Destination "release-notes.md" -Force
             Write-Host "Loaded versioned release notes from $notesFile"

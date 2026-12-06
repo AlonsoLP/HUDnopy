@@ -910,14 +910,19 @@ internal static partial class Program
                !wikiArch.Contains("UseWindowsForms", StringComparison.Ordinal),
             "README.md and wiki/Architecture-and-Testing.md must reflect hudnopy-shell-v1 and zero WinForms.");
 
-        // 5. Release version parity across Directory.Build.props, installer, docs, and release notes
+        // 5. Release version parity across Directory.Build.props, installer, docs, and single active .github/releases note
         var propsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         string? propsVersion = propsDoc.Descendants("Version").FirstOrDefault()?.Value.Trim();
         Assert(!string.IsNullOrWhiteSpace(propsVersion), "Directory.Build.props must declare <Version>.");
-        string notesPath = Path.Combine(repoRoot, "docs", "releases", $"v{propsVersion}.md");
-        Assert(iss.Contains($"#define MyAppVersion \"{propsVersion}\"", StringComparison.Ordinal) &&
+        string legacyReleasesDir = Path.Combine(repoRoot, "docs", "releases");
+        string releasesDir = Path.Combine(repoRoot, ".github", "releases");
+        string notesPath = Path.Combine(releasesDir, $"v{propsVersion}.md");
+        string[] releaseFiles = Directory.Exists(releasesDir) ? Directory.GetFiles(releasesDir, "*.md") : Array.Empty<string>();
+        Assert(!Directory.Exists(legacyReleasesDir) &&
+               iss.Contains($"#define MyAppVersion \"{propsVersion}\"", StringComparison.Ordinal) &&
                docsIndex.Contains($"\"softwareVersion\": \"{propsVersion}\"", StringComparison.Ordinal) &&
-               File.Exists(notesPath),
-            $"Release version mismatch across Directory.Build.props ({propsVersion}), installer/HUDnopy.iss, docs/index.html, and {notesPath}.");
+               File.Exists(notesPath) &&
+               releaseFiles.Length == 1,
+            $"Release version parity mismatch or stale release notes across Directory.Build.props ({propsVersion}), installer/HUDnopy.iss, docs/index.html, and {notesPath} (count={releaseFiles.Length}).");
     }
 }

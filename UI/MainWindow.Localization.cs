@@ -65,10 +65,14 @@ public partial class MainWindow
             (LblDashboardCommander, "commanderAndShip"), (LblDashboardLocation, "currentLocation"),
             (LblDashboardAlerts, "visualAlerts"),
             (LblDashboardRoute, "nextRoute"), (LblDashboardActivity, "recentActivity"),
-            (LblSessionStatsTitle, "sessionStatsTitle")
+            (LblSessionStatsTitle, "sessionStatsTitle"),
+            (LblSessionLedgerTitle, "sessionLedgerTitle"),
+            (LblPluginWidgetsTitle, "pluginWidgetsTitle")
         };
         BtnResetSessionStats.ToolTip = text["sessionReset"];
         System.Windows.Automation.AutomationProperties.SetName(BtnResetSessionStats, text["sessionReset"]);
+        BtnArchiveSessionLedger.Content = $"💾 {text["sessionLedgerArchiveBtn"]}";
+        BtnExportSessionLedgerCsv.Content = $"⬇ {text["sessionLedgerExportBtn"]}";
         foreach (var (label, key) in labels)
         {
             label.Text = text[key].ToUpper(culture);
@@ -83,7 +87,8 @@ public partial class MainWindow
             GridMissions, GridPassengers, GridColonisationResources,
             GridShipModules, GridMiningRefined,
             GridCombatFactions, GridMassacreStacks,
-            GridSpanshMiningRings, GridColonisationSuppliers, GridCommunityGoals
+            GridSpanshMiningRings, GridColonisationSuppliers, GridCommunityGoals,
+            GridSessionLedger, GridTacticalEncounters
         };
         RegisterTableHeadersFor(
             tables
@@ -194,8 +199,16 @@ public partial class MainWindow
                 ? $"{text["systemMapBtn"]}  ▴"
                 : $"{text["systemMapBtn"]}  ▾";
         }
+        if (ViewNavigation.BtnSystemMapMode is not null && ViewNavigation.SystemMapControl is not null)
+            ViewNavigation.BtnSystemMapMode.Content = text[ViewNavigation.SystemMapControl.IsOrreryMode ? "systemMapModeSchematic" : "systemMapModeOrrery"];
+        if (ViewNavigation.BtnRouteMapMode is not null && ViewNavigation.RouteStarMapControl is not null)
+            ViewNavigation.BtnRouteMapMode.Content = text[ViewNavigation.RouteStarMapControl.UseSpanshRoute ? "routeMapSourceSpansh" : "routeMapSourceNav"];
+        _lastBoxelKey = "";
+        UpdateBoxelSurveyUi(_fileWatcher.State);
         UpdateNavigationActionsColumns();
         UpdateGalaxyStatusUi(_galaxyStatus.Current);
+        if (ViewNavigation.TxtSpanshFactionSearch is not null)
+            ViewNavigation.TxtSpanshFactionSearch.ToolTip = text["spanshFactionSearchPlaceholder"];
     }
 
     private void ApplyTextTree(DependencyObject root, IReadOnlyDictionary<string, string> text, bool flightLabels = false, bool uppercaseTitles = false)
@@ -291,10 +304,24 @@ public partial class MainWindow
         if (sv.ChkEnableSpanshSystemData.Content is TextBlock spanshLabel)
             spanshLabel.Text = text["enableSpanshData"];
         sv.ChkEnableSpanshSystemData.ToolTip = text["spanshDataTooltip"];
+        RefreshSpanshCacheUi();
+        RefreshSpanshFactionsDumpUi();
+        PopulateShipCovasProfileCombos(sv);
+        LoadShipCovasRoleFields(sv);
+        RefreshMacroBuilderActions(sv);
+        UpdateScreenshotManagerVisibility(sv);
         UpdateThemePresetOptions();
         UpdateBindingsProfileInfo();
         UpdateSpeechQueueUi();
         RefreshWebCertificateTrustUi();
+        RefreshObsOverlayUrlUi();
+        sv.ChkEnableAnomalyPredictor.Content = text["anomalyEnableLabel"];
+        sv.LblAnomalyHighG.Text = text["anomalyHighGLabel"];
+        sv.LblAnomalyEccentricity.Text = text["anomalyEccLabel"];
+        sv.ChkAnomalyShepherd.Content = text["anomalyShepherdLabel"];
+        sv.ChkAnomalyRingGrazing.Content = text["anomalyRingGrazingLabel"];
+        sv.ChkAnomalyHeliumBoxel.Content = text["anomalyHeliumLabel"];
+        sv.ChkAnomalyHgePredictor.Content = text["anomalyHgeLabel"];
         RefreshWhisperStatusUi();
         if (_installedVoiceNames is not null)
             ApplySpeechVoiceOptions(_configService.Current.SpeechVoiceName);
@@ -317,6 +344,11 @@ public partial class MainWindow
         ApplyTextTree(ViewOperations, text, uppercaseTitles: true);
         ApplyTextTree(ViewInventory, text, uppercaseTitles: true);
         ApplyTextTree(ViewActivity, text, uppercaseTitles: true);
+        if (ViewActivity.CmbLogbookScope is not null && ViewActivity.CmbLogbookScope.SelectedIndex < 0)
+            ViewActivity.CmbLogbookScope.SelectedIndex = 0;
+        RefreshLogbookEntriesUi();
+        RefreshRecentScreenshotsUi();
+        RefreshActiveCovasProfileUi();
         RefreshMicrophoneAvailabilityUi();
         ApplyTextTree(OperationsCombatSection, text, uppercaseTitles: true);
         ViewNavigation.LblExplorationBodies.Text = text["explorationTitle"].ToUpper(UiCulture);
@@ -365,6 +397,7 @@ public partial class MainWindow
         if (_lastExpeditionStats is not null && ViewActivity.TxtExpeditionSummary is not null)
             ViewActivity.TxtExpeditionSummary.Text = FormatExpeditionSummary(_lastExpeditionStats);
         RefreshGalpediaUi();
+        RefreshAiSavingsBadge();
         var flHealth = FlightTranslations.ForLanguage(_uiLanguage);
         if (TxtServiceHealthTitle is not null)
             TxtServiceHealthTitle.Text = flHealth["svcHealthTitle"];
@@ -535,11 +568,28 @@ public partial class MainWindow
                 : string.Format(culture, text["exoTrackerDistance"], exo.CurrentDistanceMeters, exo.RequiredDistanceMeters);
             ViewNavigation.BarExobiologyDistance.Value = pct;
             ViewNavigation.ExoRadarControl?.UpdateRadar(exo);
+            var flGuide = FlightTranslations.ForLanguage(_uiLanguage);
+            var guide = ExobiologyVisualGuideCatalog.Resolve(
+                !string.IsNullOrWhiteSpace(exo.Species) ? exo.Species : exo.Genus);
+            if (guide is not null && ViewNavigation.ExoGuidePanel is not null)
+            {
+                try { ViewNavigation.ExoGuideSvgPath.Data = System.Windows.Media.Geometry.Parse(guide.SvgPathData); }
+                catch { ViewNavigation.ExoGuideSvgPath.Data = null; }
+                ViewNavigation.TxtExoGuideTerrain.Text = $"{guide.DisplayName} · {flGuide[guide.TerrainKey]}";
+                ViewNavigation.TxtExoGuideTip.Text = flGuide[guide.SearchTipKey];
+                ViewNavigation.ExoGuidePanel.Visibility = Visibility.Visible;
+            }
+            else if (ViewNavigation.ExoGuidePanel is not null)
+            {
+                ViewNavigation.ExoGuidePanel.Visibility = Visibility.Collapsed;
+            }
             ViewNavigation.ExobiologyTrackerCard.Visibility = Visibility.Visible;
         }
         else
         {
             ViewNavigation.ExoRadarControl?.UpdateRadar(null);
+            if (ViewNavigation.ExoGuidePanel is not null)
+                ViewNavigation.ExoGuidePanel.Visibility = Visibility.Collapsed;
             ViewNavigation.ExobiologyTrackerCard.Visibility = Visibility.Collapsed;
         }
     }

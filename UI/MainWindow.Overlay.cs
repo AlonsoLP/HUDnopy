@@ -46,11 +46,22 @@ public partial class MainWindow
                     BtnToggleOverlay.SetResourceReference(ForegroundProperty, "HudTextBrush");
                 }
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                {
+                    if (_configService.Current.OverlayHideMainWindow && !IsVisible)
+                    {
+                        Show();
+                        if (WindowState == WindowState.Minimized)
+                            WindowState = WindowState.Normal;
+                        Activate();
+                    }
                     TrySaveConfig("Overlay Close");
+                }
             };
             _overlayWindow.UpdateTelemetry(_fileWatcher.State, _uiLanguage);
             _overlayWindow.Show();
             bool hotkeyOk = RegisterOverlayHotkey();
+            if (_configService.Current.OverlayHideMainWindow && IsVisible)
+                Hide();
 
             BtnToggleOverlay.SetResourceReference(BackgroundProperty, "HudAccentBrush");
             BtnToggleOverlay.SetResourceReference(ForegroundProperty, "HudBgBrush");
@@ -73,6 +84,48 @@ public partial class MainWindow
             ? st["overlayLockedStatus"]
             : st["overlayUnlockedStatus"]);
     }
+
+    internal void RefreshOverlayFromSettings()
+    {
+        if (_overlayWindow is null || _isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        _overlayWindow.ApplyVisualPreferences();
+        RegisterOverlayHotkey();
+    }
+
+    internal void OverlaySettingsOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null)
+            return;
+        var cfg = _configService.Current;
+        cfg.OverlayClickThrough = sv.ChkOverlayClickThrough?.IsChecked == true;
+        cfg.OverlayHideMainWindow = sv.ChkOverlayHideMainWindow?.IsChecked == true;
+        cfg.OverlayVrCaptureMode = sv.ChkOverlayVrCaptureMode?.IsChecked == true;
+        if (sv.CmbOverlayToggleHotkey?.SelectedValue is string hk && !string.IsNullOrWhiteSpace(hk))
+            cfg.OverlayToggleHotkey = hk;
+        TrySaveConfig("Overlay Settings");
+        RefreshOverlayFromSettings();
+    }
+
+    internal void SldOverlayVisual_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_settingsView is not { } sv) return;
+        int opPct = Math.Clamp((int)Math.Round(sv.SldOverlayOpacity?.Value ?? 84), 25, 100);
+        if (sv.TxtOverlayOpacityVal is not null)
+            sv.TxtOverlayOpacityVal.Text = $"{opPct}%";
+        int scalePct = Math.Clamp((int)Math.Round(sv.SldOverlayFontScale?.Value ?? 100), 80, 200);
+        if (sv.TxtOverlayFontScaleVal is not null)
+            sv.TxtOverlayFontScaleVal.Text = $"{scalePct}%";
+
+        if (_suppressEvents || _configService is null) return;
+        _configService.Current.OverlayOpacity = opPct / 100.0;
+        _configService.Current.OverlayFontScalePercent = scalePct;
+        TrySaveConfig("Overlay Visual Scale");
+        RefreshOverlayFromSettings();
+    }
+
+    internal void BtnToggleOverlayFromSettings_Click(object sender, RoutedEventArgs e) =>
+        BtnToggleOverlay_Click(sender, e);
 
     private void CloseOverlayWindow()
     {

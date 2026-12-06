@@ -26,20 +26,47 @@ namespace HUDnopy.Services;
 public partial class InputSimulatorService : IDisposable
 {
     private const int MaxMacroSteps = 32;
-    private const int MaxTotalDelayMs = 15000;
+    private const int MaxStepDelayMs = 5000;
+    private const int MaxTotalDelayMs = 25000;
     private static readonly int InputStructSize = Marshal.SizeOf<INPUT>();
 
     private readonly BindingsService _bindingsService;
     private readonly ConfigService _configService;
     private readonly SemaphoreSlim _executionLock = new(1, 1);
+    private readonly Lock _macroSync = new();
+    private CancellationTokenSource? _activeMacroCts;
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly CancellationToken _shutdownToken;
+    private int _macroRunningFlag;
     private int _disposed;
 
     internal readonly record struct KeySpec(ushort Vk, ushort ScanCode, bool Extended);
 
     public Func<bool> IsGameDetected { get; set; } = static () => false;
+    public bool IsMacroRunning => Volatile.Read(ref _macroRunningFlag) != 0;
     public event Action<string, string>? CommandExecuted;
+    public event Action<bool>? MacroRunningChanged;
+
+    /// <summary>
+    /// Cancels any currently executing timed macro or inline sequence cleanly.
+    /// </summary>
+    public bool CancelActiveMacro()
+    {
+        CancellationTokenSource? cts;
+        lock (_macroSync)
+            cts = _activeMacroCts;
+        if (cts is null)
+            return false;
+        try
+        {
+            cts.Cancel();
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
 
     public InputSimulatorService(BindingsService bindingsService, ConfigService configService)
     {
@@ -241,60 +268,22 @@ public partial class InputSimulatorService : IDisposable
         int depth,
         CancellationToken ct)
     {
-        string[] steps = actionId.ToLowerInvariant() switch
+        string[] rawSteps = actionId.ToLowerInvariant() switch
         {
-            "macro:combatposture" => new[] { "ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseWeaponsPower", "IncreaseWeaponsPower", "DeployHardpointToggle" },
-            "macro:escapeposture" => new[] { "ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseEnginesPower", "IncreaseEnginesPower", "UseBoostJuice" },
-            "macro:explorationposture" => new[] { "ResetPowerDistribution", "IncreaseEnginesPower", "IncreaseEnginesPower", "PlayerHUDModeToggle" },
+            "macro:combatposture" => new[] { "ResetPowerDistribution", "IncreaseSystemsPower*2", "IncreaseWeaponsPower*2", "DeployHardpointToggle" },
+            "macro:escapeposture" => new[] { "ResetPowerDistribution", "IncreaseSystemsPower*2", "IncreaseEnginesPower*2", "UseBoostJuice" },
+            "macro:explorationposture" => new[] { "ResetPowerDistribution", "IncreaseEnginesPower*2", "PlayerHUDModeToggle" },
             "macro:silentescape" => new[] { "ToggleButtonUpInput", "DeployHeatSink", "UseBoostJuice" },
+            "macro:takeoffsequence" => new[] { "LandingGearToggle", "DELAY:2000", "ResetPowerDistribution", "IncreaseEnginesPower*4", "UseBoostJuice" },
+            "macro:landingprep" => new[] { "SetSpeedZero", "DELAY:150", "LandingGearToggle", "DELAY:150", "ShipSpotLightToggle" },
+            "macro:explorationfss" => new[] { "SetSpeedZero", "DELAY:200", "PlayerHUDModeToggle", "DELAY:150", "ExplorationFSSEnter" },
             _ => ResolveCustomMacroSteps(actionId)
         };
 
-        if (steps.Length == 0)
-            return (false, string.Format(text["actionMissing"], actionId));
-
-        int executedSteps = 0;
-        int totalDelayMs = 0;
-        foreach (string step in steps.Take(MaxMacroSteps))
-        {
-            ct.ThrowIfCancellationRequested();
-
-            if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
-            {
-                if (int.TryParse(step[6..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
-                {
-                    int remaining = MaxTotalDelayMs - totalDelayMs;
-                    int delayMs = Math.Min(Math.Clamp(ms, 20, 3000), remaining);
-                    if (delayMs > 0)
-                    {
-                        totalDelayMs += delayMs;
-                        await Task.Delay(delayMs, ct).ConfigureAwait(false);
-                    }
-                }
-                continue;
-            }
-
-            if (step.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ||
-                step.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase) ||
-                step.Contains(',', StringComparison.Ordinal))
-                continue;
-
-            if (executedSteps > 0)
-                await Task.Delay(90, ct).ConfigureAwait(false);
-
-            var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct).ConfigureAwait(false);
-            if (!ok)
-                return (false, msg);
-            executedSteps++;
-        }
-
-        if (executedSteps == 0)
-            return (false, string.Format(text["actionMissing"], actionId));
-
         string label = _bindingsService.Bindings.FirstOrDefault(b =>
             string.Equals(b.ActionId, actionId, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? actionId;
-        CommandExecuted?.Invoke(actionId, label);
-        return (true, string.Format(text["sent"], label, "MACRO"));
+
+        return await ExecuteStepsSequenceAsync(actionId, label, ExpandSteps(rawSteps), language, text, depth, ct).ConfigureAwait(false);
     }
 
     private string[] ResolveCustomMacroSteps(string actionId)
@@ -313,7 +302,7 @@ public partial class InputSimulatorService : IDisposable
                ?? Array.Empty<string>();
     }
 
-    private async Task<(bool Success, string Message)> ExecuteInlineSequenceAsync(
+    private Task<(bool Success, string Message)> ExecuteInlineSequenceAsync(
         string sequence,
         string language,
         IReadOnlyDictionary<string, string> text,
@@ -323,50 +312,185 @@ public partial class InputSimulatorService : IDisposable
         string raw = sequence.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase)
             ? sequence[4..]
             : sequence;
-        string[] steps = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (steps.Length == 0)
-            return (false, string.Format(text["actionMissing"], sequence));
+        string[] rawSteps = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return ExecuteStepsSequenceAsync(sequence, "Custom Macro", ExpandSteps(rawSteps), language, text, depth, ct);
+    }
+
+    private async Task<(bool Success, string Message)> ExecuteStepsSequenceAsync(
+        string commandId,
+        string commandLabel,
+        IReadOnlyList<string> steps,
+        string language,
+        IReadOnlyDictionary<string, string> text,
+        int depth,
+        CancellationToken ct)
+    {
+        if (steps.Count == 0)
+            return (false, string.Format(text["actionMissing"], commandId));
+
+        using var macroCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_macroSync)
+            _activeMacroCts = macroCts;
+        Volatile.Write(ref _macroRunningFlag, 1);
+        MacroRunningChanged?.Invoke(true);
 
         int executedSteps = 0;
         int totalDelayMs = 0;
-        foreach (string step in steps.Take(MaxMacroSteps))
+        try
         {
-            ct.ThrowIfCancellationRequested();
-
-            if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
+            foreach (string step in steps.Take(MaxMacroSteps))
             {
-                if (int.TryParse(step[6..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
+                macroCts.Token.ThrowIfCancellationRequested();
+
+                if (step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
                 {
-                    int remaining = MaxTotalDelayMs - totalDelayMs;
-                    int delayMs = Math.Min(Math.Clamp(ms, 20, 3000), remaining);
-                    if (delayMs > 0)
+                    if (int.TryParse(step[6..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
                     {
-                        totalDelayMs += delayMs;
-                        await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                        int remaining = MaxTotalDelayMs - totalDelayMs;
+                        int delayMs = Math.Min(Math.Clamp(ms, 20, MaxStepDelayMs), remaining);
+                        if (delayMs > 0)
+                        {
+                            totalDelayMs += delayMs;
+                            await Task.Delay(delayMs, macroCts.Token).ConfigureAwait(false);
+                        }
                     }
+                    continue;
                 }
-                continue;
+
+                if (step.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ||
+                    step.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase) ||
+                    step.Contains(',', StringComparison.Ordinal))
+                    continue;
+
+                if (executedSteps > 0)
+                    await Task.Delay(90, macroCts.Token).ConfigureAwait(false);
+
+                var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, macroCts.Token).ConfigureAwait(false);
+                if (!ok)
+                    return (false, msg);
+                executedSteps++;
             }
 
-            if (step.Contains(',', StringComparison.Ordinal) ||
-                step.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase) ||
-                step.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase))
+            if (executedSteps == 0)
+                return (false, string.Format(text["actionMissing"], commandId));
+
+            CommandExecuted?.Invoke(commandId, commandLabel);
+            return (true, string.Format(text["sent"], commandLabel, "MACRO"));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "Macro cancelled.");
+        }
+        finally
+        {
+            lock (_macroSync)
+            {
+                if (ReferenceEquals(_activeMacroCts, macroCts))
+                    _activeMacroCts = null;
+            }
+            Volatile.Write(ref _macroRunningFlag, 0);
+            MacroRunningChanged?.Invoke(false);
+        }
+    }
+
+    /// <summary>
+    /// Expands repeat tokens such as <c>IncreaseEnginesPower*4</c> (2..6) up to <see cref="MaxMacroSteps"/>.
+    /// </summary>
+    internal static List<string> ExpandSteps(IEnumerable<string> rawSteps)
+    {
+        var expanded = new List<string>(MaxMacroSteps);
+        foreach (string raw in rawSteps)
+        {
+            string step = raw.Trim();
+            if (string.IsNullOrEmpty(step))
                 continue;
 
-            if (executedSteps > 0)
-                await Task.Delay(90, ct).ConfigureAwait(false);
+            int starIdx = step.LastIndexOf('*');
+            if (starIdx > 0 &&
+                !step.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(step[(starIdx + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int repeat))
+            {
+                string action = step[..starIdx].Trim();
+                int count = Math.Clamp(repeat, 1, 6);
+                for (int i = 0; i < count && expanded.Count < MaxMacroSteps; i++)
+                    expanded.Add(action);
+            }
+            else
+            {
+                expanded.Add(step);
+            }
 
-            var (ok, msg) = await ExecuteActionCoreAsync(step, language, text, depth, ct).ConfigureAwait(false);
-            if (!ok)
-                return (false, msg);
-            executedSteps++;
+            if (expanded.Count >= MaxMacroSteps)
+                break;
+        }
+        return expanded;
+    }
+
+    /// <summary>
+    /// Validates and normalizes comma-separated macro steps (supporting <c>DELAY:ms</c>, <c>Macro:Id</c>,
+    /// and <c>Action*N</c> repeats) with safety bounds for total steps and delay.
+    /// </summary>
+    public static (bool Valid, string Normalized, string Error) ValidateAndNormalizeMacroSteps(string? rawSteps)
+    {
+        if (string.IsNullOrWhiteSpace(rawSteps))
+            return (false, "", "Macro steps cannot be empty.");
+
+        string[] tokens = rawSteps.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0)
+            return (false, "", "Macro steps cannot be empty.");
+
+        var normalized = new List<string>(tokens.Length);
+        int expandedCount = 0;
+        int totalDelayMs = 0;
+
+        foreach (string token in tokens)
+        {
+            if (token.StartsWith("DELAY:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!int.TryParse(token[6..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms) ||
+                    ms < 20 || ms > MaxStepDelayMs)
+                {
+                    return (false, "", $"Invalid delay '{token}' (allowed: 20..{MaxStepDelayMs} ms).");
+                }
+                totalDelayMs += ms;
+                if (totalDelayMs > MaxTotalDelayMs)
+                    return (false, "", $"Total macro delay exceeds {MaxTotalDelayMs} ms.");
+                normalized.Add($"DELAY:{ms}");
+                expandedCount++;
+            }
+            else
+            {
+                string actionPart = token;
+                int repeat = 1;
+                int starIdx = token.LastIndexOf('*');
+                if (starIdx > 0)
+                {
+                    if (!int.TryParse(token[(starIdx + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out repeat) ||
+                        repeat < 1 || repeat > 6)
+                    {
+                        return (false, "", $"Invalid repeat count in '{token}' (allowed: 1..6).");
+                    }
+                    actionPart = token[..starIdx].Trim();
+                }
+
+                if (string.IsNullOrWhiteSpace(actionPart) || actionPart.Length > 80)
+                    return (false, "", $"Invalid action token '{token}'.");
+
+                foreach (char ch in actionPart)
+                {
+                    if (!char.IsLetterOrDigit(ch) && ch is not ('_' or ':' or '-'))
+                        return (false, "", $"Unsupported character in action '{token}'.");
+                }
+
+                expandedCount += repeat;
+                normalized.Add(repeat > 1 ? $"{actionPart}*{repeat}" : actionPart);
+            }
+
+            if (expandedCount > MaxMacroSteps)
+                return (false, "", $"Macro exceeds maximum of {MaxMacroSteps} expanded steps.");
         }
 
-        if (executedSteps == 0)
-            return (false, string.Format(text["actionMissing"], sequence));
-
-        CommandExecuted?.Invoke(sequence, "Custom Macro");
-        return (true, string.Format(text["sent"], "Custom Macro", "MACRO"));
+        return (true, string.Join(", ", normalized), "");
     }
 
     internal static bool TryResolveKeyboardCombo(
@@ -713,6 +837,7 @@ public partial class InputSimulatorService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        CancelActiveMacro();
         try { _shutdownCts.Cancel(); } catch (ObjectDisposedException) { }
         bool acquired = false;
         try

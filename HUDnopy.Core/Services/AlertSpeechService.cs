@@ -42,7 +42,9 @@ public sealed class AlertSpeechService : IDisposable
         AlertSeverity Severity,
         DateTimeOffset EnqueuedAtUtc,
         bool IsManualPreview,
-        bool AppendSequential = false) : IDisposable
+        bool AppendSequential = false,
+        string? DspModeOverride = null,
+        string? PiperVoiceIdOverride = null) : IDisposable
     {
         private readonly CancellationTokenSource _cts = new();
 
@@ -53,6 +55,8 @@ public sealed class AlertSpeechService : IDisposable
         public DateTimeOffset EnqueuedAtUtc { get; } = EnqueuedAtUtc;
         public bool IsManualPreview { get; } = IsManualPreview;
         public bool AppendSequential { get; } = AppendSequential;
+        public string? DspModeOverride { get; } = DspModeOverride;
+        public string? PiperVoiceIdOverride { get; } = PiperVoiceIdOverride;
         public bool PreSynthesizing { get; set; }
         public Task<byte[]?>? PreSynthesizedWavTask { get; set; }
         public CancellationToken CancellationToken => _cts.Token;
@@ -79,6 +83,32 @@ public sealed class AlertSpeechService : IDisposable
 
     public event Action<string>? SpeechFailed;
     public event Action<bool>? SpeakingStateChanged;
+    public Func<string?>? EffectivePiperVoiceProvider { get; set; }
+    public Func<string?>? EffectiveVoiceDspProvider { get; set; }
+
+    internal string ResolveEffectivePiperVoiceId(string? overrideVoiceId = null)
+    {
+        string candidate = !string.IsNullOrWhiteSpace(overrideVoiceId)
+            ? overrideVoiceId.Trim()
+            : (EffectivePiperVoiceProvider?.Invoke()?.Trim() ?? _configService.Current.PiperVoiceId);
+        if (string.IsNullOrWhiteSpace(candidate) ||
+            candidate.Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return _configService.Current.PiperVoiceId;
+        }
+        // Never stall or download silently: fall back to global configured voice if profile voice is not installed
+        return _piperTts.IsVoiceInstalled(candidate) ? candidate : _configService.Current.PiperVoiceId;
+    }
+
+    internal string ResolveEffectiveVoiceDspMode(string? overrideDspMode = null)
+    {
+        string? raw = !string.IsNullOrWhiteSpace(overrideDspMode)
+            ? overrideDspMode
+            : EffectiveVoiceDspProvider?.Invoke();
+        return string.IsNullOrWhiteSpace(raw)
+            ? _configService.Current.AudioVoiceDspMode
+            : AudioPlaybackHelper.NormalizeVoiceDspMode(raw);
+    }
 
     private readonly Lock _voiceVizLock = new();
     private AudioPlaybackHelper.VoiceDspSampleProvider? _activeVoiceProvider;
@@ -258,7 +288,7 @@ public sealed class AlertSpeechService : IDisposable
             IsManualPreview: true));
     }
 
-    public void SpeakCustomText(string text)
+    public void SpeakCustomText(string text, string? dspModeOverride = null, string? piperVoiceIdOverride = null)
     {
         if (string.IsNullOrWhiteSpace(text))
             return;
@@ -268,14 +298,16 @@ public sealed class AlertSpeechService : IDisposable
             NotificationId: null,
             Severity: AlertSeverity.Information,
             EnqueuedAtUtc: DateTimeOffset.UtcNow,
-            IsManualPreview: true));
+            IsManualPreview: true,
+            DspModeOverride: dspModeOverride,
+            PiperVoiceIdOverride: piperVoiceIdOverride));
     }
 
     /// <summary>
     /// Enqueues a streamed sentence from COVAS AI. The first sentence interrupts any prior speech;
     /// subsequent sentences append seamlessly in FIFO order without cutting off the previous sentence.
     /// </summary>
-    public void SpeakStreamSentence(string text, bool interruptPrevious)
+    public void SpeakStreamSentence(string text, bool interruptPrevious, string? dspModeOverride = null, string? piperVoiceIdOverride = null)
     {
         if (string.IsNullOrWhiteSpace(text))
             return;
@@ -286,7 +318,9 @@ public sealed class AlertSpeechService : IDisposable
             Severity: AlertSeverity.Information,
             EnqueuedAtUtc: DateTimeOffset.UtcNow,
             IsManualPreview: interruptPrevious,
-            AppendSequential: !interruptPrevious));
+            AppendSequential: !interruptPrevious,
+            DspModeOverride: dspModeOverride,
+            PiperVoiceIdOverride: piperVoiceIdOverride));
     }
 
     private static void CancelAndDisposeRequest(SpeechRequest req)
@@ -656,7 +690,7 @@ public sealed class AlertSpeechService : IDisposable
         Task<byte[]?> synthTask;
         try
         {
-            string voiceId = _configService.Current.PiperVoiceId;
+            string voiceId = ResolveEffectivePiperVoiceId(upcoming.PiperVoiceIdOverride);
             string lang = _configService.Current.InterfaceLanguage;
             int rate = Math.Clamp(_configService.Current.SpeechRate, -5, 5);
             synthTask = _piperTts.TrySynthesizeWavAsync(upcoming.Text, voiceId, lang, rate, upcomingToken);
@@ -717,11 +751,12 @@ public sealed class AlertSpeechService : IDisposable
 
             if (string.Equals(_configService.Current.SpeechEngine, "piper", StringComparison.OrdinalIgnoreCase))
             {
+                string effectiveVoiceId = ResolveEffectivePiperVoiceId(request.PiperVoiceIdOverride);
                 byte[]? piperWav = request.PreSynthesizedWavTask is not null
                     ? await request.PreSynthesizedWavTask.ConfigureAwait(false)
                     : await _piperTts.TrySynthesizeWavAsync(
                         request.Text,
-                        _configService.Current.PiperVoiceId,
+                        effectiveVoiceId,
                         _configService.Current.InterfaceLanguage,
                         speechRate,
                         request.CancellationToken).ConfigureAwait(false);
@@ -822,7 +857,7 @@ public sealed class AlertSpeechService : IDisposable
             using var reader = new WaveFileReader(audioStream);
             var voiceDsp = new AudioPlaybackHelper.VoiceDspSampleProvider(
                 reader.ToSampleProvider(),
-                _configService.Current.AudioVoiceDspMode,
+                ResolveEffectiveVoiceDspMode(request.DspModeOverride),
                 voiceGain,
                 _configService.Current.AudioRogerBeepEnabled);
 

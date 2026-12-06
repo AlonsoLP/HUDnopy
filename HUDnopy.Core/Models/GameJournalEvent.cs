@@ -19,4 +19,5 @@ public sealed record GameJournalEvent(
     string EventType,
     DateTimeOffset Timestamp,
     JsonElement Data,
-    bool IsHistorical = false);
+    bool IsHistorical = false,
+    bool IsReplay = false);

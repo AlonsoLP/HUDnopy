@@ -25,9 +25,11 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
+using HUDnopy.Services.Integrations;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
+using HUDnopy.UI.Views;
 
 namespace HUDnopy;
 
@@ -818,6 +820,8 @@ public partial class MainWindow
     {
         if (_settingsView is not { } sv) return;
         if (sv.ChkEdsmAnnounceFirstDiscovery is not null) sv.ChkEdsmAnnounceFirstDiscovery.IsChecked = cfg.EdsmAnnounceFirstDiscovery;
+        if (sv.ChkEnableSpanshFactionsDump is not null) sv.ChkEnableSpanshFactionsDump.IsChecked = cfg.EnableSpanshFactionsDump;
+        if (sv.ChkSpanshFactionsAutoUpdate is not null) sv.ChkSpanshFactionsAutoUpdate.IsChecked = cfg.SpanshFactionsAutoUpdate;
         if (sv.ChkEnableEliteBgsWatchlist is not null) sv.ChkEnableEliteBgsWatchlist.IsChecked = cfg.EnableEliteBgsWatchlist;
         if (sv.TxtEliteBgsFactions is not null)
         {
@@ -829,6 +833,11 @@ public partial class MainWindow
                 sv.TxtEliteBgsFactions.Text = bgsVal;
                 _lastSyncedEliteBgsFactions = bgsVal;
             }
+        }
+        if (sv.TxtEliteBgsDeltaThreshold is not null && (forceOverwriteEditableText || !sv.TxtEliteBgsDeltaThreshold.IsKeyboardFocusWithin))
+        {
+            sv.TxtEliteBgsDeltaThreshold.Text = Math.Clamp(cfg.EliteBgsInfluenceAlertThreshold, 0.1, 25.0)
+                .ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
         }
         if (sv.ChkEnableArdentMarketApi is not null) sv.ChkEnableArdentMarketApi.IsChecked = cfg.EnableArdentMarketApi;
         if (sv.ChkEnableGalpedia is not null) sv.ChkEnableGalpedia.IsChecked = cfg.EnableGalpedia;
@@ -856,6 +865,11 @@ public partial class MainWindow
 
     private void UpdateV3IntegrationsVisibility()
     {
+        bool factionsDumpEnabled = _settingsView is { } svFac
+            ? svFac.ChkEnableSpanshFactionsDump.IsChecked == true
+            : _configService.Current.EnableSpanshFactionsDump;
+        if (ViewNavigation.SpanshFactionSearchBox is not null)
+            ViewNavigation.SpanshFactionSearchBox.Visibility = factionsDumpEnabled ? Visibility.Visible : Visibility.Collapsed;
         bool bgsEnabled = _settingsView is { } svBgs
             ? svBgs.ChkEnableEliteBgsWatchlist.IsChecked == true
             : _configService.Current.EnableEliteBgsWatchlist;
@@ -863,8 +877,11 @@ public partial class MainWindow
             ViewNavigation.BtnRefreshEliteBgs.Visibility = bgsEnabled ? Visibility.Visible : Visibility.Collapsed;
         if (_settingsView is not { } sv)
             return;
+        sv.SpanshFactionsDumpPanel.Visibility = factionsDumpEnabled ? Visibility.Visible : Visibility.Collapsed;
         sv.EliteBgsOptionsPanel.Visibility = bgsEnabled ? Visibility.Visible : Visibility.Collapsed;
         sv.DiscordOptionsPanel.Visibility = sv.ChkEnableDiscord.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        RefreshSpanshCacheUi();
+        RefreshSpanshFactionsDumpUi();
     }
 
     private void RefreshV3IntegrationsStatus()
@@ -1048,6 +1065,13 @@ public partial class MainWindow
                 string factions = (sv.TxtEliteBgsFactions.Text ?? "").Trim();
                 _configService.Current.EliteBgsWatchedFactions = factions;
                 _lastSyncedEliteBgsFactions = factions;
+                if (sv.TxtEliteBgsDeltaThreshold is not null &&
+                    double.TryParse(sv.TxtEliteBgsDeltaThreshold.Text?.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double deltaThr) &&
+                    double.IsFinite(deltaThr))
+                {
+                    _configService.Current.EliteBgsInfluenceAlertThreshold = Math.Clamp(deltaThr, 0.1, 25.0);
+                    sv.TxtEliteBgsDeltaThreshold.Text = _configService.Current.EliteBgsInfluenceAlertThreshold.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                }
                 TrySaveConfig("EliteBGS Watchlist");
                 var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
                 RefreshV3IntegrationsStatus();
@@ -1080,12 +1104,258 @@ public partial class MainWindow
     {
         if (ViewNavigation.GridSystemFactions is not null)
             ViewNavigation.GridSystemFactions.ItemsSource = UnifiedDataMerger.BuildUnifiedFactions(_fileWatcher.State, items, includeRemoteWatchlist: true);
+        UpdateBgsWatchlistDeltasUi(items);
         if (ViewNavigation.BtnRefreshEliteBgs is not null)
             ViewNavigation.BtnRefreshEliteBgs.Visibility = (_configService.Current.EnableEliteBgsWatchlist || items.Count > 0)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         RefreshV3IntegrationsStatus();
     }
+
+    internal void SyncWingSyncSettingsUi(bool forceOverwriteEditableText = false)
+    {
+        if (_settingsView is not { } sv) return;
+        bool prev = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            var cfg = _configService.Current;
+            sv.ChkEnableWingSync.IsChecked = cfg.EnableWingSync;
+            sv.CmbWingSyncMode.SelectedValue = string.Equals(cfg.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase)
+                ? "host"
+                : "client";
+            if (forceOverwriteEditableText || !sv.TxtWingRoomId.IsKeyboardFocusWithin)
+                sv.TxtWingRoomId.Text = cfg.WingSyncRoomId ?? "";
+            if (forceOverwriteEditableText)
+                sv.SecWingSecretKey.Text = cfg.WingSyncSecretKey ?? "";
+            if (forceOverwriteEditableText || !sv.TxtWingRelayUrl.IsKeyboardFocusWithin)
+                sv.TxtWingRelayUrl.Text = cfg.WingSyncRelayUrl ?? "";
+            if (forceOverwriteEditableText || !sv.TxtWingCertFingerprint.IsKeyboardFocusWithin)
+                sv.TxtWingCertFingerprint.Text = cfg.WingSyncCertFingerprint ?? "";
+            sv.ChkWingAllowPrivateSelfSigned.IsChecked = cfg.WingSyncAllowPrivateSelfSigned;
+            RefreshWingSyncStatusUi(_wingSync.Current);
+        }
+        finally
+        {
+            _suppressEvents = prev;
+        }
+    }
+
+    internal void WingSyncSetting_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents) return;
+        _configService.Current.EnableWingSync = sv.ChkEnableWingSync.IsChecked == true;
+        _configService.Current.WingSyncAllowPrivateSelfSigned = sv.ChkWingAllowPrivateSelfSigned.IsChecked == true;
+        TrySaveConfig("Wing Sync Toggle");
+        _wingSync.ConfigureFromConfig();
+        RefreshWingSyncStatusUi(_wingSync.Current);
+    }
+
+    internal void WingSyncSetting_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents) return;
+        if (sv.CmbWingSyncMode.SelectedValue is string mode)
+        {
+            _configService.Current.WingSyncMode = string.Equals(mode, "host", StringComparison.OrdinalIgnoreCase) ? "host" : "client";
+            TrySaveConfig("Wing Sync Mode");
+            _wingSync.ConfigureFromConfig();
+            RefreshWingSyncStatusUi(_wingSync.Current);
+        }
+    }
+
+    internal void BtnGenerateWingKey_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string generated = WingSyncService.GenerateSecretKey();
+        sv.SecWingSecretKey.Text = generated;
+        if (string.IsNullOrWhiteSpace(sv.TxtWingRoomId.Text))
+            sv.TxtWingRoomId.Text = "wing-" + generated[..6].ToLowerInvariant();
+        SetStatusBarMessage("🔑 Generated E2EE Wing Sync secret key.");
+    }
+
+    internal void BtnSaveWingSync_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string mode = sv.CmbWingSyncMode.SelectedValue as string ?? "client";
+        string relayUrl = (sv.TxtWingRelayUrl.Text ?? "").Trim();
+        if (!string.IsNullOrWhiteSpace(relayUrl) &&
+            !WingSyncService.IsAllowedWingEndpointUrl(relayUrl, out _, out string urlReason))
+        {
+            SetStatusBarMessage($"⚠ {urlReason}");
+            return;
+        }
+
+        _configService.Current.EnableWingSync = sv.ChkEnableWingSync.IsChecked == true;
+        _configService.Current.WingSyncMode = string.Equals(mode, "host", StringComparison.OrdinalIgnoreCase) ? "host" : "client";
+        _configService.Current.WingSyncRoomId = (sv.TxtWingRoomId.Text ?? "").Trim();
+        _configService.Current.WingSyncSecretKey = sv.SecWingSecretKey.Text ?? "";
+        _configService.Current.WingSyncRelayUrl = relayUrl;
+        _configService.Current.WingSyncCertFingerprint = ConfigService.NormalizeSha256Fingerprint(sv.TxtWingCertFingerprint.Text);
+        sv.TxtWingCertFingerprint.Text = _configService.Current.WingSyncCertFingerprint;
+        _configService.Current.WingSyncAllowPrivateSelfSigned = sv.ChkWingAllowPrivateSelfSigned.IsChecked == true;
+
+        TrySaveConfig("Wing Sync Settings");
+        _wingSync.ConfigureFromConfig();
+        RefreshWingSyncStatusUi(_wingSync.Current);
+        SetStatusBarMessage("💾 Wing Sync settings saved.");
+    }
+
+    internal void RefreshWingSyncStatusUi(WingSyncSnapshot snap)
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtWingHostInfo is not null)
+        {
+            sv.TxtWingHostInfo.Text = string.IsNullOrWhiteSpace(snap.LocalHostUrl)
+                ? "Host WSS: Web HUD inactive (/ws/wing)"
+                : $"Host WSS: {snap.LocalHostUrl}  |  SHA-256: {snap.LocalCertFingerprint}";
+        }
+        if (sv.TxtWingSyncStatus is not null)
+        {
+            sv.TxtWingSyncStatus.Text = $"[{snap.Mode.ToUpperInvariant()}] {snap.StatusText} · Peers: {snap.PeerCount}";
+        }
+    }
+
+    internal void RefreshSpanshCacheUi()
+    {
+        if (_settingsView is not { } sv || sv.TxtSpanshCacheStatus is null)
+            return;
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        var (sysCount, totalBytes, _) = _spanshSystemDataService.GetCacheStats();
+        double mb = totalBytes / (1024.0 * 1024.0);
+        sv.TxtSpanshCacheStatus.Text = string.Format(UiCulture, t["spanshCacheStatus"], sysCount, mb);
+    }
+
+    internal void BtnClearSpanshCache_Click(object sender, RoutedEventArgs e)
+    {
+        _spanshSystemDataService.ClearCache();
+        RefreshSpanshCacheUi();
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        SetStatusBarMessage($"✓ {t["spanshCacheCleared"]}");
+    }
+
+    internal void RefreshSpanshFactionsDumpUi()
+    {
+        if (_settingsView is not { } sv || sv.TxtSpanshFactionsDumpStatus is null)
+            return;
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        var st = _spanshFactionsDump.GetStatus();
+        if (st.IsDownloading)
+        {
+            sv.TxtSpanshFactionsDumpStatus.Text = t["spanshFactionsStatusDownloading"];
+        }
+        else if (st.HasIndex)
+        {
+            double mb = st.IndexSizeBytes / (1024.0 * 1024.0);
+            string updated = st.DownloadedAtUtc?.ToLocalTime().ToString("g", UiCulture) ?? "—";
+            sv.TxtSpanshFactionsDumpStatus.Text = string.Format(UiCulture, t["spanshFactionsStatusReady"], st.FactionCount, mb, updated);
+        }
+        else
+        {
+            sv.TxtSpanshFactionsDumpStatus.Text = string.IsNullOrWhiteSpace(st.LastMessage)
+                ? t["spanshFactionsStatusEmpty"]
+                : $"{t["spanshFactionsStatusEmpty"]} ({st.LastMessage})";
+        }
+        if (sv.BtnDownloadSpanshFactionsDump is not null)
+            sv.BtnDownloadSpanshFactionsDump.IsEnabled = !st.IsDownloading;
+    }
+
+    internal void ChkEnableSpanshFactionsDump_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView is not { } sv)
+            return;
+        _configService.Current.EnableSpanshFactionsDump = sv.ChkEnableSpanshFactionsDump.IsChecked == true;
+        TrySaveConfig("Spansh Factions Dump Toggle");
+        UpdateV3IntegrationsVisibility();
+    }
+
+    internal void ChkSpanshFactionsAutoUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView is not { } sv)
+            return;
+        _configService.Current.SpanshFactionsAutoUpdate = sv.ChkSpanshFactionsAutoUpdate.IsChecked == true;
+        TrySaveConfig("Spansh Factions Auto-Update Toggle");
+    }
+
+    internal async void BtnDownloadSpanshFactionsDump_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Spansh Factions Dump", async () =>
+        {
+            var (_, _, msg) = await _spanshFactionsDump.DownloadOrUpdateAsync(force: true, _windowLifetimeCts.Token);
+            RefreshSpanshFactionsDumpUi();
+            SetStatusBarMessage(msg);
+        });
+
+    internal void BtnClearSpanshFactionsDump_Click(object sender, RoutedEventArgs e)
+    {
+        _spanshFactionsDump.ClearIndex();
+        if (ViewNavigation.GridSpanshFactionSearch is not null)
+        {
+            ViewNavigation.GridSpanshFactionSearch.ItemsSource = null;
+            ViewNavigation.GridSpanshFactionSearch.Visibility = Visibility.Collapsed;
+        }
+        RefreshSpanshFactionsDumpUi();
+    }
+
+    internal void BtnSearchSpanshFactions_Click(object sender, RoutedEventArgs e) => RunSpanshFactionSearch();
+
+    internal void TxtSpanshFactionSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter)
+        {
+            e.Handled = true;
+            RunSpanshFactionSearch();
+        }
+    }
+
+    private void RunSpanshFactionSearch()
+    {
+        if (ViewNavigation.TxtSpanshFactionSearch is null ||
+            ViewNavigation.GridSpanshFactionSearch is null ||
+            ViewNavigation.TxtSpanshFactionSearchStatus is null)
+            return;
+
+        var ft = FlightTranslations.ForLanguage(_uiLanguage);
+        string q = (ViewNavigation.TxtSpanshFactionSearch.Text ?? "").Trim();
+        var rows = _spanshFactionsDump.SearchFactions(q, 25);
+        ViewNavigation.GridSpanshFactionSearch.ItemsSource = rows;
+        ViewNavigation.GridSpanshFactionSearch.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.TxtSpanshFactionSearchStatus.Text = rows.Count == 0
+            ? ft["spanshFactionSearchEmpty"]
+            : string.Format(UiCulture, ft["spanshFactionSearchCount"], rows.Count);
+    }
+
+    internal async void BtnWatchSpanshFaction_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Watch Spansh Faction", async () =>
+        {
+            if (ViewNavigation.GridSpanshFactionSearch?.SelectedItem is not SpanshFactionSearchRow row ||
+                string.IsNullOrWhiteSpace(row.Name))
+                return;
+
+            var existing = EliteBgsWatchlistService.ParseWatchedFactionNames(_configService.Current.EliteBgsWatchedFactions);
+            if (!existing.Any(f => string.Equals(f, row.Name, StringComparison.OrdinalIgnoreCase)))
+                existing.Add(row.Name);
+
+            string updated = string.Join(", ", existing);
+            _configService.Current.EliteBgsWatchedFactions = updated;
+            _configService.Current.EnableEliteBgsWatchlist = true;
+            _lastSyncedEliteBgsFactions = updated;
+            if (_settingsView is { } sv)
+            {
+                _suppressEvents = true;
+                try
+                {
+                    if (sv.ChkEnableEliteBgsWatchlist is not null)
+                        sv.ChkEnableEliteBgsWatchlist.IsChecked = true;
+                    if (sv.TxtEliteBgsFactions is not null)
+                        sv.TxtEliteBgsFactions.Text = updated;
+                }
+                finally { _suppressEvents = false; }
+            }
+            TrySaveConfig("Add Spansh Faction to BGS");
+            UpdateV3IntegrationsVisibility();
+            var ft = FlightTranslations.ForLanguage(_uiLanguage);
+            SetStatusBarMessage($"★ {string.Format(UiCulture, ft["spanshFactionAddedToWatchlist"], row.Name)}");
+            await _eliteBgsWatchlist.RefreshAsync(_windowLifetimeCts.Token);
+        });
 
     internal void ChkEnableArdentMarketApi_Click(object sender, RoutedEventArgs e)
     {
@@ -1742,6 +2012,231 @@ public partial class MainWindow
             }
         });
 
+    // =========================================================================
+    // OBS Overlay & Mobile Push Notifications (v0.8.0 Category 5)
+    // =========================================================================
+
+    private string BuildObsOverlayUrl(SettingsView sv)
+    {
+        int port = _webServer.IsRunning ? _webServer.CurrentPort : _configService.Current.WebServerPort;
+        string layout = sv.CmbObsLayout?.SelectedValue as string ?? "bar";
+        var widgets = new List<string>(6);
+        if (sv.ChkObsShip?.IsChecked == true) widgets.Add("ship");
+        if (sv.ChkObsSystem?.IsChecked == true) widgets.Add("system");
+        if (sv.ChkObsExobio?.IsChecked == true) widgets.Add("exobio");
+        if (sv.ChkObsSession?.IsChecked == true) widgets.Add("session");
+        if (sv.ChkObsCovas?.IsChecked == true) widgets.Add("covas");
+        if (sv.ChkObsRadio?.IsChecked == true) widgets.Add("radio");
+        string show = widgets.Count > 0 ? string.Join(",", widgets) : "ship,system";
+        return $"https://localhost:{port}/obs-overlay?layout={Uri.EscapeDataString(layout)}&show={Uri.EscapeDataString(show)}";
+    }
+
+    internal void RefreshObsOverlayUrlUi()
+    {
+        if (_settingsView is not { } sv) return;
+        bool enabled = _configService.Current.EnableObsOverlay;
+        if (sv.ObsOverlayOptionsPanel is not null)
+            sv.ObsOverlayOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (sv.TxtObsUrl is not null)
+            sv.TxtObsUrl.Text = BuildObsOverlayUrl(sv);
+    }
+
+    internal void ObsOverlayOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        _configService.Current.EnableObsOverlay = sv.ChkEnableObsOverlay?.IsChecked == true;
+        TrySaveConfig("OBS Overlay Options");
+        RefreshObsOverlayUrlUi();
+    }
+
+    internal void BtnCopyObsUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string url = BuildObsOverlayUrl(sv);
+        if (TrySetClipboardText(url))
+            SetStatusBarMessage($"✓ {url}");
+    }
+
+    internal void BtnOpenObsPreview_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (!_configService.Current.EnableObsOverlay)
+        {
+            SetStatusBarMessage("⚠ Enable OBS Overlay first.");
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = BuildObsOverlayUrl(sv), UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ObsOverlay", $"Failed to open OBS preview: {ex.Message}");
+        }
+    }
+
+    internal void ChkEnableMobilePush_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        bool enabled = sv.ChkEnableMobilePush?.IsChecked == true;
+        _configService.Current.EnableMobilePush = enabled;
+        if (sv.MobilePushOptionsPanel is not null)
+            sv.MobilePushOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        TrySaveConfig("Toggle Mobile Push");
+    }
+
+    internal void PushTriggerOption_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        var cfg = _configService.Current;
+        cfg.PushOnCarrierJump = sv.ChkPushCarrierJump?.IsChecked == true;
+        cfg.PushOnCarrierLowTritium = sv.ChkPushLowTritium?.IsChecked == true;
+        cfg.PushOnCovasTimer = sv.ChkPushCovasTimer?.IsChecked == true;
+        cfg.PushOnValuableDiscovery = sv.ChkPushDiscovery?.IsChecked == true;
+        cfg.PushOnBgsAlert = sv.ChkPushBgs?.IsChecked == true;
+        TrySaveConfig("Mobile Push Triggers");
+    }
+
+    internal void TxtPushTritiumThreshold_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        if (int.TryParse(sv.TxtPushTritiumThreshold?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int val))
+        {
+            _configService.Current.PushCarrierTritiumThreshold = Math.Clamp(val, 50, 1000);
+            TrySaveConfig("Mobile Push Tritium Threshold");
+        }
+    }
+
+    internal void BtnSaveMobilePush_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _configService is null) return;
+        string ntfyUrl = (sv.TxtPushNtfyUrl?.Text ?? "").Trim();
+        string ntfyTok = (sv.TxtPushNtfyToken?.Text ?? "").Trim();
+        string tgTok = (sv.TxtPushTelegramBotToken?.Text ?? "").Trim();
+        string tgChat = (sv.TxtPushTelegramChatId?.Text ?? "").Trim();
+
+        if (!string.IsNullOrEmpty(ntfyUrl) && !MobilePushNotificationService.TryValidateNtfyUrl(ntfyUrl, out _, out string ntfyErr))
+        {
+            SetStatusBarMessage($"⚠ {ntfyErr}");
+            return;
+        }
+        if ((!string.IsNullOrEmpty(tgTok) || !string.IsNullOrEmpty(tgChat)) &&
+            !MobilePushNotificationService.TryValidateTelegram(tgTok, tgChat, out string tgErr))
+        {
+            SetStatusBarMessage($"⚠ {(string.IsNullOrEmpty(tgErr) ? "Telegram Bot Token & Chat ID required." : tgErr)}");
+            return;
+        }
+
+        var cfg = _configService.Current;
+        cfg.PushNtfyUrl = ntfyUrl;
+        cfg.PushNtfyToken = ntfyTok;
+        cfg.PushTelegramBotToken = tgTok;
+        cfg.PushTelegramChatId = tgChat;
+        TrySaveConfig("Save Mobile Push Credentials");
+        SetStatusBarMessage("✓ Mobile push settings encrypted & saved.");
+    }
+
+    internal async void BtnTestMobilePush_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Test Mobile Push", async () =>
+        {
+            if (_settingsView is not { } sv || sv.BtnTestMobilePush is null) return;
+            BtnSaveMobilePush_Click(sender, e);
+            if (!_configService.Current.EnableMobilePush)
+            {
+                SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["pushDisabledHint"]}");
+                return;
+            }
+            sv.BtnTestMobilePush.IsEnabled = false;
+            try
+            {
+                var (ok, msg) = await _mobilePush.TestPushAsync(_windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && _settingsView?.BtnTestMobilePush is { } btn)
+                    btn.IsEnabled = true;
+            }
+        });
+
+    // =========================================================================
+    // Raven Colonial Collaborative Colonisation Sync
+    // =========================================================================
+
+    internal void ChkEnableRavenColonial_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        bool enabled = sv.ChkEnableRavenColonial.IsChecked == true;
+        _configService.Current.EnableRavenColonial = enabled;
+        sv.RavenColonialOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        TrySaveConfig("Enable Raven Colonial");
+    }
+
+    internal void ChkRavenAutoContribute_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        _configService.Current.RavenColonialAutoContribute = sv.ChkRavenAutoContribute.IsChecked == true;
+        TrySaveConfig("Raven Auto Contribute");
+    }
+
+    internal void BtnSaveRavenColonial_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _configService is null) return;
+        string buildId = (sv.TxtRavenBuildId?.Text ?? "").Trim();
+        if (!string.IsNullOrEmpty(buildId) && !RavenColonialService.IsValidBuildId(buildId))
+        {
+            SetStatusBarMessage("⚠ Invalid Raven Colonial Build ID format.");
+            return;
+        }
+        _configService.Current.RavenColonialBuildId = buildId;
+        _configService.Current.RavenColonialApiKey = (sv.TxtRavenApiKey?.Text ?? "").Trim();
+        TrySaveConfig("Save Raven Colonial Credentials");
+        SetStatusBarMessage("✓ Raven Colonial credentials saved.");
+    }
+
+    internal async void BtnSyncRavenColonial_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Raven Colonial Sync", async () =>
+        {
+            if (_settingsView is { } sv)
+                BtnSaveRavenColonial_Click(sender, e);
+
+            if (!_configService.Current.EnableRavenColonial)
+            {
+                string msg = "Enable Raven Colonial in Settings -> Integrations first.";
+                if (TxtRavenColonisationStatus is not null)
+                {
+                    TxtRavenColonisationStatus.Text = $"⚠ {msg}";
+                    TxtRavenColonisationStatus.Visibility = Visibility.Visible;
+                }
+                SetStatusBarMessage($"⚠ {msg}");
+                return;
+            }
+
+            if (BtnSyncRavenColonial is not null) BtnSyncRavenColonial.IsEnabled = false;
+            try
+            {
+                var (ok, msg) = await _ravenColonial.SyncProjectAsync(force: true, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
+                if (TxtRavenColonisationStatus is not null)
+                {
+                    TxtRavenColonisationStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
+                    TxtRavenColonisationStatus.Visibility = Visibility.Visible;
+                }
+                if (_settingsView?.TxtRavenStatus is { } stTxt)
+                    stTxt.Text = msg;
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled on shutdown
+            }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnSyncRavenColonial is not null)
+                    BtnSyncRavenColonial.IsEnabled = true;
+            }
+        });
 }
 
 

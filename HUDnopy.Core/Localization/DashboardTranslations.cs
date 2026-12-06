@@ -27,7 +27,9 @@ internal static class DashboardTranslations
         "headerPresetEssential", "headerPresetAll", "headerPresetNone",
         "pipSys", "pipEng", "pipWep",
         "capacityUnconfirmed", "lightYears", "remainingJumps", "profile",
-        "sessionStatsTitle", "sessionReset", "sessionStatsSummary"
+        "sessionStatsTitle", "sessionReset", "sessionStatsSummary",
+        "sessionLedgerTitle", "sessionLedgerArchiveBtn", "sessionLedgerExportBtn",
+        "pluginWidgetsTitle", "recorderBannerTitle"
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =

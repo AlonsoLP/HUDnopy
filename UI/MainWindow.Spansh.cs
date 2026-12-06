@@ -302,6 +302,8 @@ public partial class MainWindow
         ViewNavigation.TxtSpanshRouteStatus.Text = string.Format(
             FlightTranslations.ForLanguage(_uiLanguage)["spanshRouteLoaded"],
             waypoints.Count);
+        _webServer.SetActiveSpanshRoute(_spanshRouteWaypoints);
+        UpdateRouteStarMapUi(_fileWatcher.State);
         AdvanceSpanshRouteOnSystemChange(_fileWatcher.State);
     }
 
@@ -662,5 +664,150 @@ public partial class MainWindow
         }
     }
 
+    // =========================================================================
+    // Route 3D Projector & Boxel Survey (v0.8.0 Category 1)
+    // =========================================================================
+
+    private string _lastBoxelKey = "";
+    private string? _lastNextBoxelCandidate;
+
+    private void UpdateRouteStarMapUi(ShipState s)
+    {
+        ViewNavigation.RouteStarMapControl?.UpdateData(
+            s.NavRoute,
+            _spanshRouteWaypoints,
+            s.RecentVisitedSystems,
+            s.NearestDssaCarriers,
+            s.CurrentSystem);
+    }
+
+    internal void BtnRouteMapMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.RouteStarMapControl is not { } map)
+            return;
+        bool nextSpansh = !map.UseSpanshRoute;
+        map.SetSourceMode(nextSpansh);
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        if (ViewNavigation.BtnRouteMapMode is not null)
+            ViewNavigation.BtnRouteMapMode.Content = fl[nextSpansh ? "routeMapSourceSpansh" : "routeMapSourceNav"];
+    }
+
+    internal void BtnRouteMapZoomIn_Click(object sender, RoutedEventArgs e) => ViewNavigation.RouteStarMapControl?.ZoomIn();
+    internal void BtnRouteMapZoomOut_Click(object sender, RoutedEventArgs e) => ViewNavigation.RouteStarMapControl?.ZoomOut();
+    internal void BtnRouteMapReset_Click(object sender, RoutedEventArgs e) => ViewNavigation.RouteStarMapControl?.ResetView();
+
+    private void UpdateBoxelSurveyUi(ShipState s)
+    {
+        if (ViewNavigation.BoxelSurveyCard is null)
+            return;
+
+        string key = $"{s.CurrentSystem}|{s.CurrentBoxelHeliumRich}|{_uiLanguage}";
+        if (string.Equals(key, _lastBoxelKey, StringComparison.Ordinal))
+            return;
+        _lastBoxelKey = key;
+
+        if (!BoxelSurveyService.TryParseProceduralSystem(s.CurrentSystem, out var info) || info is null)
+        {
+            ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Collapsed;
+            _lastNextBoxelCandidate = null;
+            return;
+        }
+
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, s);
+        var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+        _lastNextBoxelCandidate = next;
+
+        ViewNavigation.TxtBoxelSummary.Text = $"{info.BoxelPrefix} · Mass {char.ToUpperInvariant(info.MassCode)} ({info.CubeSizeLy} AL) · #{info.CurrentIndex}";
+        ViewNavigation.TxtBoxelProfile.Text = fl[info.ExpectedProfileKey];
+        ViewNavigation.TxtBoxelHeliumBadge.Text = fl["boxelHeliumRich"];
+        ViewNavigation.TxtBoxelHeliumBadge.Visibility = s.CurrentBoxelHeliumRich ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.GridBoxelCandidates.ItemsSource = candidates;
+        ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Visible;
+    }
+
+    internal void BtnCopyNextBoxel_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_lastNextBoxelCandidate))
+            return;
+        if (TrySetClipboardText(_lastNextBoxelCandidate))
+            SetStatusBarMessage($"📋 {_lastNextBoxelCandidate}");
+    }
+
+    internal async void BtnCheckBoxelSpansh_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Check Boxel Spansh", async () =>
+        {
+            var fl = FlightTranslations.ForLanguage(_uiLanguage);
+            var s = _fileWatcher.State;
+            if (!_spanshSystemDataService.IsEnabled)
+            {
+                SetStatusBarMessage($"⚠ {fl["spanshServicesEmpty"]}");
+                return;
+            }
+            if (!BoxelSurveyService.TryParseProceduralSystem(s.CurrentSystem, out var info) || info is null)
+                return;
+
+            ViewNavigation.BtnCheckBoxelSpansh.IsEnabled = false;
+            try
+            {
+                var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, s);
+                var (pre, _) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+                var unvisited = pre.Where(static c => !c.IsCurrent && !c.VisitedLocally).Select(static c => c.SystemName).Take(5).ToArray();
+                var extKnown = await BoxelSurveyService.CheckKnownSystemsSpanshAsync(unvisited, _spanshSystemDataService, _windowLifetimeCts.Token);
+                var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12, extKnown);
+                _lastNextBoxelCandidate = next;
+                ViewNavigation.GridBoxelCandidates.ItemsSource = candidates;
+                if (!string.IsNullOrWhiteSpace(next) && TrySetClipboardText(next))
+                    SetStatusBarMessage($"✓ Next unvisited: {next}");
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled during shutdown
+            }
+            finally
+            {
+                ViewNavigation.BtnCheckBoxelSpansh.IsEnabled = true;
+            }
+        });
+
+    private string _lastAutoSurfaceSiteRec = "";
+
+    private void UpdateSurfaceSiteTacticalUi(ShipState s)
+    {
+        if (ViewNavigation.CmbSurfaceSiteLayout is null || ViewNavigation.SurfaceSiteSchematic is null)
+            return;
+        string recId = SurfaceSiteTacticalCatalog.RecommendSiteId(s);
+        if (!string.Equals(recId, _lastAutoSurfaceSiteRec, StringComparison.Ordinal))
+        {
+            _lastAutoSurfaceSiteRec = recId;
+            ViewNavigation.CmbSurfaceSiteLayout.SelectedValue = recId;
+            ApplySelectedSurfaceSiteProfile();
+        }
+    }
+
+    internal void CmbSurfaceSiteLayout_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        ApplySelectedSurfaceSiteProfile();
+    }
+
+    internal void BtnResetSurfaceSite_Click(object sender, RoutedEventArgs e)
+    {
+        ViewNavigation.SurfaceSiteSchematic?.ResetChecklist();
+    }
+
+    private void ApplySelectedSurfaceSiteProfile()
+    {
+        if (ViewNavigation.CmbSurfaceSiteLayout is null || ViewNavigation.SurfaceSiteSchematic is null)
+            return;
+        string selectedId = ViewNavigation.CmbSurfaceSiteLayout.SelectedValue as string ?? "struct-module";
+        var profile = SurfaceSiteTacticalCatalog.GetById(selectedId);
+        if (profile is null)
+            return;
+        ViewNavigation.SurfaceSiteSchematic.SetSite(profile);
+        if (ViewNavigation.TxtSurfaceSiteSummary is not null)
+            ViewNavigation.TxtSurfaceSiteSummary.Text = profile.Summary;
+        if (ViewNavigation.TxtSurfaceSiteChecklist is not null)
+            ViewNavigation.TxtSurfaceSiteChecklist.Text = string.Join("\n", profile.ChecklistSteps);
+    }
 }
 

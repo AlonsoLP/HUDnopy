@@ -69,6 +69,7 @@ public partial class EliteFileWatcherService : IDisposable
         public List<(string Name, JsonElement Root)>? SnapshotUpdates { get; set; }
         public List<string>? UnhandledLinesToWrite { get; set; }
         public bool NotifyUnhandled { get; set; }
+        public List<(string Kind, string RawJson)>? RawCaptures { get; set; }
     }
 
     private bool _unhandledBatchDirty;
@@ -89,14 +90,17 @@ public partial class EliteFileWatcherService : IDisposable
     private static readonly HttpClient EdsmShipyardHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(10));
     private string _lastEdsmShipyardLookupKey = "";
     private DateTime _lastHeartbeatPublishUtc = DateTime.MinValue;
+    private int _isReplayMode;
     private int _disposed;
     private bool _hasAttemptedIdleCarrierRestore;
 
+    public bool IsReplayMode => Volatile.Read(ref _isReplayMode) != 0;
     public ShipState State => Volatile.Read(ref _publishedState);
     public string UnhandledEventsFilePath => Path.Combine(HttpClientHeaderDefaults.LocalDataDirectory, "unhandled_events.jsonl");
     public event Action<ShipState>? StateUpdated;
     public event Action? UnhandledMessagesUpdated;
     public event Action<string, JsonElement>? SnapshotFileUpdated;
+    public event Action<string, string>? RawSnapshotCaptured;
 
     public EliteFileWatcherService(
         ConfigService configService,
@@ -354,7 +358,7 @@ public partial class EliteFileWatcherService : IDisposable
 
     private void RefreshStateCore(bool forcePublish, WatcherDirtyFlags dirtyFlags)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
             return;
 
         PendingDispatchBatch? dispatch = null;
@@ -529,6 +533,20 @@ public partial class EliteFileWatcherService : IDisposable
 
         if (batch.StateToPublish is { } snapshot)
             InvokeStateUpdated(snapshot);
+
+        if (batch.RawCaptures is { } rawCaptures)
+        {
+            foreach (var (kind, rawJson) in rawCaptures)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+                foreach (var handler in Delegate.EnumerateInvocationList(RawSnapshotCaptured))
+                {
+                    try { handler(kind, rawJson); }
+                    catch (Exception ex) { AppDiagnosticsLogger.Warn("FileWatcher", $"RawSnapshotCaptured failed: {ex.Message}"); }
+                }
+            }
+        }
     }
 
     private void InvokeStateUpdated(ShipState snapshot)
@@ -740,6 +758,20 @@ public partial class EliteFileWatcherService : IDisposable
         DispatchPendingEvents(batch);
     }
 
+    public void ApplyExternalColonisationSnapshot(ColonisationSnapshot incoming)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || incoming is null) return;
+
+        var batch = new PendingDispatchBatch();
+        lock (_refreshLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            _engine.ApplyExternalColonisationSnapshot(incoming);
+            PreparePublishLocked(batch);
+        }
+        DispatchPendingEvents(batch);
+    }
+
     public void ApplyCapiEnrichment(Action<ShipState> mutator)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
@@ -750,6 +782,56 @@ public partial class EliteFileWatcherService : IDisposable
             if (Volatile.Read(ref _disposed) != 0) return;
             _engine.ApplyExternalEnrichment(mutator);
             PreparePublishLocked(batch);
+        }
+        DispatchPendingEvents(batch);
+    }
+
+    public void SetReplayMode(bool active)
+    {
+        Volatile.Write(ref _isReplayMode, active ? 1 : 0);
+        if (!active && Volatile.Read(ref _disposed) == 0)
+            RefreshState(forcePublish: true);
+    }
+
+    public void InjectReplayFrame(string kind, string rawJson)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(rawJson))
+            return;
+
+        var batch = new PendingDispatchBatch();
+        lock (_refreshLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            _activeBatch = batch;
+            try
+            {
+                _engine.MarkSessionActive();
+                if (string.Equals(kind, "Journal", StringComparison.OrdinalIgnoreCase))
+                {
+                    _engine.ApplyJournalLine(rawJson, occurrenceKey: null, isHistorical: true, flushBatch: false);
+                    if (batch.JournalEvents is { Count: > 0 } je)
+                    {
+                        for (int i = 0; i < je.Count; i++)
+                            je[i] = je[i] with { IsReplay = true };
+                    }
+                }
+                else
+                {
+                    using var doc = JsonDocument.Parse(rawJson);
+                    if (string.Equals(kind, "Status", StringComparison.OrdinalIgnoreCase))
+                        _engine.ApplyStatusJson(doc.RootElement);
+                    else if (string.Equals(kind, "Cargo", StringComparison.OrdinalIgnoreCase))
+                        _engine.ApplyCargoJson(doc.RootElement);
+                }
+                PreparePublishLocked(batch);
+            }
+            catch (JsonException) { }
+            finally
+            {
+                _activeBatch = null;
+            }
         }
         DispatchPendingEvents(batch);
     }

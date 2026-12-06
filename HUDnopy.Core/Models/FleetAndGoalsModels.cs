@@ -100,3 +100,43 @@ public sealed class CarrierCargoItem
 
     internal CarrierCargoItem Snapshot() => (CarrierCargoItem)MemberwiseClone();
 }
+
+public sealed class SessionLedgerActivityRow
+{
+    public string ActivityKey { get; set; } = "";
+    public string ActivityLabel { get; set; } = "";
+    public long NetCredits { get; set; }
+    public long CreditsPerHour { get; set; }
+    public int EventCount { get; set; }
+    public string NetCreditsDisplay => $"{NetCredits:N0} CR";
+    public string CreditsPerHourDisplay => $"{CreditsPerHour:N0} CR/h";
+
+    internal SessionLedgerActivityRow Snapshot() => (SessionLedgerActivityRow)MemberwiseClone();
+}
+
+public sealed class SessionLedgerHistoryEntry
+{
+    public DateTimeOffset StartedAtUtc { get; set; }
+    public DateTimeOffset EndedAtUtc { get; set; }
+    public double DurationMinutes { get; set; }
+    public long TotalNetCredits { get; set; }
+    public long CreditsPerHour { get; set; }
+    public int RareMaterialsCollected { get; set; }
+    public string TopActivity { get; set; } = "";
+
+    internal SessionLedgerHistoryEntry Snapshot() => (SessionLedgerHistoryEntry)MemberwiseClone();
+}
+
+public sealed class SessionLedgerSnapshot
+{
+    public DateTimeOffset? StartedAtUtc { get; set; }
+    public double ElapsedMinutes { get; set; }
+    public long TotalNetCredits { get; set; }
+    public long TotalCreditsPerHour { get; set; }
+    public long HistoricalAvgCreditsPerHour { get; set; }
+    public double? DeltaVsAveragePercent { get; set; }
+    public int RareMaterialsCollected { get; set; }
+    public List<string> TopRareMaterials { get; set; } = new();
+    public List<SessionLedgerActivityRow> Activities { get; set; } = new();
+    public List<SessionLedgerHistoryEntry> RecentSessions { get; set; } = new();
+}

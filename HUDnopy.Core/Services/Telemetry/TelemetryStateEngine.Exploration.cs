@@ -193,6 +193,7 @@ internal sealed partial class TelemetryStateEngine
                     OuterRadiusMeters = ReadJournalDouble(ring, "OuterRad")
                 }).ToList();
             }
+            body.ReserveLevel = GetJournalRawText(data, "ReserveLevel") ?? body.ReserveLevel;
             body.Landable = GetJournalNullableBool(data, "Landable") ?? body.Landable;
             body.WasDiscovered = GetJournalNullableBool(data, "WasDiscovered") ?? body.WasDiscovered;
             body.WasMapped = GetJournalNullableBool(data, "WasMapped") ?? body.WasMapped;
@@ -332,6 +333,13 @@ internal sealed partial class TelemetryStateEngine
         }
 
         ExplorationValueEstimator.UpdateEstimate(body);
+        var currentSysBodies = _explorationBodies.Values
+            .Where(item => string.Equals(item.SystemName, systemName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        ExobiologyPredictor.UpdateBodyInsights(body, currentSysBodies);
+        var anomalyHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, currentSysBodies, _configService.Current, _configService.Current.InterfaceLanguage);
+        if (anomalyHits.Any(static h => h.IsHeliumRichBoxel))
+            _state.CurrentBoxelHeliumRich = true;
         bool isNavBeaconScan = eventType == "Scan" &&
             string.Equals(GetJournalRawText(data, "ScanType"), "NavBeaconDetail", StringComparison.OrdinalIgnoreCase);
         if (!isHistoryRestore &&

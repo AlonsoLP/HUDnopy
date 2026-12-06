@@ -109,7 +109,10 @@ public class ExplorationBodyItem
     public List<ExplorationMaterialItem> Materials { get; set; } = new();
     public List<ExplorationMaterialItem> AtmosphereComposition { get; set; } = new();
     public ExplorationComposition Composition { get; set; } = new();
+    public string ReserveLevel { get; set; } = "";
     public List<ExplorationRingItem> Rings { get; set; } = new();
+    [JsonIgnore]
+    public bool HasPristineRing => ReserveLevel.Contains("Pristine", StringComparison.OrdinalIgnoreCase) && Rings.Count > 0;
     [JsonIgnore]
     public string RadiusDisplay => RadiusMeters.HasValue
         ? $"{(RadiusMeters.Value / 1000).ToString("N0", ShipState.EsCulture)} km"

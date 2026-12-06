@@ -50,10 +50,13 @@ public sealed class PiperTtsService : IDisposable
         new PiperVoiceInfo("en_GB-northern_english_male-medium", "en-GB", "English (UK) — Northern Male", "en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium.onnx", false),
         new PiperVoiceInfo("en_US-lessac-medium", "en-GB", "English (US) — Lessac", "en/en_US/lessac/medium/en_US-lessac-medium.onnx", false),
         new PiperVoiceInfo("fr_FR-siwis-medium", "fr-FR", "Français — Siwis", "fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx", true),
+        new PiperVoiceInfo("fr_FR-tom-medium", "fr-FR", "Français — Tom (Male)", "fr/fr_FR/tom/medium/fr_FR-tom-medium.onnx", false),
         new PiperVoiceInfo("de_DE-thorsten-medium", "de-DE", "Deutsch — Thorsten", "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx", true),
+        new PiperVoiceInfo("de_DE-kerstin-low", "de-DE", "Deutsch — Kerstin (Female)", "de/de_DE/kerstin/low/de_DE-kerstin-low.onnx", false),
         new PiperVoiceInfo("ru_RU-dmitri-medium", "ru-RU", "Русский — Dmitri", "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx", true),
         new PiperVoiceInfo("ru_RU-irina-medium", "ru-RU", "Русский — Irina", "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx", false),
-        new PiperVoiceInfo("pt_BR-faber-medium", "pt-BR", "Português (BR) — Faber", "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx", true)
+        new PiperVoiceInfo("pt_BR-faber-medium", "pt-BR", "Português (BR) — Faber", "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx", true),
+        new PiperVoiceInfo("pt_BR-edresson-low", "pt-BR", "Português (BR) — Edresson", "pt/pt_BR/edresson/low/pt_BR-edresson-low.onnx", false)
     };
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);

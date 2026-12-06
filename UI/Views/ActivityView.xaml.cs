@@ -36,6 +36,7 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
         ("ai-copilot", ActivityAiSection),
         ("galnet", ActivityGalnetSection),
         ("cockpit-radio", ActivityRadioSection),
+        ("commander-logbook", ActivityLogbookSection),
         ("exploration-milestones", ActivityMilestonesSection),
         ("journal", ActivityJournalSection),
         ("commander-profile", ActivityProfileSection)
@@ -44,7 +45,7 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
     /// <inheritdoc/>
     public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
     [
-        GridExplorationEvents, GridJournal, GridCommanderProfile, GridGalnetArticles
+        GridExplorationEvents, GridJournal, GridCommanderProfile, GridGalnetArticles, GridRecentScreenshots
     ];
 
     /// <inheritdoc/>
@@ -88,4 +89,13 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
     private void CmbRadioSleepTimer_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host?.CmbRadioSleepTimer_SelectionChanged(sender, e);
     private void ChkRadioAutoDuck_Click(object sender, RoutedEventArgs e) => _host?.ChkRadioAutoDuck_Click(sender, e);
     private void ChkRadioOptions_Click(object sender, RoutedEventArgs e) => _host?.ChkRadioOptions_Click(sender, e);
+    private void BtnGenerateLogbookZeroToken_Click(object sender, RoutedEventArgs e) => _host?.BtnGenerateLogbookZeroToken_Click(sender, e);
+    private void BtnGenerateLogbookAi_Click(object sender, RoutedEventArgs e) => _host?.BtnGenerateLogbookAi_Click(sender, e);
+    private void BtnCopyLogbookMd_Click(object sender, RoutedEventArgs e) => _host?.BtnCopyLogbookMd_Click(sender, e);
+    private void BtnCopyLogbookInara_Click(object sender, RoutedEventArgs e) => _host?.BtnCopyLogbookInara_Click(sender, e);
+    private void BtnExportLogbookMd_Click(object sender, RoutedEventArgs e) => _host?.BtnExportLogbookMd_Click(sender, e);
+    private void BtnOpenInaraLogbook_Click(object sender, RoutedEventArgs e) => _host?.BtnOpenInaraLogbook_Click(sender, e);
+    private void CmbLogbookSavedEntries_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host?.CmbLogbookSavedEntries_SelectionChanged(sender, e);
+    private void BtnDeleteLogbookEntry_Click(object sender, RoutedEventArgs e) => _host?.BtnDeleteLogbookEntry_Click(sender, e);
+    private void BtnOpenScreenshotsFolder_Click(object sender, RoutedEventArgs e) => _host?.BtnOpenScreenshotsFolder_Click(sender, e);
 }

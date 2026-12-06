@@ -77,6 +77,7 @@ internal sealed partial class TelemetryStateEngine
     private bool? _journalSessionActive;
     private bool _inSrvJournal;
     private string? _currentSystemAddress;
+    private string _currentBoxelPrefix = "";
     private ShipState _state = new();
     private bool _explorationBodiesChanged;
     private bool _materialsChanged;

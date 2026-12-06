@@ -201,6 +201,7 @@ internal sealed partial class TelemetryStateEngine
         {
             string sys = item.TryGetProperty("StarSystem", out var s) ? (s.GetString() ?? "") : "";
             string starClass = item.TryGetProperty("StarClass", out var sc) ? (sc.GetString() ?? "") : "";
+            bool hasCoords = false;
             double x = 0, y = 0, z = 0;
             if (item.TryGetProperty("StarPos", out var pos) &&
                 pos.ValueKind == JsonValueKind.Array &&
@@ -209,6 +210,7 @@ internal sealed partial class TelemetryStateEngine
                 pos[1].ValueKind == JsonValueKind.Number && pos[1].TryGetDouble(out double py) && double.IsFinite(py) &&
                 pos[2].ValueKind == JsonValueKind.Number && pos[2].TryGetDouble(out double pz) && double.IsFinite(pz))
             {
+                hasCoords = true;
                 x = px;
                 y = py;
                 z = pz;
@@ -232,6 +234,9 @@ internal sealed partial class TelemetryStateEngine
                 Index = idx++,
                 StarSystem = sys,
                 StarClass = starClass,
+                X = hasCoords ? x : null,
+                Y = hasCoords ? y : null,
+                Z = hasCoords ? z : null,
                 DistanceFromStartLy = Math.Round(distTotal, 1),
                 StepDistanceLy = Math.Round(distStep, 1),
                 IsCurrentSystem = string.Equals(sys, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase)
@@ -278,6 +283,7 @@ internal sealed partial class TelemetryStateEngine
         _state.LimpetCount = list.Where(static item => item.Name.Equals("drones", StringComparison.OrdinalIgnoreCase)).Sum(static item => item.Count);
         _state.CargoVessel = vessel;
         _state.CargoTimestamp = ReadJsonTimestamp(root, "timestamp") ?? _timeProvider.GetUtcNow();
+        SyncMarketColonisationNeeds(force: true);
         _stateDirty = true;
         return true;
     }
@@ -561,11 +567,17 @@ internal sealed partial class TelemetryStateEngine
         }
     }
 
+    public void ApplyExternalColonisationSnapshot(ColonisationSnapshot incoming)
+    {
+        if (incoming is null)
+            return;
+        _state.Colonisation = incoming.Snapshot();
+        SyncMarketColonisationNeeds(force: true);
+        _stateDirty = true;
+    }
+
     public void SyncMarketColonisationNeeds(bool force = false)
     {
-        if (_state.Market.Items.Count == 0)
-            return;
-
         if (!force &&
             ReferenceEquals(_lastSyncedMarketRef, _state.Market) &&
             ReferenceEquals(_lastSyncedColonisationRef, _state.Colonisation))
@@ -575,17 +587,61 @@ internal sealed partial class TelemetryStateEngine
         _lastSyncedMarketRef = _state.Market;
         _lastSyncedColonisationRef = _state.Colonisation;
 
-        var neededByKey = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var res in _state.Colonisation.Resources)
+        var shipCargoByKey = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in _state.CargoInventory)
         {
-            long remaining = Math.Max(0, res.RequiredAmount - res.ProvidedAmount);
-            if (remaining <= 0)
-                continue;
-            if (!string.IsNullOrWhiteSpace(res.Name))
-                neededByKey[NormalizeCommodityKey(res.Name)] = remaining;
-            if (!string.IsNullOrWhiteSpace(res.DisplayName))
-                neededByKey[NormalizeCommodityKey(res.DisplayName)] = remaining;
+            if (c.Count <= 0) continue;
+            string k1 = !string.IsNullOrWhiteSpace(c.Name) ? NormalizeCommodityKey(c.Name) : "";
+            string k2 = !string.IsNullOrWhiteSpace(c.DisplayName) ? NormalizeCommodityKey(c.DisplayName) : "";
+            if (!string.IsNullOrEmpty(k1))
+                shipCargoByKey[k1] = shipCargoByKey.GetValueOrDefault(k1) + c.Count;
+            if (!string.IsNullOrEmpty(k2) && !string.Equals(k2, k1, StringComparison.OrdinalIgnoreCase))
+                shipCargoByKey[k2] = shipCargoByKey.GetValueOrDefault(k2) + c.Count;
         }
+
+        var carrierCargoByKey = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var fc in _state.CarrierCargo)
+        {
+            if (fc.Quantity <= 0) continue;
+            if (!string.IsNullOrWhiteSpace(fc.Commodity))
+                carrierCargoByKey[NormalizeCommodityKey(fc.Commodity)] = carrierCargoByKey.GetValueOrDefault(NormalizeCommodityKey(fc.Commodity)) + fc.Quantity;
+        }
+
+        bool colChanged = false;
+        var colCopy = _state.Colonisation.Snapshot();
+        var neededByKey = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var res in colCopy.Resources)
+        {
+            string k1 = NormalizeCommodityKey(res.Name);
+            string k2 = NormalizeCommodityKey(res.DisplayName);
+            long shipAmt = (!string.IsNullOrEmpty(k1) && shipCargoByKey.TryGetValue(k1, out long s1)) ? s1
+                : ((!string.IsNullOrEmpty(k2) && shipCargoByKey.TryGetValue(k2, out long s2)) ? s2 : 0);
+            long fcAmt = (!string.IsNullOrEmpty(k1) && carrierCargoByKey.TryGetValue(k1, out long c1)) ? c1
+                : ((!string.IsNullOrEmpty(k2) && carrierCargoByKey.TryGetValue(k2, out long c2)) ? c2 : 0);
+            if (res.ShipCargoAmount != shipAmt || res.CarrierCargoAmount != fcAmt)
+            {
+                res.ShipCargoAmount = shipAmt;
+                res.CarrierCargoAmount = fcAmt;
+                colChanged = true;
+            }
+
+            long netRemaining = res.NetToBuyAmount;
+            if (netRemaining <= 0)
+                continue;
+            if (!string.IsNullOrEmpty(k1))
+                neededByKey[k1] = netRemaining;
+            if (!string.IsNullOrEmpty(k2))
+                neededByKey[k2] = netRemaining;
+        }
+        if (colChanged)
+        {
+            _state.Colonisation = colCopy;
+            _lastSyncedColonisationRef = colCopy;
+            _stateDirty = true;
+        }
+
+        if (_state.Market.Items.Count == 0)
+            return;
 
         var items = _state.Market.Items;
         long[] neededValues = new long[items.Count];

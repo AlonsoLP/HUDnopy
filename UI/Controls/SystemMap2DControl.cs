@@ -45,11 +45,37 @@ public sealed class SystemMap2DControl : Border
 
     private readonly ScrollViewer _scroll;
     private readonly Canvas _canvas;
+    private IReadOnlyList<ExplorationBodyItem> _lastBodies = Array.Empty<ExplorationBodyItem>();
+    private string? _lastSystemName;
+    private bool _isOrreryMode;
+    private string _activeFilter = "all";
     private string _lastSignature = "";
     private System.Windows.Point? _pressPoint;
     private ExplorationBodyItem? _pressedBody;
 
+    public bool IsOrreryMode => _isOrreryMode;
+    public string ActiveFilter => _activeFilter;
+
     public event Action<ExplorationBodyItem>? BodySelected;
+
+    public void SetDisplayMode(bool orreryMode)
+    {
+        if (_isOrreryMode == orreryMode)
+            return;
+        _isOrreryMode = orreryMode;
+        _lastSignature = "";
+        UpdateMap(_lastBodies, _lastSystemName);
+    }
+
+    public void SetFilter(string? filter)
+    {
+        string normalized = string.IsNullOrWhiteSpace(filter) ? "all" : filter.Trim().ToLowerInvariant();
+        if (string.Equals(_activeFilter, normalized, StringComparison.Ordinal))
+            return;
+        _activeFilter = normalized;
+        _lastSignature = "";
+        UpdateMap(_lastBodies, _lastSystemName);
+    }
 
     private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
     {
@@ -102,6 +128,8 @@ public sealed class SystemMap2DControl : Border
 
     public void UpdateMap(IReadOnlyList<ExplorationBodyItem> bodies, string? systemName)
     {
+        _lastBodies = bodies ?? Array.Empty<ExplorationBodyItem>();
+        _lastSystemName = systemName;
         if (bodies is null || bodies.Count == 0)
         {
             _canvas.Children.Clear();
@@ -113,6 +141,8 @@ public sealed class SystemMap2DControl : Border
 
         var sigHash = new HashCode();
         sigHash.Add(systemName, StringComparer.Ordinal);
+        sigHash.Add(_isOrreryMode);
+        sigHash.Add(_activeFilter, StringComparer.Ordinal);
         sigHash.Add(bodies.Count);
         foreach (var b in bodies)
         {
@@ -124,6 +154,9 @@ public sealed class SystemMap2DControl : Border
             sigHash.Add(b.WasMapped);
             sigHash.Add(b.HasCompletedMapping);
             sigHash.Add(b.BiologicalSignalCount);
+            sigHash.Add(b.GeologicalSignalCount);
+            sigHash.Add(b.ReserveLevel, StringComparer.Ordinal);
+            sigHash.Add(b.WasDiscovered);
             sigHash.Add(b.DataSource, StringComparer.Ordinal);
             sigHash.Add(b.Parents?.Count ?? 0);
             sigHash.Add(b.DirectParentBodyId);
@@ -160,6 +193,11 @@ public sealed class SystemMap2DControl : Border
         var layout = SystemMapLayoutBuilder.Build(bodies, systemName);
         var nodes = layout.Nodes;
         _canvas.Children.Clear();
+        if (_isOrreryMode)
+        {
+            RenderOrrery2D(layout);
+            return;
+        }
         _canvas.Width = layout.CanvasWidth;
         _canvas.Height = layout.CanvasHeight;
 
@@ -299,7 +337,8 @@ public sealed class SystemMap2DControl : Border
 
             var fill = ParseBrush(n.FillHex);
             var stroke = ParseBrush(n.StrokeHex);
-            double opacity = n.IsSpanshOnly ? 0.58 : 1.0;
+            bool matchesFilter = MatchesFilter(n, _activeFilter);
+            double opacity = (n.IsSpanshOnly ? 0.58 : 1.0) * (matchesFilter ? 1.0 : 0.22);
 
             if (n.IsStar)
             {
@@ -461,6 +500,177 @@ public sealed class SystemMap2DControl : Border
             {
                 DrawStationBadge(n, tipText);
             }
+
+            DrawSemanticMicroBadges(n, opacity);
+        }
+    }
+
+    private static bool MatchesFilter(SystemMapNode n, string filter) => filter switch
+    {
+        "bio" => n.HasBioHalo,
+        "geo" => n.HasGeoSignals,
+        "tf" => n.IsTerraformable || n.IsEarthLike,
+        "pristine" => n.IsPristineRing,
+        "stations" => n.StationCount > 0,
+        "highg" => n.IsHighGravity,
+        _ => true
+    };
+
+    private void DrawSemanticMicroBadges(SystemMapNode n, double opacity)
+    {
+        var badges = new List<(string Text, string ColorHex)>(3);
+        if (n.HasGeoSignals) badges.Add(("GEO", "#F97316"));
+        if (n.IsTerraformable) badges.Add(("TF", "#38BDF8"));
+        if (n.IsPristineRing) badges.Add(("PRIS", "#FACC15"));
+        if (badges.Count == 0)
+            return;
+
+        double startX = n.X - ((badges.Count - 1) * 14.0);
+        double y = n.Y + n.RadiusPx + 2.5;
+        for (int i = 0; i < badges.Count; i++)
+        {
+            var tb = new TextBlock
+            {
+                Text = badges[i].Text,
+                FontSize = 8.5,
+                FontWeight = FontWeights.Bold,
+                FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                Foreground = ParseBrush(badges[i].ColorHex),
+                Opacity = opacity,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(tb, startX + i * 24.0 - 8.0);
+            Canvas.SetTop(tb, y);
+            _canvas.Children.Add(tb);
+        }
+    }
+
+    private void RenderOrrery2D(SystemMapLayoutResult layout)
+    {
+        var nodes = layout.Nodes.Where(static n => !n.IsBarycentre && !n.IsAsteroidBelt).ToList();
+        const double w = 680;
+        const double h = 260;
+        _canvas.Width = w;
+        _canvas.Height = h;
+
+        double cx = w * 0.5;
+        double cy = h * 0.5;
+        var rootStar = nodes.FirstOrDefault(static n => n.IsStar);
+        var primaryPlanets = nodes.Where(static n => !n.IsStar && n.IndentLevel == 0).ToList();
+
+        if (rootStar is not null)
+        {
+            double sr = Math.Clamp(rootStar.RadiusPx, 10, 18);
+            var starOrb = new Ellipse
+            {
+                Width = sr * 2,
+                Height = sr * 2,
+                Fill = ParseBrush(rootStar.FillHex),
+                Stroke = ParseBrush(rootStar.StrokeHex),
+                StrokeThickness = 1.2,
+                Opacity = MatchesFilter(rootStar, _activeFilter) ? 1.0 : 0.25,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(starOrb, cx - sr);
+            Canvas.SetTop(starOrb, cy - sr);
+            _canvas.Children.Add(starOrb);
+            AddInteractiveHitTarget(cx, cy, Math.Max(38, sr * 2), $"{rootStar.Body.BodyName} ({rootStar.Body.BodyType})", rootStar.Body);
+        }
+
+        double maxOrbit = Math.Min(w, h) * 0.44;
+        double minOrbit = 28;
+        var planetCoords = new Dictionary<int, (double X, double Y)>();
+
+        for (int i = 0; i < primaryPlanets.Count; i++)
+        {
+            var p = primaryPlanets[i];
+            int idxInLayout = layout.Nodes.IndexOf(p);
+            double frac = primaryPlanets.Count <= 1 ? 0.55 : (i + 1.0) / (primaryPlanets.Count + 0.4);
+            double orbitR = p.SemiMajorAxisMeters is > 0 && primaryPlanets.Any(static x => x.SemiMajorAxisMeters is > 0)
+                ? Math.Clamp(minOrbit + (Math.Log10(Math.Max(1e8, p.SemiMajorAxisMeters.Value)) - 8.5) * ((maxOrbit - minOrbit) / 5.5), minOrbit, maxOrbit)
+                : minOrbit + frac * (maxOrbit - minOrbit);
+
+            var orbitRing = new Ellipse
+            {
+                Width = orbitR * 2,
+                Height = orbitR * 1.44,
+                Stroke = SpineBrush,
+                StrokeThickness = 0.85,
+                Opacity = 0.55,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(orbitRing, cx - orbitR);
+            Canvas.SetTop(orbitRing, cy - orbitR * 0.72);
+            _canvas.Children.Add(orbitRing);
+
+            double angle = p.PeriapsisDeg is double pd
+                ? pd * Math.PI / 180.0
+                : ((i * 137.5) % 360.0) * Math.PI / 180.0;
+            double px = cx + orbitR * Math.Cos(angle);
+            double py = cy + orbitR * 0.72 * Math.Sin(angle);
+            planetCoords[idxInLayout] = (px, py);
+
+            double pr = Math.Clamp(p.RadiusPx * 0.72, 4.5, 11.0);
+            double op = (p.IsSpanshOnly ? 0.58 : 1.0) * (MatchesFilter(p, _activeFilter) ? 1.0 : 0.22);
+            var orb = new Ellipse
+            {
+                Width = pr * 2,
+                Height = pr * 2,
+                Fill = ParseBrush(p.FillHex),
+                Stroke = ParseBrush(p.StrokeHex),
+                StrokeThickness = p.IsHighGravity ? 2.0 : 1.2,
+                Opacity = op,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(orb, px - pr);
+            Canvas.SetTop(orb, py - pr);
+            _canvas.Children.Add(orb);
+            if (p.HasBioHalo)
+            {
+                var bioRing = new Ellipse
+                {
+                    Width = (pr + 3.5) * 2,
+                    Height = (pr + 3.5) * 2,
+                    Stroke = ParseBrush("#00E676"),
+                    StrokeThickness = 1.2,
+                    StrokeDashArray = BioDash,
+                    Opacity = op,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(bioRing, px - pr - 3.5);
+                Canvas.SetTop(bioRing, py - pr - 3.5);
+                _canvas.Children.Add(bioRing);
+            }
+            AddInteractiveHitTarget(px, py, 38, $"{p.Body.BodyName} ({p.Body.BodyType})", p.Body);
+        }
+
+        // Render moons clustered cleanly around parent planets
+        var moonIndexByParent = new Dictionary<int, int>();
+        foreach (var m in nodes.Where(static n => !n.IsStar && n.IndentLevel > 0))
+        {
+            if (!planetCoords.TryGetValue(m.ParentIndex, out var parentPt))
+                continue;
+            int ord = moonIndexByParent.GetValueOrDefault(m.ParentIndex, 0);
+            moonIndexByParent[m.ParentIndex] = ord + 1;
+            double ma = (ord * 72.0 + 25.0) * Math.PI / 180.0;
+            double mr = 14.0 + ord * 4.5;
+            double mx = parentPt.X + mr * Math.Cos(ma);
+            double my = parentPt.Y + mr * Math.Sin(ma);
+            double op = (m.IsSpanshOnly ? 0.58 : 1.0) * (MatchesFilter(m, _activeFilter) ? 1.0 : 0.22);
+            var mOrb = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = ParseBrush(m.FillHex),
+                Stroke = ParseBrush(m.StrokeHex),
+                StrokeThickness = 1.0,
+                Opacity = op,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(mOrb, mx - 3);
+            Canvas.SetTop(mOrb, my - 3);
+            _canvas.Children.Add(mOrb);
+            AddInteractiveHitTarget(mx, my, 38, $"{m.Body.BodyName} ({m.Body.BodyType})", m.Body);
         }
     }
 

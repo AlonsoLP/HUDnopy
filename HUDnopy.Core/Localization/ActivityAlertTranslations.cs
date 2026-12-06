@@ -116,7 +116,20 @@ internal static class ActivityAlertTranslations
         ["surfaceTouchdownTitle"] = 0, ["surfaceTouchdown"] = 1,
         ["odysseyCombatTitle"] = 0, ["odysseyCombat"] = 1,
         ["externalServiceErrorTitle"] = 0, ["externalServiceError"] = 2,
-        ["galnetNewsTitle"] = 0, ["galnetNews"] = 1
+        ["galnetNewsTitle"] = 0, ["galnetNews"] = 1,
+        ["explorationAnomalyTitle"] = 0, ["explorationAnomaly"] = 2,
+        ["hgeCandidateTitle"] = 0, ["hgeCandidate"] = 2,
+        ["exoReentryTitle"] = 0, ["exoReentry"] = 2,
+        ["pipAdvisorTitle"] = 0,
+        ["pipAdviceTank"] = 0,
+        ["pipAdviceEscape"] = 0,
+        ["pipAdviceWep"] = 0,
+        ["pipAdviceHeat"] = 0,
+        ["miningDepletedTitle"] = 0, ["miningDepleted"] = 0,
+        ["targetMassacreTitle"] = 0, ["targetMassacre"] = 2,
+        ["targetKnownPilotTitle"] = 0, ["targetKnownPilot"] = 2,
+        ["pluginAlertTitle"] = 0, ["pluginAlertBody"] = 2,
+        ["bgsWatchlistChangeTitle"] = 0, ["bgsWatchlistChangeBody"] = 5
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =

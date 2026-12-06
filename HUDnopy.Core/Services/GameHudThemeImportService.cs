@@ -368,4 +368,222 @@ public static class GameHudThemeImportService
         b = (int)Math.Clamp(b + (255 - b) * amount, 0, 255);
         return $"#{r:X2}{g:X2}{b:X2}";
     }
+
+    /// <summary>
+    /// Portrait-safe community-calibrated 3x3 HUD color matrix preset matching HUDnopy themes.
+    /// </summary>
+    public sealed record HudColorMatrixPreset(
+        string Id,
+        string AccentHex,
+        string MatrixRed,
+        string MatrixGreen,
+        string MatrixBlue);
+
+    public static readonly IReadOnlyList<HudColorMatrixPreset> CalibratedPresets =
+    [
+        new("classic-orange", "#FF7100", "1, 0, 0", "0, 1, 0", "0, 0, 1"),
+        new("deep-amber", "#FF9800", "1, 0.25, 0", "0, 1, 0", "0, 0, 1"),
+        new("imperial-cyan", "#00E5FF", "0.15, 0.25, 0.9", "0.62, 1, 0.32", "0.48, 0, 0.42"),
+        new("federation-blue", "#2979FF", "0, 0.35, 1", "0.2, 0.75, 0.35", "0.85, 0.1, 0"),
+        new("alliance-green", "#00E676", "0.2, 0.85, 0.15", "0.1, 0.9, 0.3", "0.65, 0.05, 0.75"),
+        new("tactical-red", "#FF1744", "1, 0, 0", "0, 0.35, 0.25", "0, 0.25, 0.8"),
+        new("guardian-violet", "#D500F9", "0.55, 0, 0.75", "0.15, 0.65, 0.55", "0.8, 0, 0.45")
+    ];
+
+    public static string GetGraphicsOverrideXmlPath()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "Frontier Developments", "Elite Dangerous", "Options", "Graphics", "GraphicsConfigurationOverride.xml");
+    }
+
+    public static string GetGraphicsOverrideBackupPath(string? overrideXmlPath = null)
+    {
+        string target = string.IsNullOrWhiteSpace(overrideXmlPath) ? GetGraphicsOverrideXmlPath() : overrideXmlPath;
+        return target + ".hudnopy.bak";
+    }
+
+    public static bool HasBackup(string? overrideXmlPath = null) =>
+        File.Exists(GetGraphicsOverrideBackupPath(overrideXmlPath));
+
+    /// <summary>
+    /// Detects whether EDHM UI theme configuration files are present on this machine.
+    /// </summary>
+    public static bool IsEdhmInstalled()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return File.Exists(Path.Combine(localAppData, "EDHM_UI", "ODYSS", "Themes", "CurrentSettings.json")) ||
+               File.Exists(Path.Combine(userProfile, "EDHM_UI", "ODYSS", "Themes", "CurrentSettings.json")) ||
+               File.Exists(Path.Combine(localAppData, "EDHM_UI", "CurrentSettings.json"));
+    }
+
+    /// <summary>
+    /// Resolves the closest portrait-safe calibrated 3x3 cockpit matrix for an active HUDnopy accent HEX color.
+    /// </summary>
+    public static HudColorMatrixPreset ResolveBestMatrixForHex(string? accentHex)
+    {
+        string? normalized = ConfigService.NormalizeHex6(accentHex);
+        if (normalized is null)
+            return CalibratedPresets[0];
+
+        (int tr, int tg, int tb) = ParseRgb(normalized);
+        HudColorMatrixPreset best = CalibratedPresets[0];
+        long bestDist = long.MaxValue;
+        foreach (var preset in CalibratedPresets)
+        {
+            (int pr, int pg, int pb) = ParseRgb(preset.AccentHex);
+            long dr = tr - pr;
+            long dg = tg - pg;
+            long db = tb - pb;
+            long dist = dr * dr + dg * dg + db * db;
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = preset;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Applies the closest portrait-safe calibrated HUD matrix to Elite Dangerous's
+    /// GraphicsConfigurationOverride.xml, preserving a permanent one-time backup of the original file.
+    /// </summary>
+    public static bool TryApplyThemeToGameXml(
+        string? accentHex,
+        out string message,
+        out bool edhmDetected,
+        string? overrideXmlPath = null)
+    {
+        edhmDetected = IsEdhmInstalled();
+        string targetPath = string.IsNullOrWhiteSpace(overrideXmlPath) ? GetGraphicsOverrideXmlPath() : overrideXmlPath;
+        string backupPath = GetGraphicsOverrideBackupPath(targetPath);
+
+        try
+        {
+            string? dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            if (File.Exists(targetPath) && !File.Exists(backupPath))
+                File.Copy(targetPath, backupPath, overwrite: false);
+
+            var preset = ResolveBestMatrixForHex(accentHex);
+            XDocument doc;
+            if (File.Exists(targetPath))
+            {
+                try
+                {
+                    string existing = ReadBoundedTextFile(targetPath, 256 * 1024);
+                    var readerSettings = new XmlReaderSettings
+                    {
+                        DtdProcessing = DtdProcessing.Prohibit,
+                        XmlResolver = null,
+                        MaxCharactersInDocument = 262_144
+                    };
+                    using var sr = new StringReader(existing);
+                    using var xr = XmlReader.Create(sr, readerSettings);
+                    doc = XDocument.Load(xr, LoadOptions.PreserveWhitespace);
+                }
+                catch
+                {
+                    doc = new XDocument(new XDeclaration("1.0", "utf-8", null), new XElement("GraphicsConfig"));
+                }
+            }
+            else
+            {
+                doc = new XDocument(new XDeclaration("1.0", "utf-8", null), new XElement("GraphicsConfig"));
+            }
+
+            XElement root = doc.Root ?? new XElement("GraphicsConfig");
+            if (doc.Root is null)
+                doc.Add(root);
+
+            static XElement GetOrCreateElement(XElement parent, string name)
+            {
+                var found = parent.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (found is not null)
+                    return found;
+                var created = new XElement(name);
+                parent.Add(created);
+                return created;
+            }
+
+            var guiColour = GetOrCreateElement(root, "GUIColour");
+            var defNode = GetOrCreateElement(guiColour, "Default");
+            GetOrCreateElement(defNode, "LocalisationName").Value = "Standard";
+            GetOrCreateElement(defNode, "MatrixRed").Value = $" {preset.MatrixRed} ";
+            GetOrCreateElement(defNode, "MatrixGreen").Value = $" {preset.MatrixGreen} ";
+            GetOrCreateElement(defNode, "MatrixBlue").Value = $" {preset.MatrixBlue} ";
+
+            WriteXmlAtomically(targetPath, doc);
+            message = $"Applied calibrated matrix '{preset.Id}' ({preset.AccentHex}) to GraphicsConfigurationOverride.xml.";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"Failed to update GraphicsConfigurationOverride.xml: {ex.Message}";
+            AppDiagnosticsLogger.Warn("ThemeSync", message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Restores the original GraphicsConfigurationOverride.xml from HUDnopy's permanent backup
+    /// (or resets GUIColour to the default identity matrix if no original file existed).
+    /// </summary>
+    public static bool TryRestoreGameXmlBackup(out string message, string? overrideXmlPath = null)
+    {
+        string targetPath = string.IsNullOrWhiteSpace(overrideXmlPath) ? GetGraphicsOverrideXmlPath() : overrideXmlPath;
+        string backupPath = GetGraphicsOverrideBackupPath(targetPath);
+
+        try
+        {
+            if (File.Exists(backupPath))
+            {
+                string tmp = targetPath + ".tmp";
+                File.Copy(backupPath, tmp, overwrite: true);
+                File.Move(tmp, targetPath, overwrite: true);
+                message = "Restored original GraphicsConfigurationOverride.xml from backup.";
+                return true;
+            }
+
+            if (TryApplyThemeToGameXml("#FF7100", out _, out _, targetPath))
+            {
+                message = "Reset GraphicsConfigurationOverride.xml to Elite Dangerous default orange matrix.";
+                return true;
+            }
+
+            message = "Could not restore GraphicsConfigurationOverride.xml.";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            message = $"Failed restoring GraphicsConfigurationOverride.xml: {ex.Message}";
+            return false;
+        }
+    }
+
+    private static (int R, int G, int B) ParseRgb(string hex) =>
+    (
+        Convert.ToInt32(hex.Substring(1, 2), 16),
+        Convert.ToInt32(hex.Substring(3, 2), 16),
+        Convert.ToInt32(hex.Substring(5, 2), 16)
+    );
+
+    private static void WriteXmlAtomically(string targetPath, XDocument doc)
+    {
+        string tmpPath = targetPath + ".tmp";
+        var settings = new XmlWriterSettings
+        {
+            Indent = true,
+            Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+        };
+        using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var xw = XmlWriter.Create(fs, settings))
+        {
+            doc.Save(xw);
+        }
+        File.Move(tmpPath, targetPath, overwrite: true);
+    }
 }

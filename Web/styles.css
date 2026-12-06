@@ -624,6 +624,7 @@
   table.hud-table.tbl-massacre-stacks tr > :nth-child(1):not(:only-child),
   table.hud-table.tbl-massacre-stacks tr > :nth-child(3),
   table.hud-table.tbl-system-factions tr > :nth-child(n+4),
+  table.hud-table.tbl-faction-search tr > :nth-child(n+4),
   table.hud-table.tbl-spansh-stations tr > :nth-child(3),
   table.hud-table.tbl-spansh-stations tr > :nth-child(n+5),
   table.hud-table.tbl-carrier-cargo tr > :nth-child(n+4),

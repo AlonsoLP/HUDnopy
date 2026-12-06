@@ -285,6 +285,24 @@ export async function refreshWebServicesHealth() {
   }
 }
 
+export async function syncWebRavenColonial() {
+  const btn = document.getElementById('btnWebSyncRaven');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await postWebJson('/api/colonisation/raven-sync', {});
+    const stEl = document.getElementById('webRavenStatus');
+    if (stEl && data?.message) {
+      stEl.textContent = data.message;
+      stEl.hidden = false;
+    }
+    if (data?.message) showToast(`${data.success ? '✓' : '⚠'} ${data.message}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 export function toggleWebIssuesOverlay() {
   const overlay = document.getElementById('webIssuesOverlay');
   if (!overlay) return;
@@ -546,12 +564,72 @@ export async function resetWebMiningSession() {
 
 export async function saveWebMiningFilter() {
   const targets = document.getElementById('webMiningTargets')?.value || '';
+  const cores = document.getElementById('webMiningTargetCores')?.value || '';
   const parsedMin = parseInt(document.getElementById('webMiningMinPercent')?.value ?? '25', 10);
-  const minPercent = Number.isFinite(parsedMin) ? Math.max(0, Math.min(100, parsedMin)) : 25;
+  const minPercent = Number.isFinite(parsedMin) ? Math.max(1, Math.min(100, parsedMin)) : 25;
   try {
-    const res = await postWebJson('/api/mining/filter', { targets, minPercent });
+    const res = await postWebJson('/api/mining/filter', { targets, minPercent, cores });
     if (res && res.success !== false)
       showToast(state.inputTranslations?.webMiningFilterApplied || 'Mining filter applied');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function applyWebPipPreset(preset) {
+  if (!preset) return;
+  try {
+    const data = await postWebJson('/api/pips/preset', { preset });
+    showToast(`${data?.success ? '⚡' : '⚠'} PIP: ${preset}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function saveWebWatchlistTag() {
+  const pilotName = (document.getElementById('webWatchlistPilot')?.value || '').trim();
+  if (!pilotName) return;
+  const tag = document.getElementById('webWatchlistTag')?.value || '';
+  const notes = (document.getElementById('webWatchlistNotes')?.value || '').trim();
+  try {
+    const data = await postWebJson('/api/tactical/watchlist', { pilotName, tag, notes });
+    if (data?.success) showToast(`🏷 ${pilotName} [${tag || 'cleared'}]`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function exportWebEncountersCsv() {
+  window.open('/api/tactical/encounters/export', '_blank', 'noopener');
+}
+
+export async function archiveWebSessionLedger() {
+  try {
+    const data = await postWebJson('/api/session/ledger/archive', {});
+    showToast(data?.archived ? '💾 Session archived' : '🔄 Session reset');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function exportWebSessionLedgerCsv() {
+  window.open('/api/session/ledger/export?format=csv', '_blank', 'noopener');
+}
+
+export async function toggleWebFlightRecording() {
+  try {
+    const data = await postWebJson('/api/recorder/record/toggle', {});
+    if (data?.message) showToast(`${data.success ? '⏺' : '⚠'} ${data.message}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function controlWebFlightReplay(action, speed) {
+  try {
+    const body = speed !== undefined ? { action, speed: Number(speed) } : { action };
+    const data = await postWebJson('/api/recorder/replay/control', body);
+    if (data?.status?.statusText) showToast(data.status.statusText);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
@@ -647,4 +725,314 @@ export async function refreshWebEliteBgs() {
     if (btn) btn.disabled = false;
   }
 }
+
+export async function searchWebSpanshFactions() {
+  const input = document.getElementById('webFactionSearchInput');
+  const q = (input?.value || '').trim();
+  const fl = state.flightTranslations || {};
+  await runWebTableQuery(
+    `/api/spansh/factions?q=${encodeURIComponent(q)}`,
+    'webFactionSearchStatus',
+    'webFactionSearchTableBody',
+    'Spansh...',
+    'results',
+    [
+      r => r.name || '',
+      r => r.systemCount ?? 0,
+      r => r.controlledCount ?? 0,
+      r => r.allegiance || '—',
+      r => r.government || '—',
+      r => r.topSystemsDisplay || '—'
+    ],
+    data => {
+      const count = Array.isArray(data?.results) ? data.results.length : 0;
+      if (count === 0) return fl.spanshFactionSearchEmpty || (data?.message || '0');
+      return formatText(fl.spanshFactionSearchCount || '{0} factions found', count);
+    }
+  );
+}
+
+// =========================================================================
+// Commander Logbook & Timed Macros (v0.8.0)
+// =========================================================================
+
+function getSelectedWebLogbookEntry() {
+  const entries = Array.isArray(state.lastPayload?.logbookEntries) ? state.lastPayload.logbookEntries : [];
+  if (entries.length === 0) return null;
+  const sel = document.getElementById('webLogbookEntrySelect');
+  const id = sel?.value || '';
+  return entries.find(e => (e.id ?? e.Id) === id) || entries[0];
+}
+
+export function onWebLogbookEntrySelected() {
+  const entry = getSelectedWebLogbookEntry();
+  const preview = document.getElementById('webLogbookPreview');
+  if (preview) preview.value = entry ? (entry.markdown ?? entry.Markdown ?? '') : '';
+}
+
+export async function generateWebLogbook(useAi) {
+  if (_opsInFlight.has('logbookGen')) return;
+  _opsInFlight.add('logbookGen');
+  const btn0 = document.getElementById('btnWebLogbookGenZero');
+  const btnAi = document.getElementById('btnWebLogbookGenAi');
+  const statusEl = document.getElementById('webLogbookStatus');
+  if (btn0) btn0.disabled = true;
+  if (btnAi) btnAi.disabled = true;
+  try {
+    const scope = document.getElementById('webLogbookScopeSelect')?.value || 'session';
+    const res = await postWebJson('/api/logbook/generate', { scope, useAi: !!useAi });
+    const data = await safeReadJson(res);
+    if (statusEl) {
+      statusEl.textContent = data?.message || (res.ok ? 'OK' : `HTTP ${res.status}`);
+    }
+    if (res.ok && data?.success && data.entry) {
+      showToast(`✓ ${data.entry.title || 'Logbook'}`);
+      const preview = document.getElementById('webLogbookPreview');
+      if (preview) preview.value = data.entry.markdown || '';
+    } else if (data?.message) {
+      showToast(`⚠ ${data.message}`);
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `⚠ ${err?.message || err}`;
+  } finally {
+    _opsInFlight.delete('logbookGen');
+    if (btn0) btn0.disabled = false;
+    if (btnAi) btnAi.disabled = false;
+  }
+}
+
+export async function copyWebLogbookFormat(kind) {
+  const entry = getSelectedWebLogbookEntry();
+  if (!entry) return;
+  const text = kind === 'inara' ? (entry.inaraBbCode ?? entry.InaraBbCode ?? '') : (entry.markdown ?? entry.Markdown ?? '');
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(kind === 'inara' ? '✓ Inara BBCode copied' : '✓ Markdown copied');
+  } catch {
+    showToast('⚠ Clipboard blocked');
+  }
+}
+
+export function downloadWebLogbookMarkdown() {
+  const entry = getSelectedWebLogbookEntry();
+  const md = entry ? (entry.markdown ?? entry.Markdown ?? '') : '';
+  if (!entry || !md) return;
+  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `HUDnopy_Logbook_${entry.scope ?? entry.Scope ?? 'session'}_${(entry.createdUtc ?? entry.CreatedUtc ?? '').slice(0, 10) || 'entry'}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function deleteWebLogbookEntry() {
+  const entry = getSelectedWebLogbookEntry();
+  if (!entry) return;
+  try {
+    const res = await postWebJson('/api/logbook/delete', { id: entry.id ?? entry.Id });
+    if (res.ok) showToast('🗑 Logbook entry removed');
+  } catch { /* ignore */ }
+}
+
+export async function runWebTimedMacroSteps(steps) {
+  if (!steps) return;
+  const cmd = steps.includes(',') && !steps.startsWith('Seq:') && !steps.startsWith('Macro:')
+    ? `Seq:${steps}`
+    : steps;
+  try {
+    const res = await fetch(`/api/command/${encodeURIComponent(cmd)}`, { method: 'POST', credentials: 'same-origin' });
+    const data = await safeReadJson(res);
+    showToast(data?.message ? (data.success ? `✓ ${data.message}` : `⚠ ${data.message}`) : 'OK');
+  } catch (err) {
+    showToast(`⚠ ${err?.message || err}`);
+  }
+}
+
+export async function cancelWebTimedMacro() {
+  try {
+    const res = await postWebJson('/api/macro/cancel', {});
+    if (res.ok) showToast('⏹ Macro stopped');
+  } catch { /* ignore */ }
+}
+
+export function appendWebMacroStep(token) {
+  const input = document.getElementById('webMacroStepsInput');
+  if (!input || !token) return;
+  const cur = input.value.trim();
+  input.value = cur ? `${cur}, ${token}` : token;
+}
+
+export function addWebMacroSelectedAction() {
+  const action = document.getElementById('webMacroActionSelect')?.value || '';
+  if (!action) return;
+  const repeat = document.getElementById('webMacroRepeatSelect')?.value || '1';
+  appendWebMacroStep(['2', '3', '4'].includes(repeat) ? `${action}*${repeat}` : action);
+}
+
+export function addWebMacroSelectedDelay() {
+  const ms = document.getElementById('webMacroDelaySelect')?.value || '1000';
+  appendWebMacroStep(`DELAY:${ms}`);
+}
+
+export function loadWebMacroPreset() {
+  const preset = document.getElementById('webMacroPresetSelect')?.value || 'Macro:TakeoffSequence';
+  const input = document.getElementById('webMacroStepsInput');
+  if (!input) return;
+  const map = {
+    'Macro:TakeoffSequence': 'LandingGearToggle, DELAY:2000, ResetPowerDistribution, IncreaseEnginesPower*4, UseBoostJuice',
+    'Macro:LandingPrep': 'SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle',
+    'Macro:ExplorationFss': 'SetSpeedZero, DELAY:200, PlayerHUDModeToggle, DELAY:150, ExplorationFSSEnter',
+    'Macro:CombatPosture': 'ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseWeaponsPower*2, DeployHardpointToggle',
+    'Macro:EscapePosture': 'ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseEnginesPower*2, UseBoostJuice',
+    'Macro:SilentEscape': 'ToggleButtonUpInput, DeployHeatSink, UseBoostJuice'
+  };
+  input.value = map[preset] || preset;
+}
+
+export async function saveWebTimedMacro() {
+  const triggerPhrase = (document.getElementById('webMacroTriggerInput')?.value || '').trim();
+  const steps = (document.getElementById('webMacroStepsInput')?.value || '').trim();
+  const spokenConfirmation = (document.getElementById('webMacroConfirmInput')?.value || '').trim();
+  if (!triggerPhrase || !steps) {
+    showToast('⚠ Trigger & steps required');
+    return;
+  }
+  try {
+    const res = await postWebJson('/api/voice-macros', { action: 'add', triggerPhrase, steps, spokenConfirmation });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.success) {
+      document.getElementById('webMacroTriggerInput').value = '';
+      document.getElementById('webMacroStepsInput').value = '';
+      document.getElementById('webMacroConfirmInput').value = '';
+      showToast(`✓ ${state.operationsTranslations?.webMacroSavedMsg || 'Saved'}`);
+    } else {
+      showToast(`⚠ ${data?.message || `HTTP ${res.status}`}`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${err?.message || err}`);
+  }
+}
+
+export async function deleteWebTimedMacro(index) {
+  try {
+    const res = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) });
+    const data = await safeReadJson(res);
+    showToast(res.ok ? '🗑 Macro removed' : `⚠ ${data?.message || res.status}`);
+  } catch { /* ignore */ }
+}
+
+export async function resetWebTimedMacros() {
+  try {
+    const res = await postWebJson('/api/voice-macros', { action: 'reset' });
+    if (res.ok) showToast('↺ Macros reset');
+  } catch { /* ignore */ }
+}
+
+export async function planWebShoppingTrip(loadRoute = false) {
+  const sumEl = document.getElementById('webShoppingTripSummary');
+  const wrapEl = document.getElementById('webShoppingTripWrap');
+  const loadBtn = document.getElementById('btnWebLoadShoppingTripRoute');
+  try {
+    const data = await postWebJson('/api/wishlist/shopping-trip', { loadRoute: !!loadRoute });
+    state.lastShoppingTrip = data;
+    if (sumEl) {
+      const notes = [data.summaryText, data.odysseyWarning, data.spanshSkippedWarning].filter(Boolean);
+      sumEl.textContent = notes.join(' · ');
+      sumEl.hidden = notes.length === 0;
+    }
+    const stops = Array.isArray(data.stops) ? data.stops : [];
+    if (data.success && stops.length > 0) {
+      renderTableRows('webShoppingTripBody', stops, [
+        st => st.index,
+        st => st.role,
+        st => st.systemName,
+        st => st.stationOrBase
+      ], '');
+      if (wrapEl) wrapEl.hidden = false;
+      if (loadBtn) loadBtn.hidden = false;
+      showToast(loadRoute ? `🧭 ${data.summaryText}` : `✓ ${data.summaryText}`);
+    } else {
+      if (wrapEl) wrapEl.hidden = true;
+      if (loadBtn) loadBtn.hidden = true;
+      showToast(`⚠ ${data.summaryText || state.operationsTranslations?.shoppingTripEmpty || 'No stops'}`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function loadWebShoppingTripRoute() {
+  await planWebShoppingTrip(true);
+}
+
+export function renderWebBoxelSurvey(boxelInfo) {
+  const card = document.getElementById('webBoxelCard');
+  if (!card) return;
+  if (!boxelInfo || !boxelInfo.boxelPrefix) {
+    card.hidden = true;
+    state.lastBoxelInfo = null;
+    return;
+  }
+  state.lastBoxelInfo = boxelInfo;
+  card.hidden = false;
+  const fl = state.flightTranslations || {};
+  const sumEl = document.getElementById('webBoxelSummary');
+  const profEl = document.getElementById('webBoxelProfile');
+  const heEl = document.getElementById('webBoxelHeliumBadge');
+  if (sumEl) sumEl.textContent = `${boxelInfo.boxelPrefix} · Mass ${boxelInfo.massCode} (${boxelInfo.cubeSizeLy} AL) · #${boxelInfo.currentIndex}`;
+  if (profEl) profEl.textContent = fl[boxelInfo.expectedProfileKey] || '';
+  if (heEl) {
+    heEl.textContent = fl.boxelHeliumRich || 'Boxel Rico en Helio';
+    heEl.hidden = !boxelInfo.heliumRich;
+  }
+  const cands = Array.isArray(boxelInfo.candidates) ? boxelInfo.candidates : [];
+  renderTableRows('webBoxelCandidatesBody', cands, [
+    c => c.index,
+    c => c.systemName,
+    c => c.statusBadge
+  ], '');
+}
+
+export function copyNextWebBoxel() {
+  const next = state.lastBoxelInfo?.nextCandidate;
+  if (!next) return;
+  navigator.clipboard?.writeText(next).then(
+    () => showToast(`📋 ${next}`),
+    () => showToast(next)
+  );
+}
+
+export async function checkWebBoxelSpansh() {
+  const btn = document.getElementById('btnWebCheckBoxelSpansh');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await postWebJson('/api/exploration/boxel-check', {});
+    if (data && data.success && Array.isArray(data.candidates)) {
+      if (state.lastBoxelInfo) {
+        state.lastBoxelInfo.candidates = data.candidates;
+        state.lastBoxelInfo.nextCandidate = data.nextCandidate || state.lastBoxelInfo.nextCandidate;
+      }
+      renderTableRows('webBoxelCandidatesBody', data.candidates, [
+        c => c.index,
+        c => c.systemName,
+        c => c.statusBadge
+      ], '');
+      if (data.nextCandidate) {
+        navigator.clipboard?.writeText(data.nextCandidate).catch(() => {});
+        showToast(`✓ ${data.nextCandidate}`);
+      }
+    } else {
+      showToast(`⚠ ${data?.message || 'Spansh disabled'}`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 

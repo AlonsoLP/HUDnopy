@@ -245,8 +245,10 @@ public class ShipState
     public double Heading { get; set; }
     public double PlanetRadius { get; set; }
 
-    // Navigation route (NavRoute.json)
+    // Navigation route (NavRoute.json) & recent visited star trail (v0.8.0)
     public List<RouteWaypoint> NavRoute { get; set; } = new();
+    public List<VisitedSystemPoint> RecentVisitedSystems { get; set; } = new();
+    public bool CurrentBoxelHeliumRich { get; set; }
 
     // Cargo inventory (Cargo.json)
     public List<CargoItem> CargoInventory { get; set; } = new();
@@ -369,9 +371,17 @@ public class RouteWaypoint
     public int Index { get; set; }
     public string StarSystem { get; set; } = "";
     public string StarClass { get; set; } = "";
+    public double? X { get; set; }
+    public double? Y { get; set; }
+    public double? Z { get; set; }
     public double DistanceFromStartLy { get; set; }
     public double StepDistanceLy { get; set; }
     public bool IsFuelStar => Services.EliteFileWatcherService.IsScoopableStarClass(StarClass);
     public string FuelStarIndicator => IsFuelStar ? "\u2713" : "\u2715";
     public bool IsCurrentSystem { get; set; }
 }
+
+/// <summary>
+/// Lightweight 3D star history point used by the Route Projector and Boxel tracker.
+/// </summary>
+public sealed record VisitedSystemPoint(string SystemName, string StarClass, double X, double Y, double Z);

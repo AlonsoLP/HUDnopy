@@ -399,24 +399,38 @@ public static class DeckLayoutService
     }
 
     /// <summary>
-    /// Resolves the best matching tab Id for the commander's live game context (on-foot, SRV, landing, combat).
+    /// Resolves the best matching tab Id for the commander's live game context
+    /// (on-foot, SRV, landing, mining, combat, or exploration).
     /// </summary>
     public static string? ResolveAutoContextTabId(IReadOnlyList<ResolvedDeckTab> tabs, ShipState s)
     {
         if (tabs is null || tabs.Count == 0 || s is null)
             return null;
 
-        string targetCtx = s.OnFoot ? "onfoot"
-            : s.InSRV ? "srv"
-            : (s.LandingGearDown || s.Docked || s.Landed) ? "landing"
-            : (s.HardpointsDeployed || s.IsInDanger) ? "combat"
-            : "";
+        string? FindTabId(string ctx) =>
+            tabs.FirstOrDefault(t => string.Equals(t.AutoContext, ctx, StringComparison.OrdinalIgnoreCase))?.Id;
 
-        if (string.IsNullOrEmpty(targetCtx))
-            return null;
+        if (s.OnFoot)
+            return FindTabId("onfoot");
+        if (s.InSRV)
+            return FindTabId("srv");
+        if (s.LandingGearDown || s.Docked || s.Landed)
+            return FindTabId("landing");
 
-        return tabs.FirstOrDefault(t =>
-            string.Equals(t.AutoContext, targetCtx, StringComparison.OrdinalIgnoreCase))?.Id;
+        if (s.HardpointsDeployed && s.AnalysisMode && !s.IsInDanger)
+        {
+            string? miningTab = FindTabId("mining");
+            if (miningTab is not null)
+                return miningTab;
+        }
+
+        if (s.HardpointsDeployed || s.IsInDanger)
+            return FindTabId("combat");
+
+        if (s.Supercruise && s.AnalysisMode)
+            return FindTabId("exploration");
+
+        return null;
     }
 
     public static string ExportTabsJson(IReadOnlyList<DeckTabDefinition> tabs) =>

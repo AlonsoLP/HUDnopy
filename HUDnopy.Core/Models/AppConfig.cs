@@ -33,7 +33,9 @@ public class AppConfig
     public bool HideNavigationMenuText { get; set; }
     public string InterfaceLanguage { get; set; } = "en-GB";
     public bool EnableSpanshSystemData { get; set; }
-    public int DesktopFontScalePercent { get => field; set => field = Math.Clamp(value, 70, 200); } = 100;
+    public bool EnableSpanshFactionsDump { get; set; }
+    public bool SpanshFactionsAutoUpdate { get; set; }
+    public int DesktopFontScalePercent { get => field; set => field = Math.Clamp(value, 50, 200); } = 100;
     public bool StartMinimizedToTray { get; set; }
     public string NavigationMenuPosition { get; set; } = "left";
     public List<string> HeaderModules { get; set; } = ["system", "credits"];
@@ -64,6 +66,7 @@ public class AppConfig
     public Dictionary<string, int> MaterialWishlist { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string MiningTargetMinerals { get; set; } = "Platinum, Osmium, Painite, LowTemperatureDiamond, Opal, Monazite, Musgravite, Alexandrite, Benitoite, Grandidierite, Rhodplumsite, Serendibite";
     public int MiningMinPercent { get => field; set => field = Math.Clamp(value, 1, 100); } = 25;
+    public string MiningTargetCores { get; set; } = "";
     public List<SurfaceBookmarkItem> SurfaceBookmarks { get; set; } = new();
     public bool AutoContextDeck { get; set; }
     public List<DeckMacroDefinition> CustomMacros { get; set; } = new();
@@ -123,6 +126,37 @@ public class AppConfig
     public bool AiTacticalRadioChatter { get; set; }
     public bool AiVoiceMacrosEnabled { get; set; } = true;
     public List<VoiceMacroDefinition> AiVoiceMacros { get; set; } = VoiceMacroDefinition.CreateDefaults();
+    // v0.8.0 — Approach Briefing, Ship COVAS Profiles & Automatic Screenshot Manager
+    public bool AiApproachBriefing { get; set; }
+    public bool AiChatterUseCommsDsp { get; set; } = true;
+    public bool EnableShipCovasProfiles { get; set; }
+    public Dictionary<string, ShipCovasProfile> ShipRoleCovasProfiles { get; set; } = ShipCovasProfile.CreateDefaultRoleProfiles();
+    public Dictionary<string, ShipCovasProfile> ShipSpecificCovasProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool EnableScreenshotManager { get; set; }
+    public string ScreenshotSourceFolder { get; set; } = GetDefaultScreenshotsPath();
+    public string ScreenshotOutputFolder { get; set; } = "";
+    public string ScreenshotFormat { get; set; } = "png";
+    public int ScreenshotJpegQuality { get => field; set => field = Math.Clamp(value, 50, 100); } = 92;
+    public string ScreenshotFilenameTemplate { get; set; } = "{date}_{system}_{body}";
+    public bool ScreenshotSubfolderBySystem { get; set; }
+    public bool ScreenshotDeleteOriginalBmp { get; set; }
+    public bool ScreenshotSendToDiscord { get; set; }
+    // v0.8.0 — Category 5 QoL, Mobile Push, OBS Overlay & VR Overlay
+    public bool EnableMobilePush { get; set; }
+    public string PushNtfyUrl { get; set; } = "";
+    public string PushNtfyToken { get; set; } = "";
+    public string PushTelegramBotToken { get; set; } = "";
+    public string PushTelegramChatId { get; set; } = "";
+    public bool PushOnCarrierJump { get; set; } = true;
+    public bool PushOnCarrierLowTritium { get; set; } = true;
+    public int PushCarrierTritiumThreshold { get => field; set => field = Math.Clamp(value, 50, 1000); } = 200;
+    public bool PushOnCovasTimer { get; set; } = true;
+    public bool PushOnValuableDiscovery { get; set; }
+    public bool PushOnBgsAlert { get; set; }
+    public bool EnableObsOverlay { get; set; }
+    public bool OverlayHideMainWindow { get; set; }
+    public bool OverlayVrCaptureMode { get; set; }
+    public int OverlayFontScalePercent { get => field; set => field = Math.Clamp(value, 80, 200); } = 100;
     public List<string> AiCommanderMemory { get; set; } = new();
     // v0.5.0 — Click-Through Overlay, Custom Control Deck, Offline Whisper STT & Cockpit Radio
     public double OverlayOpacity { get; set; } = 0.84;
@@ -154,12 +188,45 @@ public class AppConfig
     public string AudioVoiceDspMode { get; set; } = "natural"; // "natural" | "covas" | "eva"
     public bool AudioRogerBeepEnabled { get; set; } = true;
     public bool AudioDeckClickEnabled { get; set; } = true;
+    // Physical Cockpit Hardware (Bass Shakers / Stream Deck / UDP LED Bridge — strictly opt-in)
+    public bool EnableHaptics { get; set; }
+    public string HapticOutputDeviceId { get; set; } = "";
+    public int HapticGainPercent { get => field; set => field = Math.Clamp(value, 0, 100); } = 75;
+    public bool EnableHardwareApi { get; set; }
+    public bool EnableHardwareUdp { get; set; }
+    public string HardwareUdpHost { get; set; } = "127.0.0.1";
+    public int HardwareUdpPort { get => field; set => field = Math.Clamp(value, 1024, 65535); } = 4242;
     public List<string> RadioFavoriteIds { get; set; } = new()
     {
         "sidewinder", "lave", "hutton", "somafm-missioncontrol", "somafm-deepspaceone", "somafm-spacestation"
     };
     public List<RadioStationItem> CustomRadioStations { get; set; } = new();
     public bool EnableUiVisualEffects { get; set; } = true;
+    // Exploration Anomaly & HGE Predictor (offline Journal Scan/FSDJump evaluator)
+    public bool EnableAnomalyPredictor { get; set; } = true;
+    public double AnomalyHighGravityThresholdG { get; set; } = 3.0;
+    public double AnomalyEccentricityThreshold { get; set; } = 0.85;
+    public bool AnomalyEnableShepherdMoons { get; set; } = true;
+    public bool AnomalyEnableRingGrazing { get; set; } = true;
+    public bool AnomalyEnableHeliumRichBoxel { get; set; } = true;
+    public bool AnomalyEnableHgePredictor { get; set; } = true;
+    // Raven Colonial colonisation sync (opt-in)
+    public bool EnableRavenColonial { get; set; }
+    public string RavenColonialBuildId { get; set; } = "";
+    public string RavenColonialApiKey { get; set; } = "";
+    public bool RavenColonialAutoContribute { get; set; } = true;
+    // Declarative JSON Plugins (strictly opt-in, zero code execution)
+    public List<string> EnabledPluginIds { get; set; } = new();
+    public bool AllowPluginWebhooks { get; set; }
+    // BGS Watchlist post-tick alert threshold (%) and E2EE Wingman Sync (strictly opt-in)
+    public double EliteBgsInfluenceAlertThreshold { get; set; } = 1.5;
+    public bool EnableWingSync { get; set; }
+    public string WingSyncMode { get; set; } = "client"; // "host" | "client"
+    public string WingSyncRoomId { get; set; } = "";
+    public string WingSyncSecretKey { get; set; } = "";
+    public string WingSyncRelayUrl { get; set; } = "";
+    public string WingSyncCertFingerprint { get; set; } = "";
+    public bool WingSyncAllowPrivateSelfSigned { get; set; }
     public Dictionary<string, string> SettingsExpandedPanels { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, AlertChannelPreferences> AlertPreferences { get; set; } =
         AlertDefinitions.CreateDefaultPreferences();
@@ -174,6 +241,12 @@ public class AppConfig
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(localAppData, "Frontier Developments", "Elite Dangerous", "Options", "Bindings");
+    }
+
+    public static string GetDefaultScreenshotsPath()
+    {
+        string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        return Path.Combine(pictures, "Frontier Developments", "Elite Dangerous");
     }
 }
 
@@ -260,8 +333,35 @@ public class VoiceMacroDefinition
             TriggerPhrase = "preparar aterrizaje, landing prep, tren de aterrizaje",
             Steps = "SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle",
             SpokenConfirmation = "Secuencia de aproximación y tren de aterrizaje ejecutada."
+        },
+        new()
+        {
+            TriggerPhrase = "secuencia de despegue, despegue rapido, takeoff sequence, launch sequence",
+            Steps = "Macro:TakeoffSequence",
+            SpokenConfirmation = "Secuencia de despegue ejecutada."
         }
     ];
+}
+
+/// <summary>
+/// COVAS personality, verbosity, voice DSP, and Piper TTS voice profile bound to a ship role or individual ship.
+/// </summary>
+public class ShipCovasProfile
+{
+    public string Personality { get; set; } = "";
+    public string CustomPrompt { get; set; } = "";
+    public string Verbosity { get; set; } = "";
+    public string VoiceDspMode { get; set; } = "";
+    public string PiperVoiceId { get; set; } = "";
+
+    public static Dictionary<string, ShipCovasProfile> CreateDefaultRoleProfiles() => new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["combat"] = new() { Personality = "tactical", Verbosity = "brief", VoiceDspMode = "covas", PiperVoiceId = "" },
+        ["exploration"] = new() { Personality = "scientist", Verbosity = "detailed", VoiceDspMode = "natural", PiperVoiceId = "" },
+        ["mining"] = new() { Personality = "covas", Verbosity = "normal", VoiceDspMode = "natural", PiperVoiceId = "" },
+        ["trade"] = new() { Personality = "covas", Verbosity = "normal", VoiceDspMode = "natural", PiperVoiceId = "" },
+        ["carrier"] = new() { Personality = "covas", Verbosity = "normal", VoiceDspMode = "covas", PiperVoiceId = "" }
+    };
 }
 
 /// <summary>

@@ -33,7 +33,11 @@ public class ConfigService
         nameof(AppConfig.InaraApiKey),
         nameof(AppConfig.DiscordWebhookUrl),
         nameof(AppConfig.AiGeminiApiKey),
-        nameof(AppConfig.AiOpenAiApiKey)
+        nameof(AppConfig.AiOpenAiApiKey),
+        nameof(AppConfig.PushNtfyToken),
+        nameof(AppConfig.PushTelegramBotToken),
+        nameof(AppConfig.RavenColonialApiKey),
+        nameof(AppConfig.WingSyncSecretKey)
     ];
 
     /// <summary>
@@ -54,6 +58,7 @@ public class ConfigService
         get => _current;
         private set => _current = value;
     }
+    public string ConfigFilePath => _configPath;
     public event Action<AppConfig>? ConfigChanged;
 
     /// <summary>
@@ -215,6 +220,7 @@ public class ConfigService
         cfg.CustomMacros ??= new List<DeckMacroDefinition>();
         cfg.AiVoiceMacros ??= VoiceMacroDefinition.CreateDefaults();
         cfg.DeckTabs ??= new List<DeckTabDefinition>();
+        cfg.EnabledPluginIds ??= new List<string>();
         cfg.SettingsExpandedPanels ??= new Dictionary<string, string>(StringComparer.Ordinal);
 
         cfg.AlertPreferences = EnsureOrdinalIgnoreCase(cfg.AlertPreferences);
@@ -223,6 +229,14 @@ public class ConfigService
 
         cfg.SpeechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
         cfg.OverlayOpacity = double.IsFinite(cfg.OverlayOpacity) ? Math.Clamp(cfg.OverlayOpacity, 0.2, 1.0) : 0.84;
+        cfg.OverlayFontScalePercent = Math.Clamp(cfg.OverlayFontScalePercent, 80, 200);
+        cfg.PushCarrierTritiumThreshold = Math.Clamp(cfg.PushCarrierTritiumThreshold, 50, 1000);
+        cfg.AnomalyHighGravityThresholdG = double.IsFinite(cfg.AnomalyHighGravityThresholdG)
+            ? Math.Clamp(cfg.AnomalyHighGravityThresholdG, 1.5, 10.0)
+            : 3.0;
+        cfg.AnomalyEccentricityThreshold = double.IsFinite(cfg.AnomalyEccentricityThreshold)
+            ? Math.Clamp(cfg.AnomalyEccentricityThreshold, 0.50, 0.99)
+            : 0.85;
         if (cfg.OverlayLeft is double ol && !double.IsFinite(ol))
             cfg.OverlayLeft = null;
         if (cfg.OverlayTop is double ot && !double.IsFinite(ot))
@@ -231,6 +245,19 @@ public class ConfigService
         cfg.AudioVoiceVolumePercent = Math.Clamp(cfg.AudioVoiceVolumePercent, 0, 100);
         cfg.AlertSoundVolumePercent = Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100);
         cfg.RadioVolumePercent = Math.Clamp(cfg.RadioVolumePercent, 0, 100);
+        cfg.HapticGainPercent = Math.Clamp(cfg.HapticGainPercent, 0, 100);
+        cfg.HardwareUdpPort = Math.Clamp(cfg.HardwareUdpPort, 1024, 65535);
+        cfg.HardwareUdpHost = string.IsNullOrWhiteSpace(cfg.HardwareUdpHost) ? "127.0.0.1" : cfg.HardwareUdpHost.Trim();
+        cfg.EliteBgsInfluenceAlertThreshold = double.IsFinite(cfg.EliteBgsInfluenceAlertThreshold)
+            ? Math.Clamp(cfg.EliteBgsInfluenceAlertThreshold, 0.1, 25.0)
+            : 1.5;
+        cfg.WingSyncMode = string.Equals(cfg.WingSyncMode?.Trim(), "host", StringComparison.OrdinalIgnoreCase)
+            ? "host"
+            : "client";
+        string cleanRoom = (cfg.WingSyncRoomId ?? "").Trim();
+        cfg.WingSyncRoomId = cleanRoom.Length > 48 ? cleanRoom[..48] : cleanRoom;
+        cfg.WingSyncRelayUrl = (cfg.WingSyncRelayUrl ?? "").Trim();
+        cfg.WingSyncCertFingerprint = NormalizeSha256Fingerprint(cfg.WingSyncCertFingerprint);
         cfg.AiDynamicEventCooldownSeconds = Math.Clamp(cfg.AiDynamicEventCooldownSeconds, 5, 600);
         if (cfg.FuelLowThresholdPercent < 2)
             cfg.FuelLowThresholdPercent = 2;
@@ -319,8 +346,29 @@ public class ConfigService
         (cfg.DiscordWebhookUrl, bool p3) = UnprotectSecret(cfg.DiscordWebhookUrl);
         (cfg.AiGeminiApiKey, bool p4) = UnprotectSecret(cfg.AiGeminiApiKey);
         (cfg.AiOpenAiApiKey, bool p5) = UnprotectSecret(cfg.AiOpenAiApiKey);
-        hadPlaintext = p1 || p2 || p3 || p4 || p5;
+        (cfg.PushNtfyToken, bool p6) = UnprotectSecret(cfg.PushNtfyToken);
+        (cfg.PushTelegramBotToken, bool p7) = UnprotectSecret(cfg.PushTelegramBotToken);
+        (cfg.RavenColonialApiKey, bool p8) = UnprotectSecret(cfg.RavenColonialApiKey);
+        (cfg.WingSyncSecretKey, bool p9) = UnprotectSecret(cfg.WingSyncSecretKey);
+        hadPlaintext = p1 || p2 || p3 || p4 || p5 || p6 || p7 || p8 || p9;
         return hadPlaintext;
+    }
+
+    internal static string NormalizeSha256Fingerprint(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+        Span<char> buffer = stackalloc char[64];
+        int len = 0;
+        foreach (char c in raw.Trim())
+        {
+            if (c is ':' or '-' or ' ')
+                continue;
+            if (!Uri.IsHexDigit(c) || len >= 64)
+                return "";
+            buffer[len++] = char.ToUpperInvariant(c);
+        }
+        return len == 64 ? new string(buffer[..len]) : "";
     }
 
     private void RaiseConfigChanged()
@@ -339,6 +387,83 @@ public class ConfigService
             {
                 AppDiagnosticsLogger.Warn("ConfigService", $"ConfigChanged subscriber failed: {ex.Message}");
             }
+        }
+    }
+
+    public string SerializePortableConfigJson()
+    {
+        string rawJson;
+        lock (StateSyncRoot)
+        {
+            lock (DeckLayoutService.DeckTabsSyncRoot)
+            {
+                rawJson = JsonSerializer.Serialize(Current, AppConfigJsonContext.Default.AppConfig);
+            }
+        }
+
+        if (JsonNode.Parse(rawJson) is not JsonObject obj)
+            return rawJson;
+
+        foreach (string prop in SecretJsonProperties)
+            obj[prop] = "";
+
+        return obj.ToJsonString(IndentedJsonOptions);
+    }
+
+    public bool ApplyPortableConfigJson(string portableJson, out string message)
+    {
+        if (string.IsNullOrWhiteSpace(portableJson))
+        {
+            message = "Portable config JSON is empty.";
+            return false;
+        }
+
+        try
+        {
+            var imported = JsonSerializer.Deserialize(portableJson, AppConfigJsonContext.Default.AppConfig);
+            if (imported is null)
+            {
+                message = "Could not deserialize portable config JSON.";
+                return false;
+            }
+
+            lock (_writeLock)
+            {
+                if (File.Exists(_configPath))
+                {
+                    string preImportBackup = Path.Combine(
+                        Path.GetDirectoryName(_configPath) ?? ".",
+                        "config.pre-import-backup.json");
+                    try { File.Copy(_configPath, preImportBackup, overwrite: true); } catch { }
+                }
+
+                lock (StateSyncRoot)
+                {
+                    var prev = Current;
+                    imported.EdsmApiKey = prev.EdsmApiKey;
+                    imported.InaraApiKey = prev.InaraApiKey;
+                    imported.DiscordWebhookUrl = prev.DiscordWebhookUrl;
+                    imported.AiGeminiApiKey = prev.AiGeminiApiKey;
+                    imported.AiOpenAiApiKey = prev.AiOpenAiApiKey;
+                    imported.PushNtfyToken = prev.PushNtfyToken;
+                    imported.PushTelegramBotToken = prev.PushTelegramBotToken;
+                    imported.RavenColonialApiKey = prev.RavenColonialApiKey;
+                    imported.WingSyncSecretKey = prev.WingSyncSecretKey;
+                    NormalizeAndValidate(imported);
+                    Current = imported;
+                }
+                WriteConfig();
+            }
+
+            ApplyThemeToApplication();
+            RaiseConfigChanged();
+            message = "Portable configuration imported cleanly.";
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            message = $"Invalid portable config: {ex.Message}";
+            return false;
         }
     }
 

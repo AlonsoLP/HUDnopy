@@ -627,4 +627,85 @@ public sealed partial class AlertService
         number = 0;
         return false;
     }
+
+    private void EvaluateExplorationAnomalyAlert(GameJournalEvent gameEvent)
+    {
+        var cfg = _configService.Current;
+        if (!cfg.EnableAnomalyPredictor)
+            return;
+
+        var data = gameEvent.Data;
+        string? bodyName = GetJournalText(data, "BodyName");
+        if (string.IsNullOrWhiteSpace(bodyName))
+            return;
+
+        var st = _fileWatcher.State;
+        string sysName = GetJournalText(data, "StarSystem") ?? st.CurrentSystem;
+        var sysBodies = st.ExplorationBodies
+            .Where(b => string.Equals(b.SystemName, sysName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var body = sysBodies.FirstOrDefault(b => string.Equals(b.BodyName, bodyName, StringComparison.OrdinalIgnoreCase));
+        if (body is null)
+            return;
+
+        var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, sysBodies, cfg, cfg.InterfaceLanguage);
+        var notable = hits.Where(static h =>
+            h.IsCritical ||
+            h.Code is "giant-ring" or "rare-star" or "shepherd-moon" or "ring-grazing" or "helium-rich-boxel" or "extreme-inclination").ToList();
+        if (notable.Count == 0)
+            return;
+
+        string dedupKey = $"{sysName}:{bodyName}";
+        if (!_warnedAnomalyBodies.Add(dedupKey))
+            return;
+
+        string summary = string.Join(" · ", notable.Select(static h => h.DisplayText));
+        AlertSeverity sev = notable.Any(static h => h.IsCritical) ? AlertSeverity.Warning : AlertSeverity.Information;
+        NotifyActivity(
+            "exploration-anomaly",
+            "Anomalía astronómica detectada",
+            $"{bodyName} · {summary}.",
+            sev,
+            gameEvent.Timestamp,
+            "explorationAnomalyTitle",
+            "explorationAnomaly",
+            bodyName,
+            summary);
+    }
+
+    private void EvaluateHgeCandidateAlert(GameJournalEvent gameEvent)
+    {
+        var cfg = _configService.Current;
+        if (!cfg.EnableAnomalyPredictor || !cfg.AnomalyEnableHgePredictor)
+            return;
+
+        var data = gameEvent.Data;
+        string sys = GetJournalText(data, "StarSystem") ?? _fileWatcher.State.CurrentSystem;
+        if (string.IsNullOrWhiteSpace(sys) || string.Equals(sys, _lastHgeNotifiedSystem, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        string? allegiance = GetJournalRawText(data, "SystemAllegiance");
+        string? factionState = null;
+        if (data.TryGetProperty("SystemFaction", out var sf) && sf.ValueKind == JsonValueKind.Object)
+            factionState = GetJournalRawText(sf, "FactionState");
+        long population = 0;
+        if (data.TryGetProperty("Population", out var popProp) && popProp.ValueKind == JsonValueKind.Number && popProp.TryGetInt64(out long p))
+            population = p;
+
+        var hge = ExplorationAnomalyEngine.EvaluateHgeCandidate(allegiance, factionState, population, cfg.InterfaceLanguage);
+        if (hge is null)
+            return;
+
+        _lastHgeNotifiedSystem = sys;
+        NotifyActivity(
+            "hge-candidate",
+            "Candidato a HGE (G5)",
+            $"{sys} · {hge.SummaryText}.",
+            AlertSeverity.Information,
+            gameEvent.Timestamp,
+            "hgeCandidateTitle",
+            "hgeCandidate",
+            sys,
+            $"{hge.MaterialName} ({hge.Allegiance} / {hge.SystemState})");
+    }
 }

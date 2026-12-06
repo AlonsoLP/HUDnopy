@@ -228,10 +228,56 @@ public sealed partial class AlertService
         EvaluateCargoAndFuelTacticalAlerts(state);
         EvaluateShipSystemsAndModulesAlerts(state);
         EvaluateCarrierRouteAndHazardAlerts(state);
+        EvaluatePipAdvisorAlert(state);
+    }
+
+    private void EvaluatePipAdvisorAlert(ShipState state)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        bool underAttackRecent = (now - _lastUnderAttackUtc).TotalSeconds <= 15.0;
+        var advice = PipAdvisorEngine.Evaluate(state, underAttackRecent);
+        if (advice is null)
+            return;
+
+        double elapsed = (now - _lastPipAdvisorUtc).TotalSeconds;
+        bool escalated = advice.Urgency > _lastPipAdviceUrgency && elapsed >= 8.0;
+        if (!escalated && string.Equals(_lastPipAdviceCode, advice.AdviceCode, StringComparison.Ordinal) && elapsed < 25.0)
+            return;
+        if (!escalated && elapsed < 12.0)
+            return;
+
+        _lastPipAdvisorUtc = now;
+        _lastPipAdviceCode = advice.AdviceCode;
+        _lastPipAdviceUrgency = advice.Urgency;
+        NotifyActivity(
+            "pip-advisor",
+            "Asesor de PIPs",
+            $"Recomendación PIP ({advice.RecommendedPreset}).",
+            advice.Urgency >= 3 ? AlertSeverity.Warning : AlertSeverity.Information,
+            now,
+            "pipAdvisorTitle",
+            advice.MessageKey);
     }
 
     private void EvaluateExobiologyAndOdysseyAlerts(ShipState state)
     {
+        var exoState = state.ExobiologyTracker;
+        if (exoState is { SamplesCollected: > 0 and < 3 })
+        {
+            if (exoState.SamplesCollected != _lastExoSamplesCount)
+            {
+                _lastExoSamplesCount = exoState.SamplesCollected;
+                _exoClearedHysteresis = false;
+            }
+            if (exoState.CurrentDistanceMeters >= exoState.RequiredDistanceMeters + 15.0)
+                _exoClearedHysteresis = true;
+        }
+        else
+        {
+            _lastExoSamplesCount = exoState?.SamplesCollected ?? 0;
+            _exoClearedHysteresis = false;
+        }
+
         bool exoReady = state.ExobiologyTracker?.CanSampleNext == true;
         if (exoReady && !_wasExoCanSampleNext && state.ExobiologyTracker is { } exo)
         {
@@ -246,6 +292,21 @@ public sealed partial class AlertService
                 "exoDistance",
                 species,
                 exo.SamplesCollected + 1);
+        }
+        else if (!exoReady && _exoClearedHysteresis && state.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } exoIn)
+        {
+            _exoClearedHysteresis = false;
+            string species = string.IsNullOrWhiteSpace(exoIn.Species) ? "especie orgánica" : exoIn.Species;
+            NotifyActivity(
+                "exobio-radius-reentry",
+                "Dentro de radio exobiológico",
+                $"Has vuelto a entrar en el radio de una muestra previa de {species} ({exoIn.RequiredDistanceMeters} m).",
+                AlertSeverity.Warning,
+                DateTimeOffset.Now,
+                "exoReentryTitle",
+                "exoReentry",
+                species,
+                exoIn.RequiredDistanceMeters);
         }
         _wasExoCanSampleNext = exoReady;
 

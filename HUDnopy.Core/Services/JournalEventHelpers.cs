@@ -65,4 +65,38 @@ internal static class JournalEventHelpers
 
         return false;
     }
+
+    /// <summary>
+    /// Escapes a CSV cell with RFC 4180 quoting and neutralizes leading formula prefixes (<c>CWE-1236</c>).
+    /// </summary>
+    internal static string EscapeCsvCell(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return "\"\"";
+
+        string clean = value
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\r', ' ')
+            .Replace('\n', ' ');
+
+        char first = clean[0];
+        if (first is '=' or '+' or '-' or '@' or '\t')
+            clean = "'" + clean;
+
+        return $"\"{clean.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
+
+    /// <summary>
+    /// Atomically persists UTF-8 text via a temporary sibling file and atomic replace.
+    /// </summary>
+    internal static void AtomicWriteUtf8File(string filePath, string content)
+    {
+        string? dir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        string tmpPath = filePath + ".tmp";
+        File.WriteAllText(tmpPath, content, System.Text.Encoding.UTF8);
+        File.Move(tmpPath, filePath, overwrite: true);
+    }
 }

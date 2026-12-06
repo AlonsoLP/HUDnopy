@@ -88,6 +88,7 @@ public partial class WebServerService : IDisposable
     /// Tracks whether the desktop COVAS hands-free microphone mode is currently active so the Web HUD can synchronize touch UI hints.
     /// </summary>
     public bool IsDesktopAiHandsFreeActive { get; set; }
+    public event Action? VoiceMacrosUpdated;
 
     /// <summary>
     /// Snapshot of a currently connected Web HUD WebSocket client for management in Settings.
@@ -305,7 +306,9 @@ public partial class WebServerService : IDisposable
         PrecompressedAsset Js,
         FrozenDictionary<string, PrecompressedAsset> JsModules,
         PrecompressedAsset? SwJs,
-        PrecompressedAsset? IconSvg);
+        PrecompressedAsset? IconSvg,
+        PrecompressedAsset? ObsHtml,
+        PrecompressedAsset? ObsJs);
     private sealed record GalnetArticlesCache(IReadOnlyList<GalnetArticle>? Source, object[] Views);
     private sealed record SpanshViewCache(SpanshSystemDataState? Source, string Language, SpanshSystemDisplay View);
     private sealed record CarrierViewCache(CarrierState? Source, string Language, CarrierDisplay View);
@@ -371,7 +374,9 @@ public partial class WebServerService : IDisposable
             new PrecompressedAsset(WebUiDocument.LoadAsset("app.js"), "application/javascript; charset=utf-8"),
             jsModules,
             TryLoadOptionalWebAsset(webDir, "sw.js", "application/javascript; charset=utf-8"),
-            TryLoadOptionalWebAsset(webDir, "icon.svg", "image/svg+xml; charset=utf-8"));
+            TryLoadOptionalWebAsset(webDir, "icon.svg", "image/svg+xml; charset=utf-8"),
+            TryLoadOptionalWebAsset(webDir, "obs-overlay.html", "text/html; charset=utf-8"),
+            TryLoadOptionalWebAsset(webDir, "obs-overlay.js", "application/javascript; charset=utf-8"));
         Volatile.Write(ref _cachedStaticAssets, created);
         return created;
     }
@@ -384,6 +389,8 @@ public partial class WebServerService : IDisposable
     private WebApplication? _app;
     private CancellationTokenSource? _cts;
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _sockets = new();
+    private readonly ConcurrentDictionary<Guid, WebSocketClient> _hardwareSockets = new();
+    private byte[]? _lastHardwareBroadcastBytes;
     private readonly ConcurrentDictionary<string, byte> _blockedIps = new(StringComparer.OrdinalIgnoreCase);
     private byte[]? _lastBroadcastBytes;
     private int _broadcastRequested;
@@ -405,10 +412,142 @@ public partial class WebServerService : IDisposable
     private UnifiedCarrierCache? _cachedUnifiedCarrier;
     private ResolvedDeckCache? _cachedResolvedDeck;
     private LanguageBundleCache? _cachedLanguageBundle;
+    private (string System, bool HeliumRich, int RecentCount, object? View)? _cachedBoxelView;
     private long _deckConfigRevision;
     private int _servicesRefreshBusy;
     private int _expeditionAnalyzeBusy;
     private GalpediaService? _galpedia;
+    private SpanshFactionsDumpService? _spanshFactionsDump;
+    private CommanderLogbookService? _commanderLogbook;
+    private ScreenshotManagerService? _screenshotManager;
+    private RavenColonialService? _ravenColonial;
+    private TacticalEncounterService? _tacticalEncounters;
+    private SessionLedgerService? _sessionLedger;
+    private FlightRecorderService? _flightRecorder;
+    private DeclarativePluginService? _declarativePlugins;
+    private PowerplayTacticalService? _powerplayTactical;
+    private WingSyncService? _wingSync;
+    private SpanshRouteWaypoint[] _activeSpanshRoute = [];
+
+    public PowerplayTacticalService? PowerplayTactical
+    {
+        get => _powerplayTactical;
+        set
+        {
+            if (ReferenceEquals(_powerplayTactical, value))
+                return;
+            if (_powerplayTactical is not null)
+                _powerplayTactical.SnapshotUpdated -= OnPowerplaySnapshotUpdated;
+            _powerplayTactical = value;
+            if (_powerplayTactical is not null && Volatile.Read(ref _disposed) == 0)
+                _powerplayTactical.SnapshotUpdated += OnPowerplaySnapshotUpdated;
+        }
+    }
+
+    public WingSyncService? WingSync
+    {
+        get => _wingSync;
+        set
+        {
+            if (ReferenceEquals(_wingSync, value))
+                return;
+            if (_wingSync is not null)
+                _wingSync.SnapshotUpdated -= OnWingSyncSnapshotUpdated;
+            _wingSync = value;
+            if (_wingSync is not null && Volatile.Read(ref _disposed) == 0)
+                _wingSync.SnapshotUpdated += OnWingSyncSnapshotUpdated;
+        }
+    }
+
+    public FlightRecorderService? FlightRecorder
+    {
+        get => _flightRecorder;
+        set
+        {
+            if (ReferenceEquals(_flightRecorder, value))
+                return;
+            if (_flightRecorder is not null)
+                _flightRecorder.StatusChanged -= OnBroadcastRequested;
+            _flightRecorder = value;
+            if (_flightRecorder is not null && Volatile.Read(ref _disposed) == 0)
+                _flightRecorder.StatusChanged += OnBroadcastRequested;
+        }
+    }
+
+    public DeclarativePluginService? DeclarativePlugins
+    {
+        get => _declarativePlugins;
+        set
+        {
+            if (ReferenceEquals(_declarativePlugins, value))
+                return;
+            if (_declarativePlugins is not null)
+                _declarativePlugins.PluginsChanged -= OnBroadcastRequested;
+            _declarativePlugins = value;
+            if (_declarativePlugins is not null && Volatile.Read(ref _disposed) == 0)
+                _declarativePlugins.PluginsChanged += OnBroadcastRequested;
+        }
+    }
+
+    public TacticalEncounterService? TacticalEncounters
+    {
+        get => _tacticalEncounters;
+        set
+        {
+            if (ReferenceEquals(_tacticalEncounters, value))
+                return;
+            if (_tacticalEncounters is not null)
+                _tacticalEncounters.EncountersChanged -= OnBroadcastRequested;
+            _tacticalEncounters = value;
+            if (_tacticalEncounters is not null && Volatile.Read(ref _disposed) == 0)
+                _tacticalEncounters.EncountersChanged += OnBroadcastRequested;
+        }
+    }
+
+    public SessionLedgerService? SessionLedger
+    {
+        get => _sessionLedger;
+        set
+        {
+            if (ReferenceEquals(_sessionLedger, value))
+                return;
+            if (_sessionLedger is not null)
+                _sessionLedger.LedgerUpdated -= OnBroadcastRequested;
+            _sessionLedger = value;
+            if (_sessionLedger is not null && Volatile.Read(ref _disposed) == 0)
+                _sessionLedger.LedgerUpdated += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Optional opt-in Raven Colonial colonisation sync client.
+    /// </summary>
+    public RavenColonialService? RavenColonial
+    {
+        get => _ravenColonial;
+        set
+        {
+            if (ReferenceEquals(_ravenColonial, value))
+                return;
+            if (_ravenColonial is not null)
+                _ravenColonial.StatusChanged -= OnBroadcastRequested;
+            _ravenColonial = value;
+            if (_ravenColonial is not null && Volatile.Read(ref _disposed) == 0)
+                _ravenColonial.StatusChanged += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Updates the synced Spansh route waypoints rendered by both Desktop and Web Route Projector.
+    /// </summary>
+    private void OnPowerplaySnapshotUpdated(PowerplayTacticalSnapshot _) => OnBroadcastRequested();
+    private void OnWingSyncSnapshotUpdated(WingSyncSnapshot _) => OnBroadcastRequested();
+
+    public void SetActiveSpanshRoute(IReadOnlyList<SpanshRouteWaypoint>? waypoints)
+    {
+        Volatile.Write(ref _activeSpanshRoute, waypoints is { Count: > 0 } ? waypoints.ToArray() : []);
+        OnBroadcastRequested();
+    }
 
     /// <summary>
     /// Optional Galpedia historical/lore lookup service for stations.
@@ -425,6 +564,60 @@ public partial class WebServerService : IDisposable
             _galpedia = value;
             if (_galpedia is not null && Volatile.Read(ref _disposed) == 0)
                 _galpedia.EntryUpdated += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Optional opt-in Spansh factions dump service for offline faction lookup and BGS fallback.
+    /// </summary>
+    public SpanshFactionsDumpService? SpanshFactionsDump
+    {
+        get => _spanshFactionsDump;
+        set
+        {
+            if (ReferenceEquals(_spanshFactionsDump, value))
+                return;
+            if (_spanshFactionsDump is not null)
+                _spanshFactionsDump.StatusChanged -= OnSpanshFactionsStatusChanged;
+            _spanshFactionsDump = value;
+            if (_spanshFactionsDump is not null && Volatile.Read(ref _disposed) == 0)
+                _spanshFactionsDump.StatusChanged += OnSpanshFactionsStatusChanged;
+        }
+    }
+
+    /// <summary>
+    /// Optional Commander Logbook service for live Web HUD entry synchronization.
+    /// </summary>
+    public CommanderLogbookService? CommanderLogbook
+    {
+        get => _commanderLogbook;
+        set
+        {
+            if (ReferenceEquals(_commanderLogbook, value))
+                return;
+            if (_commanderLogbook is not null)
+                _commanderLogbook.EntriesChanged -= OnBroadcastRequested;
+            _commanderLogbook = value;
+            if (_commanderLogbook is not null && Volatile.Read(ref _disposed) == 0)
+                _commanderLogbook.EntriesChanged += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Optional Screenshot Manager service for live Web HUD recent captures synchronization.
+    /// </summary>
+    public ScreenshotManagerService? ScreenshotManager
+    {
+        get => _screenshotManager;
+        set
+        {
+            if (ReferenceEquals(_screenshotManager, value))
+                return;
+            if (_screenshotManager is not null)
+                _screenshotManager.ScreenshotProcessed -= OnScreenshotProcessed;
+            _screenshotManager = value;
+            if (_screenshotManager is not null && Volatile.Read(ref _disposed) == 0)
+                _screenshotManager.ScreenshotProcessed += OnScreenshotProcessed;
         }
     }
     private readonly object _radioEventLock = new();
@@ -527,6 +720,8 @@ public partial class WebServerService : IDisposable
 
         _fileWatcher.StateUpdated += OnShipStateUpdated;
         _bindingsService.BindingsUpdated += OnBindingsUpdated;
+        _inputSimulator.MacroRunningChanged += OnMacroRunningChanged;
+        _aiCopilot.MetricsChanged += OnBroadcastRequested;
         _alertService.AlertsChanged += OnBroadcastRequested;
         _spanshSystemDataService.StateChanged += OnSpanshStateChanged;
         _configService.ConfigChanged += OnConfigChanged;
@@ -546,6 +741,9 @@ public partial class WebServerService : IDisposable
         OnBroadcastRequested();
     }
     private void OnSpanshStateChanged(SpanshSystemDataState state) => OnBroadcastRequested();
+    private void OnSpanshFactionsStatusChanged(SpanshFactionsDumpStatus _) => OnBroadcastRequested();
+    private void OnScreenshotProcessed(ProcessedScreenshotItem _) => OnBroadcastRequested();
+    private void OnMacroRunningChanged(bool _) => OnBroadcastRequested();
     private void OnConfigChanged(AppConfig config)
     {
         Interlocked.Increment(ref _deckConfigRevision);
@@ -631,7 +829,7 @@ public partial class WebServerService : IDisposable
                 KeepAliveTimeout = TimeSpan.FromSeconds(15)
             });
             ConfigureSecurityMiddleware(app, access);
-            MapWebEndpoints(app, access, webUiHtml, webUiCss, webUiJs, assets.JsModules, assets.SwJs, assets.IconSvg);
+            MapWebEndpoints(app, access, webUiHtml, webUiCss, webUiJs, assets.JsModules, assets.SwJs, assets.IconSvg, assets.ObsHtml, assets.ObsJs);
             MapWebSocketEndpoint(app, access);
 
             if (Volatile.Read(ref _disposed) != 0)
@@ -652,6 +850,15 @@ public partial class WebServerService : IDisposable
             }
 
             IsRunning = true;
+            string? preferredWingBase = _activeUrls.FirstOrDefault(static u =>
+                !u.StartsWith("https://localhost:", StringComparison.OrdinalIgnoreCase) &&
+                !u.StartsWith("https://127.0.0.1:", StringComparison.OrdinalIgnoreCase)) ?? _activeUrls.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(preferredWingBase))
+            {
+                string wsUrl = preferredWingBase.Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase).TrimEnd('/') + "/ws/wing";
+                string fp = _certificate?.GetCertHashString(HashAlgorithmName.SHA256) ?? "";
+                _wingSync?.SetHostEndpointInfo(wsUrl, fp);
+            }
             StartRadioSpectrumTimer();
             StatusMessage = $"Activo en puerto {port}";
             ServerStatusChanged?.Invoke();
@@ -697,27 +904,35 @@ public partial class WebServerService : IDisposable
     private async Task StopCoreAsync()
     {
         StopRadioSpectrumTimer();
+        _wingSync?.SetHostEndpointInfo("", "");
         IsRunning = false;
         var appToStop = Interlocked.Exchange(ref _app, null);
-        if (appToStop is null && _sockets.IsEmpty && _cts is null)
+        if (appToStop is null && _sockets.IsEmpty && _hardwareSockets.IsEmpty && _cts is null)
             return;
 
         try
         {
             // Close active WebSockets cleanly before cancelling _cts so CloseOutputAsync can finish the handshake.
             var snapshot = _sockets.ToArray();
-            if (snapshot.Length > 0)
+            var hwSnapshot = _hardwareSockets.ToArray();
+            if (snapshot.Length > 0 || hwSnapshot.Length > 0)
             {
-                var closeTasks = new List<Task>(snapshot.Length);
+                var closeTasks = new List<Task>(snapshot.Length + hwSnapshot.Length);
                 foreach (var (id, _) in snapshot)
                 {
                     if (_sockets.TryRemove(id, out var removed))
                         closeTasks.Add(CloseClientSafelyAsync(removed, WebSocketCloseStatus.NormalClosure, "Server stopping"));
                 }
+                foreach (var (id, _) in hwSnapshot)
+                {
+                    if (_hardwareSockets.TryRemove(id, out var removedHw))
+                        closeTasks.Add(CloseClientSafelyAsync(removedHw, WebSocketCloseStatus.NormalClosure, "Server stopping"));
+                }
                 try { await Task.WhenAll(closeTasks); } catch { }
             }
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             Volatile.Write(ref _lastBroadcastBytes, null);
+            Volatile.Write(ref _lastHardwareBroadcastBytes, null);
         }
         catch
         {
@@ -813,6 +1028,8 @@ public partial class WebServerService : IDisposable
         StopRadioSpectrumTimer();
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _bindingsService.BindingsUpdated -= OnBindingsUpdated;
+        _inputSimulator.MacroRunningChanged -= OnMacroRunningChanged;
+        _aiCopilot.MetricsChanged -= OnBroadcastRequested;
         _alertService.AlertsChanged -= OnBroadcastRequested;
         _spanshSystemDataService.StateChanged -= OnSpanshStateChanged;
         _configService.ConfigChanged -= OnConfigChanged;
@@ -820,6 +1037,27 @@ public partial class WebServerService : IDisposable
         _galnetService.ArticlesUpdated -= OnBroadcastRequested;
         if (_galpedia is not null)
             _galpedia.EntryUpdated -= OnBroadcastRequested;
+        if (_spanshFactionsDump is not null)
+            _spanshFactionsDump.StatusChanged -= OnSpanshFactionsStatusChanged;
+        if (_commanderLogbook is not null)
+            _commanderLogbook.EntriesChanged -= OnBroadcastRequested;
+        if (_screenshotManager is not null)
+            _screenshotManager.ScreenshotProcessed -= OnScreenshotProcessed;
+        if (_ravenColonial is not null)
+            _ravenColonial.StatusChanged -= OnBroadcastRequested;
+        if (_tacticalEncounters is not null)
+            _tacticalEncounters.EncountersChanged -= OnBroadcastRequested;
+        if (_sessionLedger is not null)
+            _sessionLedger.LedgerUpdated -= OnBroadcastRequested;
+        if (_flightRecorder is not null)
+            _flightRecorder.StatusChanged -= OnBroadcastRequested;
+        if (_declarativePlugins is not null)
+            _declarativePlugins.PluginsChanged -= OnBroadcastRequested;
+        if (_powerplayTactical is not null)
+            _powerplayTactical.SnapshotUpdated -= OnPowerplaySnapshotUpdated;
+        if (_wingSync is not null)
+            _wingSync.SnapshotUpdated -= OnWingSyncSnapshotUpdated;
+        _wingSync?.SetHostEndpointInfo("", "");
         if (_eliteBgsWatchlist is not null)
             _eliteBgsWatchlist.WatchlistUpdated -= OnBgsWatchlistUpdated;
         if (_edastroCanonn is not null)
@@ -850,6 +1088,14 @@ public partial class WebServerService : IDisposable
                 {
                     removed.CompleteOutbound();
                     try { removed.Socket.Abort(); } catch { }
+                }
+            }
+            foreach (var (id, _) in _hardwareSockets.ToArray())
+            {
+                if (_hardwareSockets.TryRemove(id, out var removedHw))
+                {
+                    removedHw.CompleteOutbound();
+                    try { removedHw.Socket.Abort(); } catch { }
                 }
             }
             var appToDispose = Interlocked.Exchange(ref _app, null);

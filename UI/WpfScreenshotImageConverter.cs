@@ -1,0 +1,99 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        UI/WpfScreenshotImageConverter.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: WPF/WIC image converter for transforming Elite Dangerous BMP screenshots
+//              into PNG or JPEG with embedded telemetry metadata without System.Drawing.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Globalization;
+using System.IO;
+using System.Windows.Media.Imaging;
+using HUDnopy.Services;
+
+namespace HUDnopy.UI;
+
+/// <summary>
+/// Converts Elite Dangerous BMP screenshots to PNG or JPEG using native WPF/WIC encoders.
+/// </summary>
+public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
+{
+    /// <inheritdoc/>
+    public bool ConvertBmp(
+        string sourceBmpPath,
+        string targetPath,
+        string format,
+        int jpegQuality,
+        ScreenshotMetadata metadata,
+        out string errorMessage)
+    {
+        errorMessage = "";
+        try
+        {
+            BitmapSource decodedFrame;
+            using (var srcStream = new FileStream(sourceBmpPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var decoder = BitmapDecoder.Create(srcStream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                if (decoder.Frames.Count == 0)
+                {
+                    errorMessage = "Source BMP contains no image frames.";
+                    return false;
+                }
+                decodedFrame = decoder.Frames[0];
+                decodedFrame.Freeze();
+            }
+
+            bool isJpg = string.Equals(format, "jpg", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(format, "jpeg", StringComparison.OrdinalIgnoreCase);
+
+            string comment = BuildMetadataComment(metadata);
+            BitmapMetadata? meta = null;
+            try
+            {
+                meta = new BitmapMetadata(isJpg ? "jpg" : "png");
+                if (isJpg)
+                {
+                    meta.Comment = comment;
+                    meta.ApplicationName = "HUDnopy";
+                }
+                else
+                {
+                    meta.SetQuery("/tEXt/{str=Description}", comment);
+                    meta.SetQuery("/tEXt/{str=Software}", "HUDnopy");
+                }
+            }
+            catch
+            {
+                meta = null;
+            }
+
+            BitmapEncoder encoder = isJpg
+                ? new JpegBitmapEncoder { QualityLevel = Math.Clamp(jpegQuality, 50, 100) }
+                : new PngBitmapEncoder();
+
+            encoder.Frames.Add(BitmapFrame.Create(decodedFrame, thumbnail: null, metadata: meta, colorContexts: null));
+
+            using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            encoder.Save(outStream);
+            outStream.Flush(flushToDisk: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            return false;
+        }
+    }
+
+    private static string BuildMetadataComment(ScreenshotMetadata m)
+    {
+        string coords = m.Latitude.HasValue && m.Longitude.HasValue
+            ? $" ({m.Latitude.Value.ToString("0.000", CultureInfo.InvariantCulture)}, {m.Longitude.Value.ToString("0.000", CultureInfo.InvariantCulture)})"
+            : "";
+        string body = string.IsNullOrWhiteSpace(m.BodyName) ? "" : $" | Body: {m.BodyName}";
+        return $"CMDR {m.CommanderName} | Ship: {m.ShipName} | System: {m.SystemName}{body}{coords} | UTC: {m.TimestampUtc:yyyy-MM-dd HH:mm:ss}";
+    }
+}

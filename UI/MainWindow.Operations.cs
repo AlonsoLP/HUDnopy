@@ -152,6 +152,30 @@ public partial class MainWindow
             ? $"{asteroid.Timestamp} · {asteroid.SummaryDisplay} ({asteroid.Remaining.ToString("0.#", culture)}%)"
             : text["prospectorWaiting"];
 
+        if (TxtProspectorVerdict is not null)
+        {
+            if (s.LastProspectedAsteroid is { } ast)
+            {
+                var eval = MiningProspectorEvaluator.Evaluate(ast, _configService.Current);
+                string badge = eval.VerdictCode switch
+                {
+                    "CORE" => $"★ CORE: {eval.MatchedCore}",
+                    "JACKPOT" => $"★ {string.Join(" · ", eval.MaterialMatches.Select(m => $"{m.DisplayName} {m.Proportion:0.#}% >= {m.Threshold}%"))}",
+                    "DEPLETED" => "DEPLETED",
+                    _ => "SKIP"
+                };
+                TxtProspectorVerdict.Text = badge;
+                TxtProspectorVerdict.SetResourceReference(
+                    TextBlock.ForegroundProperty,
+                    eval.IsJackpot ? "HudAccentBrush" : (eval.IsDepleted ? "HudDangerBrush" : "HudMutedBrush"));
+                TxtProspectorVerdict.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TxtProspectorVerdict.Visibility = Visibility.Collapsed;
+            }
+        }
+
         var session = s.MiningSession;
         int nonLimpetCargo = Math.Max(0, s.CargoUsed - s.LimpetCount);
         int cargoFillPct = s.CargoCapacity > 0
@@ -172,10 +196,12 @@ public partial class MainWindow
     private void BtnSaveMiningFilter_Click(object sender, RoutedEventArgs e)
     {
         _configService.Current.MiningTargetMinerals = TxtMiningTargets.Text.Trim();
+        _configService.Current.MiningTargetCores = TxtMiningTargetCores?.Text.Trim() ?? "";
         if (int.TryParse(TxtMiningMinPercent.Text.Trim(), out int pct))
             _configService.Current.MiningMinPercent = Math.Clamp(pct, 1, 100);
         TxtMiningMinPercent.Text = _configService.Current.MiningMinPercent.ToString();
         TrySaveConfig("Mining Filter");
+        UpdateMiningUi(_fileWatcher.State);
         SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["miningFilterSaved"]);
     }
 
@@ -223,10 +249,30 @@ public partial class MainWindow
                     vitals += $" · {string.Format(culture, flight["targetSubsystem"], t.Subsystem, subHealth)}";
                 }
                 TxtTargetVitals.Text = vitals;
+
+                if (TxtTargetTacticalBadge is not null)
+                {
+                    var badges = new List<string>();
+                    if (t.IsMassacreTarget)
+                        badges.Add("🎯 MASSACRE TARGET");
+                    if (!string.IsNullOrWhiteSpace(t.PilotName) && _tacticalEncounters.Lookup(t.PilotName) is { } rec)
+                    {
+                        if (!string.IsNullOrWhiteSpace(rec.WatchlistTag))
+                            badges.Add($"🏷 {rec.WatchlistTag.ToUpper(culture)}");
+                        if (rec.InterdictionsByPilot > 0)
+                            badges.Add($"⚠ INTERDICTOR ×{rec.InterdictionsByPilot}");
+                        if (rec.TimesSeen > 1)
+                            badges.Add($"👁 ×{rec.TimesSeen}");
+                    }
+                    TxtTargetTacticalBadge.Text = string.Join("  ·  ", badges);
+                    TxtTargetTacticalBadge.Visibility = badges.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                }
             }
             else
             {
                 TargetShipCard.Visibility = Visibility.Collapsed;
+                if (TxtTargetTacticalBadge is not null)
+                    TxtTargetTacticalBadge.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -276,6 +322,76 @@ public partial class MainWindow
     private void BtnResetCombatSession_Click(object sender, RoutedEventArgs e)
     {
         _fileWatcher.ResetCombatSession();
+    }
+
+    private async void BtnPipPreset_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("PIP Preset", async () =>
+        {
+            if (sender is not FrameworkElement { Tag: string preset } || string.IsNullOrWhiteSpace(preset))
+                return;
+
+            string[] seq = PipAdvisorEngine.GetPresetSequence(preset);
+            foreach (string step in seq)
+            {
+                await _inputSimulator.ExecuteActionAsync(step);
+                await Task.Delay(55);
+            }
+            SetStatusBarMessage($"⚡ PIP: {preset}");
+        });
+
+    private void RefreshTacticalEncountersUi()
+    {
+        if (GridTacticalEncounters is null)
+            return;
+        GridTacticalEncounters.ItemsSource = _tacticalEncounters.GetRecent(30);
+    }
+
+    private void GridTacticalEncounters_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (GridTacticalEncounters?.SelectedItem is not TacticalEncounterRecord rec)
+            return;
+        if (TxtWatchlistPilot is not null)
+            TxtWatchlistPilot.Text = rec.PilotName;
+        if (TxtWatchlistNotes is not null)
+            TxtWatchlistNotes.Text = rec.WatchlistNotes;
+        if (CmbWatchlistTag is not null)
+        {
+            foreach (var item in CmbWatchlistTag.Items.OfType<ComboBoxItem>())
+            {
+                if (string.Equals(item.Content?.ToString() ?? "", rec.WatchlistTag ?? "", StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbWatchlistTag.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void BtnSaveWatchlistTag_Click(object sender, RoutedEventArgs e)
+    {
+        string pilot = TxtWatchlistPilot?.Text.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(pilot))
+            return;
+        string tag = (CmbWatchlistTag?.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
+        string notes = TxtWatchlistNotes?.Text.Trim() ?? "";
+        if (_tacticalEncounters.SetWatchlistTag(pilot, tag, notes))
+        {
+            RefreshTacticalEncountersUi();
+            SetStatusBarMessage($"🏷 Watchlist updated: {pilot} [{(string.IsNullOrEmpty(tag) ? "cleared" : tag)}]");
+        }
+    }
+
+    private void BtnExportEncountersCsv_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = $"hudnopy-tactical-encounters-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+            Filter = "CSV (*.csv)|*.csv"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+        File.WriteAllText(dlg.FileName, _tacticalEncounters.ExportCsv(), System.Text.Encoding.UTF8);
+        SetStatusBarMessage($"⬇ Exported CSV: {Path.GetFileName(dlg.FileName)}");
     }
 
     private async void ChkAutoContextDeck_Click(object sender, RoutedEventArgs e) =>
@@ -672,6 +788,72 @@ public partial class MainWindow
                 ViewInventory.BtnWishlistFindTrader.IsEnabled = true;
             }
         });
+
+    private ShoppingTripPlan? _lastShoppingTripPlan;
+
+    internal async void BtnPlanShoppingTrip_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Plan Shopping Trip", async () =>
+        {
+            var fl = FlightTranslations.ForLanguage(_uiLanguage);
+            var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            List<string> blueprintIds;
+            lock (ConfigService.StateSyncRoot)
+                blueprintIds = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? [];
+
+            ViewInventory.BtnPlanShoppingTrip.IsEnabled = false;
+            try
+            {
+                var plan = await EngineeringShoppingPlannerService.PlanShoppingTripAsync(
+                    blueprintIds,
+                    _fileWatcher.State,
+                    _spanshSystemDataService,
+                    _windowLifetimeCts.Token);
+                _lastShoppingTripPlan = plan;
+
+                var summaryParts = new List<string> { plan.SummaryText };
+                if (!string.IsNullOrWhiteSpace(plan.OdysseyWarning))
+                    summaryParts.Add($"⚠ {plan.OdysseyWarning}");
+                if (!string.IsNullOrWhiteSpace(plan.SpanshSkippedWarning))
+                    summaryParts.Add($"ℹ {plan.SpanshSkippedWarning}");
+
+                ViewInventory.TxtShoppingTripSummary.Text = string.Join(" · ", summaryParts);
+                ViewInventory.TxtShoppingTripSummary.Visibility = Visibility.Visible;
+
+                if (plan.Success && plan.Stops.Count > 0)
+                {
+                    ViewInventory.GridShoppingTripStops.ItemsSource = plan.Stops;
+                    ViewInventory.GridShoppingTripStops.Visibility = Visibility.Visible;
+                    ViewInventory.BtnLoadShoppingTripRoute.Visibility = Visibility.Visible;
+                    SetStatusBarMessage($"✓ {plan.SummaryText}");
+                }
+                else
+                {
+                    ViewInventory.GridShoppingTripStops.ItemsSource = null;
+                    ViewInventory.GridShoppingTripStops.Visibility = Visibility.Collapsed;
+                    ViewInventory.BtnLoadShoppingTripRoute.Visibility = Visibility.Collapsed;
+                    SetStatusBarMessage($"⚠ {(string.IsNullOrWhiteSpace(plan.SummaryText) ? ops["shoppingTripEmpty"] : plan.SummaryText)}");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled during shutdown
+            }
+            finally
+            {
+                ViewInventory.BtnPlanShoppingTrip.IsEnabled = true;
+            }
+        });
+
+    internal void BtnLoadShoppingTripRoute_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastShoppingTripPlan is not { Success: true, Waypoints.Count: > 0 } plan)
+            return;
+        ApplySpanshRouteWaypoints(plan.Waypoints);
+        SwitchView(2);
+        var routeBtn = SectionNavigationItems.Children.OfType<System.Windows.Controls.Button>()
+            .FirstOrDefault(b => ReferenceEquals(b.Tag, ViewNavigation.NavigationRouteSection));
+        routeBtn?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    }
 
     internal void SurfaceTarget_TextChanged(object sender, TextChangedEventArgs e) =>
         UpdateSurfaceGuidance(_fileWatcher.State);
@@ -1563,7 +1745,8 @@ public partial class MainWindow
             ApplyProfileFilter();
         else if (ReferenceEquals(sender, ViewInventory.TxtMarketSearch))
             DebounceSearch(ApplyMarketFilter);
-        else if (ReferenceEquals(sender, ViewInventory.CmbMarketCategory))
+        else if (ReferenceEquals(sender, ViewInventory.CmbMarketCategory) ||
+                 ReferenceEquals(sender, ViewInventory.ChkMarketColonisationOnly))
             ApplyMarketFilter();
         else
             ApplyTableFilters();
@@ -1587,10 +1770,12 @@ public partial class MainWindow
         string format = OperationsTranslations.ForLanguage(_uiLanguage)["filterCount"];
         string search = ViewInventory.TxtMarketSearch.Text.Trim();
         string category = ViewInventory.CmbMarketCategory.SelectedValue as string ?? "";
+        bool colonisationOnly = ViewInventory.ChkMarketColonisationOnly?.IsChecked == true;
         var view = System.Windows.Data.CollectionViewSource.GetDefaultView(ViewInventory.GridMarket.ItemsSource);
         view.Filter = item => item is MarketCommodityItem commodity &&
             (search.Length == 0 || Contains(commodity.DisplayName, search) || Contains(commodity.Name, search)) &&
-            (category.Length == 0 || MarketCategoryKey(commodity) == category);
+            (category.Length == 0 || MarketCategoryKey(commodity) == category) &&
+            (!colonisationOnly || commodity.ColonisationNeeded > 0);
         ViewInventory.TxtMarketFilterStatus.Text = string.Format(UiCulture, format, ViewInventory.GridMarket.Items.Count, market.Count());
     }
 
@@ -1835,6 +2020,33 @@ public partial class MainWindow
         ApplyCustomAccentHex(primary, secondary);
     }
 
+    internal void BtnApplyGameHudTheme_Click(object sender, RoutedEventArgs e)
+    {
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
+        if (GameHudThemeImportService.IsEdhmInstalled())
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                st["applyGameHudEdhmWarning"],
+                st["applyGameHudConfirmTitle"],
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+        }
+
+        string accent = _configService.Current.ThemeAccentHex;
+        bool ok = GameHudThemeImportService.TryApplyThemeToGameXml(accent, out string msg, out _);
+        SetStatusBarMessage(ok ? $"✓ {msg} · {st["applyGameHudRestartNotice"]}" : $"⚠ {msg}");
+    }
+
+    internal void BtnRestoreGameHudTheme_Click(object sender, RoutedEventArgs e)
+    {
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
+        bool ok = GameHudThemeImportService.TryRestoreGameXmlBackup(out string msg);
+        SetStatusBarMessage(ok ? $"✓ {msg} · {st["applyGameHudRestartNotice"]}" : $"⚠ {msg}");
+    }
+
     internal void BtnToggleSystemMap_Click(object sender, RoutedEventArgs e)
     {
         if (ViewNavigation.SystemMapControl is null || ViewNavigation.BtnToggleSystemMap is null)
@@ -1843,6 +2055,23 @@ public partial class MainWindow
         ViewNavigation.SystemMapControl.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
         string label = FlightTranslations.ForLanguage(_uiLanguage)["systemMapBtn"];
         ViewNavigation.BtnToggleSystemMap.Content = visible ? $"{label}  ▾" : $"{label}  ▴";
+    }
+
+    internal void BtnSystemMapMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.SystemMapControl is null || ViewNavigation.BtnSystemMapMode is null)
+            return;
+        bool nextOrrery = !ViewNavigation.SystemMapControl.IsOrreryMode;
+        ViewNavigation.SystemMapControl.SetDisplayMode(nextOrrery);
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        ViewNavigation.BtnSystemMapMode.Content = fl[nextOrrery ? "systemMapModeSchematic" : "systemMapModeOrrery"];
+    }
+
+    internal void BtnSystemMapFilter_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.SystemMapControl is null || sender is not System.Windows.Controls.Button { Tag: string filterKey })
+            return;
+        ViewNavigation.SystemMapControl.SetFilter(filterKey);
     }
 
     private void OnSystemMapBodySelected(ExplorationBodyItem body)

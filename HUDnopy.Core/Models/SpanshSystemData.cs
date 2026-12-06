@@ -33,6 +33,12 @@ public sealed class SpanshSystemSnapshot
     public string Name { get; set; } = "";
     public int BodyCount { get; set; }
     public int StationCount { get; set; }
+    public string Allegiance { get; set; } = "";
+    public string Government { get; set; } = "";
+    public string Economy { get; set; } = "";
+    public string Security { get; set; } = "";
+    public long Population { get; set; }
+    public string PowerInfo { get; set; } = "";
     public DateTimeOffset FetchedAtUtc { get; set; }
     public List<SpanshBodySummary> Bodies { get; set; } = new();
     public List<SpanshStationSummary> Stations { get; set; } = new();

@@ -74,6 +74,306 @@ export function initAvionicsListeners() {
 document.getElementById('webTargetLat')?.addEventListener('input', () => updateWebSurfaceGuidance());
 document.getElementById('webTargetLon')?.addEventListener('input', () => updateWebSurfaceGuidance());
 
+const routeCanvas = document.getElementById('webRouteStarMapCanvas');
+if (routeCanvas) {
+  let dragPt = null;
+  routeCanvas.addEventListener('pointerdown', e => {
+    dragPt = { x: e.clientX, y: e.clientY };
+    routeCanvas.setPointerCapture?.(e.pointerId);
+  });
+  routeCanvas.addEventListener('pointermove', e => {
+    if (!dragPt) return;
+    state.routeMapYaw += (e.clientX - dragPt.x) * 0.012;
+    state.routeMapPitch = Math.max(-1.35, Math.min(1.35, state.routeMapPitch + (e.clientY - dragPt.y) * 0.012));
+    dragPt = { x: e.clientX, y: e.clientY };
+    renderWebRouteStarMap(state.lastPayload);
+  });
+  const endDrag = () => { dragPt = null; };
+  routeCanvas.addEventListener('pointerup', endDrag);
+  routeCanvas.addEventListener('pointercancel', endDrag);
+}
+
+loadWebSurfaceSites();
+
+}
+
+export async function loadWebSurfaceSites() {
+  try {
+    const resp = await fetch('/api/surface/tactical-sites');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const sites = Array.isArray(data.sites) ? data.sites : [];
+    state.surfaceSites = sites;
+    const sel = document.getElementById('webSurfaceSiteSelect');
+    if (sel && sites.length > 0) {
+      sel.replaceChildren();
+      for (const s of sites) {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.name;
+        sel.appendChild(opt);
+      }
+      state.surfaceSiteSelectedId = data.recommendedId || sites[0].id;
+      sel.value = state.surfaceSiteSelectedId;
+    }
+    renderWebSurfaceSiteMap();
+  } catch { /* offline */ }
+}
+
+export function selectWebSurfaceSite(siteId) {
+  state.surfaceSiteSelectedId = siteId || '';
+  state.surfaceSiteDoneNodes = new Set();
+  renderWebSurfaceSiteMap();
+}
+
+export function resetWebSurfaceSiteChecklist() {
+  state.surfaceSiteDoneNodes = new Set();
+  renderWebSurfaceSiteMap();
+}
+
+export function renderWebSurfaceSiteMap() {
+  const svg = document.getElementById('webSurfaceSiteSvg');
+  const sumEl = document.getElementById('webSurfaceSiteSummary');
+  const chkEl = document.getElementById('webSurfaceSiteChecklist');
+  if (!svg) return;
+  const site = (state.surfaceSites || []).find(s => s.id === state.surfaceSiteSelectedId) || (state.surfaceSites || [])[0];
+  if (!site) return;
+  if (sumEl) sumEl.textContent = site.summary || '';
+  if (chkEl) chkEl.textContent = Array.isArray(site.checklistSteps) ? site.checklistSteps.join('\n') : '';
+
+  const ns = 'http://www.w3.org/2000/svg';
+  svg.replaceChildren();
+  const rect = document.createElementNS(ns, 'rect');
+  rect.setAttribute('x', '10'); rect.setAttribute('y', '10');
+  rect.setAttribute('width', '340'); rect.setAttribute('height', '170');
+  rect.setAttribute('rx', '6'); rect.setAttribute('fill', 'none');
+  rect.setAttribute('stroke', 'rgba(255,255,255,0.14)');
+  svg.appendChild(rect);
+
+  const kindColor = k => ({
+    pylon: '#38BDF8',
+    obelisk: '#A855F7',
+    relic: '#FACC15',
+    terminal: '#FFFFFF',
+    'building-pwr': '#F97316',
+    'building-cmd': '#EF4444',
+    'building-sec': '#EAB308',
+    'building-loot': '#2DD4BF'
+  }[k] || '#38BDF8');
+
+  for (const node of (site.nodes || [])) {
+    const px = 20 + ((Number(node.x) || 50) / 100) * 320;
+    const py = 20 + ((Number(node.y) || 50) / 100) * 150;
+    const done = state.surfaceSiteDoneNodes.has(node.id);
+    const col = done ? '#22C55E' : kindColor(node.kind);
+
+    const g = document.createElementNS(ns, 'g');
+    g.setAttribute('cursor', 'pointer');
+    const box = document.createElementNS(ns, 'rect');
+    box.setAttribute('x', String(px - 22));
+    box.setAttribute('y', String(py - 12));
+    box.setAttribute('width', '44');
+    box.setAttribute('height', '24');
+    box.setAttribute('rx', node.kind === 'pylon' || node.kind === 'terminal' ? '12' : '4');
+    box.setAttribute('fill', '#080B10');
+    box.setAttribute('stroke', col);
+    box.setAttribute('stroke-width', done ? '2.2' : '1.4');
+    g.appendChild(box);
+
+    const txt = document.createElementNS(ns, 'text');
+    txt.setAttribute('x', String(px));
+    txt.setAttribute('y', String(py + 4));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('fill', done ? '#22C55E' : '#F1F5F9');
+    txt.setAttribute('font-size', '10');
+    txt.setAttribute('font-family', 'Consolas, monospace');
+    txt.setAttribute('font-weight', 'bold');
+    txt.textContent = done ? `✓ ${node.label}` : node.label;
+    g.appendChild(txt);
+
+    const tip = document.createElementNS(ns, 'title');
+    tip.textContent = node.details || node.label;
+    g.appendChild(tip);
+
+    const hit = document.createElementNS(ns, 'circle');
+    hit.setAttribute('cx', String(px));
+    hit.setAttribute('cy', String(py));
+    hit.setAttribute('r', '20');
+    hit.setAttribute('fill', 'transparent');
+    g.appendChild(hit);
+
+    g.addEventListener('click', () => {
+      if (state.surfaceSiteDoneNodes.has(node.id)) state.surfaceSiteDoneNodes.delete(node.id);
+      else state.surfaceSiteDoneNodes.add(node.id);
+      renderWebSurfaceSiteMap();
+    });
+    svg.appendChild(g);
+  }
+}
+
+export function controlWebRouteStarMap(action) {
+  if (action === 'route-map-mode') {
+    state.routeMapSource = state.routeMapSource === 'spansh' ? 'nav' : 'spansh';
+    const btn = document.getElementById('btnWebRouteMapMode');
+    const fl = state.flightTranslations || {};
+    if (btn) btn.textContent = state.routeMapSource === 'spansh' ? (fl.routeMapSourceSpansh || '🧭 Spansh') : (fl.routeMapSourceNav || '🛰 NavRoute');
+  } else if (action === 'route-map-zoom-in') {
+    state.routeMapZoom = Math.min(3.5, state.routeMapZoom * 1.25);
+  } else if (action === 'route-map-zoom-out') {
+    state.routeMapZoom = Math.max(0.5, state.routeMapZoom / 1.25);
+  } else if (action === 'route-map-reset') {
+    state.routeMapYaw = 0.55;
+    state.routeMapPitch = 0.35;
+    state.routeMapZoom = 1.0;
+  }
+  renderWebRouteStarMap(state.lastPayload);
+}
+
+export function renderWebRouteStarMap(payload) {
+  const canvas = document.getElementById('webRouteStarMapCanvas');
+  const metaEl = document.getElementById('webRouteStarMapMeta');
+  if (!canvas || !payload || !payload.state) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const s = payload.state;
+  const navRoute = Array.isArray(s.NavRoute) ? s.NavRoute : [];
+  const spanshRoute = Array.isArray(payload.activeSpanshRoute) ? payload.activeSpanshRoute : [];
+  const trail = Array.isArray(s.RecentVisitedSystems) ? s.RecentVisitedSystems : [];
+  const dssa = Array.isArray(s.NearestDssaCarriers) ? s.NearestDssaCarriers.slice(0, 5) : [];
+
+  const points = [];
+  const routePts = [];
+  const trailPts = [];
+  let dryStreak = 0;
+  let maxDryStreak = 0;
+
+  if (state.routeMapSource === 'spansh') {
+    for (const wp of spanshRoute) {
+      if (typeof wp.x !== 'number' || typeof wp.y !== 'number' || typeof wp.z !== 'number') continue;
+      const pt = { x: wp.x, y: wp.y, z: wp.z, kind: wp.isNeutron ? 'neutron' : 'other', cur: (wp.systemName || '').toLowerCase() === (s.CurrentSystem || '').toLowerCase() };
+      routePts.push(pt);
+      points.push(pt);
+    }
+  } else {
+    for (const wp of navRoute) {
+      if (typeof wp.X !== 'number' || typeof wp.Y !== 'number' || typeof wp.Z !== 'number') continue;
+      const isNeutron = String(wp.StarClass || '').toUpperCase() === 'N';
+      const kind = isNeutron ? 'neutron' : wp.IsFuelStar ? 'scoop' : 'dry';
+      if (!isNeutron && !wp.IsFuelStar) {
+        dryStreak++;
+        if (dryStreak > maxDryStreak) maxDryStreak = dryStreak;
+      } else {
+        dryStreak = 0;
+      }
+      const pt = { x: wp.X, y: wp.Y, z: wp.Z, kind, cur: !!wp.IsCurrentSystem };
+      routePts.push(pt);
+      points.push(pt);
+    }
+  }
+
+  for (const v of trail) {
+    if (typeof v.X !== 'number' || typeof v.Y !== 'number' || typeof v.Z !== 'number') continue;
+    const pt = { x: v.X, y: v.Y, z: v.Z, kind: 'trail', cur: false };
+    trailPts.push(pt);
+    points.push(pt);
+  }
+  for (const d of dssa) {
+    if (typeof d.X !== 'number' || typeof d.Y !== 'number' || typeof d.Z !== 'number') continue;
+    points.push({ x: d.X, y: d.Y, z: d.Z, kind: 'dssa', cur: false });
+  }
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (points.length === 0) {
+    if (metaEl) metaEl.textContent = '';
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '12px Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('No 3D star coordinates yet', w / 2, h / 2);
+    return;
+  }
+
+  if (metaEl) {
+    const src = state.routeMapSource === 'spansh' ? 'Spansh' : 'NavRoute';
+    const warn = maxDryStreak >= 2 ? `  ·  ⚠ ${maxDryStreak}× No-Scoop` : '';
+    metaEl.textContent = `${src}: ${routePts.length} · Trail: ${trailPts.length} · DSSA: ${dssa.length}${warn}`;
+  }
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+    if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
+  }
+  const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+  const span = Math.max(10, maxX - minX, maxY - minY, maxZ - minZ);
+  const scale = (Math.min(w, h) * 0.72 / span) * state.routeMapZoom;
+  const cosY = Math.cos(state.routeMapYaw), sinY = Math.sin(state.routeMapYaw);
+  const cosP = Math.cos(state.routeMapPitch), sinP = Math.sin(state.routeMapPitch);
+
+  const proj = p => {
+    const dx = p.x - cx, dy = p.y - cy, dz = p.z - cz;
+    const rx = dx * cosY - dz * sinY;
+    const rz1 = dx * sinY + dz * cosY;
+    const ry = dy * cosP - rz1 * sinP;
+    const rz = dy * sinP + rz1 * cosP;
+    return { px: w * 0.5 + rx * scale, py: h * 0.5 - ry * scale, depth: rz };
+  };
+
+  if (trailPts.length >= 2) {
+    ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    trailPts.forEach((p, idx) => {
+      const q = proj(p);
+      if (idx === 0) ctx.moveTo(q.px, q.py);
+      else ctx.lineTo(q.px, q.py);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if (routePts.length >= 2) {
+    ctx.strokeStyle = 'rgba(56,189,248,0.65)';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    routePts.forEach((p, idx) => {
+      const q = proj(p);
+      if (idx === 0) ctx.moveTo(q.px, q.py);
+      else ctx.lineTo(q.px, q.py);
+    });
+    ctx.stroke();
+  }
+
+  const ordered = points.map(p => ({ p, q: proj(p) })).sort((a, b) => a.q.depth - b.q.depth);
+  for (const { p, q } of ordered) {
+    if (p.kind === 'dssa') {
+      ctx.fillStyle = '#FBBF24';
+      ctx.beginPath();
+      ctx.moveTo(q.px, q.py - 4.5);
+      ctx.lineTo(q.px + 4.5, q.py);
+      ctx.lineTo(q.px, q.py + 4.5);
+      ctx.lineTo(q.px - 4.5, q.py);
+      ctx.closePath();
+      ctx.fill();
+      continue;
+    }
+    const r = p.cur ? 5 : p.kind === 'trail' ? 2.5 : 3.8;
+    ctx.fillStyle = p.kind === 'neutron' ? '#38BDF8' : p.kind === 'scoop' ? '#22C55E' : p.kind === 'dry' ? '#EF4444' : p.kind === 'trail' ? '#94A3B8' : '#CBD5E1';
+    ctx.beginPath();
+    ctx.arc(q.px, q.py, r, 0, Math.PI * 2);
+    ctx.fill();
+    if (p.cur) {
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(q.px, q.py, r + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
 }
 
 export function targetWebLastExoSample() {
@@ -560,6 +860,32 @@ export function toggleWebSystemMap() {
     : `${curText.trim()}  ${isNowHidden ? '▾' : '▴'}`;
 }
 
+export function toggleWebSystemMapMode() {
+  state.systemMapMode = state.systemMapMode === 'orrery' ? 'schematic' : 'orrery';
+  const btn = document.getElementById('btnWebSystemMapMode');
+  const fl = state.flightTranslations || {};
+  if (btn) btn.textContent = state.systemMapMode === 'orrery' ? (fl.systemMapModeSchematic || '🗺 Schematic') : (fl.systemMapModeOrrery || '🪐 Orrery 2D');
+  state.lastWebSystemMapSig = '';
+  renderWebSystemMap(state.lastPayload?.systemMap);
+}
+
+export function setWebSystemMapFilter(filterKey) {
+  state.systemMapFilter = (filterKey || 'all').toLowerCase();
+  state.lastWebSystemMapSig = '';
+  renderWebSystemMap(state.lastPayload?.systemMap);
+}
+
+function matchesWebSystemMapFilter(n, filterKey) {
+  if (!filterKey || filterKey === 'all') return true;
+  if (filterKey === 'bio') return !!n.hasBioHalo;
+  if (filterKey === 'geo') return !!n.hasGeoSignals;
+  if (filterKey === 'tf') return !!n.isTerraformable || !!n.isEarthLike;
+  if (filterKey === 'pristine') return !!n.isPristineRing;
+  if (filterKey === 'stations') return (n.stationCount || 0) > 0;
+  if (filterKey === 'highg') return !!n.isHighGravity;
+  return true;
+}
+
 export function renderWebSystemMap(mapData) {
   const sec = document.getElementById('webSystemMapSection');
   const svg = document.getElementById('webSystemMapSvg');
@@ -573,14 +899,12 @@ export function renderWebSystemMap(mapData) {
   }
 
   sec.hidden = false;
-  const sig = `${mapData.width}x${mapData.height}|s${(mapData.spineLines || []).length}|b${(mapData.brackets || []).length}|m${(mapData.moonBrackets || []).length}|` +
-    nodes.map(n => `${n.x},${n.y},${n.radiusPx}:${n.bodyName || ''}:${n.shortLabel || ''}:${n.bodyType || ''}:${n.starType || ''}:${n.fillHex}:${n.strokeHex}:${n.atmosphereHaloHex || ''}:${n.isStar ? 1 : 0}:${n.isRootStar ? 1 : 0}:${n.isBarycentre ? 1 : 0}:${n.isAsteroidBelt ? 1 : 0}:${n.isEarthLike ? 1 : 0}:${n.isHighGravity ? 1 : 0}:${n.hasRings ? 1 : 0}:${n.stationCount || 0}:${n.stationsSummary || ''}:${n.hasBioHalo ? 1 : 0}:${n.isSpanshOnly ? 1 : 0}:${n.parentIndex ?? -1}`).join('|');
+  const sig = `${state.systemMapMode}|${state.systemMapFilter}|${mapData.width}x${mapData.height}|s${(mapData.spineLines || []).length}|b${(mapData.brackets || []).length}|m${(mapData.moonBrackets || []).length}|` +
+    nodes.map(n => `${n.x},${n.y},${n.radiusPx}:${n.bodyName || ''}:${n.shortLabel || ''}:${n.bodyType || ''}:${n.starType || ''}:${n.fillHex}:${n.strokeHex}:${n.atmosphereHaloHex || ''}:${n.isStar ? 1 : 0}:${n.isRootStar ? 1 : 0}:${n.isBarycentre ? 1 : 0}:${n.isAsteroidBelt ? 1 : 0}:${n.isEarthLike ? 1 : 0}:${n.isHighGravity ? 1 : 0}:${n.isTerraformable ? 1 : 0}:${n.hasGeoSignals ? 1 : 0}:${n.isPristineRing ? 1 : 0}:${n.hasRings ? 1 : 0}:${n.stationCount || 0}:${n.stationsSummary || ''}:${n.hasBioHalo ? 1 : 0}:${n.isSpanshOnly ? 1 : 0}:${n.parentIndex ?? -1}`).join('|');
   if (sig === state.lastWebSystemMapSig) return;
   state.lastWebSystemMapSig = sig;
 
   const ns = "http://www.w3.org/2000/svg";
-  svg.setAttribute('width', String(mapData.width || 420));
-  svg.setAttribute('height', String(mapData.height || 150));
   svg.replaceChildren();
 
   const makeEl = (tag, attrs) => {
@@ -588,6 +912,14 @@ export function renderWebSystemMap(mapData) {
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
     return el;
   };
+
+  if (state.systemMapMode === 'orrery') {
+    renderWebSystemMapOrrery(nodes, svg, makeEl);
+    return;
+  }
+
+  svg.setAttribute('width', String(mapData.width || 420));
+  svg.setAttribute('height', String(mapData.height || 150));
 
   const defs = makeEl('defs', {});
   svg.appendChild(defs);
@@ -804,6 +1136,27 @@ export function renderWebSystemMap(mapData) {
     const stInfo = n.stationsSummary ? ` — ⬡ ${n.stationsSummary}` : '';
     tip.textContent = `${n.bodyName || n.shortLabel || ''} (${n.bodyType || ''})${stInfo}`;
     g.appendChild(tip);
+    if (!matchesWebSystemMapFilter(n, state.systemMapFilter)) {
+      g.setAttribute('opacity', '0.22');
+    }
+
+    const badges = [];
+    if (n.hasGeoSignals) badges.push({ t: 'GEO', c: '#F97316' });
+    if (n.isTerraformable) badges.push({ t: 'TF', c: '#38BDF8' });
+    if (n.isPristineRing) badges.push({ t: 'PRIS', c: '#FACC15' });
+    badges.forEach((b, bi) => {
+      const bText = makeEl('text', {
+        x: n.x + (bi - (badges.length - 1) / 2) * 22,
+        y: n.y + n.radiusPx + 11,
+        'text-anchor': 'middle',
+        fill: b.c,
+        'font-size': '8.5',
+        'font-family': 'Consolas, monospace',
+        'font-weight': 'bold'
+      });
+      bText.textContent = b.t;
+      g.appendChild(bText);
+    });
 
     // Invisible 38px+ touch target around interactive celestial nodes
     g.appendChild(makeEl('circle', {
@@ -837,6 +1190,81 @@ export function renderWebSystemMap(mapData) {
     });
 
     svg.appendChild(g);
+  });
+}
+
+function renderWebSystemMapOrrery(nodes, svg, makeEl) {
+  const w = 680, h = 250;
+  svg.setAttribute('width', String(w));
+  svg.setAttribute('height', String(h));
+  const cx = w * 0.5, cy = h * 0.5;
+  const celestial = nodes.filter(n => !n.isBarycentre && !n.isAsteroidBelt);
+  const rootStar = celestial.find(n => n.isStar);
+  const planets = celestial.filter(n => !n.isStar && (n.indentLevel ?? 0) === 0);
+
+  const attachInspect = (el, n) => {
+    el.addEventListener('click', () => {
+      const tbody = document.getElementById('explorationBodiesTableBody');
+      if (!tbody) return;
+      const rows = [...tbody.querySelectorAll('tr')].filter(r => r.children.length > 1);
+      const targetFull = (n.bodyName || '').trim().toLowerCase();
+      const matchTr = rows.find(r => (r.children[0]?.textContent || '').replace(/^[└─\s]+/, '').trim().toLowerCase() === targetFull);
+      if (matchTr) openWebRowDetailFromTr(matchTr);
+    });
+  };
+
+  if (rootStar) {
+    const gStar = makeEl('g', { cursor: 'pointer' });
+    gStar.appendChild(makeEl('circle', { cx, cy, r: Math.max(10, Math.min(18, rootStar.radiusPx || 14)), fill: rootStar.fillHex || '#FFCC66', stroke: rootStar.strokeHex || '#FDBA74' }));
+    gStar.appendChild(makeEl('circle', { cx, cy, r: 20, fill: 'transparent' }));
+    attachInspect(gStar, rootStar);
+    svg.appendChild(gStar);
+  }
+
+  const maxOrbit = Math.min(w, h) * 0.44;
+  const minOrbit = 28;
+  const hasAnySma = planets.some(p => Number(p.semiMajorAxisMeters) > 0);
+  const planetPos = new Map();
+
+  planets.forEach((p, idx) => {
+    const origIdx = nodes.indexOf(p);
+    const orbitR = hasAnySma && Number(p.semiMajorAxisMeters) > 0
+      ? Math.max(minOrbit, Math.min(maxOrbit, minOrbit + (Math.log10(Math.max(1e8, p.semiMajorAxisMeters)) - 8.5) * ((maxOrbit - minOrbit) / 5.5)))
+      : minOrbit + ((idx + 1) / (planets.length + 0.5)) * (maxOrbit - minOrbit);
+    svg.appendChild(makeEl('ellipse', { cx, cy, rx: orbitR, ry: orbitR * 0.72, fill: 'none', stroke: 'rgba(226,232,240,0.28)', 'stroke-width': 0.9 }));
+
+    const angle = (typeof p.periapsisDeg === 'number' ? p.periapsisDeg : (idx * 137.5) % 360) * Math.PI / 180;
+    const px = cx + orbitR * Math.cos(angle);
+    const py = cy + orbitR * 0.72 * Math.sin(angle);
+    planetPos.set(origIdx, { px, py });
+
+    const g = makeEl('g', { cursor: 'pointer', opacity: matchesWebSystemMapFilter(p, state.systemMapFilter) ? '1' : '0.22' });
+    const r = Math.max(4.5, Math.min(11, (p.radiusPx || 8) * 0.72));
+    if (p.hasBioHalo) g.appendChild(makeEl('circle', { cx: px, cy: py, r: r + 3.5, fill: 'none', stroke: '#42D674', 'stroke-width': 1.2, 'stroke-dasharray': '3 2' }));
+    g.appendChild(makeEl('circle', { cx: px, cy: py, r, fill: p.fillHex || '#94A3B8', stroke: p.strokeHex || '#CBD5E1', 'stroke-width': p.isHighGravity ? 2 : 1.2 }));
+    const tip = makeEl('title', {});
+    tip.textContent = `${p.bodyName || p.shortLabel || ''} (${p.bodyType || ''})`;
+    g.appendChild(tip);
+    g.appendChild(makeEl('circle', { cx: px, cy: py, r: 19, fill: 'transparent' }));
+    attachInspect(g, p);
+    svg.appendChild(g);
+  });
+
+  const moonCounts = new Map();
+  celestial.filter(n => !n.isStar && (n.indentLevel ?? 0) > 0).forEach(m => {
+    const host = planetPos.get(m.parentIndex);
+    if (!host) return;
+    const ord = moonCounts.get(m.parentIndex) || 0;
+    moonCounts.set(m.parentIndex, ord + 1);
+    const ma = (ord * 72 + 25) * Math.PI / 180;
+    const mr = 14 + ord * 4.5;
+    const mx = host.px + mr * Math.cos(ma);
+    const my = host.py + mr * Math.sin(ma);
+    const gm = makeEl('g', { cursor: 'pointer', opacity: matchesWebSystemMapFilter(m, state.systemMapFilter) ? '1' : '0.22' });
+    gm.appendChild(makeEl('circle', { cx: mx, cy: my, r: 3.2, fill: m.fillHex || '#94A3B8', stroke: m.strokeHex || '#CBD5E1' }));
+    gm.appendChild(makeEl('circle', { cx: mx, cy: my, r: 19, fill: 'transparent' }));
+    attachInspect(gm, m);
+    svg.appendChild(gm);
   });
 }
 

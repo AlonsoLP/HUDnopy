@@ -45,7 +45,7 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
     /// <inheritdoc/>
     public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
     [
-        GridCargo, GridMaterials, GridEngineeringWishlist, GridEngineers,
+        GridCargo, GridMaterials, GridEngineeringWishlist, GridShoppingTripStops, GridEngineers,
         GridBackpack, GridMarket, GridSpanshTrade, GridArdentMarket,
         GridStoredModules, GridOutfitting, GridStoredShips, GridShipyard
     ];
@@ -72,6 +72,8 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
     private void BtnAddBlueprintToWishlist_Click(object sender, RoutedEventArgs e) => _host?.BtnAddBlueprintToWishlist_Click(sender, e);
     private void BtnClearWishlist_Click(object sender, RoutedEventArgs e) => _host?.BtnClearWishlist_Click(sender, e);
     private void BtnWishlistFindTrader_Click(object sender, RoutedEventArgs e) => _host?.BtnWishlistFindTrader_Click(sender, e);
+    private void BtnPlanShoppingTrip_Click(object sender, RoutedEventArgs e) => _host?.BtnPlanShoppingTrip_Click(sender, e);
+    private void BtnLoadShoppingTripRoute_Click(object sender, RoutedEventArgs e) => _host?.BtnLoadShoppingTripRoute_Click(sender, e);
     private void TxtShipLockerSearch_TextChanged(object sender, TextChangedEventArgs e) => _host?.TxtShipLockerSearch_TextChanged(sender, e);
     private void CmbOnFootLocationFilter_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host?.CmbOnFootLocationFilter_SelectionChanged(sender, e);
     private void TableFilter_Changed(object sender, EventArgs e) => _host?.TableFilter_Changed(sender, e);

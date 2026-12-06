@@ -66,7 +66,7 @@ public static class UnifiedDataMerger
             bool isLocalJournal = !string.Equals(fac.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase);
             var sources = new List<string>(3) { isLocalJournal ? "Journal" : "EDSM" };
             if (bgsMatch is not null)
-                sources.Add("EliteBGS");
+                sources.Add(string.IsNullOrWhiteSpace(bgsMatch.DataSource) ? "EliteBGS" : bgsMatch.DataSource);
 
             // Priority: Journal > EliteBGS > EDSM
             double influence = isLocalJournal
@@ -122,10 +122,10 @@ public static class UnifiedDataMerger
                     PendingStates = string.IsNullOrWhiteSpace(w.PendingStates) ? "—" : w.PendingStates,
                     UpdatedDisplay = w.UpdatedAtUtc != default
                         ? w.UpdatedAtUtc.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)
-                        : "EliteBGS",
+                        : (string.IsNullOrWhiteSpace(w.DataSource) ? "EliteBGS" : w.DataSource),
                     IsWatched = true,
                     IsInCurrentSystem = sameSystem,
-                    DataSource = "EliteBGS"
+                    DataSource = string.IsNullOrWhiteSpace(w.DataSource) ? "EliteBGS" : w.DataSource
                 });
             }
         }

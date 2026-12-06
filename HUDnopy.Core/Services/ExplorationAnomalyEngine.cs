@@ -1,0 +1,329 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/ExplorationAnomalyEngine.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Offline astronomical anomaly detector (high-G, shepherd moons, ring grazing,
+//              eccentric/inclined/fast orbits, rare stars, Helium-rich boxels) and HGE predictor.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Single astronomical anomaly or curiosity detected on a scanned body.
+/// </summary>
+public sealed record BodyAnomalyHit(
+    string Code,
+    string DisplayText,
+    bool IsCritical,
+    bool IsHeliumRichBoxel = false);
+
+/// <summary>
+/// High Grade Emissions (HGE) G5 material candidate prediction derived from jump arrival telemetry.
+/// </summary>
+public sealed record HgeCandidateResult(
+    string MaterialName,
+    string SystemState,
+    string Allegiance,
+    string SummaryText);
+
+/// <summary>
+/// Evaluates scanned bodies and system jumps against configurable Elite Observatory-style rules
+/// with zero LLM tokens and zero external network calls.
+/// </summary>
+public static class ExplorationAnomalyEngine
+{
+    private const double GravityMs2PerG = 9.80665;
+    private const double HeliumRichBoxelThresholdPercent = 29.0;
+
+    /// <summary>
+    /// Evaluates a body against all active astronomical anomaly rules.
+    /// </summary>
+    public static List<BodyAnomalyHit> EvaluateBodyAnomalies(
+        ExplorationBodyItem body,
+        IReadOnlyList<ExplorationBodyItem>? systemBodies = null,
+        AppConfig? cfg = null,
+        string language = "en-GB")
+    {
+        var hits = new List<BodyAnomalyHit>();
+        if (body is null)
+            return hits;
+
+        bool enabled = cfg?.EnableAnomalyPredictor ?? true;
+        double highGThreshold = cfg is not null && double.IsFinite(cfg.AnomalyHighGravityThresholdG)
+            ? Math.Clamp(cfg.AnomalyHighGravityThresholdG, 1.5, 10.0)
+            : 3.0;
+        double eccThreshold = cfg is not null && double.IsFinite(cfg.AnomalyEccentricityThreshold)
+            ? Math.Clamp(cfg.AnomalyEccentricityThreshold, 0.50, 0.99)
+            : 0.85;
+        bool checkShepherd = cfg?.AnomalyEnableShepherdMoons ?? true;
+        bool checkGrazing = cfg?.AnomalyEnableRingGrazing ?? true;
+        bool checkHelium = cfg?.AnomalyEnableHeliumRichBoxel ?? true;
+
+        var culture = ResolveCulture(language);
+        bool isEs = IsSpanish(language);
+
+        // 1. High gravity on landable bodies
+        if (body.Landable == true && body.SurfaceGravity is double gravMs2 && double.IsFinite(gravMs2))
+        {
+            double g = gravMs2 / GravityMs2PerG;
+            if (enabled && g >= highGThreshold)
+            {
+                hits.Add(new BodyAnomalyHit(
+                    "extreme-gravity",
+                    isEs
+                        ? $"Gravedad extrema ({g.ToString("0.00", culture)} G)"
+                        : $"Extreme Gravity ({g.ToString("0.00", culture)} G)",
+                    IsCritical: true));
+            }
+            else if (g >= 2.0)
+            {
+                hits.Add(new BodyAnomalyHit(
+                    "high-gravity",
+                    isEs
+                        ? $"Alta gravedad ({g.ToString("0.0", culture)} G)"
+                        : $"High Gravity ({g.ToString("0.0", culture)} G)",
+                    IsCritical: false));
+            }
+        }
+
+        // 2. Eccentric orbit
+        if (body.Eccentricity is double ecc && double.IsFinite(ecc) && ecc >= eccThreshold)
+        {
+            hits.Add(new BodyAnomalyHit(
+                "high-eccentricity",
+                isEs
+                    ? $"Órbita excéntrica ({ecc.ToString("0.00", culture)})"
+                    : $"Eccentric Orbit ({ecc.ToString("0.00", culture)})",
+                IsCritical: enabled && ecc >= 0.90));
+        }
+
+        // 3. Giant ring system
+        if (body.Rings.Any(static r => r.OuterRadiusMeters is double orad && orad >= 500_000_000))
+        {
+            hits.Add(new BodyAnomalyHit(
+                "giant-ring",
+                isEs ? "Anillo gigante" : "Giant Ring",
+                IsCritical: false));
+        }
+
+        // 4. Ultra-fast orbital period (<= 8 hours)
+        if (body.OrbitalPeriodSeconds is double orbSec && double.IsFinite(orbSec) && orbSec > 0 && orbSec <= 28_800)
+        {
+            double hours = orbSec / 3600.0;
+            hits.Add(new BodyAnomalyHit(
+                "fast-orbit",
+                isEs
+                    ? $"Órbita ultrarrápida ({hours.ToString("0.0", culture)} h)"
+                    : $"Ultra-Fast Orbit ({hours.ToString("0.0", culture)} h)",
+                IsCritical: enabled && hours <= 2.0));
+        }
+
+        // 5. Landable terraformable
+        if (body.Landable == true &&
+            !string.IsNullOrWhiteSpace(body.TerraformState) &&
+            !body.TerraformState.Equals("Not terraformable", StringComparison.OrdinalIgnoreCase))
+        {
+            hits.Add(new BodyAnomalyHit(
+                "landable-terraformable",
+                isEs ? "Terraformable aterrizable" : "Landable Terraformable",
+                IsCritical: false));
+        }
+
+        // 6. Very close to host star
+        if (!string.IsNullOrWhiteSpace(body.PlanetClass) &&
+            body.DistanceFromArrivalLs is double ls &&
+            double.IsFinite(ls) && ls > 0 && ls <= 15)
+        {
+            hits.Add(new BodyAnomalyHit(
+                "close-star-orbit",
+                isEs ? "Órbita muy cercana a estrella" : "Close Stellar Orbit",
+                IsCritical: false));
+        }
+
+        // 7. Extreme orbital inclination / axial tilt
+        if (enabled && body.OrbitalInclination is double inc && double.IsFinite(inc) && Math.Abs(inc) >= 60.0)
+        {
+            hits.Add(new BodyAnomalyHit(
+                "extreme-inclination",
+                isEs
+                    ? $"Inclinación extrema ({inc.ToString("0", culture)}°)"
+                    : $"High Inclination ({inc.ToString("0", culture)}°)",
+                IsCritical: false));
+        }
+
+        // 8. Shepherd moon / ring grazing / close-parent periapsis against parent body
+        if (enabled && (checkShepherd || checkGrazing) && systemBodies is { Count: > 0 } &&
+            body.SemiMajorAxisMeters is double sma && double.IsFinite(sma) && sma > 0)
+        {
+            ExplorationBodyItem? parent = ResolveDirectParentBody(body, systemBodies);
+            if (parent is not null)
+            {
+                double periapsis = sma * (1.0 - Math.Clamp(body.Eccentricity ?? 0.0, 0.0, 0.99));
+                if (checkShepherd && parent.Rings.Count > 0)
+                {
+                    bool insideOrShepherd = parent.Rings.Any(r =>
+                        r.InnerRadiusMeters is double ir && r.OuterRadiusMeters is double orad &&
+                        orad > ir && sma >= ir * 0.88 && sma <= orad * 1.15);
+                    if (insideOrShepherd)
+                    {
+                        hits.Add(new BodyAnomalyHit(
+                            "shepherd-moon",
+                            isEs ? "Luna pastora dentro/junto a anillo" : "Shepherd Moon Inside Ring",
+                            IsCritical: true));
+                    }
+                    else if (checkGrazing)
+                    {
+                        double maxOuter = parent.Rings
+                            .Where(static r => r.OuterRadiusMeters.HasValue)
+                            .Select(static r => r.OuterRadiusMeters!.Value)
+                            .DefaultIfEmpty(0)
+                            .Max();
+                        if (maxOuter > 0 && periapsis <= maxOuter * 1.30 &&
+                            Math.Abs(body.OrbitalInclination ?? 0.0) <= 5.0)
+                        {
+                            hits.Add(new BodyAnomalyHit(
+                                "ring-grazing",
+                                isEs ? "Órbita rasante al anillo" : "Ring-Grazing Orbit",
+                                IsCritical: true));
+                        }
+                    }
+                }
+                else if (checkGrazing && parent.RadiusMeters is double pRad && pRad > 0 && periapsis <= pRad * 2.5)
+                {
+                    hits.Add(new BodyAnomalyHit(
+                        "close-parent-orbit",
+                        isEs ? "Órbita rasante al padre" : "Close Parent Orbit",
+                        IsCritical: true));
+                }
+            }
+        }
+
+        // 9. Helium-rich gas giant / boxel indicator (Stellar Forge boxel property ~ >= 29% He)
+        if (enabled && checkHelium &&
+            body.PlanetClass.Contains("gas giant", StringComparison.OrdinalIgnoreCase))
+        {
+            double hePct = body.AtmosphereComposition
+                .Where(static a => a.Name.Equals("Helium", StringComparison.OrdinalIgnoreCase) ||
+                                   a.Name.Equals("Helio", StringComparison.OrdinalIgnoreCase))
+                .Select(static a => a.Percent)
+                .FirstOrDefault();
+            if (hePct >= HeliumRichBoxelThresholdPercent)
+            {
+                hits.Add(new BodyAnomalyHit(
+                    "helium-rich-boxel",
+                    isEs
+                        ? $"Boxel rico en Helio ({hePct.ToString("0.0", culture)}% He)"
+                        : $"Helium-Rich Boxel ({hePct.ToString("0.0", culture)}% He)",
+                    IsCritical: true,
+                    IsHeliumRichBoxel: true));
+            }
+        }
+
+        // 10. Rare stellar types
+        if (enabled && !string.IsNullOrWhiteSpace(body.StarType) && IsRareStarType(body.StarType))
+        {
+            hits.Add(new BodyAnomalyHit(
+                "rare-star",
+                isEs ? $"Estrella rara ({body.StarType})" : $"Rare Star ({body.StarType})",
+                IsCritical: false));
+        }
+
+        return hits;
+    }
+
+    /// <summary>
+    /// Predicts G5 High Grade Emissions (HGE) signal material yields for populated systems on jump arrival.
+    /// </summary>
+    public static HgeCandidateResult? EvaluateHgeCandidate(
+        string? allegiance,
+        string? systemState,
+        long population,
+        string language = "en-GB")
+    {
+        if (population < 1_000_000)
+            return null;
+
+        string all = (allegiance ?? "").Trim();
+        string st = (systemState ?? "").Trim();
+        bool isEs = IsSpanish(language);
+
+        string? mat = null;
+        if (st.Contains("Outbreak", StringComparison.OrdinalIgnoreCase))
+            mat = "Pharmaceutical Isolators";
+        else if (st.Contains("War", StringComparison.OrdinalIgnoreCase))
+            mat = "Military Grade Alloys / Military Supercapacitors";
+        else if (st.Contains("Civil Unrest", StringComparison.OrdinalIgnoreCase))
+            mat = "Improvised Components";
+        else if (st.Contains("Boom", StringComparison.OrdinalIgnoreCase) ||
+                 st.Contains("Expansion", StringComparison.OrdinalIgnoreCase) ||
+                 st.Contains("Investment", StringComparison.OrdinalIgnoreCase))
+            mat = "Proto Heat Radiators / Proto Radiolic Alloys";
+        else if (all.Contains("Empire", StringComparison.OrdinalIgnoreCase))
+            mat = "Imperial Shielding";
+        else if (all.Contains("Federation", StringComparison.OrdinalIgnoreCase))
+            mat = "Core Dynamics Composites / Proprietary Composites";
+
+        if (string.IsNullOrEmpty(mat))
+            return null;
+
+        string stateLabel = string.IsNullOrEmpty(st) ? "None" : st;
+        string summary = isEs
+            ? $"HGE probable ({all} · {stateLabel}): {mat}"
+            : $"Likely HGE ({all} · {stateLabel}): {mat}";
+        return new HgeCandidateResult(mat, stateLabel, all, summary);
+    }
+
+    private static ExplorationBodyItem? ResolveDirectParentBody(
+        ExplorationBodyItem body,
+        IReadOnlyList<ExplorationBodyItem> systemBodies)
+    {
+        if (body.DirectParentBodyId is int directId)
+        {
+            var direct = systemBodies.FirstOrDefault(b => b.BodyId == directId && !ReferenceEquals(b, body));
+            if (direct is not null)
+                return direct;
+        }
+        if (body.ParentPlanetBodyId is int planetId)
+        {
+            var parentPlanet = systemBodies.FirstOrDefault(b => b.BodyId == planetId && !ReferenceEquals(b, body));
+            if (parentPlanet is not null)
+                return parentPlanet;
+        }
+        return null;
+    }
+
+    private static bool IsRareStarType(string starType)
+    {
+        string s = starType.Trim();
+        return s.StartsWith("W", StringComparison.OrdinalIgnoreCase) ||
+               s.StartsWith("C", StringComparison.OrdinalIgnoreCase) ||
+               s.Equals("AeBe", StringComparison.OrdinalIgnoreCase) ||
+               s.Equals("H", StringComparison.OrdinalIgnoreCase) ||
+               s.Equals("SupermassiveBlackHole", StringComparison.OrdinalIgnoreCase) ||
+               s.Equals("N", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSpanish(string? language) =>
+        !string.IsNullOrWhiteSpace(language) &&
+        language.StartsWith("es", StringComparison.OrdinalIgnoreCase);
+
+    private static CultureInfo ResolveCulture(string? language)
+    {
+        try
+        {
+            return CultureInfo.GetCultureInfo(string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
+        }
+        catch
+        {
+            return CultureInfo.InvariantCulture;
+        }
+    }
+}

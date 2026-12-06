@@ -56,7 +56,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     ];
 
     /// <inheritdoc/>
-    public IEnumerable<System.Windows.Controls.DataGrid> GetTables() => [GridDiagnosticIssues, GridUnhandledEvents];
+    public IEnumerable<System.Windows.Controls.DataGrid> GetTables() => [GridDiagnosticIssues, GridUnhandledEvents, GridDeclarativePlugins];
 
     /// <inheritdoc/>
     public void ApplyControlWidths(double scale)
@@ -99,6 +99,11 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnPickCustomColor_Click(object sender, RoutedEventArgs e) => _host.BtnPickCustomColor_Click(sender, e);
     private void BtnPickSecondaryColor_Click(object sender, RoutedEventArgs e) => _host.BtnPickSecondaryColor_Click(sender, e);
     private void BtnImportGameHudTheme_Click(object sender, RoutedEventArgs e) => _host.BtnImportGameHudTheme_Click(sender, e);
+    private void BtnApplyGameHudTheme_Click(object sender, RoutedEventArgs e) => _host.BtnApplyGameHudTheme_Click(sender, e);
+    private void BtnRestoreGameHudTheme_Click(object sender, RoutedEventArgs e) => _host.BtnRestoreGameHudTheme_Click(sender, e);
+    private void OverlaySettingsOption_Changed(object sender, RoutedEventArgs e) => _host.OverlaySettingsOption_Changed(sender, e);
+    private void SldOverlayVisual_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _host.SldOverlayVisual_ValueChanged(sender, e);
+    private void BtnToggleOverlay_Click(object sender, RoutedEventArgs e) => _host.BtnToggleOverlayFromSettings_Click(sender, e);
     private void BtnHeaderPreset_Click(object sender, RoutedEventArgs e) => _host.BtnHeaderPreset_Click(sender, e);
     private void HeaderModuleOptions_SizeChanged(object sender, SizeChangedEventArgs e) => _host.HeaderModuleOptions_SizeChanged(sender, e);
     private void PathsConfig_LostFocus(object sender, RoutedEventArgs e) => _host.PathsConfig_LostFocus(sender, e);
@@ -108,6 +113,11 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnReloadFiles_Click(object sender, RoutedEventArgs e) => _host.BtnReloadFiles_Click(sender, e);
     private void ChkHideUnassignedBindings_Click(object sender, RoutedEventArgs e) => _host.ChkHideUnassignedBindings_Click(sender, e);
     private void ChkFocusGameWindow_Click(object sender, RoutedEventArgs e) => _host.ChkFocusGameWindow_Click(sender, e);
+    private void ScreenshotManagerOption_Changed(object sender, RoutedEventArgs e) => _host.ScreenshotManagerOption_Changed(sender, e);
+    private void ScreenshotManagerText_LostFocus(object sender, RoutedEventArgs e) => _host.ScreenshotManagerText_LostFocus(sender, e);
+    private void BtnBrowseScreenshotSource_Click(object sender, RoutedEventArgs e) => _host.BtnBrowseScreenshotSource_Click(sender, e);
+    private void BtnBrowseScreenshotOutput_Click(object sender, RoutedEventArgs e) => _host.BtnBrowseScreenshotOutput_Click(sender, e);
+    private void SldScreenshotJpegQuality_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _host.SldScreenshotJpegQuality_ValueChanged(sender, e);
     private void BtnStepNumberBox_Click(object sender, RoutedEventArgs e) => _host.BtnStepNumberBox_Click(sender, e);
     private void TxtProcessExitGraceSeconds_TextChanged(object sender, TextChangedEventArgs e) => _host.TxtProcessExitGraceSeconds_TextChanged(sender, e);
     private void BtnOpenWeb_Click(object sender, RoutedEventArgs e) => _host.BtnOpenWeb_Click(sender, e);
@@ -126,6 +136,9 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnExportWebCertificate_Click(object sender, RoutedEventArgs e) => _host.BtnExportWebCertificate_Click(sender, e);
     private void BtnDisconnectWebClients_Click(object sender, RoutedEventArgs e) => _host.BtnDisconnectWebClients_Click(sender, e);
     private void BtnUnblockAllWebIps_Click(object sender, RoutedEventArgs e) => _host.BtnUnblockAllWebIps_Click(sender, e);
+    private void ObsOverlayOption_Changed(object sender, RoutedEventArgs e) => _host.ObsOverlayOption_Changed(sender, e);
+    private void BtnCopyObsUrl_Click(object sender, RoutedEventArgs e) => _host.BtnCopyObsUrl_Click(sender, e);
+    private void BtnOpenObsPreview_Click(object sender, RoutedEventArgs e) => _host.BtnOpenObsPreview_Click(sender, e);
     private void ChkEnableFrontierCapi_Click(object sender, RoutedEventArgs e) => _host.ChkEnableFrontierCapi_Click(sender, e);
     private void BtnFrontierAuthorize_Click(object sender, RoutedEventArgs e) => _host.BtnFrontierAuthorize_Click(sender, e);
     private void BtnFrontierSyncNow_Click(object sender, RoutedEventArgs e) => _host.BtnFrontierSyncNow_Click(sender, e);
@@ -142,6 +155,11 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnSaveCommunitySync_Click(object sender, RoutedEventArgs e) => _host.BtnSaveCommunitySync_Click(sender, e);
     private void BtnTestCommunitySync_Click(object sender, RoutedEventArgs e) => _host.BtnTestCommunitySync_Click(sender, e);
     private void ChkEnableSpanshSystemData_Click(object sender, RoutedEventArgs e) => _host.ChkEnableSpanshSystemData_Click(sender, e);
+    private void BtnClearSpanshCache_Click(object sender, RoutedEventArgs e) => _host.BtnClearSpanshCache_Click(sender, e);
+    private void ChkEnableSpanshFactionsDump_Click(object sender, RoutedEventArgs e) => _host.ChkEnableSpanshFactionsDump_Click(sender, e);
+    private void ChkSpanshFactionsAutoUpdate_Click(object sender, RoutedEventArgs e) => _host.ChkSpanshFactionsAutoUpdate_Click(sender, e);
+    private void BtnDownloadSpanshFactionsDump_Click(object sender, RoutedEventArgs e) => _host.BtnDownloadSpanshFactionsDump_Click(sender, e);
+    private void BtnClearSpanshFactionsDump_Click(object sender, RoutedEventArgs e) => _host.BtnClearSpanshFactionsDump_Click(sender, e);
     private void ChkEnableEdastroDssa_Click(object sender, RoutedEventArgs e) => _host.ChkEnableEdastroDssa_Click(sender, e);
     private void ChkEnableArdentMarketApi_Click(object sender, RoutedEventArgs e) => _host.ChkEnableArdentMarketApi_Click(sender, e);
     private void ChkEnableGalpedia_Click(object sender, RoutedEventArgs e) => _host.ChkEnableGalpedia_Click(sender, e);
@@ -151,6 +169,15 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnTestDiscordWebhook_Click(object sender, RoutedEventArgs e) => _host.BtnTestDiscordWebhook_Click(sender, e);
     private void BtnSaveDiscordWebhook_Click(object sender, RoutedEventArgs e) => _host.BtnSaveDiscordWebhook_Click(sender, e);
     private void ChkDiscordWebhookEvents_Click(object sender, RoutedEventArgs e) => _host.ChkDiscordWebhookEvents_Click(sender, e);
+    private void ChkEnableMobilePush_Click(object sender, RoutedEventArgs e) => _host.ChkEnableMobilePush_Click(sender, e);
+    private void PushTriggerOption_Click(object sender, RoutedEventArgs e) => _host.PushTriggerOption_Click(sender, e);
+    private void TxtPushTritiumThreshold_TextChanged(object sender, TextChangedEventArgs e) => _host.TxtPushTritiumThreshold_TextChanged(sender, e);
+    private void BtnSaveMobilePush_Click(object sender, RoutedEventArgs e) => _host.BtnSaveMobilePush_Click(sender, e);
+    private void BtnTestMobilePush_Click(object sender, RoutedEventArgs e) => _host.BtnTestMobilePush_Click(sender, e);
+    private void ChkEnableRavenColonial_Click(object sender, RoutedEventArgs e) => _host.ChkEnableRavenColonial_Click(sender, e);
+    private void ChkRavenAutoContribute_Click(object sender, RoutedEventArgs e) => _host.ChkRavenAutoContribute_Click(sender, e);
+    private void BtnSaveRavenColonial_Click(object sender, RoutedEventArgs e) => _host.BtnSaveRavenColonial_Click(sender, e);
+    private void BtnSyncRavenColonial_Click(object sender, RoutedEventArgs e) => _host.BtnSyncRavenColonial_Click(sender, e);
     private void BtnTestAiConfig_Click(object sender, RoutedEventArgs e) => _host.BtnTestAiConfig_Click(sender, e);
     private void BtnClearAiMemory_Click(object sender, RoutedEventArgs e) => _host.BtnClearAiMemory_Click(sender, e);
     private void ChkEnableAiCopilot_Click(object sender, RoutedEventArgs e) => _host.ChkEnableAiCopilot_Click(sender, e);
@@ -158,6 +185,11 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void CmbAiPersonality_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbAiPersonality_SelectionChanged(sender, e);
     private void CmbAiVerbosity_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbAiVerbosity_SelectionChanged(sender, e);
     private void CmbAiThinkingMode_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbAiThinkingMode_SelectionChanged(sender, e);
+    private void ChkEnableShipCovasProfiles_Click(object sender, RoutedEventArgs e) => _host.ChkEnableShipCovasProfiles_Click(sender, e);
+    private void CmbShipProfileRole_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbShipProfileRole_SelectionChanged(sender, e);
+    private void BtnSaveShipRoleProfile_Click(object sender, RoutedEventArgs e) => _host.BtnSaveShipRoleProfile_Click(sender, e);
+    private void BtnSaveCurrentShipProfile_Click(object sender, RoutedEventArgs e) => _host.BtnSaveCurrentShipProfile_Click(sender, e);
+    private void BtnClearCurrentShipProfile_Click(object sender, RoutedEventArgs e) => _host.BtnClearCurrentShipProfile_Click(sender, e);
     private void AiField_AutoSave(object sender, RoutedEventArgs e) => _host.AiField_AutoSave(sender, e);
     private void BtnFetchAiModels_Click(object sender, RoutedEventArgs e) => _host.BtnFetchAiModels_Click(sender, e);
     private void ChkAiSpeakReplies_Click(object sender, RoutedEventArgs e) => _host.ChkAiSpeakReplies_Click(sender, e);
@@ -169,6 +201,11 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnAddVoiceMacro_Click(object sender, RoutedEventArgs e) => _host.BtnAddVoiceMacro_Click(sender, e);
     private void BtnRemoveVoiceMacro_Click(object sender, RoutedEventArgs e) => _host.BtnRemoveVoiceMacro_Click(sender, e);
     private void BtnResetVoiceMacros_Click(object sender, RoutedEventArgs e) => _host.BtnResetVoiceMacros_Click(sender, e);
+    private void BtnMacroAddAction_Click(object sender, RoutedEventArgs e) => _host.BtnMacroAddAction_Click(sender, e);
+    private void BtnMacroAddDelay_Click(object sender, RoutedEventArgs e) => _host.BtnMacroAddDelay_Click(sender, e);
+    private void BtnMacroLoadPreset_Click(object sender, RoutedEventArgs e) => _host.BtnMacroLoadPreset_Click(sender, e);
+    private void BtnTestVoiceMacro_Click(object sender, RoutedEventArgs e) => _host.BtnTestVoiceMacro_Click(sender, e);
+    private void BtnStopActiveMacro_Click(object sender, RoutedEventArgs e) => _host.BtnStopActiveMacro_Click(sender, e);
     private void ChkAiGlobalPttHotkey_Click(object sender, RoutedEventArgs e) => _host.ChkAiGlobalPttHotkey_Click(sender, e);
     private void CmbAiGlobalPttHotkey_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbAiGlobalPttHotkey_SelectionChanged(sender, e);
     private void ChkAiPttAutoStop_Click(object sender, RoutedEventArgs e) => _host.ChkAiPttAutoStop_Click(sender, e);
@@ -198,6 +235,16 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void CmbVoiceDspMode_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbVoiceDspMode_SelectionChanged(sender, e);
     private void ChkAudioSfxOptions_Click(object sender, RoutedEventArgs e) => _host.ChkAudioSfxOptions_Click(sender, e);
     private void CmbAudioDevice_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbAudioDevice_SelectionChanged(sender, e);
+    private void ChkEnableHaptics_Click(object sender, RoutedEventArgs e) => _host.ChkEnableHaptics_Click(sender, e);
+    private void SldHapticGain_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _host.SldHapticGain_ValueChanged(sender, e);
+    private void BtnTestHaptics_Click(object sender, RoutedEventArgs e) => _host.BtnTestHaptics_Click(sender, e);
+    private void HardwareSetting_Click(object sender, RoutedEventArgs e) => _host.HardwareSetting_Click(sender, e);
+    private void BtnSaveHardwareSettings_Click(object sender, RoutedEventArgs e) => _host.BtnSaveHardwareSettings_Click(sender, e);
+    private void BtnTestHardwareUdp_Click(object sender, RoutedEventArgs e) => _host.BtnTestHardwareUdp_Click(sender, e);
+    private void WingSyncSetting_Click(object sender, RoutedEventArgs e) => _host.WingSyncSetting_Click(sender, e);
+    private void WingSyncSetting_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.WingSyncSetting_SelectionChanged(sender, e);
+    private void BtnGenerateWingKey_Click(object sender, RoutedEventArgs e) => _host.BtnGenerateWingKey_Click(sender, e);
+    private void BtnSaveWingSync_Click(object sender, RoutedEventArgs e) => _host.BtnSaveWingSync_Click(sender, e);
     private void BtnApplyAlertPreset_Click(object sender, RoutedEventArgs e) => _host.BtnApplyAlertPreset_Click(sender, e);
     private void TxtAlertSearch_TextChanged(object sender, TextChangedEventArgs e) => _host.TxtAlertSearch_TextChanged(sender, e);
     private void BtnClearAlertSearch_Click(object sender, RoutedEventArgs e) => _host.BtnClearAlertSearch_Click(sender, e);
@@ -205,6 +252,8 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void SldHighGravityThreshold_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _host.SldHighGravityThreshold_ValueChanged(sender, e);
     private void ChkSuppressInfoAlertsInCombat_Click(object sender, RoutedEventArgs e) => _host.ChkSuppressInfoAlertsInCombat_Click(sender, e);
     private void SldAlertToastDuration_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _host.SldAlertToastDuration_ValueChanged(sender, e);
+    private void AnomalySetting_Click(object sender, RoutedEventArgs e) => _host.AnomalySetting_Click(sender, e);
+    private void AnomalySetting_TextChanged(object sender, TextChangedEventArgs e) => _host.AnomalySetting_TextChanged(sender, e);
     private void LstDeckEditorTabs_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.LstDeckEditorTabs_SelectionChanged(sender, e);
     private void BtnDeckTabAdd_Click(object sender, RoutedEventArgs e) => _host.BtnDeckTabAdd_Click(sender, e);
     private void BtnDeckTabUp_Click(object sender, RoutedEventArgs e) => _host.BtnDeckTabUp_Click(sender, e);
@@ -250,6 +299,18 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnExportSupportBundle_Click(object sender, RoutedEventArgs e) => _host.BtnExportSupportBundle_Click(sender, e);
     private void BtnOpenLogsFolder_Click(object sender, RoutedEventArgs e) => _host.BtnOpenLogsFolder_Click(sender, e);
     private void BtnCopyDiagEnvSummary_Click(object sender, RoutedEventArgs e) => _host.BtnCopyDiagEnvSummary_Click(sender, e);
+    private void BtnExportProfileBundle_Click(object sender, RoutedEventArgs e) => _host.BtnExportProfileBundle_Click(sender, e);
+    private void BtnImportProfileBundle_Click(object sender, RoutedEventArgs e) => _host.BtnImportProfileBundle_Click(sender, e);
+    private void BtnToggleRecording_Click(object sender, RoutedEventArgs e) => _host.BtnToggleRecording_Click(sender, e);
+    private void BtnLoadReplayFile_Click(object sender, RoutedEventArgs e) => _host.BtnLoadReplayFile_Click(sender, e);
+    private void BtnReplayPauseResume_Click(object sender, RoutedEventArgs e) => _host.BtnReplayPauseResume_Click(sender, e);
+    private void BtnReplayStop_Click(object sender, RoutedEventArgs e) => _host.BtnReplayStop_Click(sender, e);
+    private void CmbReplaySpeed_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host.CmbReplaySpeed_SelectionChanged(sender, e);
+    private void ChkAllowPluginWebhooks_Click(object sender, RoutedEventArgs e) => _host.ChkAllowPluginWebhooks_Click(sender, e);
+    private void BtnToggleSelectedPlugin_Click(object sender, RoutedEventArgs e) => _host.BtnToggleSelectedPlugin_Click(sender, e);
+    private void BtnReloadPlugins_Click(object sender, RoutedEventArgs e) => _host.BtnReloadPlugins_Click(sender, e);
+    private void BtnOpenPluginsFolder_Click(object sender, RoutedEventArgs e) => _host.BtnOpenPluginsFolder_Click(sender, e);
+    private void BtnCreateSamplePlugin_Click(object sender, RoutedEventArgs e) => _host.BtnCreateSamplePlugin_Click(sender, e);
     private void ConfigAboutSection_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e) => _host.ConfigAboutSection_IsVisibleChanged(sender, e);
     private void ChkAboutVisualEffects_Click(object sender, RoutedEventArgs e) => _host.ChkAboutVisualEffects_Click(sender, e);
     private void BtnOpenExternalUrl_Click(object sender, RoutedEventArgs e) => _host.BtnOpenExternalUrl_Click(sender, e);

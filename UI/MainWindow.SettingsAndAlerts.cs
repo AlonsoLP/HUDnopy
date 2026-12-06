@@ -119,12 +119,12 @@ public partial class MainWindow
         var categories = new (string Key, HashSet<string> Ids)[]
         {
             ("catSurvival", new(StringComparer.OrdinalIgnoreCase) { "fuel-low", "fuel-critical", "overheating", "emergency-drop", "heat-damage", "hull-critical", "shields-down", "cockpit-breach", "fsd-health-low", "module-damage", "afmu-repairs" }),
-            ("catCombat", new(StringComparer.OrdinalIgnoreCase) { "interdiction", "danger", "under-attack", "thargoid-contact", "hostile-system", "shields-restored", "target-shields-down", "fighter-srv-damage", "combat-gear-reminder", "ship-scanned", "wanted-target", "crime-committed", "notoriety-increase" }),
+            ("catCombat", new(StringComparer.OrdinalIgnoreCase) { "interdiction", "danger", "under-attack", "pip-advisor", "thargoid-contact", "hostile-system", "shields-restored", "target-shields-down", "target-massacre", "target-known-pilot", "fighter-srv-damage", "combat-gear-reminder", "ship-scanned", "wanted-target", "crime-committed", "notoriety-increase" }),
             ("catNavigation", new(StringComparer.OrdinalIgnoreCase) { "jump-arrival", "copilot-safety", "scoopable-star", "route-fuel", "route-complete", "jet-cone-boost", "fuel-scoop-full", "supercruise-assist-off", "high-gravity", "sco-warning", "silent-running", "flight-assist-off" }),
-            ("catExploration", new(StringComparer.OrdinalIgnoreCase) { "exploration-activity", "first-discovery", "high-value-body", "exobio-sample-ready", "surface-touchdown", "odyssey-vitals", "odyssey-temp-warn", "odyssey-combat-alert" }),
+            ("catExploration", new(StringComparer.OrdinalIgnoreCase) { "exploration-activity", "first-discovery", "high-value-body", "exploration-anomaly", "hge-candidate", "exobio-sample-ready", "exobio-radius-reentry", "surface-touchdown", "odyssey-vitals", "odyssey-temp-warn", "odyssey-combat-alert" }),
             ("catMining", new(StringComparer.OrdinalIgnoreCase) { "cargo-activity", "cargo-full", "limpets-reminder", "mining-prospect", "mining-hotspot", "wishlist-material", "material-full", "synthesis-complete" }),
             ("catDockingCarrier", new(StringComparer.OrdinalIgnoreCase) { "docking", "docking-pad", "docking-denied", "carrier-activity", "carrier-jump-countdown", "carrier-tritium-low" }),
-            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "mission-redirected", "passenger-alert", "bounty-reward", "community-goal-update", "rank-promotion", "transfer-complete", "player-message", "external-service-error", "galnet-news" })
+            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "mission-redirected", "passenger-alert", "bounty-reward", "community-goal-update", "rank-promotion", "transfer-complete", "player-message", "external-service-error", "galnet-news", "plugin-alert" })
         };
 
         string query = _alertSearchText.Trim();
@@ -1593,8 +1593,9 @@ public partial class MainWindow
         {
             int count = (cfg.AiTacticalHighGravity ? 1 : 0) + (cfg.AiTacticalValuableSignals ? 1 : 0) +
                         (cfg.AiTacticalMiningProspector ? 1 : 0) + (cfg.AiTacticalRadioChatter ? 1 : 0) +
+                        (cfg.AiApproachBriefing ? 1 : 0) + (cfg.AiChatterUseCommsDsp ? 1 : 0) +
                         (cfg.AiVoiceMacrosEnabled ? 1 : 0);
-            sv.LblExpAiTactical.Text = $"{t["aiGroupTactical"]} ({count}/5)";
+            sv.LblExpAiTactical.Text = $"{t["aiGroupTactical"]} ({count}/7)";
         }
         if (sv.LblExpAiSpeechInput is not null)
         {
@@ -2088,6 +2089,286 @@ public partial class MainWindow
         sv.BtnTestPiperVoice.IsEnabled = enabled;
         sv.CmbSpeechEngine.IsEnabled = enabled;
         sv.CmbPiperVoice.IsEnabled = enabled;
+    }
+
+    internal void AnomalySetting_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null)
+            return;
+        var cfg = _configService.Current;
+        cfg.EnableAnomalyPredictor = sv.ChkEnableAnomalyPredictor.IsChecked == true;
+        cfg.AnomalyEnableShepherdMoons = sv.ChkAnomalyShepherd.IsChecked == true;
+        cfg.AnomalyEnableRingGrazing = sv.ChkAnomalyRingGrazing.IsChecked == true;
+        cfg.AnomalyEnableHeliumRichBoxel = sv.ChkAnomalyHeliumBoxel.IsChecked == true;
+        cfg.AnomalyEnableHgePredictor = sv.ChkAnomalyHgePredictor.IsChecked == true;
+        TrySaveConfig("Anomaly Predictor Options");
+    }
+
+    internal void AnomalySetting_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null)
+            return;
+        var cfg = _configService.Current;
+        if (double.TryParse(sv.TxtAnomalyHighG.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hg) && double.IsFinite(hg))
+            cfg.AnomalyHighGravityThresholdG = Math.Clamp(hg, 1.5, 10.0);
+        if (double.TryParse(sv.TxtAnomalyEccentricity.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ecc) && double.IsFinite(ecc))
+            cfg.AnomalyEccentricityThreshold = Math.Clamp(ecc, 0.50, 0.99);
+        TrySaveConfig("Anomaly Predictor Thresholds");
+    }
+
+    internal void BtnExportProfileBundle_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = $"HUDnopy-Profile-{DateTime.Now:yyyyMMdd}.zip",
+            Filter = "HUDnopy Profile Bundle (*.zip)|*.zip"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+
+        var (ok, msg, _) = ProfileBundleService.ExportBundleZip(dlg.FileName, _configService);
+        if (_settingsView?.TxtProfileBundleStatus is { } st)
+            st.Text = msg;
+        SetStatusBarMessage((ok ? "📤 " : "⚠ ") + msg);
+    }
+
+    internal void BtnImportProfileBundle_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "HUDnopy Profile Bundle (*.zip)|*.zip"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+
+        var (ok, msg, _) = ProfileBundleService.ImportBundleZip(dlg.FileName, _configService);
+        if (_settingsView?.TxtProfileBundleStatus is { } st)
+            st.Text = msg;
+        if (ok)
+        {
+            _declarativePlugins.ReloadPlugins();
+            LoadConfigToUi();
+            RefreshTacticalEncountersUi();
+            RefreshSessionLedgerUi();
+            RefreshDeclarativePluginsUi();
+            RefreshPluginWidgetsUi(_fileWatcher.State);
+        }
+        SetStatusBarMessage((ok ? "📥 " : "⚠ ") + msg);
+    }
+
+    internal void RefreshFlightRecorderUi()
+    {
+        if (_settingsView is not { } sv)
+            return;
+
+        var st = _flightRecorder.GetStatus();
+        var sText = SettingsTranslations.ForLanguage(_uiLanguage);
+        sv.BtnToggleRecording.Content = st.IsRecording
+            ? $"⏹ {sText["recorderStopBtn"]}"
+            : $"⏺ {sText["recorderStartBtn"]}";
+        sv.TxtRecorderStatus.Text = st.StatusText;
+    }
+
+    internal void BtnToggleRecording_Click(object sender, RoutedEventArgs e)
+    {
+        var cur = _flightRecorder.GetStatus();
+        if (cur.IsRecording)
+        {
+            var (ok, filePath, frames) = _flightRecorder.StopRecording();
+            SetStatusBarMessage(ok
+                ? $"💾 Saved {Path.GetFileName(filePath)} ({frames} frames)."
+                : "Recorder idle.");
+        }
+        else
+        {
+            var (ok, msg, _) = _flightRecorder.StartRecording();
+            SetStatusBarMessage((ok ? "⏺ " : "⚠ ") + msg);
+        }
+        RefreshFlightRecorderUi();
+    }
+
+    internal async void BtnLoadReplayFile_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Start Flight Replay", async () =>
+        {
+            Directory.CreateDirectory(_flightRecorder.RecordingsDirectory);
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                InitialDirectory = _flightRecorder.RecordingsDirectory,
+                Filter = "HUDnopy Recording (*.hudrec.gz)|*.hudrec.gz|All Files (*.*)|*.*"
+            };
+            if (dlg.ShowDialog(this) != true)
+                return;
+
+            double speed = 1.0;
+            if (_settingsView?.CmbReplaySpeed.SelectedItem is ComboBoxItem { Tag: string rawSpeed } &&
+                double.TryParse(rawSpeed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed))
+            {
+                speed = parsed;
+            }
+            var (ok, msg) = await _flightRecorder.StartReplayAsync(dlg.FileName, speed);
+            SetStatusBarMessage((ok ? "▶ " : "⚠ ") + msg);
+            RefreshFlightRecorderUi();
+        });
+
+    internal void BtnReplayPauseResume_Click(object sender, RoutedEventArgs e)
+    {
+        var st = _flightRecorder.GetStatus();
+        if (!st.IsReplaying)
+            return;
+        if (st.IsPaused)
+            _flightRecorder.ResumeReplay();
+        else
+            _flightRecorder.PauseReplay();
+        RefreshFlightRecorderUi();
+    }
+
+    internal void BtnReplayStop_Click(object sender, RoutedEventArgs e)
+    {
+        _flightRecorder.StopReplay();
+        RefreshFlightRecorderUi();
+    }
+
+    internal void CmbReplaySpeed_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView?.CmbReplaySpeed.SelectedItem is not ComboBoxItem { Tag: string rawSpeed })
+            return;
+        if (double.TryParse(rawSpeed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double speed))
+            _flightRecorder.SetReplaySpeed(speed);
+    }
+
+    internal void RefreshDeclarativePluginsUi()
+    {
+        if (_settingsView?.GridDeclarativePlugins is { } grid)
+            grid.ItemsSource = _declarativePlugins.GetPluginSummaries();
+    }
+
+    internal void RefreshPluginWidgetsUi(ShipState s)
+    {
+        if (PluginWidgetsCard is null || ItemsPluginWidgets is null)
+            return;
+        var widgets = _declarativePlugins.GetRenderedWidgets(s);
+        ItemsPluginWidgets.ItemsSource = widgets;
+        PluginWidgetsCard.Visibility = widgets.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void ChkAllowPluginWebhooks_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView is not { } sv)
+            return;
+        _configService.Current.AllowPluginWebhooks = sv.ChkAllowPluginWebhooks.IsChecked == true;
+        TrySaveConfig("Allow Plugin Webhooks");
+    }
+
+    internal void BtnToggleSelectedPlugin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView?.GridDeclarativePlugins.SelectedItem is not PluginSummaryItem selected)
+            return;
+        _declarativePlugins.SetPluginEnabled(selected.Id, !selected.Enabled);
+        RefreshDeclarativePluginsUi();
+        RefreshPluginWidgetsUi(_fileWatcher.State);
+    }
+
+    internal void BtnReloadPlugins_Click(object sender, RoutedEventArgs e)
+    {
+        _declarativePlugins.ReloadPlugins();
+        RefreshDeclarativePluginsUi();
+        RefreshPluginWidgetsUi(_fileWatcher.State);
+        SetStatusBarMessage("🔄 Declarative plugins reloaded.");
+    }
+
+    internal void BtnOpenPluginsFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(_declarativePlugins.PluginsDirectory);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = _declarativePlugins.PluginsDirectory,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+    }
+
+    internal void BtnCreateSamplePlugin_Click(object sender, RoutedEventArgs e)
+    {
+        string path = _declarativePlugins.CreateSamplePlugin();
+        RefreshDeclarativePluginsUi();
+        SetStatusBarMessage($"✨ Created sample plugin (disabled by default): {Path.GetFileName(path)}");
+    }
+
+    internal void ChkEnableHaptics_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView is not { } sv)
+            return;
+        _configService.Current.EnableHaptics = sv.ChkEnableHaptics.IsChecked == true;
+        TrySaveConfig("Enable Haptics");
+    }
+
+    internal void SldHapticGain_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_settingsView is not { } sv || _configService is null)
+            return;
+        int gain = (int)Math.Clamp(Math.Round(sv.SldHapticGain.Value), 10, 100);
+        if (sv.TxtHapticGainVal is not null)
+            sv.TxtHapticGainVal.Text = $"{gain}%";
+        if (_suppressEvents)
+            return;
+        _configService.Current.HapticGainPercent = gain;
+        TrySaveConfig("Haptic Gain");
+    }
+
+    internal void BtnTestHaptics_Click(object sender, RoutedEventArgs e)
+    {
+        _haptics.TriggerTestPulse(HapticEffectKind.Impact);
+        SetStatusBarMessage("🔊 Sent sub-bass test pulse.");
+    }
+
+    internal void HardwareSetting_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _settingsView is not { } sv)
+            return;
+        _configService.Current.EnableHardwareApi = sv.ChkEnableHardwareApi.IsChecked == true;
+        _configService.Current.EnableHardwareUdp = sv.ChkEnableHardwareUdp.IsChecked == true;
+        TrySaveConfig("Hardware Bridge Toggles");
+        RefreshHardwareStatusUi(_fileWatcher.State);
+    }
+
+    internal void BtnSaveHardwareSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv)
+            return;
+        string host = sv.TxtHardwareUdpHost.Text.Trim();
+        if (!HardwareTelemetryBridgeService.IsAllowedLocalOrLanHost(host, out _))
+        {
+            SetStatusBarMessage("⚠ UDP Host must be localhost, loopback, or private LAN IPv4 (10.x / 172.16-31.x / 192.168.x).");
+            return;
+        }
+        _configService.Current.HardwareUdpHost = host;
+        if (int.TryParse(sv.TxtHardwareUdpPort.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int udpPort))
+            _configService.Current.HardwareUdpPort = Math.Clamp(udpPort, 1024, 65535);
+        sv.TxtHardwareUdpPort.Text = _configService.Current.HardwareUdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        TrySaveConfig("Hardware Bridge Settings");
+        RefreshHardwareStatusUi(_fileWatcher.State);
+        SetStatusBarMessage("💾 Hardware bridge settings saved.");
+    }
+
+    internal void BtnTestHardwareUdp_Click(object sender, RoutedEventArgs e)
+    {
+        bool ok = _hardwareBridge.SendTestPacket();
+        RefreshHardwareStatusUi(_fileWatcher.State);
+        SetStatusBarMessage(ok ? "📡 Sent UDP LED test packet." : "⚠ Invalid local/LAN UDP host.");
+    }
+
+    internal void RefreshHardwareStatusUi(ShipState s)
+    {
+        if (_settingsView?.TxtHardwareLedStatus is not { } st || _configService is null)
+            return;
+        var led = HardwareTelemetrySnapshotBuilder.ResolveLedState(s, _configService.Current.ThemeAccentHex);
+        st.Text = $"LED: {led.Hex} ({led.Pattern} · {led.Reason}) · UDP packets: {_hardwareBridge.PacketsSent}";
     }
 }
 

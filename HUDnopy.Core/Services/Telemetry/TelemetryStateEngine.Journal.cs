@@ -920,6 +920,30 @@ internal sealed partial class TelemetryStateEngine
                         double.IsFinite(spX) && double.IsFinite(spY) && double.IsFinite(spZ))
                     {
                         _state.StarPos = [spX, spY, spZ];
+                        if (!string.IsNullOrWhiteSpace(_state.CurrentSystem))
+                        {
+                            string sc = GetJournalRawText(root, "StarClass") ?? "";
+                            var nextVisited = new List<VisitedSystemPoint>(_state.RecentVisitedSystems);
+                            if (nextVisited.Count == 0 ||
+                                !string.Equals(nextVisited[^1].SystemName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+                            {
+                                nextVisited.Add(new VisitedSystemPoint(_state.CurrentSystem, sc, spX, spY, spZ));
+                                if (nextVisited.Count > 30)
+                                    nextVisited.RemoveAt(0);
+                                _state.RecentVisitedSystems = nextVisited;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(_state.CurrentSystem))
+                    {
+                        string newPrefix = BoxelSurveyService.TryParseProceduralSystem(_state.CurrentSystem, out var bInfo) && bInfo is not null
+                            ? bInfo.BoxelPrefix
+                            : "";
+                        if (!string.Equals(_currentBoxelPrefix, newPrefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _currentBoxelPrefix = newPrefix;
+                            _state.CurrentBoxelHeliumRich = false;
+                        }
                     }
                     if (GetJournalText(root, "SystemSecurity_Localised", "SystemSecurity") is string secLevel)
                         _state.SecurityLevel = secLevel;
@@ -1936,6 +1960,9 @@ internal sealed partial class TelemetryStateEngine
         string subsystem = GetJournalText(data, "Subsystem_Localised", "Subsystem") ?? "";
         double? subsystemHealth = TryGetJournalDouble(data, "SubsystemHealth", out double subH) ? Math.Round(subH, 1) : null;
 
+        bool isMassacreTarget = !string.IsNullOrWhiteSpace(faction) &&
+            _state.MassacreStacks.Any(m => string.Equals(m.TargetFaction, faction, StringComparison.OrdinalIgnoreCase));
+
         _state.CurrentTarget = new TargetShipState
         {
             Ship = ship,
@@ -1948,7 +1975,8 @@ internal sealed partial class TelemetryStateEngine
             HullHealth = hull,
             Subsystem = subsystem,
             SubsystemHealth = subsystemHealth,
-            ScanStage = scanStage
+            ScanStage = scanStage,
+            IsMassacreTarget = isMassacreTarget
         };
     }
 
@@ -2186,6 +2214,18 @@ internal sealed partial class TelemetryStateEngine
             case "EjectCargo":
             case "MarketTransfer":
             case "CargoDepot":
+            case "Powerplay":
+            case "PowerplayMerits":
+            case "PowerplayRank":
+            case "PowerplayJoin":
+            case "PowerplayLeave":
+            case "PowerplayDefect":
+            case "PowerplayDeliver":
+            case "PowerplayCollect":
+            case "PowerplaySalary":
+            case "WingJoin":
+            case "WingAdd":
+            case "WingLeave":
                 return true;
 
             case "Music":

@@ -23,7 +23,7 @@ namespace HUDnopy.Services;
 public partial class EliteFileWatcherService
 {
     private void ReadStatusJson(string path) =>
-        TryReadStampedSnapshot(path, root => _engine.ApplyStatusJson(root));
+        TryReadStampedSnapshot(path, root => _engine.ApplyStatusJson(root), captureKind: "Status");
 
     private void ReadNavRouteJson(string path)
     {
@@ -53,7 +53,7 @@ public partial class EliteFileWatcherService
     }
 
     private void ReadCargoJson(string path) =>
-        TryReadStampedSnapshot(path, root => _engine.ApplyCargoJson(root));
+        TryReadStampedSnapshot(path, root => _engine.ApplyCargoJson(root), captureKind: "Cargo");
 
     private void ReadMarketJson(string path) =>
         TryReadStampedPublishableSnapshot(path, "Market", (root, emit) => _engine.ApplyMarketJson(root, emit));
@@ -76,7 +76,7 @@ public partial class EliteFileWatcherService
     private void ReadCarrierMaterialsJson(string path) =>
         TryReadStampedPublishableSnapshot(path, "FCMaterials", (root, emit) => _engine.ApplyCarrierMaterialsJson(root, emit));
 
-    private void TryReadStampedSnapshot(string path, Func<JsonElement, bool> apply)
+    private void TryReadStampedSnapshot(string path, Func<JsonElement, bool> apply, string? captureKind = null)
     {
         if (!ShouldReadSnapshotFile(path, out _)) return;
         try
@@ -84,7 +84,11 @@ public partial class EliteFileWatcherService
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var doc = JsonDocument.Parse(fs);
             if (apply(doc.RootElement))
+            {
                 MarkSnapshotFileRead(path);
+                if (captureKind is not null && RawSnapshotCaptured is not null && _activeBatch is { } batch)
+                    (batch.RawCaptures ??= new()).Add((captureKind, doc.RootElement.GetRawText()));
+            }
             else
                 _pendingSnapshotStamps.Remove(path);
         }
@@ -94,8 +98,8 @@ public partial class EliteFileWatcherService
         }
     }
 
-    private void TryReadStampedSnapshot(string path, Action<JsonElement> apply) =>
-        TryReadStampedSnapshot(path, root => { apply(root); return true; });
+    private void TryReadStampedSnapshot(string path, Action<JsonElement> apply, string? captureKind = null) =>
+        TryReadStampedSnapshot(path, root => { apply(root); return true; }, captureKind);
 
     private void TryReadStampedPublishableSnapshot(string path, string snapshotName, Action<JsonElement, bool> apply)
     {

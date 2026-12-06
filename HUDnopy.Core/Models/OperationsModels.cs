@@ -176,6 +176,9 @@ public class ColonisationSnapshot
     }
 
     public long? MarketId { get; set; }
+    public string RavenBuildId { get; set; } = "";
+    public string ProjectName { get; set; } = "";
+    public string DataSource { get; set; } = "Local";
     public double? ConstructionProgress { get; set; }
     public bool? ConstructionComplete { get; set; }
     public bool? ConstructionFailed { get; set; }
@@ -204,7 +207,17 @@ public class ColonisationResourceItem
     public string DisplayName { get; set; } = "";
     public long RequiredAmount { get; set; }
     public long ProvidedAmount { get; set; }
+    public long ShipCargoAmount { get; set; }
+    public long CarrierCargoAmount { get; set; }
     public long Payment { get; set; }
+    [JsonIgnore]
+    public long RemainingAmount => Math.Max(0, RequiredAmount - ProvidedAmount);
+    [JsonIgnore]
+    public long NetToBuyAmount => Math.Max(0, RemainingAmount - ShipCargoAmount - CarrierCargoAmount);
+    [JsonIgnore]
+    public string StockHoldingDisplay => (ShipCargoAmount > 0 || CarrierCargoAmount > 0)
+        ? $"{ShipCargoAmount.ToString("N0", ShipState.EsCulture)} / {CarrierCargoAmount.ToString("N0", ShipState.EsCulture)}"
+        : "—";
 }
 
 public class MarketSnapshot

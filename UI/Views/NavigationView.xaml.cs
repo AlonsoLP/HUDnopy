@@ -45,8 +45,8 @@ public partial class NavigationView : System.Windows.Controls.UserControl, IHudV
     public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
     [
         GridNavRoute, GridExplorationBodies, GridSurfaceBookmarks, GridSurfaceEvents,
-        GridSystemFactions, GridCarrierMaterials, GridSpanshServices, GridSpanshRoute,
-        GridCarrierCargo, GridSpanshBodiesSearch, GridSupportCarriers
+        GridSystemFactions, GridSpanshFactionSearch, GridCarrierMaterials, GridSpanshServices, GridSpanshRoute,
+        GridCarrierCargo, GridSpanshBodiesSearch, GridSupportCarriers, GridBoxelCandidates
     ];
 
     /// <inheritdoc/>
@@ -75,16 +75,29 @@ public partial class NavigationView : System.Windows.Controls.UserControl, IHudV
     private void BtnSearchGalpedia_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchGalpedia_Click(sender, e);
     private void TxtGalpediaSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) => _host?.TxtGalpediaSearch_KeyDown(sender, e);
     private void BtnRefreshEliteBgs_Click(object sender, RoutedEventArgs e) => _host?.BtnRefreshEliteBgs_Click(sender, e);
+    private void BtnSearchSpanshFactions_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshFactions_Click(sender, e);
+    private void TxtSpanshFactionSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) => _host?.TxtSpanshFactionSearch_KeyDown(sender, e);
+    private void BtnWatchSpanshFaction_Click(object sender, RoutedEventArgs e) => _host?.BtnWatchSpanshFaction_Click(sender, e);
     private void TxtCarrierRouteLy_TextChanged(object sender, TextChangedEventArgs e) => _host?.TxtCarrierRouteLy_TextChanged(sender, e);
     private void BtnPlotSpanshRoute_Click(object sender, RoutedEventArgs e) => _host?.BtnPlotSpanshRoute_Click(sender, e);
     private void BtnImportSpanshCsv_Click(object sender, RoutedEventArgs e) => _host?.BtnImportSpanshCsv_Click(sender, e);
     private void GridSpanshRoute_MouseDoubleClick(object sender, MouseButtonEventArgs e) => _host?.GridSpanshRoute_MouseDoubleClick(sender, e);
     private void BtnToggleSystemMap_Click(object sender, RoutedEventArgs e) => _host?.BtnToggleSystemMap_Click(sender, e);
+    private void BtnSystemMapMode_Click(object sender, RoutedEventArgs e) => _host?.BtnSystemMapMode_Click(sender, e);
+    private void BtnSystemMapFilter_Click(object sender, RoutedEventArgs e) => _host?.BtnSystemMapFilter_Click(sender, e);
+    private void BtnRouteMapMode_Click(object sender, RoutedEventArgs e) => _host?.BtnRouteMapMode_Click(sender, e);
+    private void BtnRouteMapZoomIn_Click(object sender, RoutedEventArgs e) => _host?.BtnRouteMapZoomIn_Click(sender, e);
+    private void BtnRouteMapZoomOut_Click(object sender, RoutedEventArgs e) => _host?.BtnRouteMapZoomOut_Click(sender, e);
+    private void BtnRouteMapReset_Click(object sender, RoutedEventArgs e) => _host?.BtnRouteMapReset_Click(sender, e);
+    private void BtnCopyNextBoxel_Click(object sender, RoutedEventArgs e) => _host?.BtnCopyNextBoxel_Click(sender, e);
+    private void BtnCheckBoxelSpansh_Click(object sender, RoutedEventArgs e) => _host?.BtnCheckBoxelSpansh_Click(sender, e);
     private void SurfaceTarget_TextChanged(object sender, TextChangedEventArgs e) => _host?.SurfaceTarget_TextChanged(sender, e);
     private void BtnTargetLastExoSample_Click(object sender, RoutedEventArgs e) => _host?.BtnTargetLastExoSample_Click(sender, e);
     private void BtnSaveSurfaceBookmark_Click(object sender, RoutedEventArgs e) => _host?.BtnSaveSurfaceBookmark_Click(sender, e);
     private void BtnNavigateBookmark_Click(object sender, RoutedEventArgs e) => _host?.BtnNavigateBookmark_Click(sender, e);
     private void BtnDeleteSurfaceBookmark_Click(object sender, RoutedEventArgs e) => _host?.BtnDeleteSurfaceBookmark_Click(sender, e);
+    private void CmbSurfaceSiteLayout_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host?.CmbSurfaceSiteLayout_SelectionChanged(sender, e);
+    private void BtnResetSurfaceSite_Click(object sender, RoutedEventArgs e) => _host?.BtnResetSurfaceSite_Click(sender, e);
     private void BtnSearchSpanshService_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshService_Click(sender, e);
     private void BtnSearchSpanshItem_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshItem_Click(sender, e);
     private void GridSpanshServices_MouseDoubleClick(object sender, MouseButtonEventArgs e) => _host?.GridSpanshServices_MouseDoubleClick(sender, e);

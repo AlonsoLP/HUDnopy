@@ -1,0 +1,384 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        UI/Controls/RouteStarMapControl.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Lightweight zero-dependency 3D star-route projector displaying
+//              NavRoute / Spansh waypoints, KGBFOAM fuel stars, Neutrons, recent trail,
+//              and nearby DSSA Carriers with drag-to-rotate and zoom support.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using HUDnopy.Models;
+using HUDnopy.Services;
+
+namespace HUDnopy.UI.Controls;
+
+/// <summary>
+/// Interactive lightweight 3D projection of active route waypoints, visited history, and DSSA carriers.
+/// </summary>
+public sealed class RouteStarMapControl : Border
+{
+    private static readonly SolidColorBrush BgBrush = CreateFrozenBrush(255, 7, 10, 15);
+    private static readonly SolidColorBrush RouteLineBrush = CreateFrozenBrush(150, 56, 189, 248);
+    private static readonly SolidColorBrush TrailLineBrush = CreateFrozenBrush(85, 148, 163, 184);
+    private static readonly SolidColorBrush ScoopBrush = CreateFrozenBrush(255, 34, 197, 94);
+    private static readonly SolidColorBrush DryBrush = CreateFrozenBrush(255, 239, 68, 68);
+    private static readonly SolidColorBrush NeutronBrush = CreateFrozenBrush(255, 56, 189, 248);
+    private static readonly SolidColorBrush DssaBrush = CreateFrozenBrush(255, 251, 191, 36);
+    private static readonly SolidColorBrush UnknownBrush = CreateFrozenBrush(255, 203, 213, 225);
+    private static readonly SolidColorBrush CurrentRingBrush = CreateFrozenBrush(255, 255, 255, 255);
+    private static readonly SolidColorBrush LabelBrush = CreateFrozenBrush(220, 226, 232, 240);
+    private static readonly SolidColorBrush WarnBrush = CreateFrozenBrush(255, 248, 113, 113);
+    private static readonly DoubleCollection DashTrail = CreateFrozenDash(3, 3);
+
+    private readonly Canvas _canvas;
+    private readonly TextBlock _summaryText;
+    private readonly TextBlock _emptyText;
+
+    private IReadOnlyList<RouteWaypoint> _navRoute = Array.Empty<RouteWaypoint>();
+    private IReadOnlyList<SpanshRouteWaypoint> _spanshRoute = Array.Empty<SpanshRouteWaypoint>();
+    private IReadOnlyList<VisitedSystemPoint> _recentVisited = Array.Empty<VisitedSystemPoint>();
+    private IReadOnlyList<DssaCarrierItem> _dssa = Array.Empty<DssaCarrierItem>();
+    private string _currentSystem = "";
+    private bool _useSpansh;
+    private double _yaw = 0.55;
+    private double _pitch = 0.35;
+    private double _zoom = 1.0;
+    private System.Windows.Point? _dragStart;
+
+    public bool UseSpanshRoute => _useSpansh;
+
+    private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(System.Windows.Media.Color.FromArgb(a, r, g, b));
+        br.Freeze();
+        return br;
+    }
+
+    private static DoubleCollection CreateFrozenDash(params double[] v)
+    {
+        var c = new DoubleCollection(v);
+        c.Freeze();
+        return c;
+    }
+
+    public RouteStarMapControl()
+    {
+        Background = BgBrush;
+        BorderThickness = new Thickness(1);
+        SetResourceReference(BorderBrushProperty, "HudBorderBrush");
+        Padding = new Thickness(6);
+        ClipToBounds = true;
+
+        var grid = new Grid();
+        _canvas = new Canvas { Background = System.Windows.Media.Brushes.Transparent, ClipToBounds = true };
+        _summaryText = new TextBlock
+        {
+            Foreground = LabelBrush,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontSize = 11,
+            Margin = new Thickness(6, 4, 6, 4),
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+            IsHitTestVisible = false
+        };
+        _emptyText = new TextBlock
+        {
+            Foreground = LabelBrush,
+            Opacity = 0.65,
+            FontSize = 11.5,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+
+        grid.Children.Add(_canvas);
+        grid.Children.Add(_summaryText);
+        grid.Children.Add(_emptyText);
+        Child = grid;
+
+        SizeChanged += (_, _) => Render();
+        MouseLeftButtonDown += (_, e) =>
+        {
+            _dragStart = e.GetPosition(this);
+            CaptureMouse();
+        };
+        MouseMove += (_, e) =>
+        {
+            if (_dragStart is not { } start || e.LeftButton != MouseButtonState.Pressed)
+                return;
+            var cur = e.GetPosition(this);
+            _yaw += (cur.X - start.X) * 0.012;
+            _pitch = Math.Clamp(_pitch + (cur.Y - start.Y) * 0.012, -1.35, 1.35);
+            _dragStart = cur;
+            Render();
+        };
+        MouseLeftButtonUp += (_, _) =>
+        {
+            _dragStart = null;
+            ReleaseMouseCapture();
+        };
+        MouseWheel += (_, e) =>
+        {
+            _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.15 : 0.87), 0.5, 3.5);
+            e.Handled = true;
+            Render();
+        };
+    }
+
+    public void SetSourceMode(bool useSpansh)
+    {
+        _useSpansh = useSpansh;
+        Render();
+    }
+
+    public void ZoomIn()
+    {
+        _zoom = Math.Clamp(_zoom * 1.25, 0.5, 3.5);
+        Render();
+    }
+
+    public void ZoomOut()
+    {
+        _zoom = Math.Clamp(_zoom / 1.25, 0.5, 3.5);
+        Render();
+    }
+
+    public void ResetView()
+    {
+        _yaw = 0.55;
+        _pitch = 0.35;
+        _zoom = 1.0;
+        Render();
+    }
+
+    public void UpdateData(
+        IReadOnlyList<RouteWaypoint> navRoute,
+        IReadOnlyList<SpanshRouteWaypoint> spanshRoute,
+        IReadOnlyList<VisitedSystemPoint> recentVisited,
+        IReadOnlyList<DssaCarrierItem> dssaCarriers,
+        string currentSystem)
+    {
+        _navRoute = navRoute ?? Array.Empty<RouteWaypoint>();
+        _spanshRoute = spanshRoute ?? Array.Empty<SpanshRouteWaypoint>();
+        _recentVisited = recentVisited ?? Array.Empty<VisitedSystemPoint>();
+        _dssa = dssaCarriers ?? Array.Empty<DssaCarrierItem>();
+        _currentSystem = currentSystem ?? "";
+        Render();
+    }
+
+    private sealed record StarPoint(
+        string Label,
+        double X,
+        double Y,
+        double Z,
+        string Kind, // "route-scoop" | "route-dry" | "route-neutron" | "route-other" | "trail" | "dssa"
+        bool IsCurrent,
+        string Tooltip);
+
+    private void Render()
+    {
+        _canvas.Children.Clear();
+        double w = ActualWidth > 40 ? ActualWidth - 12 : 420;
+        double h = ActualHeight > 40 ? ActualHeight - 12 : 190;
+
+        var points = new List<StarPoint>();
+        var routePts = new List<StarPoint>();
+        var trailPts = new List<StarPoint>();
+        int dryStreak = 0;
+        int maxDryStreak = 0;
+
+        if (_useSpansh)
+        {
+            for (int i = 0; i < _spanshRoute.Count; i++)
+            {
+                var wp = _spanshRoute[i];
+                if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz)
+                    continue;
+                bool isScoop = !string.IsNullOrWhiteSpace(wp.StarClass) && EliteFileWatcherService.IsScoopableStarClass(wp.StarClass);
+                string kind = wp.IsNeutron ? "route-neutron" : isScoop ? "route-scoop" : "route-other";
+                var pt = new StarPoint(
+                    wp.SystemName, wx, wy, wz, kind,
+                    string.Equals(wp.SystemName, _currentSystem, StringComparison.OrdinalIgnoreCase),
+                    $"#{wp.Index} {wp.SystemName} ({wp.DistanceDisplay})");
+                routePts.Add(pt);
+                points.Add(pt);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < _navRoute.Count; i++)
+            {
+                var wp = _navRoute[i];
+                if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz)
+                    continue;
+                bool isNeutron = wp.StarClass.Equals("N", StringComparison.OrdinalIgnoreCase);
+                string kind = isNeutron ? "route-neutron" : wp.IsFuelStar ? "route-scoop" : "route-dry";
+                if (!isNeutron && !wp.IsFuelStar)
+                {
+                    dryStreak++;
+                    if (dryStreak > maxDryStreak) maxDryStreak = dryStreak;
+                }
+                else
+                {
+                    dryStreak = 0;
+                }
+
+                var pt = new StarPoint(
+                    wp.StarSystem, wx, wy, wz, kind, wp.IsCurrentSystem,
+                    $"#{wp.Index} {wp.StarSystem} [{wp.StarClass}] {wp.StepDistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} AL");
+                routePts.Add(pt);
+                points.Add(pt);
+            }
+        }
+
+        foreach (var v in _recentVisited)
+        {
+            var pt = new StarPoint(v.SystemName, v.X, v.Y, v.Z, "trail", false, $"History: {v.SystemName}");
+            trailPts.Add(pt);
+            points.Add(pt);
+        }
+
+        foreach (var d in _dssa.Take(5))
+        {
+            points.Add(new StarPoint(d.SystemName, d.X, d.Y, d.Z, "dssa", false, $"DSSA {d.Name} · {d.SystemName} ({d.DistanceLy:0} AL)"));
+        }
+
+        if (points.Count == 0)
+        {
+            _summaryText.Text = "";
+            _emptyText.Text = "No 3D star coordinates yet (jump or load NavRoute).";
+            return;
+        }
+
+        _emptyText.Text = "";
+        string srcLabel = _useSpansh ? "Spansh" : "NavRoute";
+        string warn = maxDryStreak >= 2 ? $"  ⚠ {maxDryStreak}× No-Scoop" : "";
+        _summaryText.Text = $"{srcLabel}: {routePts.Count} · Trail: {trailPts.Count} · DSSA: {Math.Min(_dssa.Count, 5)}{warn}";
+        _summaryText.Foreground = maxDryStreak >= 2 ? WarnBrush : LabelBrush;
+
+        double minX = points.Min(static p => p.X), maxX = points.Max(static p => p.X);
+        double minY = points.Min(static p => p.Y), maxY = points.Max(static p => p.Y);
+        double minZ = points.Min(static p => p.Z), maxZ = points.Max(static p => p.Z);
+        double cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+        double span = Math.Max(10.0, Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ)));
+        double scale = Math.Min(w, h) * 0.72 / span * _zoom;
+        double cosY = Math.Cos(_yaw), sinY = Math.Sin(_yaw);
+        double cosP = Math.Cos(_pitch), sinP = Math.Sin(_pitch);
+
+        (double Px, double Py, double Depth) Project(StarPoint p)
+        {
+            double dx = p.X - cx, dy = p.Y - cy, dz = p.Z - cz;
+            double rx = dx * cosY - dz * sinY;
+            double rz1 = dx * sinY + dz * cosY;
+            double ry = dy * cosP - rz1 * sinP;
+            double rz = dy * sinP + rz1 * cosP;
+            return (w * 0.5 + rx * scale, h * 0.5 - ry * scale, rz);
+        }
+
+        if (trailPts.Count >= 2)
+        {
+            var poly = new Polyline
+            {
+                Stroke = TrailLineBrush,
+                StrokeThickness = 1.1,
+                StrokeDashArray = DashTrail,
+                IsHitTestVisible = false
+            };
+            foreach (var tp in trailPts)
+            {
+                var (px, py, _) = Project(tp);
+                poly.Points.Add(new System.Windows.Point(px, py));
+            }
+            _canvas.Children.Add(poly);
+        }
+
+        if (routePts.Count >= 2)
+        {
+            var poly = new Polyline
+            {
+                Stroke = RouteLineBrush,
+                StrokeThickness = 1.6,
+                IsHitTestVisible = false
+            };
+            foreach (var rp in routePts)
+            {
+                var (px, py, _) = Project(rp);
+                poly.Points.Add(new System.Windows.Point(px, py));
+            }
+            _canvas.Children.Add(poly);
+        }
+
+        var projected = points
+            .Select(p => (Point: p, Proj: Project(p)))
+            .OrderBy(static item => item.Proj.Depth)
+            .ToList();
+
+        foreach (var (pt, proj) in projected)
+        {
+            if (pt.Kind == "dssa")
+            {
+                const double s = 4.5;
+                var diamond = new Polygon
+                {
+                    Points = new PointCollection
+                    {
+                        new System.Windows.Point(proj.Px, proj.Py - s),
+                        new System.Windows.Point(proj.Px + s, proj.Py),
+                        new System.Windows.Point(proj.Px, proj.Py + s),
+                        new System.Windows.Point(proj.Px - s, proj.Py)
+                    },
+                    Fill = DssaBrush,
+                    ToolTip = pt.Tooltip
+                };
+                _canvas.Children.Add(diamond);
+                continue;
+            }
+
+            double r = pt.IsCurrent ? 5.0 : pt.Kind == "trail" ? 2.4 : 3.8;
+            var brush = pt.Kind switch
+            {
+                "route-neutron" => NeutronBrush,
+                "route-scoop" => ScoopBrush,
+                "route-dry" => DryBrush,
+                "route-other" => UnknownBrush,
+                _ => TrailLineBrush
+            };
+            var dot = new Ellipse
+            {
+                Width = r * 2,
+                Height = r * 2,
+                Fill = brush,
+                ToolTip = pt.Tooltip
+            };
+            Canvas.SetLeft(dot, proj.Px - r);
+            Canvas.SetTop(dot, proj.Py - r);
+            _canvas.Children.Add(dot);
+
+            if (pt.IsCurrent)
+            {
+                var ring = new Ellipse
+                {
+                    Width = (r + 3.2) * 2,
+                    Height = (r + 3.2) * 2,
+                    Stroke = CurrentRingBrush,
+                    StrokeThickness = 1.4,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(ring, proj.Px - r - 3.2);
+                Canvas.SetTop(ring, proj.Py - r - 3.2);
+                _canvas.Children.Add(ring);
+            }
+        }
+    }
+}

@@ -36,7 +36,7 @@ public sealed partial class AlertService
 
     private void OnJournalEventCore(GameJournalEvent gameEvent)
     {
-        if (gameEvent.IsHistorical)
+        if (gameEvent.IsHistorical && !gameEvent.IsReplay)
         {
             // Keep Powerplay pledge tracking in sync during startup history replay without emitting toast/speech alerts.
             if (gameEvent.EventType is "Powerplay" or "PowerplayJoin")
@@ -69,6 +69,7 @@ public sealed partial class AlertService
             {
                 EvaluateRouteCompleteAlert(gameEvent);
                 EvaluateHostileSystemAlert(gameEvent);
+                EvaluateHgeCandidateAlert(gameEvent);
             }
             else if (gameEvent.EventType == "CommitCrime")
             {
@@ -400,6 +401,8 @@ public sealed partial class AlertService
             case "Scan":
             case "FSSBodySignals":
                 EvaluateHighValueBodyAlert(gameEvent);
+                if (gameEvent.EventType == "Scan")
+                    EvaluateExplorationAnomalyAlert(gameEvent);
                 break;
 
             case "CommunityGoal":
@@ -453,6 +456,7 @@ public sealed partial class AlertService
                 break;
 
             case "UnderAttack":
+                _lastUnderAttackUtc = DateTimeOffset.UtcNow;
                 if ((DateTimeOffset.UtcNow - _lastUnderAttackAlertUtc).TotalSeconds >= 15)
                 {
                     _lastUnderAttackAlertUtc = DateTimeOffset.UtcNow;
@@ -569,6 +573,8 @@ public sealed partial class AlertService
             _lastTargetHadShields = false;
             _lastTargetKey = "";
             _lastWantedTargetKey = "";
+            _lastMassacreTargetKey = "";
+            _lastKnownPilotTargetKey = "";
             return;
         }
         string ship = GetJournalText(data, "Ship_Localised", "Ship") ?? "Objetivo";
@@ -579,6 +585,8 @@ public sealed partial class AlertService
             _lastTargetKey = targetKey;
             _lastTargetHadShields = false;
             _lastWantedTargetKey = "";
+            _lastMassacreTargetKey = "";
+            _lastKnownPilotTargetKey = "";
         }
         if (TryGetJournalNumber(data, "ShieldHealth", out double shieldPct))
         {
@@ -601,8 +609,55 @@ public sealed partial class AlertService
             }
         }
 
-        if (!TryGetJournalNumber(data, "ScanStage", out double stage) || stage < 3)
+        if (!TryGetJournalNumber(data, "ScanStage", out double stage) || stage < 1)
             return;
+
+        if (!string.IsNullOrWhiteSpace(pilot) &&
+            !string.Equals(_lastKnownPilotTargetKey, targetKey, StringComparison.OrdinalIgnoreCase) &&
+            TacticalEncounters?.Lookup(pilot) is { } encounter &&
+            (!string.IsNullOrWhiteSpace(encounter.WatchlistTag) || encounter.InterdictionsByPilot > 0))
+        {
+            _lastKnownPilotTargetKey = targetKey;
+            string reason = !string.IsNullOrWhiteSpace(encounter.WatchlistTag)
+                ? encounter.WatchlistTag
+                : $"{encounter.InterdictionsByPilot} interdictions";
+            NotifyActivity(
+                "target-known-pilot",
+                "Piloto conocido en historial táctico",
+                $"{pilot}: {reason}.",
+                AlertSeverity.Warning,
+                gameEvent.Timestamp,
+                "targetKnownPilotTitle",
+                "targetKnownPilot",
+                pilot,
+                reason);
+        }
+
+        if (stage < 3)
+            return;
+
+        string? targetFaction = GetJournalRawText(data, "Faction");
+        if (!string.IsNullOrWhiteSpace(targetFaction) &&
+            !string.Equals(_lastMassacreTargetKey, targetKey, StringComparison.OrdinalIgnoreCase))
+        {
+            var stack = _fileWatcher.State.MassacreStacks.FirstOrDefault(
+                m => string.Equals(m.TargetFaction, targetFaction, StringComparison.OrdinalIgnoreCase));
+            if (stack is not null)
+            {
+                _lastMassacreTargetKey = targetKey;
+                NotifyActivity(
+                    "target-massacre",
+                    "Objetivo de misión de masacre",
+                    $"{ship} ({targetFaction}) · {stack.RequiredKills} bajas pendientes.",
+                    AlertSeverity.Information,
+                    gameEvent.Timestamp,
+                    "targetMassacreTitle",
+                    "targetMassacre",
+                    ship,
+                    targetFaction);
+            }
+        }
+
         string? legal = GetJournalRawText(data, "LegalStatus");
         if (!string.Equals(legal, "Wanted", StringComparison.OrdinalIgnoreCase))
             return;
@@ -906,59 +961,47 @@ public sealed partial class AlertService
 
     private void EvaluateProspectedAsteroidAlert(GameJournalEvent gameEvent)
     {
-        var data = gameEvent.Data;
-        string? motherlode = GetJournalText(data, "MotherlodeMaterial_Localised", "MotherlodeMaterial");
-        if (!string.IsNullOrWhiteSpace(motherlode))
+        var eval = MiningProspectorEvaluator.Evaluate(gameEvent.Data, _configService.Current);
+        if (eval.IsDepleted)
+        {
+            NotifyActivity(
+                "mining-prospect",
+                "Asteroide agotado",
+                "Asteroide sin contenido restante.",
+                AlertSeverity.Information,
+                gameEvent.Timestamp,
+                "miningDepletedTitle",
+                "miningDepleted");
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(eval.MatchedCore))
         {
             NotifyActivity(
                 "mining-prospect",
                 "Núcleo de asteroide detectado",
-                $"Núcleo de {motherlode}.",
+                $"Núcleo de {eval.MatchedCore}.",
                 AlertSeverity.Information,
                 gameEvent.Timestamp,
                 "miningCoreTitle",
                 "miningCore",
-                motherlode);
+                eval.MatchedCore);
             return;
         }
 
-        if (!data.TryGetProperty("Materials", out var mats) || mats.ValueKind != JsonValueKind.Array)
-            return;
-
-        string[] targets = (_configService.Current.MiningTargetMinerals ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        int minPct = Math.Clamp(_configService.Current.MiningMinPercent, 1, 100);
-
-        string? bestName = null;
-        double bestProp = 0;
-        foreach (var mat in mats.EnumerateArray())
+        if (eval.MaterialMatches.Count > 0)
         {
-            string rawName = GetJournalText(mat, "Name") ?? "";
-            string dispName = GetJournalText(mat, "Name_Localised", "Name") ?? rawName;
-            if (!TryGetJournalNumber(mat, "Proportion", out double prop) || prop < minPct)
-                continue;
-            bool match = targets.Length == 0 || targets.Any(t =>
-                rawName.Contains(t, StringComparison.OrdinalIgnoreCase) ||
-                dispName.Contains(t, StringComparison.OrdinalIgnoreCase));
-            if (match && prop > bestProp)
-            {
-                bestProp = prop;
-                bestName = dispName;
-            }
-        }
-
-        if (bestName is not null)
-        {
+            var best = eval.MaterialMatches[0];
             NotifyActivity(
                 "mining-prospect",
                 "Asteroide rentable detectado",
-                $"{bestName} al {bestProp:0}%.",
+                $"{best.DisplayName} al {best.Proportion:0}%.",
                 AlertSeverity.Information,
                 gameEvent.Timestamp,
                 "miningTargetTitle",
                 "miningTarget",
-                bestName,
-                Math.Round(bestProp));
+                best.DisplayName,
+                Math.Round(best.Proportion));
         }
     }
 }

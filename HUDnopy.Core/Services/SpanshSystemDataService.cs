@@ -7,9 +7,11 @@
 // Description: Spansh API client for system intel, route plotting, trade, mining rings, and station search.
 // -----------------------------------------------------------------------------
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -27,16 +29,33 @@ public sealed class SpanshSystemDataService : IDisposable
 {
     private static readonly TimeSpan CacheLifetime = TimeSpan.FromHours(6);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan StaticSearchCacheTtl = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan DynamicSearchCacheTtl = TimeSpan.FromMinutes(5);
     private const int MaxDisplayedRecords = 100;
+    private const int MaxMemoryCachedSystems = 20;
+    private const int MaxDiskCachedSystems = 100;
+    private const long MaxDiskCacheBytes = 20L * 1024 * 1024;
+    private const int MaxSearchCacheEntries = 128;
     private static readonly JsonSerializerOptions SharedJsonOptions = HttpClientHeaderDefaults.CaseInsensitiveJsonOptions;
+
+    private sealed record CachedSearchEntry(object Payload, string Message, DateTimeOffset ExpiresAtUtc, DateTimeOffset CachedAtUtc);
+
+    public bool IsEnabled => _configService.Current.EnableSpanshSystemData && Volatile.Read(ref _disposed) == 0;
 
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly TimeProvider _timeProvider;
     private readonly HttpClient _httpClient;
-    private readonly string _cachePath;
+    private readonly string _cacheDir;
+    private readonly string _systemsCacheDir;
+    private readonly string _legacyCachePath;
     private readonly Lock _sync = new();
     private readonly Lock _publishGate = new();
+    private readonly Lock _cacheLock = new();
+    private readonly Dictionary<ulong, (SpanshSystemSnapshot Snapshot, DateTimeOffset LastUsedUtc)> _memorySystemCache = new();
+    private readonly Dictionary<string, ulong> _systemNameToId64 = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CachedSearchEntry> _searchCache = new(StringComparer.Ordinal);
+    private int _searchCachePruneLock;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
     private CancellationTokenSource? _activeRequest;
@@ -59,14 +78,22 @@ public sealed class SpanshSystemDataService : IDisposable
         }
     }
 
-    public SpanshSystemDataService(ConfigService configService, EliteFileWatcherService fileWatcher, TimeProvider? timeProvider = null)
+    public SpanshSystemDataService(
+        ConfigService configService,
+        EliteFileWatcherService fileWatcher,
+        TimeProvider? timeProvider = null,
+        string? cacheDirectory = null)
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _lifetimeToken = _disposeCts.Token;
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(20));
-        _cachePath = HttpClientHeaderDefaults.GetLocalDataPath("Spansh", "current-system.json");
+        _cacheDir = string.IsNullOrWhiteSpace(cacheDirectory)
+            ? HttpClientHeaderDefaults.GetLocalDataPath("Spansh")
+            : cacheDirectory;
+        _systemsCacheDir = Path.Combine(_cacheDir, "systems");
+        _legacyCachePath = Path.Combine(_cacheDir, "current-system.json");
 
         _configService.ConfigChanged += OnConfigChanged;
         _fileWatcher.StateUpdated += OnShipStateUpdated;
@@ -97,6 +124,7 @@ public sealed class SpanshSystemDataService : IDisposable
                 _activeRequest = null;
                 _activeId64 = null;
                 _retryAfterUtc = default;
+                ClearInMemoryCaches();
                 if (_state.Status != SpanshSystemDataStatus.Disabled || _state.Snapshot is not null)
                     changedState = new(SpanshSystemDataStatus.Disabled, null, false);
             }
@@ -287,47 +315,186 @@ public sealed class SpanshSystemDataService : IDisposable
 
     private const int CurrentCacheSchemaVersion = 3;
 
-    private async Task<SpanshSystemSnapshot?> ReadCacheAsync(ulong id64, CancellationToken cancellationToken)
-    {
-        if (!File.Exists(_cachePath))
-            return null;
+    private string GetSystemCachePath(ulong id64) => Path.Combine(_systemsCacheDir, $"{id64}.json.gz");
 
+    private void ClearInMemoryCaches()
+    {
+        lock (_cacheLock)
+        {
+            _memorySystemCache.Clear();
+            _systemNameToId64.Clear();
+        }
+        _searchCache.Clear();
+        _routeSpanshCache.Clear();
+    }
+
+    private void StoreMemorySystemCache(SpanshSystemSnapshot snapshot)
+    {
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        lock (_cacheLock)
+        {
+            _memorySystemCache[snapshot.Id64] = (snapshot, now);
+            if (!string.IsNullOrWhiteSpace(snapshot.Name))
+                _systemNameToId64[snapshot.Name.Trim()] = snapshot.Id64;
+
+            while (_memorySystemCache.Count > MaxMemoryCachedSystems)
+            {
+                ulong oldestId = 0;
+                DateTimeOffset oldestTs = DateTimeOffset.MaxValue;
+                foreach (var kv in _memorySystemCache)
+                {
+                    if (kv.Value.LastUsedUtc < oldestTs)
+                    {
+                        oldestTs = kv.Value.LastUsedUtc;
+                        oldestId = kv.Key;
+                    }
+                }
+                if (oldestId == 0 || !_memorySystemCache.Remove(oldestId, out var removed))
+                    break;
+                if (!string.IsNullOrWhiteSpace(removed.Snapshot.Name) &&
+                    _systemNameToId64.TryGetValue(removed.Snapshot.Name.Trim(), out ulong mapped) &&
+                    mapped == oldestId)
+                {
+                    _systemNameToId64.Remove(removed.Snapshot.Name.Trim());
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the number of cached system files, total disk bytes used, and cached search query count.
+    /// </summary>
+    public (int SystemCount, long TotalBytes, int SearchCacheCount) GetCacheStats()
+    {
+        int count = 0;
+        long totalBytes = 0;
         try
         {
-            await using var stream = new FileStream(
-                _cachePath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            SpanshSystemSnapshot? snapshot = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
-                stream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
-            if (snapshot?.Id64 != id64 || snapshot.SchemaVersion < CurrentCacheSchemaVersion)
-                return null;
-            return snapshot;
+            if (Directory.Exists(_systemsCacheDir))
+            {
+                foreach (var fi in new DirectoryInfo(_systemsCacheDir).EnumerateFiles("*.json.gz"))
+                {
+                    count++;
+                    totalBytes += fi.Length;
+                }
+            }
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            AppDiagnosticsLogger.Warn("Spansh.Cache", $"Cache could not be read: {ex.Message}");
-            return null;
+            AppDiagnosticsLogger.Warn("Spansh.Cache", $"Failed to inspect Spansh cache directory: {ex.Message}");
         }
+        return (count, totalBytes, _searchCache.Count);
+    }
+
+    /// <summary>
+    /// Clears all in-memory and disk-persisted Spansh system and search caches.
+    /// </summary>
+    public void ClearCache()
+    {
+        ClearInMemoryCaches();
+        try
+        {
+            if (Directory.Exists(_systemsCacheDir))
+            {
+                foreach (string file in Directory.EnumerateFiles(_systemsCacheDir, "*.json.gz"))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            }
+            if (File.Exists(_legacyCachePath))
+            {
+                try { File.Delete(_legacyCachePath); } catch { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnosticsLogger.Warn("Spansh.Cache", $"Failed to clear Spansh disk cache: {ex.Message}");
+        }
+    }
+
+    private async Task<SpanshSystemSnapshot?> ReadCacheAsync(ulong id64, CancellationToken cancellationToken)
+    {
+        lock (_cacheLock)
+        {
+            if (_memorySystemCache.TryGetValue(id64, out var memEntry) &&
+                memEntry.Snapshot.SchemaVersion >= CurrentCacheSchemaVersion)
+            {
+                _memorySystemCache[id64] = (memEntry.Snapshot, _timeProvider.GetUtcNow());
+                return memEntry.Snapshot;
+            }
+        }
+
+        string path = GetSystemCachePath(id64);
+        if (File.Exists(path))
+        {
+            try
+            {
+                await using var fileStream = new FileStream(
+                    path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                await using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
+                SpanshSystemSnapshot? snapshot = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
+                    gzipStream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                if (snapshot?.Id64 == id64 && snapshot.SchemaVersion >= CurrentCacheSchemaVersion)
+                {
+                    try { File.SetLastWriteTimeUtc(path, _timeProvider.GetUtcNow().UtcDateTime); } catch { }
+                    StoreMemorySystemCache(snapshot);
+                    return snapshot;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                AppDiagnosticsLogger.Warn("Spansh.Cache", $"GZip system cache could not be read for {id64}: {ex.Message}");
+            }
+        }
+
+        if (File.Exists(_legacyCachePath))
+        {
+            try
+            {
+                await using var stream = new FileStream(
+                    _legacyCachePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                SpanshSystemSnapshot? legacy = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
+                    stream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                if (legacy?.Id64 == id64 && legacy.SchemaVersion >= CurrentCacheSchemaVersion)
+                {
+                    StoreMemorySystemCache(legacy);
+                    return legacy;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                AppDiagnosticsLogger.Warn("Spansh.Cache", $"Legacy cache could not be read: {ex.Message}");
+            }
+        }
+
+        return null;
     }
 
     private async Task WriteCacheAsync(SpanshSystemSnapshot snapshot, CancellationToken cancellationToken)
     {
-        string? directory = Path.GetDirectoryName(_cachePath);
-        if (directory is null)
-            return;
-
-        string temporaryPath = _cachePath + $".{Guid.NewGuid():N}.tmp";
+        StoreMemorySystemCache(snapshot);
+        string targetPath = GetSystemCachePath(snapshot.Id64);
+        string temporaryPath = targetPath + $".{Guid.NewGuid():N}.tmp";
         try
         {
-            Directory.CreateDirectory(directory);
-            await using (var stream = new FileStream(
+            Directory.CreateDirectory(_systemsCacheDir);
+            await using (var fileStream = new FileStream(
                 temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None,
                 16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            await using (var gzipStream = new GZipStream(fileStream, CompressionLevel.Fastest, leaveOpen: true))
             {
-                await JsonSerializer.SerializeAsync(stream, snapshot, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await JsonSerializer.SerializeAsync(gzipStream, snapshot, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
+                await gzipStream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
-            File.Move(temporaryPath, _cachePath, overwrite: true);
+            File.Move(temporaryPath, targetPath, overwrite: true);
+            try { File.SetLastWriteTimeUtc(targetPath, _timeProvider.GetUtcNow().UtcDateTime); } catch { }
+            if (File.Exists(_legacyCachePath))
+            {
+                try { File.Delete(_legacyCachePath); } catch { }
+            }
+            PruneDiskCache();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -346,6 +513,41 @@ public sealed class SpanshSystemDataService : IDisposable
                     Debug.WriteLine($"Temporary Spansh cache could not be removed: {ex.Message}");
                 }
             }
+        }
+    }
+
+    private void PruneDiskCache()
+    {
+        try
+        {
+            if (!Directory.Exists(_systemsCacheDir))
+                return;
+
+            var files = new DirectoryInfo(_systemsCacheDir).GetFiles("*.json.gz");
+            long totalBytes = 0;
+            for (int i = 0; i < files.Length; i++)
+                totalBytes += files[i].Length;
+
+            if (files.Length <= MaxDiskCachedSystems && totalBytes <= MaxDiskCacheBytes)
+                return;
+
+            Array.Sort(files, static (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+            int remainingCount = files.Length;
+            for (int i = 0; i < files.Length && (remainingCount > MaxDiskCachedSystems || totalBytes > MaxDiskCacheBytes); i++)
+            {
+                long len = files[i].Length;
+                try
+                {
+                    files[i].Delete();
+                    remainingCount--;
+                    totalBytes -= len;
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnosticsLogger.Warn("Spansh.Cache", $"Cache pruning skipped: {ex.Message}");
         }
     }
 
@@ -427,6 +629,12 @@ public sealed class SpanshSystemDataService : IDisposable
             return list;
         }
 
+        string power = (source.ControllingPower ?? "").Trim();
+        string powerState = (source.PowerState ?? "").Trim();
+        string powerInfo = !string.IsNullOrWhiteSpace(power)
+            ? (!string.IsNullOrWhiteSpace(powerState) ? $"{power} ({powerState})" : power)
+            : "";
+
         return new SpanshSystemSnapshot
         {
             SchemaVersion = CurrentCacheSchemaVersion,
@@ -434,6 +642,12 @@ public sealed class SpanshSystemDataService : IDisposable
             Name = systemName,
             BodyCount = source.BodyCount ?? sourceBodies.Count,
             StationCount = allStations.Count,
+            Allegiance = (source.Allegiance ?? "").Trim(),
+            Government = (source.Government ?? "").Trim(),
+            Economy = (source.PrimaryEconomy ?? "").Trim(),
+            Security = (source.Security ?? "").Trim(),
+            Population = source.Population ?? 0,
+            PowerInfo = powerInfo,
             FetchedAtUtc = fetchedAtUtc,
             Bodies = sourceBodies
                 .OrderBy(body => body.DistanceToArrival ?? double.MaxValue)
@@ -612,6 +826,20 @@ public sealed class SpanshSystemDataService : IDisposable
         public string? Name { get; set; }
         [JsonPropertyName("bodyCount")]
         public int? BodyCount { get; set; }
+        [JsonPropertyName("allegiance")]
+        public string? Allegiance { get; set; }
+        [JsonPropertyName("government")]
+        public string? Government { get; set; }
+        [JsonPropertyName("primaryEconomy")]
+        public string? PrimaryEconomy { get; set; }
+        [JsonPropertyName("security")]
+        public string? Security { get; set; }
+        [JsonPropertyName("population")]
+        public long? Population { get; set; }
+        [JsonPropertyName("controllingPower")]
+        public string? ControllingPower { get; set; }
+        [JsonPropertyName("powerState")]
+        public string? PowerState { get; set; }
         [JsonPropertyName("bodies")]
         public List<SpanshApiBody>? Bodies { get; set; }
         [JsonPropertyName("stations")]
@@ -769,11 +997,62 @@ public sealed class SpanshSystemDataService : IDisposable
             payload["reference_system"] = "Sol";
     }
 
+    private static string BuildSearchCacheKey(string kind, string param, string referenceSystem, double[]? coords)
+    {
+        string locKey = TryBuildReferenceCoords(coords) is not null
+            ? $"pos:{Math.Round(coords![0] / 2.0) * 2:0},{Math.Round(coords[1] / 2.0) * 2:0},{Math.Round(coords[2] / 2.0) * 2:0}"
+            : (HttpClientHeaderDefaults.IsValidSystemName(referenceSystem)
+                ? $"sys:{referenceSystem.Trim().ToUpperInvariant()}"
+                : "sys:SOL");
+        return $"{kind}|{param.Trim().ToUpperInvariant()}|{locKey}";
+    }
+
+    private bool TryGetCachedSearch<T>(string key, bool forceRefresh, out List<T> results, out string message)
+    {
+        if (!forceRefresh && _searchCache.TryGetValue(key, out var entry) &&
+            _timeProvider.GetUtcNow() < entry.ExpiresAtUtc &&
+            entry.Payload is List<T> typed)
+        {
+            results = new List<T>(typed);
+            message = entry.Message;
+            return true;
+        }
+        results = default!;
+        message = "";
+        return false;
+    }
+
+    private void StoreCachedSearch<T>(string key, List<T> results, string message, TimeSpan ttl)
+    {
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        if (_searchCache.Count >= MaxSearchCacheEntries &&
+            Interlocked.CompareExchange(ref _searchCachePruneLock, 1, 0) == 0)
+        {
+            try
+            {
+                foreach (string k in _searchCache.Where(kv => now >= kv.Value.ExpiresAtUtc).Select(static kv => kv.Key).ToList())
+                    _searchCache.TryRemove(k, out _);
+                if (_searchCache.Count >= MaxSearchCacheEntries)
+                {
+                    foreach (string k in _searchCache.OrderBy(static kv => kv.Value.CachedAtUtc).Take(32).Select(static kv => kv.Key).ToList())
+                        _searchCache.TryRemove(k, out _);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _searchCachePruneLock, 0);
+            }
+        }
+        _searchCache[key] = new CachedSearchEntry(new List<T>(results), message, now + ttl, now);
+    }
+
     public async Task<(bool Success, List<SpanshServiceStationItem> Results, string Message)> SearchNearestServicesAsync(
         string serviceKey,
         string referenceSystem,
         double[]? referenceCoords,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false,
+        bool requireLargePad = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
@@ -784,6 +1063,18 @@ public sealed class SpanshSystemDataService : IDisposable
         {
             case "material_trader":
                 filters["services"] = new { value = new[] { "Material Trader" } };
+                break;
+            case "material_trader_raw":
+                filters["services"] = new { value = new[] { "Material Trader" } };
+                filters["primary_economy"] = new { value = new[] { "Extraction", "Refinery" } };
+                break;
+            case "material_trader_manufactured":
+                filters["services"] = new { value = new[] { "Material Trader" } };
+                filters["primary_economy"] = new { value = new[] { "Industrial" } };
+                break;
+            case "material_trader_encoded":
+                filters["services"] = new { value = new[] { "Material Trader" } };
+                filters["primary_economy"] = new { value = new[] { "High Tech", "Military" } };
                 break;
             case "tech_broker":
                 filters["services"] = new { value = new[] { "Technology Broker" } };
@@ -800,8 +1091,20 @@ public sealed class SpanshSystemDataService : IDisposable
             default:
                 return (false, new List<SpanshServiceStationItem>(), "Servicio desconocido");
         }
+        if (requireLargePad)
+            filters["has_large_pad"] = new { value = true };
 
-        return await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct);
+        string cacheKey = BuildSearchCacheKey("svc", $"{serviceKey}|{(requireLargePad ? "L" : "ANY")}", referenceSystem, referenceCoords);
+        if (TryGetCachedSearch<SpanshServiceStationItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
+            return (true, cachedList, cachedMsg);
+
+        var res = await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct);
+        if (res.Success)
+        {
+            TimeSpan ttl = serviceKey == "tritium" ? DynamicSearchCacheTtl : StaticSearchCacheTtl;
+            StoreCachedSearch(cacheKey, res.Results, res.Message, ttl);
+        }
+        return res;
     }
 
     public async Task<(bool Success, List<SpanshServiceStationItem> Results, string Message)> SearchCommoditySupplierAsync(
@@ -810,7 +1113,8 @@ public sealed class SpanshSystemDataService : IDisposable
         bool requireLargePad,
         string referenceSystem,
         double[]? referenceCoords,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
@@ -818,6 +1122,10 @@ public sealed class SpanshSystemDataService : IDisposable
             return (false, new List<SpanshServiceStationItem>(), "Spansh está desactivado en Ajustes -> Integraciones.");
         if (string.IsNullOrWhiteSpace(commodityName))
             return (false, new List<SpanshServiceStationItem>(), "Mercancía vacía");
+
+        string cacheKey = BuildSearchCacheKey("comm", $"{commodityName.Trim()}|{Math.Max(1, minSupply)}|{(requireLargePad ? 1 : 0)}", referenceSystem, referenceCoords);
+        if (TryGetCachedSearch<SpanshServiceStationItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
+            return (true, cachedList, cachedMsg);
 
         var filters = new Dictionary<string, object>
         {
@@ -829,7 +1137,10 @@ public sealed class SpanshSystemDataService : IDisposable
         if (requireLargePad)
             filters["has_large_pad"] = new { value = true };
 
-        return await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct);
+        var res = await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct);
+        if (res.Success)
+            StoreCachedSearch(cacheKey, res.Results, res.Message, DynamicSearchCacheTtl);
+        return res;
     }
 
     public async Task<(bool Success, List<SpanshServiceStationItem> Results, string Message)> SearchShipOrModuleAsync(
@@ -838,7 +1149,8 @@ public sealed class SpanshSystemDataService : IDisposable
         bool liYongRuiDiscount,
         string referenceSystem,
         double[]? referenceCoords,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshServiceStationItem>(), "Spansh service disposed.");
@@ -846,6 +1158,10 @@ public sealed class SpanshSystemDataService : IDisposable
             return (false, new List<SpanshServiceStationItem>(), "Spansh está desactivado en Ajustes -> Integraciones.");
         if (string.IsNullOrWhiteSpace(query))
             return (false, new List<SpanshServiceStationItem>(), "Introduce un nombre de nave o módulo");
+
+        string cacheKey = BuildSearchCacheKey("item", $"{(isShip ? "S" : "M")}|{query.Trim()}|{(liYongRuiDiscount ? 1 : 0)}", referenceSystem, referenceCoords);
+        if (TryGetCachedSearch<SpanshServiceStationItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
+            return (true, cachedList, cachedMsg);
 
         var filters = new Dictionary<string, object>();
         if (isShip)
@@ -856,7 +1172,10 @@ public sealed class SpanshSystemDataService : IDisposable
         if (liYongRuiDiscount)
             filters["controlling_power"] = new { value = new[] { "Li Yong-Rui" } };
 
-        return await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct);
+        var res = await ExecuteStationSearchAsync(filters, referenceSystem, referenceCoords, ct);
+        if (res.Success)
+            StoreCachedSearch(cacheKey, res.Results, res.Message, DynamicSearchCacheTtl);
+        return res;
     }
 
     private async Task<(bool Success, List<SpanshServiceStationItem> Results, string Message)> ExecuteStationSearchAsync(
@@ -922,6 +1241,9 @@ public sealed class SpanshSystemDataService : IDisposable
             bool hasLarge = item.TryGetProperty("has_large_pad", out var lp) && lp.ValueKind == JsonValueKind.True;
             string pad = hasLarge ? "L" : "M/S";
             string type = GetStr(item, "type") ?? "";
+            double? sx = GetDouble(item, "system_x") ?? GetDouble(item, "x");
+            double? sy = GetDouble(item, "system_y") ?? GetDouble(item, "y");
+            double? sz = GetDouble(item, "system_z") ?? GetDouble(item, "z");
             if (!string.IsNullOrWhiteSpace(sys) && !string.IsNullOrWhiteSpace(sta))
             {
                 results.Add(new SpanshServiceStationItem(
@@ -929,7 +1251,8 @@ public sealed class SpanshSystemDataService : IDisposable
                     sta,
                     $"{distLy:0.0} AL",
                     pad,
-                    string.IsNullOrWhiteSpace(type) ? $"{distLs:N0} LS" : $"{type} · {distLs:N0} LS"));
+                    string.IsNullOrWhiteSpace(type) ? $"{distLs:N0} LS" : $"{type} · {distLs:N0} LS",
+                    sx, sy, sz));
             }
         }
         return results;
@@ -939,7 +1262,8 @@ public sealed class SpanshSystemDataService : IDisposable
         string mineralName,
         string referenceSystem,
         double[]? referenceCoords,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshMiningRingItem>(), "Spansh service disposed.");
@@ -949,6 +1273,10 @@ public sealed class SpanshSystemDataService : IDisposable
             return (false, new List<SpanshMiningRingItem>(), "Mineral vacío");
 
         string cleanMineral = mineralName.Trim();
+        string cacheKey = BuildSearchCacheKey("mining", cleanMineral, referenceSystem, referenceCoords);
+        if (TryGetCachedSearch<SpanshMiningRingItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
+            return (true, cachedList, cachedMsg);
+
         var filters = new Dictionary<string, object>
         {
             ["reserve_level"] = new { value = new[] { "Pristine" } },
@@ -1034,7 +1362,9 @@ public sealed class SpanshSystemDataService : IDisposable
                         list.Add(new SpanshMiningRingItem(sys, bName, ringName, ringType, $"{distLy:0.0} AL", signalsText));
                 }
             }
-            return (true, list, $"Spansh: {list.Count}");
+            string msg = $"Spansh: {list.Count}";
+            StoreCachedSearch(cacheKey, list, msg, StaticSearchCacheTtl);
+            return (true, list, msg);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1058,7 +1388,8 @@ public sealed class SpanshSystemDataService : IDisposable
         string referenceSystem,
         double[]? starPos,
         double maxDistanceLy = 100,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshBodySearchItem>(), "Spansh service disposed.");
@@ -1069,10 +1400,15 @@ public sealed class SpanshSystemDataService : IDisposable
         if (string.IsNullOrWhiteSpace(cleanQuery))
             return (false, new List<SpanshBodySearchItem>(), "Enter a material or body type.");
 
+        double clampedDist = FiniteClamp(maxDistanceLy, 10, 500, 100);
+        string cacheKey = BuildSearchCacheKey("bodies", $"{cleanQuery}|{clampedDist:0}", referenceSystem, starPos);
+        if (TryGetCachedSearch<SpanshBodySearchItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
+            return (true, cachedList, cachedMsg);
+
         var filters = new Dictionary<string, object>
         {
             ["is_landable"] = new { value = true },
-            ["distance"] = new { min = "0", max = FiniteClamp(maxDistanceLy, 10, 500, 100).ToString("0", CultureInfo.InvariantCulture) },
+            ["distance"] = new { min = "0", max = clampedDist.ToString("0", CultureInfo.InvariantCulture) },
             ["materials"] = new[] { new { name = cleanQuery, value = new[] { 1.0, 100.0 } } }
         };
 
@@ -1130,7 +1466,9 @@ public sealed class SpanshSystemDataService : IDisposable
                 }
             }
 
-            return (true, list, $"Spansh Bodies: {list.Count}");
+            string msg = $"Spansh Bodies: {list.Count}";
+            StoreCachedSearch(cacheKey, list, msg, StaticSearchCacheTtl);
+            return (true, list, msg);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1154,17 +1492,23 @@ public sealed class SpanshSystemDataService : IDisposable
         string referenceSystem,
         double[]? starPos,
         double maxDistanceLy = 500,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshCarrierSearchItem>(), "Spansh service disposed.");
         if (!_configService.Current.EnableSpanshSystemData)
             return (false, new List<SpanshCarrierSearchItem>(), "Spansh API is disabled.");
 
+        double clampedDist = FiniteClamp(maxDistanceLy, 25, 2500, 500);
+        string cacheKey = BuildSearchCacheKey("carriers", $"{(requiredService ?? "").Trim()}|{clampedDist:0}", referenceSystem, starPos);
+        if (TryGetCachedSearch<SpanshCarrierSearchItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
+            return (true, cachedList, cachedMsg);
+
         var filters = new Dictionary<string, object>
         {
             ["type"] = new { value = new[] { "Drake-Class Carrier" } },
-            ["distance"] = new { min = "0", max = FiniteClamp(maxDistanceLy, 25, 2500, 500).ToString("0", CultureInfo.InvariantCulture) }
+            ["distance"] = new { min = "0", max = clampedDist.ToString("0", CultureInfo.InvariantCulture) }
         };
         if (!string.IsNullOrWhiteSpace(requiredService))
             filters["services"] = new { value = new[] { requiredService.Trim() } };
@@ -1190,7 +1534,9 @@ public sealed class SpanshSystemDataService : IDisposable
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 4 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
             var list = ParseCarrierSearchResults(doc.RootElement);
-            return (true, list, $"Spansh Carriers: {list.Count}");
+            string msg = $"Spansh Carriers: {list.Count}";
+            StoreCachedSearch(cacheKey, list, msg, DynamicSearchCacheTtl);
+            return (true, list, msg);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1391,7 +1737,8 @@ public sealed class SpanshSystemDataService : IDisposable
         long maxBudget,
         double jumpRange,
         bool requireLargePad,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceRefresh = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<SpanshTradeHopItem>(), "Spansh service disposed.");
@@ -1400,13 +1747,20 @@ public sealed class SpanshSystemDataService : IDisposable
         if (!HttpClientHeaderDefaults.IsValidSystemName(fromSystem))
             return (false, new List<SpanshTradeHopItem>(), "Sistema actual desconocido");
 
+        double clampedJump = FiniteClamp(jumpRange, 15, 80, 30);
+        int clampedCargo = Math.Clamp(cargoCapacity > 0 ? cargoCapacity : 100, 1, 794);
+        long clampedBudget = Math.Clamp(maxBudget > 0 ? maxBudget : 10_000_000, 10_000, 500_000_000);
+        string cacheKey = $"trade|{fromSystem.Trim().ToUpperInvariant()}|{(fromStation ?? "").Trim().ToUpperInvariant()}|{clampedCargo}|{clampedBudget}|{clampedJump:0.0}|{(requireLargePad ? 1 : 0)}";
+        if (TryGetCachedSearch<SpanshTradeHopItem>(cacheKey, forceRefresh, out var cachedList, out string cachedMsg))
+            return (true, cachedList, cachedMsg);
+
         var form = new List<KeyValuePair<string, string>>
         {
             new("system", fromSystem.Trim()),
             new("max_hops", "4"),
-            new("max_hop_distance", FiniteClamp(jumpRange, 15, 80, 30).ToString("0.0", CultureInfo.InvariantCulture)),
-            new("max_cargo", Math.Clamp(cargoCapacity > 0 ? cargoCapacity : 100, 1, 794).ToString(CultureInfo.InvariantCulture)),
-            new("max_price", Math.Clamp(maxBudget > 0 ? maxBudget : 10_000_000, 10_000, 500_000_000).ToString(CultureInfo.InvariantCulture)),
+            new("max_hop_distance", clampedJump.ToString("0.0", CultureInfo.InvariantCulture)),
+            new("max_cargo", clampedCargo.ToString(CultureInfo.InvariantCulture)),
+            new("max_price", clampedBudget.ToString(CultureInfo.InvariantCulture)),
             new("requires_large_pad", requireLargePad ? "1" : "0"),
             new("allow_planetary", "0"),
             new("allow_player_owned", "0"),
@@ -1437,7 +1791,9 @@ public sealed class SpanshSystemDataService : IDisposable
             using (resultDoc)
             {
                 var hops = ParseTradeRouteHops(resultDoc.RootElement);
-                return (true, hops, $"Spansh: {hops.Count} tramos");
+                string msg = $"Spansh: {hops.Count} tramos";
+                StoreCachedSearch(cacheKey, hops, msg, DynamicSearchCacheTtl);
+                return (true, hops, msg);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1598,6 +1954,10 @@ public sealed class SpanshSystemDataService : IDisposable
             double dist = GetDouble(item, "distance_jumped") ?? GetDouble(item, "distance") ?? 0;
             bool isNeutron = (item.TryGetProperty("neutron_star", out var nsp) && nsp.ValueKind == JsonValueKind.True) ||
                              (item.TryGetProperty("has_neutron", out var hnp) && hnp.ValueKind == JsonValueKind.True);
+            double? wx = GetDouble(item, "x");
+            double? wy = GetDouble(item, "y");
+            double? wz = GetDouble(item, "z");
+            string? starClass = GetStr(item, "star_class") ?? GetStr(item, "subtype");
 
             var detailParts = new List<string>();
             if (isNeutron) detailParts.Add("⚡ Neutrones");
@@ -1612,7 +1972,7 @@ public sealed class SpanshSystemDataService : IDisposable
                 detailParts.Add(string.Join(", ", bodies));
             }
 
-            list.Add(new SpanshRouteWaypoint(idx++, sys, dist > 0 ? $"{dist:0.0} AL" : "—", string.Join(" · ", detailParts), isNeutron, false));
+            list.Add(new SpanshRouteWaypoint(idx++, sys, dist > 0 ? $"{dist:0.0} AL" : "—", string.Join(" · ", detailParts), isNeutron, false, wx, wy, wz, starClass));
         }
 
         return list;
@@ -1757,6 +2117,65 @@ public sealed class SpanshSystemDataService : IDisposable
         new(StringComparer.OrdinalIgnoreCase);
     private int _routeCachePruneLock;
 
+    private async Task<RouteSystemSpanshSummary?> TryBuildRouteSummaryFromLocalCacheAsync(
+        string systemName,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        SpanshSystemSnapshot? snap = null;
+        var current = State.Snapshot;
+        if (current is not null &&
+            string.Equals(current.Name.Trim(), systemName, StringComparison.OrdinalIgnoreCase) &&
+            now - current.FetchedAtUtc < CacheLifetime)
+        {
+            snap = current;
+        }
+        else
+        {
+            ulong cachedId64 = 0;
+            lock (_cacheLock)
+            {
+                _systemNameToId64.TryGetValue(systemName, out cachedId64);
+            }
+            if (cachedId64 != 0)
+            {
+                var diskOrMem = await ReadCacheAsync(cachedId64, ct).ConfigureAwait(false);
+                if (diskOrMem is not null &&
+                    string.Equals(diskOrMem.Name.Trim(), systemName, StringComparison.OrdinalIgnoreCase) &&
+                    now - diskOrMem.FetchedAtUtc < CacheLifetime)
+                {
+                    snap = diskOrMem;
+                }
+            }
+        }
+
+        if (snap is null)
+            return null;
+
+        int stationCount = 0;
+        var topStations = new List<string>(4);
+        foreach (var st in snap.Stations)
+        {
+            if (st.Type.Contains("Fleet Carrier", StringComparison.OrdinalIgnoreCase))
+                continue;
+            stationCount++;
+            if (topStations.Count < 4 && !string.IsNullOrWhiteSpace(st.Name))
+                topStations.Add(st.Name);
+        }
+
+        return new RouteSystemSpanshSummary(
+            systemName,
+            snap.BodyCount > 0 ? snap.BodyCount : snap.Bodies.Count,
+            stationCount,
+            string.Join(", ", topStations),
+            snap.Allegiance,
+            snap.Government,
+            snap.Economy,
+            snap.Security,
+            snap.Population,
+            snap.PowerInfo);
+    }
+
     /// <summary>
     /// Side-effect-free, cached Spansh system lookup for a route jump (stations, bodies, economy, security, Powerplay).
     /// Respects AppConfig.EnableSpanshSystemData and never mutates the active system snapshot.
@@ -1772,6 +2191,12 @@ public sealed class SpanshSystemDataService : IDisposable
         DateTimeOffset now = _timeProvider.GetUtcNow();
         if (_routeSpanshCache.TryGetValue(key, out var cached) && now - cached.CachedAtUtc < RouteSummaryCacheTtl)
             return cached.Summary;
+
+        if (await TryBuildRouteSummaryFromLocalCacheAsync(key, now, ct).ConfigureAwait(false) is { } localSummary)
+        {
+            _routeSpanshCache[key] = new CachedRouteSpansh(localSummary, now);
+            return localSummary;
+        }
         if (_routeSpanshCache.Count >= 250 && Interlocked.CompareExchange(ref _routeCachePruneLock, 1, 0) == 0)
         {
             try
@@ -1887,7 +2312,10 @@ public sealed record SpanshServiceStationItem(
     string StationName,
     string DistanceDisplay,
     string LandingPad,
-    string Detail);
+    string Detail,
+    double? X = null,
+    double? Y = null,
+    double? Z = null);
 
 public sealed record SpanshMiningRingItem(
     string SystemName,
@@ -1903,7 +2331,11 @@ public sealed record SpanshRouteWaypoint(
     string DistanceDisplay,
     string Details,
     bool IsNeutron,
-    bool Completed)
+    bool Completed,
+    double? X = null,
+    double? Y = null,
+    double? Z = null,
+    string? StarClass = null)
 {
     public string StatusDisplay => Completed ? "✓" : (IsNeutron ? "⚡" : "•");
 }

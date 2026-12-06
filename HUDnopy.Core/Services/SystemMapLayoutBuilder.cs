@@ -48,7 +48,15 @@ public sealed record SystemMapNode(
     bool IsBarycentre = false,
     bool IsAsteroidBelt = false,
     int StationCount = 0,
-    string? StationsSummary = null);
+    string? StationsSummary = null,
+    bool IsTerraformable = false,
+    bool HasGeoSignals = false,
+    bool IsPristineRing = false,
+    bool IsFirstDiscoveryCandidate = false,
+    double? SemiMajorAxisMeters = null,
+    double? Eccentricity = null,
+    double? OrbitalPeriodSeconds = null,
+    double? PeriapsisDeg = null);
 
 /// <summary>
 /// Top orbital bracket connecting an exclusive binary pair of horizontal bodies sharing a Null barycentre.
@@ -999,6 +1007,9 @@ public static partial class SystemMapLayoutBuilder
         bool isTerraformable = !isStar &&
                                !string.IsNullOrWhiteSpace(body.TerraformState) &&
                                !body.TerraformState.Equals("Not terraformable", StringComparison.OrdinalIgnoreCase);
+        bool hasGeo = !isStar && body.GeologicalSignalCount > 0;
+        bool isPristine = !isStar && body.HasPristineRing;
+        bool isFirstDisc = body.WasDiscovered == false;
 
         bool isEarthLike = !isStar &&
                            (body.BodyType.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
@@ -1049,7 +1060,15 @@ public static partial class SystemMapLayoutBuilder
             IsBarycentre: false,
             IsAsteroidBelt: false,
             StationCount: stationCount,
-            StationsSummary: stationsSummary);
+            StationsSummary: stationsSummary,
+            IsTerraformable: isTerraformable,
+            HasGeoSignals: hasGeo,
+            IsPristineRing: isPristine,
+            IsFirstDiscoveryCandidate: isFirstDisc,
+            SemiMajorAxisMeters: body.SemiMajorAxisMeters,
+            Eccentricity: body.Eccentricity,
+            OrbitalPeriodSeconds: body.OrbitalPeriodSeconds,
+            PeriapsisDeg: body.Periapsis);
     }
 
     /// <summary>

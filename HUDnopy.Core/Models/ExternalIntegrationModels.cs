@@ -98,12 +98,29 @@ public sealed class EliteBgsFactionWatchItem
     public string FactionName { get; set; } = "";
     public string SystemName { get; set; } = "";
     public double InfluencePercent { get; set; }
+    public double? PreviousInfluencePercent { get; set; }
     public string State { get; set; } = "";
+    public string PreviousState { get; set; } = "";
     public string ActiveStates { get; set; } = "";
     public string PendingStates { get; set; } = "";
+    public string DataSource { get; set; } = "EliteBGS";
     public DateTimeOffset UpdatedAtUtc { get; set; }
 
     public string InfluenceDisplay => $"{InfluencePercent:0.0}%";
+    public double? InfluenceDeltaPercent => PreviousInfluencePercent.HasValue
+        ? Math.Round(InfluencePercent - PreviousInfluencePercent.Value, 1)
+        : null;
+    public string InfluenceDeltaDisplay => InfluenceDeltaPercent.HasValue
+        ? (InfluenceDeltaPercent.Value > 0
+            ? $"+{InfluenceDeltaPercent.Value.ToString("0.0", CultureInfo.InvariantCulture)}%"
+            : $"{InfluenceDeltaPercent.Value.ToString("0.0", CultureInfo.InvariantCulture)}%")
+        : "—";
+    public string StateTransitionDisplay =>
+        !string.IsNullOrWhiteSpace(PreviousState) &&
+        !string.Equals(PreviousState, State, StringComparison.OrdinalIgnoreCase)
+            ? $"{PreviousState} → {State}"
+            : State;
+
     public bool HasConflict =>
         State.Contains("War", StringComparison.OrdinalIgnoreCase) ||
         State.Contains("Election", StringComparison.OrdinalIgnoreCase) ||
@@ -114,6 +131,22 @@ public sealed class EliteBgsFactionWatchItem
 
     internal EliteBgsFactionWatchItem Snapshot() => (EliteBgsFactionWatchItem)MemberwiseClone();
 }
+
+/// <summary>
+/// Detected post-tick change event for a watched minor faction (conflict, state shift, or influence delta).
+/// </summary>
+public sealed record BgsWatchChangeEvent(
+    string FactionName,
+    string SystemName,
+    string ChangeKind, // "conflict" | "state" | "influence"
+    double PreviousInfluencePercent,
+    double CurrentInfluencePercent,
+    double DeltaPercent,
+    string PreviousState,
+    string CurrentState,
+    string ActiveStates,
+    string PendingStates,
+    DateTimeOffset DetectedAtUtc);
 
 /// <summary>
 /// Live commodity buy/sell offer returned by the Ardent Insight v2 open market API.
@@ -179,3 +212,56 @@ public sealed record SpanshCarrierSearchItem(
 {
     public string DistanceDisplay => $"{DistanceLy.ToString("0.0", CultureInfo.InvariantCulture)} LY";
 }
+
+/// <summary>
+/// Single star-system presence entry for a minor faction indexed from the Spansh factions dump.
+/// </summary>
+public sealed record SpanshFactionPresence(
+    string SystemName,
+    ulong Id64,
+    double InfluencePercent,
+    string State,
+    bool IsControlling);
+
+/// <summary>
+/// Indexed minor faction record built from Spansh's <c>factions.json.gz</c> dump.
+/// </summary>
+public sealed class SpanshFactionRecord
+{
+    public string Name { get; set; } = "";
+    public string Allegiance { get; set; } = "";
+    public string Government { get; set; } = "";
+    public List<SpanshFactionPresence> Systems { get; set; } = new();
+
+    public int SystemCount => Systems.Count;
+    public int ControlledCount => Systems.Count(static s => s.IsControlling);
+    public string TopSystemsDisplay => Systems.Count == 0
+        ? "—"
+        : string.Join(", ", Systems.Take(4).Select(static s =>
+            $"{s.SystemName} ({s.InfluencePercent.ToString("0.0", CultureInfo.InvariantCulture)}%{(s.IsControlling ? " ★" : "")})"));
+}
+
+/// <summary>
+/// Live status snapshot of the opt-in local Spansh factions dump index.
+/// </summary>
+public sealed record SpanshFactionsDumpStatus(
+    bool Enabled,
+    bool HasIndex,
+    bool IsDownloading,
+    int FactionCount,
+    int PresenceCount,
+    long IndexSizeBytes,
+    DateTimeOffset? DownloadedAtUtc,
+    string LastMessage);
+
+/// <summary>
+/// Flat UI/Web projection for an offline Spansh faction search match.
+/// </summary>
+public sealed record SpanshFactionSearchRow(
+    string Name,
+    string Allegiance,
+    string Government,
+    int SystemCount,
+    int ControlledCount,
+    string TopSystemsDisplay,
+    string UpdatedDisplay);

@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HUDnopy // OBS Overlay</title>
+  <link rel="modulepreload" href="/obs-overlay.js" />
+  <style>
+    :root {
+      --obs-accent: #FF7100;
+      --obs-secondary: #FFB300;
+      --obs-bg-alpha: 0.72;
+      --obs-scale: 1;
+      --obs-text: #EAF2FA;
+      --obs-muted: #9DB0C4;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      color: var(--obs-text);
+      font-family: "Segoe UI", Consolas, sans-serif;
+      overflow: hidden;
+    }
+    body.obs-root {
+      padding: 12px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-start;
+    }
+    .obs-shell {
+      transform: scale(var(--obs-scale));
+      transform-origin: top left;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: stretch;
+    }
+    .obs-shell.layout-bar {
+      flex-direction: row;
+      flex-wrap: nowrap;
+      width: max-content;
+    }
+    .obs-shell.layout-card {
+      flex-direction: column;
+      max-width: 390px;
+    }
+    .obs-shell.layout-compact {
+      flex-direction: row;
+      flex-wrap: wrap;
+      max-width: 680px;
+    }
+    .obs-widget {
+      background: rgba(10, 14, 20, var(--obs-bg-alpha));
+      border: 1px solid rgba(255, 113, 0, 0.45);
+      border-top: 2px solid var(--obs-accent);
+      border-radius: 6px;
+      padding: 8px 12px;
+      min-width: 165px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    }
+    .layout-compact .obs-widget {
+      padding: 6px 10px;
+      min-width: 135px;
+    }
+    .obs-label {
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--obs-accent);
+      text-transform: uppercase;
+      margin-bottom: 3px;
+    }
+    .obs-main {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--obs-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 340px;
+    }
+    .obs-sub {
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      color: var(--obs-secondary);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 350px;
+    }
+    .obs-wrap {
+      white-space: normal;
+      line-height: 1.3;
+      max-width: 360px;
+    }
+    .obs-muted { color: var(--obs-muted); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="obs-root">
+  <div id="obsShell" class="obs-shell layout-bar">
+    <div class="obs-widget" data-widget="ship">
+      <div class="obs-label">SHIP</div>
+      <div id="obsShipMain" class="obs-main">---</div>
+      <div id="obsShipSub" class="obs-sub">HULL --- · FUEL ---</div>
+    </div>
+    <div class="obs-widget" data-widget="system">
+      <div class="obs-label">SYSTEM</div>
+      <div id="obsSystemMain" class="obs-main">---</div>
+      <div id="obsSystemSub" class="obs-sub obs-muted">---</div>
+    </div>
+    <div class="obs-widget" data-widget="exobio">
+      <div class="obs-label">UNSOLD DATA</div>
+      <div id="obsExobioMain" class="obs-main">0 CR</div>
+      <div id="obsExobioSub" class="obs-sub">Cartography: 0 CR</div>
+    </div>
+    <div class="obs-widget" data-widget="session">
+      <div class="obs-label">SESSION</div>
+      <div id="obsSessionMain" class="obs-main">0 CR</div>
+      <div id="obsSessionSub" class="obs-sub">Systems: 0</div>
+    </div>
+    <div class="obs-widget" data-widget="radio">
+      <div class="obs-label">RADIO</div>
+      <div id="obsRadioMain" class="obs-main">Standby</div>
+      <div id="obsRadioSub" class="obs-sub obs-muted">---</div>
+    </div>
+    <div class="obs-widget" data-widget="covas">
+      <div class="obs-label">COVAS</div>
+      <div id="obsCovasPrompt" class="obs-sub obs-wrap obs-muted">Ready</div>
+      <div id="obsCovasReply" class="obs-sub obs-wrap">---</div>
+    </div>
+  </div>
+  <script type="module" src="/obs-overlay.js"></script>
+</body>
+</html>

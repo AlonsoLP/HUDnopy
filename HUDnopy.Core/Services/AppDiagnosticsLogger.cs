@@ -76,10 +76,10 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static event Action? RecentIssuesChanged;
 
-    [GeneratedRegex(@"(""(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|webhook[_-]?url)|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|webhook[_-]?url|secret[_-]?key)|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)""\s*:\s*"")([^""\r\n]+)("")", RegexOptions.IgnoreCase)]
     private static partial Regex JsonQuotedSecretRegex();
 
-    [GeneratedRegex(@"((?:(?<![A-Za-z0-9_])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)|(?<=[?&])(?:code|key)|(?:^|[\s&;,{""'])key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"((?:(?<![A-Za-z0-9_])(?:[A-Za-z0-9_-]*secret[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|commander[_-]?name|password|secret|hudnopy-session|session[_-]?code|code[_-]?verifier)|(?<=[?&])(?:code|key)|(?:^|[\s&;,{""'])key)""?\s*[=:]\s*""?)([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
     private static partial Regex QueryOrKeyValueSecretRegex();
 
     [GeneratedRegex(@"\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gsk_[A-Za-z0-9_-]{20,})\b")]
@@ -102,6 +102,12 @@ public static partial class AppDiagnosticsLogger
 
     [GeneratedRegex(@"(https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/)([^\s""']+)", RegexOptions.IgnoreCase)]
     private static partial Regex DiscordWebhookRegex();
+
+    [GeneratedRegex(@"\bbot\d{5,15}:[A-Za-z0-9_-]{20,}\b", RegexOptions.IgnoreCase)]
+    private static partial Regex TelegramBotTokenRegex();
+
+    [GeneratedRegex(@"([?&](?:code|key|api_key|token)|rcc[-_]?key)\s*[=:]\s*([^\s&;""',}]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex RccOrQueryKeyRegex();
 
     [GeneratedRegex(@"([A-Za-z]:[\\/]+Users[\\/]+)(?:[^\\/\r\n""':=]{1,64}?(?=[\\/])|[^\\/\s""']+)", RegexOptions.IgnoreCase)]
     private static partial Regex WindowsUserPathRegex();
@@ -162,6 +168,7 @@ public static partial class AppDiagnosticsLogger
         if (string.IsNullOrEmpty(text))
             return "";
         string redacted = DiscordWebhookRegex().Replace(text, "$1[REMOVED]");
+        redacted = TelegramBotTokenRegex().Replace(redacted, "bot[REDACTED]");
         redacted = UrlUserInfoRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = BearerTokenRegex().Replace(redacted, "$1[REMOVED]");
         redacted = BasicAuthRegex().Replace(redacted, "$1[REMOVED]");
@@ -169,6 +176,7 @@ public static partial class AppDiagnosticsLogger
         redacted = StandaloneJwtRegex().Replace(redacted, "[REMOVED_JWT]");
         redacted = JsonQuotedSecretRegex().Replace(redacted, "$1[REMOVED]$3");
         redacted = QueryOrKeyValueSecretRegex().Replace(redacted, "$1[REMOVED]");
+        redacted = RccOrQueryKeyRegex().Replace(redacted, "$1=[REMOVED]");
         redacted = KnownProviderApiKeyRegex().Replace(redacted, "[REMOVED]");
         if (!string.IsNullOrWhiteSpace(Environment.UserName) && Environment.UserName.Length >= 3)
         {

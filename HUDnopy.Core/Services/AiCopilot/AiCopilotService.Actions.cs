@@ -127,6 +127,7 @@ public sealed partial class AiCopilotService
                 await Task.Delay(delay, token);
                 string alert = string.Format(OperationsTranslations.ForLanguage(language)["covasTimerDone"], reason);
                 CopilotMessageAdded?.Invoke("COVAS ⏱", alert);
+                TimerCompleted?.Invoke(reason, alert);
                 if (_configService.Current.AiSpeakReplies)
                     _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(alert, language));
             }
@@ -334,15 +335,7 @@ public sealed partial class AiCopilotService
                 case "PIP_PRESET":
                     {
                         string preset = (param ?? "balanced").Trim().ToLowerInvariant();
-                        string[] seq = preset switch
-                        {
-                            "combat" or "combate" or "attack" => ["ResetPowerDistribution", "IncreaseWeaponsPower", "IncreaseWeaponsPower", "IncreaseSystemsPower", "IncreaseWeaponsPower"],
-                            "tank" or "shields" or "escudos" => ["ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseWeaponsPower", "IncreaseSystemsPower"],
-                            "escape" or "huida" or "flee" => ["ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseEnginesPower", "IncreaseEnginesPower"],
-                            "explore" or "exploracion" or "speed" => ["ResetPowerDistribution", "IncreaseEnginesPower", "IncreaseEnginesPower", "IncreaseSystemsPower", "IncreaseEnginesPower"],
-                            "mining" or "mineria" => ["ResetPowerDistribution", "IncreaseWeaponsPower", "IncreaseWeaponsPower", "IncreaseEnginesPower", "IncreaseWeaponsPower"],
-                            _ => ["ResetPowerDistribution"]
-                        };
+                        string[] seq = PipAdvisorEngine.GetPresetSequence(preset);
                         bool allOk = true;
                         string? lastError = null;
                         foreach (string step in seq)
@@ -758,6 +751,17 @@ public sealed partial class AiCopilotService
                         break;
                     }
 
+                case "LOGBOOK_GENERATE":
+                    if (Logbook is not null)
+                    {
+                        string scope = string.IsNullOrWhiteSpace(param) ? "session" : param.Trim();
+                        var (lbOk, lbEntry, lbMsg) = await Logbook.GenerateEntryAsync(scope, useAiNarrative: _configService.Current.EnableAiCopilot, ct: ct).ConfigureAwait(false);
+                        actionLogs.Add(lbOk && lbEntry is not null
+                            ? $"📖 {lbEntry.Title} ({lbEntry.TotalJumps} jumps, {lbEntry.TotalDistanceLy:0.1} LY)"
+                            : $"⚠ {lbMsg}");
+                    }
+                    break;
+
                 case "TOGGLE_INTEGRATION":
                     {
                         string[] tgParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
@@ -891,6 +895,12 @@ public sealed partial class AiCopilotService
         lock (ConfigService.StateSyncRoot)
             macrosSnapshot = cfg.AiVoiceMacros?.ToList();
 
+        if (DeclarativePlugins?.GetEnabledVoiceMacros() is { Count: > 0 } pluginMacros)
+        {
+            macrosSnapshot ??= new List<VoiceMacroDefinition>();
+            macrosSnapshot.AddRange(pluginMacros);
+        }
+
         if (macrosSnapshot is not { Count: > 0 } || string.IsNullOrWhiteSpace(rawPrompt))
             return (false, "");
 
@@ -997,6 +1007,47 @@ public sealed partial class AiCopilotService
     /// <summary>
     /// Answers ultra-frequent single-stat cockpit voice queries in 0 ms / 0 LLM tokens.
     /// </summary>
+    private static readonly string[] InstantQueryLeadInPrefixes =
+    [
+        "por favor ", "dime ", "decime ", "cual es ", "cuanto ", "cuanta ", "cuantos ", "cuantas ",
+        "please ", "tell me ", "what is ", "whats ", "how much ", "how many ",
+        "dis moi ", "s il te plait ", "quel est ", "quelle est ", "combien de ",
+        "sag mir ", "bitte ", "wie ist ", "wie viel ", "wie viele ",
+        "скажи ", "пожалуйста ", "сколько ", "какая ", "какой ",
+        "me diga ", "diz me ", "qual e "
+    ];
+
+    private static readonly string[] InstantQueryCompoundConnectors =
+    [
+        " y ", " pero ", " porque ", " aunque ", " mientras ",
+        " and ", " but ", " why ", " because ", " while ",
+        " et ", " mais ", " pourquoi ", " parce que ",
+        " und ", " aber ", " warum ", " weil ",
+        " и ", " но ", " почему ", " потому ",
+        " e ", " mas ", " porque "
+    ];
+
+    private static string StripInstantQueryLeadIn(string norm)
+    {
+        string current = norm;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool stripped = false;
+            foreach (string prefix in InstantQueryLeadInPrefixes)
+            {
+                if (current.StartsWith(prefix, StringComparison.Ordinal) && current.Length > prefix.Length + 2)
+                {
+                    current = current[prefix.Length..].TrimStart();
+                    stripped = true;
+                    break;
+                }
+            }
+            if (!stripped)
+                break;
+        }
+        return current;
+    }
+
     private (bool Matched, string Reply) TryAnswerInstantTelemetryQuery(
         AppConfig cfg,
         string rawPrompt,
@@ -1008,16 +1059,40 @@ public sealed partial class AiCopilotService
         if (string.IsNullOrWhiteSpace(norm))
             return (false, "");
 
+        string padded = $" {norm} ";
+        foreach (string connector in InstantQueryCompoundConnectors)
+        {
+            if (padded.Contains(connector, StringComparison.Ordinal))
+                return (false, "");
+        }
+
         int wordCount = norm.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
-        if (wordCount > 6)
+        if (wordCount > 8)
             return (false, "");
 
         var s = _fileWatcher.State;
         var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
-        var cult = CultureInfo.GetCultureInfo(cfg.InterfaceLanguage);
+        var cult = LanguageCatalog.GetCulture(cfg.InterfaceLanguage);
 
-        if (norm is "combustible" or "nivel de combustible" or "cuanto combustible" or "cuanto combustible tengo"
-            or "fuel" or "fuel level" or "how much fuel" or "how much fuel left"
+        // Try matching direct phrase first, then after stripping polite lead-ins (e.g. "dime cuanto combustible").
+        string stripped = StripInstantQueryLeadIn(norm);
+        return TryMatchInstantQueryCore(cfg, rawPrompt, norm, s, ops, cult) is { Matched: true } direct
+            ? direct
+            : (!string.Equals(stripped, norm, StringComparison.Ordinal)
+                ? TryMatchInstantQueryCore(cfg, rawPrompt, stripped, s, ops, cult)
+                : (false, ""));
+    }
+
+    private (bool Matched, string Reply) TryMatchInstantQueryCore(
+        AppConfig cfg,
+        string rawPrompt,
+        string norm,
+        ShipState s,
+        IReadOnlyDictionary<string, string> ops,
+        CultureInfo cult)
+    {
+        if (norm is "combustible" or "nivel de combustible" or "cuanto combustible" or "cuanto combustible tengo" or "combustible tengo" or "combustible queda"
+            or "fuel" or "fuel level" or "how much fuel" or "how much fuel left" or "fuel left"
             or "carburant" or "niveau de carburant" or "treibstoff" or "treibstoffstand"
             or "топливо" or "сколько топлива" or "combustivel" or "nivel de combustivel")
         {
@@ -1027,7 +1102,7 @@ public sealed partial class AiCopilotService
         }
 
         if (norm is "casco" or "estado del casco" or "como esta el casco" or "integridad del casco"
-            or "hull" or "hull status" or "hull integrity"
+            or "hull" or "hull status" or "hull integrity" or "escudos" or "shields"
             or "coque" or "etat de la coque" or "hulle" or "hullenintegritat"
             or "корпус" or "целостность корпуса" or "integridade do casco")
         {
@@ -1035,7 +1110,7 @@ public sealed partial class AiCopilotService
             return (true, string.Format(cult, ops["covasInstantHull"], s.HullHealth.ToString("0", cult), shields));
         }
 
-        if (norm is "plataforma" or "que plataforma" or "que plataforma tengo" or "donde aterrizo"
+        if (norm is "plataforma" or "que plataforma" or "que plataforma tengo" or "donde aterrizo" or "plataforma tengo"
             or "landing pad" or "which landing pad" or "where do i land"
             or "aire d atterrissage" or "landeplatz" or "площадка" or "посадочная площадка" or "onde pouso")
         {
@@ -1047,7 +1122,7 @@ public sealed partial class AiCopilotService
             return (true, ops["covasInstantNoPad"]);
         }
 
-        if (norm is "saltos" or "cuantos saltos" or "cuantos saltos quedan" or "saltos restantes"
+        if (norm is "saltos" or "cuantos saltos" or "cuantos saltos quedan" or "saltos restantes" or "saltos quedan"
             or "jumps" or "jumps left" or "jumps remaining" or "how many jumps left"
             or "sauts" or "combien de sauts" or "sprunge" or "wie viele sprunge"
             or "прыжки" or "сколько прыжков" or "quantos saltos" or "saltos restantes")
@@ -1060,7 +1135,7 @@ public sealed partial class AiCopilotService
             return (true, string.Format(cult, tpl, rem));
         }
 
-        if (norm is "creditos" or "cuantos creditos" or "cuantos creditos tengo" or "saldo" or "mi saldo"
+        if (norm is "creditos" or "cuantos creditos" or "cuantos creditos tengo" or "saldo" or "mi saldo" or "creditos tengo"
             or "credits" or "balance" or "how many credits" or "my credits"
             or "combien de credits" or "wie viele credits" or "кредиты" or "сколько кредитов" or "quantos creditos")
         {
@@ -1080,7 +1155,7 @@ public sealed partial class AiCopilotService
             return (true, string.Format(cult, ops["covasInstantLocation"], sys));
         }
 
-        if (norm is "carga" or "cuanta carga" or "cuanta carga llevo" or "bodega" or "estado de la bodega"
+        if (norm is "carga" or "cuanta carga" or "cuanta carga llevo" or "bodega" or "estado de la bodega" or "carga llevo"
             or "cargo" or "how much cargo" or "cargo hold"
             or "soute" or "fracht" or "frachtraum" or "груз" or "трюм" or "porao" or "quanta carga")
         {
@@ -1088,7 +1163,7 @@ public sealed partial class AiCopilotService
             return (true, string.Format(cult, ops["covasInstantCargo"], amount));
         }
 
-        if (norm is "drones" or "cuantos drones" or "cuantos drones llevo"
+        if (norm is "drones" or "cuantos drones" or "cuantos drones llevo" or "drones llevo"
             or "limpets" or "how many limpets" or "combien de drones" or "drohnen" or "дроны" or "сколько дронов" or "quantos drones")
         {
             return (true, string.Format(cult, ops["covasInstantLimpets"], s.LimpetCount));
@@ -1126,6 +1201,150 @@ public sealed partial class AiCopilotService
             string cls = string.IsNullOrWhiteSpace(s.JumpTargetStarClass) ? "?" : s.JumpTargetStarClass;
             string tpl = s.JumpTargetIsScoopable ? ops["covasInstantNextStarScoop"] : ops["covasInstantNextStarNoScoop"];
             return (true, string.Format(cult, tpl, s.JumpTargetSystem, cls));
+        }
+
+        // 1. UTC / Galactic time
+        if (norm is "hora" or "hora utc" or "hora galactica" or "que hora es" or "utc"
+            or "time" or "what time is it" or "what time it is" or "time is it" or "time it is" or "utc time" or "galactic time"
+            or "heure" or "quelle heure est il" or "uhrzeit" or "wie spat ist es"
+            or "время" or "сколько времени" or "que horas sao" or "hora atual")
+        {
+            return (true, string.Format(cult, ops["covasInstantUtcTime"], DateTimeOffset.UtcNow.ToString("HH:mm", cult)));
+        }
+
+        // 2. Active missions & next expiry
+        if (norm is "misiones" or "misiones activas" or "cuantas misiones" or "proxima mision"
+            or "missions" or "active missions" or "how many missions" or "next mission"
+            or "missionen" or "aktive missionen" or "миссии" or "активные миссии"
+            or "missoes" or "missoes ativas")
+        {
+            if (s.ActiveMissions.Count == 0)
+                return (true, ops["covasInstantNoMissions"]);
+
+            var nextMission = s.ActiveMissions
+                .OrderBy(static m => m.Expiry ?? DateTimeOffset.MaxValue)
+                .First();
+            string nextName = OperationsTranslations.MissionName(nextMission, cfg.InterfaceLanguage);
+            string rem = OperationsTranslations.Remaining(nextMission.Expiry, cfg.InterfaceLanguage);
+            return (true, string.Format(cult, ops["covasInstantMissions"], s.ActiveMissions.Count, nextName, rem));
+        }
+
+        // 3. Body / Surface gravity
+        if (norm is "gravedad" or "que gravedad" or "que gravedad hay" or "gravedad del planeta"
+            or "gravity" or "surface gravity" or "body gravity"
+            or "gravite" or "schwerkraft" or "гравитация" or "gravidade")
+        {
+            double? grav = s.ApproachBodyGravityG ?? s.Gravity;
+            if (!grav.HasValue || grav.Value <= 0)
+                return (true, ops["covasInstantNoGravity"]);
+            return (true, string.Format(cult, ops["covasInstantGravity"], grav.Value.ToString("0.00", cult)));
+        }
+
+        // 4. Exobiology active sample tracker
+        if (norm is "exobiologia" or "muestras" or "estado exobiologia"
+            or "exobiology" or "exo samples" or "bio samples"
+            or "exobiologie" or "экзобиология" or "образцы" or "amostras")
+        {
+            if (s.ExobiologyTracker is not { } exo)
+                return (true, ops["covasInstantNoExo"]);
+            return (true, string.Format(
+                cult,
+                ops["covasInstantExo"],
+                exo.Species,
+                exo.SamplesCollected,
+                exo.CurrentDistanceMeters.ToString("0", cult),
+                exo.RequiredDistanceMeters.ToString("0", cult)));
+        }
+
+        // 5. Active alerts
+        if (norm is "alertas" or "hay alertas" or "alertas activas"
+            or "alerts" or "active alerts" or "any alerts"
+            or "alertes" or "warnungen" or "оповещения" or "тревоги" or "alertas ativos")
+        {
+            var active = _alertService?.ActiveAlerts;
+            if (active is null || active.Count == 0)
+                return (true, ops["covasInstantNoAlerts"]);
+            string titles = string.Join(", ", active.Take(3).Select(static a => a.Title));
+            return (true, string.Format(cult, ops["covasInstantAlerts"], active.Count, titles));
+        }
+
+        // 6. Fleet Carrier status & tritium
+        if (norm is "carrier" or "portanaves" or "mi portanaves" or "estado del carrier"
+            or "fleet carrier" or "my carrier" or "carrier status"
+            or "porte vaisseau" or "flottentrager" or "авианосец" or "флотоносец" or "porta naves" or "meu carrier")
+        {
+            var fc = s.Carrier;
+            if (fc is null || (string.IsNullOrWhiteSpace(fc.Name) && string.IsNullOrWhiteSpace(fc.Callsign)))
+                return (true, ops["covasInstantNoCarrier"]);
+            string label = !string.IsNullOrWhiteSpace(fc.Name) ? fc.Name : fc.Callsign;
+            string sysName = string.IsNullOrWhiteSpace(fc.System) ? "?" : fc.System;
+            long fuel = fc.Fuel ?? 0;
+            return (true, string.Format(cult, ops["covasInstantCarrier"], label, sysName, fuel.ToString("N0", cult)));
+        }
+
+        // 7. Cockpit Radio status / play / stop
+        if (CockpitRadio is { } radio)
+        {
+            if (norm is "para la radio" or "deten la radio" or "apaga la radio"
+                or "stop radio" or "stop the radio" or "turn off radio"
+                or "arrete la radio" or "radio stopp" or "останови радио" or "выключи радио" or "para o radio")
+            {
+                radio.Stop();
+                return (true, ops["covasInstantRadioStopped"]);
+            }
+            if (norm is "pon la radio" or "enciende la radio" or "pon radio"
+                or "play radio" or "start radio" or "turn on radio"
+                or "allume la radio" or "radio an" or "включи радио" or "liga o radio")
+            {
+                _ = radio.PlayAsync().ContinueWith(
+                    static t => AppDiagnosticsLogger.ExternalFailure("AI Copilot Radio", "Failed starting cockpit radio playback.", t.Exception!.GetBaseException()),
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted,
+                    TaskScheduler.Default);
+                var st = radio.GetStatus();
+                return (true, string.Format(cult, ops["covasInstantRadioPlaying"], st.StationName, st.FrequencyMhz));
+            }
+            if (norm is "que suena" or "que emisora suena" or "estado de la radio" or "radio"
+                or "what is playing" or "radio status"
+                or "quelle station" or "welcher sender" or "какое радио" or "qual radio")
+            {
+                var st = radio.GetStatus();
+                return st.IsPlaying
+                    ? (true, string.Format(cult, ops["covasInstantRadioPlaying"], st.StationName, st.FrequencyMhz))
+                    : (true, ops["covasInstantRadioStopped"]);
+            }
+        }
+
+        // 8. Current system stations (from live telemetry + cached Spansh snapshot)
+        if (norm is "estaciones" or "que estaciones hay" or "estaciones del sistema" or "estaciones aqui"
+            or "stations" or "system stations" or "stations in system"
+            or "stationen" or "станции" or "estacoes")
+        {
+            var stations = UnifiedDataMerger.BuildUnifiedStations(s, _spanshService.State.Snapshot);
+            if (stations.Count == 0)
+                return (true, ops["covasInstantNoStations"]);
+            string names = string.Join(", ", stations.Take(4).Select(static st => st.Name));
+            return (true, string.Format(cult, ops["covasInstantStations"], stations.Count, names));
+        }
+
+        // 9. Offline Spansh faction lookup ("faccion <name>" / "faction <name>")
+        if (cfg.EnableSpanshFactionsDump && SpanshFactionsDump is not null && !rawPrompt.Contains('?'))
+        {
+            string? factionPrefix = null;
+            foreach (string pfx in new[] { "faccion ", "faction ", "fraktion ", "фракция ", "facao " })
+            {
+                if (norm.StartsWith(pfx, StringComparison.Ordinal) && norm.Length > pfx.Length + 1)
+                {
+                    factionPrefix = pfx;
+                    break;
+                }
+            }
+            if (factionPrefix is not null)
+            {
+                string query = norm[factionPrefix.Length..].Trim();
+                if (!string.IsNullOrWhiteSpace(query))
+                    return (true, _queryExecutor.QuerySpanshFactionReport(query));
+            }
         }
 
         return (false, "");

@@ -218,35 +218,19 @@ internal static class ExobiologyPredictor
         return firstFootfall ? baseValue * 5 : baseValue;
     }
 
-    public static void UpdateBodyInsights(ExplorationBodyItem body)
+    public static void UpdateBodyInsights(ExplorationBodyItem body) =>
+        UpdateBodyInsights(body, systemBodies: null);
+
+    public static void UpdateBodyInsights(ExplorationBodyItem body, IReadOnlyList<ExplorationBodyItem>? systemBodies)
     {
-        body.Anomalies = DetectAnomalies(body);
+        body.Anomalies = DetectAnomalies(body, systemBodies);
         UpdateExobiologyPrediction(body);
     }
 
-    private static List<string> DetectAnomalies(ExplorationBodyItem body)
-    {
-        var anomalies = new List<string>();
-        if (body.Landable == true && body.SurfaceGravity.HasValue && body.SurfaceGravity.Value >= 19.6133)
-        {
-            double g = body.SurfaceGravity.Value / 9.80665;
-            anomalies.Add($"Alta gravedad ({g.ToString("0.0", CultureInfo.InvariantCulture)} G)");
-        }
-        if (body.Eccentricity.HasValue && body.Eccentricity.Value >= 0.85)
-            anomalies.Add($"Órbita excéntrica ({body.Eccentricity.Value.ToString("0.00", CultureInfo.InvariantCulture)})");
-        if (body.Rings.Any(static r => r.OuterRadiusMeters.HasValue && r.OuterRadiusMeters.Value >= 500_000_000))
-            anomalies.Add("Anillo gigante");
-        if (body.OrbitalPeriodSeconds.HasValue && body.OrbitalPeriodSeconds.Value > 0 && body.OrbitalPeriodSeconds.Value <= 28_800)
-            anomalies.Add("Órbita ultrarrápida");
-        if (body.Landable == true && !string.IsNullOrWhiteSpace(body.TerraformState) &&
-            !body.TerraformState.Equals("Not terraformable", StringComparison.OrdinalIgnoreCase))
-            anomalies.Add("Terraformable aterrizable");
-        if (!string.IsNullOrWhiteSpace(body.PlanetClass) && body.DistanceFromArrivalLs.HasValue &&
-            body.DistanceFromArrivalLs.Value > 0 && body.DistanceFromArrivalLs.Value <= 15)
-            anomalies.Add("Órbita muy cercana a estrella");
-
-        return anomalies;
-    }
+    private static List<string> DetectAnomalies(ExplorationBodyItem body, IReadOnlyList<ExplorationBodyItem>? systemBodies = null) =>
+        ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, systemBodies, cfg: null, language: "es-ES")
+            .Select(static hit => hit.DisplayText)
+            .ToList();
 
     private static void UpdateExobiologyPrediction(ExplorationBodyItem body)
     {

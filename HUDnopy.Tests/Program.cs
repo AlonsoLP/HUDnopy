@@ -142,6 +142,15 @@ internal static partial class Program
             await RunTestAsync("48. COVAS Orchestration: AskAsync, 2-step ReAct [[QUERY]], Voice Gate, Vision & HttpAiProviderClient SSE", TestCovasOrchestrationWithStubProviderAsync);
             RunTest("49. Block 8 MainWindow & Partials Hardening: Radio SelectStation, Nav Waypoint, Inspector Unwrap, Hotkey & Macro", TestBlock8MainWindowAndPartialsHardening);
             RunTest("50. Block 9 Localization, Contracts, Installer & Docs Hardening", TestBlock9LocalizationContractsInstallerAndDocsHardening);
+            await RunTestAsync("51. v0.8.0 Spansh LRU/Search Cache, Opt-In Factions Dump & COVAS Token Optimization", TestV080SpanshCacheFactionsDumpAndCovasTokenOptimizationAsync);
+            await RunTestAsync("52. v0.8.0 Immersion, Commander Logbook, Ship COVAS Profiles, Timed Macros & Screenshot Manager", TestV080ImmersionLogbookProfilesMacrosAndScreenshotsAsync);
+            await RunTestAsync("53. v0.8.0 Mobile Push, Game HUD XML Sync, OBS Overlay & VR Solo-Overlay", TestV080MobilePushHudXmlObsOverlayAndVrOverlayAsync);
+            await RunTestAsync("54. v0.8.0 Navigation Orrery, Anomaly/HGE Predictor, Shopping Trip, Boxel Survey & 3D Route Projector", TestV080NavigationOrreryAnomaliesShoppingBoxelAndStarMapAsync);
+            await RunTestAsync("55. v0.8.0 Exobiology Guide, Guardian/Surface Tactical Sites & Raven Colonial", TestV080ExobiologyGuideGuardianSitesAndRavenColonialAsync);
+            await RunTestAsync("56. v0.8.0 PIP Advisor, Mining Thresholds, Tactical Encounters & Session Ledger", TestV080PipAdvisorMiningThresholdsEncountersAndLedgerAsync);
+            await RunTestAsync("57. v0.8.0 Portable Profile Bundle, Flight Recorder Replay & Declarative Plugins", TestV080ProfileBundleFlightRecorderAndDeclarativePluginsAsync);
+            await RunTestAsync("58. v0.8.0 Bass Shaker Haptics, Stream Deck Hardware API & LED UDP Bridge", TestV080HapticsStreamDeckHardwareApiAndUdpLedBridgeAsync);
+            await RunTestAsync("59. v0.8.0 Powerplay 2.0 Tactical, Encrypted Wingman Sync & BGS Watchlist Post-Tick", TestV080PowerplayTacticalWingSyncE2eeAndBgsPostTickAsync);
         }
         finally
         {

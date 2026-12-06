@@ -40,6 +40,87 @@ public partial class WebServerService
 {
     private void MapWebSocketEndpoint(WebApplication app, WebAccessControl? access)
     {
+            app.Map("/ws/hardware", async context =>
+            {
+                if (!_configService.Current.EnableHardwareApi)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                if (!context.WebSockets.IsWebSocketRequest)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
+                string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
+                if (!IsLoopbackIp(remoteIp) && access is not null &&
+                    access.GetExpiry(context.Request.Cookies["hudnopy-session"]) is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return;
+                }
+
+                CancellationTokenSource socketCts;
+                try
+                {
+                    var serverCts = _cts;
+                    if (serverCts is null || Volatile.Read(ref _disposed) != 0)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                        return;
+                    }
+                    socketCts = CancellationTokenSource.CreateLinkedTokenSource(serverCts.Token, context.RequestAborted);
+                }
+                catch (ObjectDisposedException)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                }
+
+                if (_hardwareSockets.Count >= 8)
+                {
+                    socketCts.Dispose();
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    return;
+                }
+
+                using var ws = await context.WebSockets.AcceptWebSocketAsync();
+                var id = Guid.NewGuid();
+                var client = new WebSocketClient(ws, remoteIp, "HardwareDeck", null);
+                _hardwareSockets[id] = client;
+                Task? pumpTask = null;
+                try
+                {
+                    var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                    byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(dto, CamelCaseJsonOptions);
+                    await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
+                    pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
+
+                    var buffer = new byte[512];
+                    while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
+                    {
+                        var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token).ConfigureAwait(false);
+                        if (result.MessageType == WebSocketMessageType.Close)
+                        {
+                            client.CompleteOutbound();
+                            await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None).ConfigureAwait(false);
+                            break;
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    client.CompleteOutbound();
+                    if (pumpTask is not null)
+                    {
+                        try { await Task.WhenAny(pumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
+                    }
+                    _hardwareSockets.TryRemove(id, out _);
+                    socketCts.Dispose();
+                }
+            });
+
             app.Map("/ws", async context =>
             {
                 if (!context.WebSockets.IsWebSocketRequest)
@@ -490,6 +571,7 @@ public partial class WebServerService
                 edsm = cfg.EnableEdsmSync,
                 inara = cfg.EnableInaraSync,
                 spansh = cfg.EnableSpanshSystemData,
+                spanshFactionsDump = cfg.EnableSpanshFactionsDump,
                 eliteBgsWatchlist = cfg.EnableEliteBgsWatchlist,
                 ardentMarketApi = cfg.EnableArdentMarketApi,
                 edastroDssa = cfg.EnableEdastroDssa,
@@ -519,6 +601,9 @@ public partial class WebServerService
             surfaceBookmarks = surfaceBookmarksSnapshot,
             miningTargets = cfg.MiningTargetMinerals ?? "",
             miningMinPercent = cfg.MiningMinPercent,
+            miningTargetCores = cfg.MiningTargetCores ?? "",
+            prospectorEval = state.LastProspectedAsteroid is null ? null : MiningProspectorEvaluator.Evaluate(state.LastProspectedAsteroid, cfg),
+            pipAdvice = PipAdvisorEngine.Evaluate(state, state.IsInDanger || state.BeingInterdicted),
             autoContextDeck = cfg.AutoContextDeck,
             autoContextDeckTabId,
             deckTabs = resolvedDeckTabs,
@@ -569,6 +654,33 @@ public partial class WebServerService
                 ? BuildLandingPadWebView(pad, state.AssignedLandingStation, state.AssignedLandingStationType, state.CurrentSystem, language)
                 : null,
             systemMap = GetCachedSystemMap(state.ExplorationBodies, state.CurrentSystem),
+            exobiologyGuide = ResolveExobiologyGuideWebView(state),
+            ravenColonial = new
+            {
+                enabled = cfg.EnableRavenColonial,
+                buildId = cfg.RavenColonialBuildId ?? "",
+                status = _ravenColonial?.LastStatus ?? ""
+            },
+            tacticalEncounters = _tacticalEncounters is null ? null : new
+            {
+                count = _tacticalEncounters.Count,
+                activeLookup = string.IsNullOrWhiteSpace(state.CurrentTarget?.PilotName)
+                    ? null
+                    : _tacticalEncounters.Lookup(state.CurrentTarget.PilotName),
+                recent = _tacticalEncounters.GetRecent(20)
+            },
+            sessionLedger = _sessionLedger?.GetSnapshot(),
+            flightRecorder = _flightRecorder?.GetStatus(),
+            powerplayTactical = _powerplayTactical?.Current,
+            bgsWatchlistDeltas = new
+            {
+                items = state.WatchedBgsFactions,
+                recentChanges = _eliteBgsWatchlist?.RecentChanges ?? Array.Empty<BgsWatchChangeEvent>()
+            },
+            wingSync = _wingSync?.Current,
+            pluginWidgets = _declarativePlugins?.GetRenderedWidgets(state),
+            activeSpanshRoute = Volatile.Read(ref _activeSpanshRoute),
+            boxelInfo = BuildBoxelWebView(state),
             loadoutLinks = GetCachedLoadoutLinks(state.LastLoadoutJson),
             engineeringWishlist = GetCachedEngineeringWishlist(blueprints, state),
             galnetArticles = GetCachedGalnetArticles(),
@@ -577,8 +689,39 @@ public partial class WebServerService
                 isLoading = Galpedia.IsLoading,
                 entry = Galpedia.CurrentEntry
             },
+            spanshFactionsStatus = SpanshFactionsDump?.GetStatus(),
+            aiMetrics = new
+            {
+                zeroTokenResponses = _aiCopilot.ZeroTokenResponses,
+                llmTurns = _aiCopilot.LlmTurns
+            },
+            activeCovasProfile = _aiCopilot.GetActiveCovasProfile(),
+            voiceMacros = SnapshotVoiceMacros(cfg.AiVoiceMacros),
+            isMacroRunning = _inputSimulator.IsMacroRunning,
+            screenshotManager = new
+            {
+                enabled = cfg.EnableScreenshotManager,
+                format = cfg.ScreenshotFormat,
+                recent = ScreenshotManager?.GetRecentScreenshots().Take(10).ToArray() ?? Array.Empty<ProcessedScreenshotItem>()
+            },
+            logbookEntries = CommanderLogbook?.GetEntries().Take(15).ToArray() ?? Array.Empty<CommanderLogbookEntry>(),
             appVersion = HttpClientHeaderDefaults.ProductVersion
         };
+    }
+
+    private static VoiceMacroDefinition[] SnapshotVoiceMacros(List<VoiceMacroDefinition>? macros)
+    {
+        if (macros is null || macros.Count == 0)
+            return Array.Empty<VoiceMacroDefinition>();
+        lock (ConfigService.StateSyncRoot)
+        {
+            return macros.Where(static m => m is not null).Select(static m => new VoiceMacroDefinition
+            {
+                TriggerPhrase = m.TriggerPhrase ?? "",
+                Steps = m.Steps ?? "",
+                SpokenConfirmation = m.SpokenConfirmation ?? ""
+            }).ToArray();
+        }
     }
 
     private static string[] SnapshotBannerAlertIds(Dictionary<string, AlertChannelPreferences>? preferences)
@@ -678,6 +821,14 @@ public partial class WebServerService
                 isHighGravity = n.IsHighGravity,
                 isLandable = n.IsLandable,
                 isSpanshOnly = n.IsSpanshOnly,
+                isTerraformable = n.IsTerraformable,
+                hasGeoSignals = n.HasGeoSignals,
+                isPristineRing = n.IsPristineRing,
+                isFirstDiscoveryCandidate = n.IsFirstDiscoveryCandidate,
+                semiMajorAxisMeters = n.SemiMajorAxisMeters,
+                eccentricity = n.Eccentricity,
+                orbitalPeriodSeconds = n.OrbitalPeriodSeconds,
+                periapsisDeg = n.PeriapsisDeg,
                 shortLabel = n.ShortLabel,
                 starType = n.Body.StarType,
                 parentIndex = n.ParentIndex,
@@ -693,6 +844,74 @@ public partial class WebServerService
                 dataSource = n.Body.DataSource
             }).ToArray()
         };
+    }
+
+    private static object? ResolveExobiologyGuideWebView(ShipState state)
+    {
+        string? target = !string.IsNullOrWhiteSpace(state.ExobiologyTracker?.Species)
+            ? state.ExobiologyTracker.Species
+            : state.ExobiologyTracker?.Genus;
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            var bioBody = state.ExplorationBodies.FirstOrDefault(static b => b.BiologicalSignalCount > 0 && b.Genuses.Count > 0);
+            target = bioBody?.Genuses.FirstOrDefault() ?? bioBody?.PredictedExobiology;
+        }
+        var guide = ExobiologyVisualGuideCatalog.Resolve(target);
+        if (guide is null)
+            return null;
+        return new
+        {
+            genus = guide.DisplayName,
+            minDistanceMeters = guide.MinDistanceMeters,
+            terrainKey = guide.TerrainKey,
+            tipKey = guide.SearchTipKey,
+            svgPath = guide.SvgPathData,
+            referenceUrl = guide.ReferenceUrl
+        };
+    }
+
+    private object? BuildBoxelWebView(ShipState state)
+    {
+        var cached = _cachedBoxelView;
+        if (cached is { } c &&
+            string.Equals(c.System, state.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
+            c.HeliumRich == state.CurrentBoxelHeliumRich &&
+            c.RecentCount == state.RecentVisitedSystems.Count)
+        {
+            return c.View;
+        }
+
+        if (!BoxelSurveyService.TryParseProceduralSystem(state.CurrentSystem, out var info) || info is null)
+        {
+            _cachedBoxelView = (state.CurrentSystem, state.CurrentBoxelHeliumRich, state.RecentVisitedSystems.Count, null);
+            return null;
+        }
+
+        var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, state);
+        var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+        object view = new
+        {
+            sectorName = info.SectorName,
+            boxelPrefix = info.BoxelPrefix,
+            massCode = info.MassCode.ToString().ToUpperInvariant(),
+            cubeSizeLy = info.CubeSizeLy,
+            currentIndex = info.CurrentIndex,
+            expectedProfileKey = info.ExpectedProfileKey,
+            heliumRich = state.CurrentBoxelHeliumRich,
+            visitedCount = visited.Count,
+            nextCandidate = next,
+            candidates = candidates.Select(static c => new
+            {
+                systemName = c.SystemName,
+                index = c.Index,
+                isCurrent = c.IsCurrent,
+                visitedLocally = c.VisitedLocally,
+                knownExternally = c.KnownExternally,
+                statusBadge = c.StatusBadge
+            }).ToArray()
+        };
+        _cachedBoxelView = (state.CurrentSystem, state.CurrentBoxelHeliumRich, state.RecentVisitedSystems.Count, view);
+        return view;
     }
 
     private object BuildOperationsView(ShipState state, string language)
@@ -833,7 +1052,7 @@ public partial class WebServerService
 
     public async Task BroadcastStateAsync()
     {
-        if (!IsRunning || _sockets.IsEmpty) return;
+        if (!IsRunning || (_sockets.IsEmpty && _hardwareSockets.IsEmpty)) return;
 
         Interlocked.Exchange(ref _broadcastRequested, 1);
         if (Interlocked.CompareExchange(ref _broadcastRunning, 1, 0) != 0)
@@ -845,17 +1064,32 @@ public partial class WebServerService
             {
                 while (Interlocked.Exchange(ref _broadcastRequested, 0) == 1)
                 {
-                    if (!IsRunning || _sockets.IsEmpty) break;
+                    if (!IsRunning || (_sockets.IsEmpty && _hardwareSockets.IsEmpty)) break;
 
-                    byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
-                    var prevBytes = Volatile.Read(ref _lastBroadcastBytes);
-                    if (prevBytes is not null && bytes.AsSpan().SequenceEqual(prevBytes))
-                        continue;
-                    Volatile.Write(ref _lastBroadcastBytes, bytes);
+                    if (!_sockets.IsEmpty)
+                    {
+                        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
+                        var prevBytes = Volatile.Read(ref _lastBroadcastBytes);
+                        if (prevBytes is null || !bytes.AsSpan().SequenceEqual(prevBytes))
+                        {
+                            Volatile.Write(ref _lastBroadcastBytes, bytes);
+                            foreach (var (_, client) in _sockets)
+                                client.EnqueueState(bytes);
+                        }
+                    }
 
-                    // Enqueue into each client's bounded single-slot outbound channel so a stalled client never blocks others.
-                    foreach (var (_, client) in _sockets)
-                        client.EnqueueState(bytes);
+                    if (!_hardwareSockets.IsEmpty && _configService.Current.EnableHardwareApi)
+                    {
+                        var hwDto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                        byte[] hwBytes = JsonSerializer.SerializeToUtf8Bytes(hwDto, CamelCaseJsonOptions);
+                        var prevHw = Volatile.Read(ref _lastHardwareBroadcastBytes);
+                        if (prevHw is null || !hwBytes.AsSpan().SequenceEqual(prevHw))
+                        {
+                            Volatile.Write(ref _lastHardwareBroadcastBytes, hwBytes);
+                            foreach (var (_, hwClient) in _hardwareSockets)
+                                hwClient.EnqueueState(hwBytes);
+                        }
+                    }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -869,7 +1103,7 @@ public partial class WebServerService
 
             if (Volatile.Read(ref _broadcastRequested) == 1 &&
                 IsRunning &&
-                !_sockets.IsEmpty &&
+                (!_sockets.IsEmpty || !_hardwareSockets.IsEmpty) &&
                 Interlocked.CompareExchange(ref _broadcastRunning, 1, 0) == 0)
             {
                 continue;
@@ -1004,7 +1238,7 @@ public partial class WebServerService
             // Never call Abort() during CloseReceived/CloseSent/Closed so CloseReceivedWebSocketAsync can complete the RFC 6455 close handshake.
             if (state is not (WebSocketState.CloseReceived or WebSocketState.CloseSent or WebSocketState.Closed))
             {
-                if (_sockets.TryRemove(id, out _))
+                if (_sockets.TryRemove(id, out _) || _hardwareSockets.TryRemove(id, out _))
                 {
                     try { client.Socket.Abort(); } catch { }
                     ServerStatusChanged?.Invoke();

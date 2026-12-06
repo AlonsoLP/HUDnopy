@@ -356,7 +356,8 @@ public sealed partial class DiscordIntegrationService : IDisposable
             var form = new MultipartFormDataContent();
             form.Add(new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), "payload_json");
             var imgContent = new ByteArrayContent(jpegBytes);
-            imgContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+            string mediaType = safeFile.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
+            imgContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
             form.Add(imgContent, "files[0]", safeFile);
             return form;
         }, "Discord screenshot", ct);

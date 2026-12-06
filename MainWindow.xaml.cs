@@ -51,6 +51,7 @@ public partial class MainWindow : Window
     private HUDnopy.UI.HudOverlayWindow? _overlayWindow;
     private readonly AlertSpeechService _alertSpeechService;
     private readonly SpanshSystemDataService _spanshSystemDataService;
+    private readonly SpanshFactionsDumpService _spanshFactionsDump;
     private readonly CommunitySyncService _communitySync;
     private readonly FrontierCapiService _frontierCapi;
     private readonly GalaxyStatusService _galaxyStatus;
@@ -60,7 +61,19 @@ public partial class MainWindow : Window
     private readonly ArdentMarketService _ardentMarket;
     private readonly EdastroCanonnService _edastroCanonn;
     private readonly DiscordIntegrationService _discord;
+    private readonly RavenColonialService _ravenColonial;
+    private readonly MobilePushNotificationService _mobilePush;
     private readonly AiCopilotService _aiCopilot;
+    private readonly ScreenshotManagerService _screenshotManager;
+    private readonly CommanderLogbookService _commanderLogbook;
+    private readonly TacticalEncounterService _tacticalEncounters;
+    private readonly SessionLedgerService _sessionLedger;
+    private readonly FlightRecorderService _flightRecorder;
+    private readonly DeclarativePluginService _declarativePlugins;
+    private readonly HapticTelemetryService _haptics;
+    private readonly HardwareTelemetryBridgeService _hardwareBridge;
+    private readonly PowerplayTacticalService _powerplayTactical;
+    private readonly WingSyncService _wingSync;
     private readonly WebServerService _webServer;
     private string _lastSystemNoteLoaded = "";
     private string _lastEdsmIntelSystem = "";
@@ -281,6 +294,7 @@ public partial class MainWindow : Window
         _cockpitRadio = services.CockpitRadio;
         _alertSpeechService = services.AlertSpeech;
         _spanshSystemDataService = services.SpanshSystemData;
+        _spanshFactionsDump = services.SpanshFactionsDump;
         _communitySync = services.CommunitySync;
         _frontierCapi = services.FrontierCapi;
         _galaxyStatus = services.GalaxyStatus;
@@ -290,11 +304,28 @@ public partial class MainWindow : Window
         _ardentMarket = services.ArdentMarket;
         _edastroCanonn = services.EdastroCanonn;
         _discord = services.Discord;
+        _ravenColonial = services.RavenColonial;
+        _mobilePush = services.MobilePush;
         _aiCopilot = services.AiCopilot;
+        _screenshotManager = services.ScreenshotManager;
+        _commanderLogbook = services.CommanderLogbook;
+        _tacticalEncounters = services.TacticalEncounters;
+        _sessionLedger = services.SessionLedger;
+        _flightRecorder = services.FlightRecorder;
+        _declarativePlugins = services.DeclarativePlugins;
+        _haptics = services.Haptics;
+        _hardwareBridge = services.HardwareBridge;
+        _powerplayTactical = services.PowerplayTactical;
+        _wingSync = services.WingSync;
         _webServer = services.WebServer;
         InitializeTableHeaderKeys();
         AddHandler(System.Windows.Controls.Expander.ExpandedEvent, new RoutedEventHandler(OnExpanderExpanded));
         AddHandler(System.Windows.Controls.Expander.CollapsedEvent, new RoutedEventHandler(OnExpanderCollapsed));
+        if (ViewNavigation.CmbSurfaceSiteLayout is not null)
+        {
+            ViewNavigation.CmbSurfaceSiteLayout.ItemsSource = SurfaceSiteTacticalCatalog.All;
+            ViewNavigation.CmbSurfaceSiteLayout.SelectedIndex = 0;
+        }
 
         if (ViewNavigation.SystemMapControl is not null)
         {
@@ -347,6 +378,14 @@ public partial class MainWindow : Window
         Action<IReadOnlyList<EliteBgsFactionWatchItem>> bgsWatchlistHandler = items => BeginUiDispatch(() => UpdateEliteBgsWatchlistUi(items));
         _eliteBgsWatchlist.WatchlistUpdated += bgsWatchlistHandler;
         TrackUnsubscribe(() => _eliteBgsWatchlist.WatchlistUpdated -= bgsWatchlistHandler);
+
+        Action<PowerplayTacticalSnapshot> powerplayHandler = snap => BeginUiDispatch(() => UpdatePowerplayTacticalUi(snap));
+        _powerplayTactical.SnapshotUpdated += powerplayHandler;
+        TrackUnsubscribe(() => _powerplayTactical.SnapshotUpdated -= powerplayHandler);
+
+        Action<WingSyncSnapshot> wingSyncHandler = snap => BeginUiDispatch(() => UpdateWingSyncUi(snap));
+        _wingSync.SnapshotUpdated += wingSyncHandler;
+        TrackUnsubscribe(() => _wingSync.SnapshotUpdated -= wingSyncHandler);
 
         Action discordStatusHandler = () => BeginUiDispatch(RefreshV3IntegrationsStatus);
         _discord.StatusChanged += discordStatusHandler;
@@ -436,6 +475,14 @@ public partial class MainWindow : Window
         _aiCopilot.MemoryChanged += aiMemoryChangedHandler;
         TrackUnsubscribe(() => _aiCopilot.MemoryChanged -= aiMemoryChangedHandler);
 
+        Action aiMetricsChangedHandler = () => BeginUiDispatch(RefreshAiSavingsBadge);
+        _aiCopilot.MetricsChanged += aiMetricsChangedHandler;
+        TrackUnsubscribe(() => _aiCopilot.MetricsChanged -= aiMetricsChangedHandler);
+
+        Action<SpanshFactionsDumpStatus> factionsStatusHandler = _ => BeginUiDispatch(RefreshSpanshFactionsDumpUi);
+        _spanshFactionsDump.StatusChanged += factionsStatusHandler;
+        TrackUnsubscribe(() => _spanshFactionsDump.StatusChanged -= factionsStatusHandler);
+
         Action<RadioStatusSnapshot> radioStatusHandler = status => BeginUiDispatch(() =>
         {
             RefreshCockpitRadioUi(status);
@@ -508,6 +555,42 @@ public partial class MainWindow : Window
         _webServer.StatusBarMessageReceived += webStatusMsgHandler;
         TrackUnsubscribe(() => _webServer.StatusBarMessageReceived -= webStatusMsgHandler);
 
+        Action voiceMacrosUpdatedHandler = () => BeginUiDispatch(() => { if (_settingsView is not null) RefreshAiVoiceMacrosUi(); });
+        _webServer.VoiceMacrosUpdated += voiceMacrosUpdatedHandler;
+        TrackUnsubscribe(() => _webServer.VoiceMacrosUpdated -= voiceMacrosUpdatedHandler);
+
+        Action<bool> macroRunningHandler = _ => BeginUiDispatch(RefreshMacroRunningUi);
+        _inputSimulator.MacroRunningChanged += macroRunningHandler;
+        TrackUnsubscribe(() => _inputSimulator.MacroRunningChanged -= macroRunningHandler);
+
+        Action<ProcessedScreenshotItem> screenshotProcessedHandler = _ => BeginUiDispatch(RefreshRecentScreenshotsUi);
+        _screenshotManager.ScreenshotProcessed += screenshotProcessedHandler;
+        TrackUnsubscribe(() => _screenshotManager.ScreenshotProcessed -= screenshotProcessedHandler);
+
+        Action logbookEntriesChangedHandler = () => BeginUiDispatch(() => RefreshLogbookEntriesUi());
+        _commanderLogbook.EntriesChanged += logbookEntriesChangedHandler;
+        TrackUnsubscribe(() => _commanderLogbook.EntriesChanged -= logbookEntriesChangedHandler);
+
+        Action tacticalEncountersChangedHandler = () => BeginUiDispatch(RefreshTacticalEncountersUi);
+        _tacticalEncounters.EncountersChanged += tacticalEncountersChangedHandler;
+        TrackUnsubscribe(() => _tacticalEncounters.EncountersChanged -= tacticalEncountersChangedHandler);
+
+        Action sessionLedgerUpdatedHandler = () => BeginUiDispatch(RefreshSessionLedgerUi);
+        _sessionLedger.LedgerUpdated += sessionLedgerUpdatedHandler;
+        TrackUnsubscribe(() => _sessionLedger.LedgerUpdated -= sessionLedgerUpdatedHandler);
+
+        Action flightRecorderStatusHandler = () => BeginUiDispatch(RefreshFlightRecorderUi);
+        _flightRecorder.StatusChanged += flightRecorderStatusHandler;
+        TrackUnsubscribe(() => _flightRecorder.StatusChanged -= flightRecorderStatusHandler);
+
+        Action declarativePluginsChangedHandler = () => BeginUiDispatch(() =>
+        {
+            RefreshDeclarativePluginsUi();
+            RefreshPluginWidgetsUi(_fileWatcher.State);
+        });
+        _declarativePlugins.PluginsChanged += declarativePluginsChangedHandler;
+        TrackUnsubscribe(() => _declarativePlugins.PluginsChanged -= declarativePluginsChangedHandler);
+
         Action<GameJournalEvent> journalEventReceivedHandler = ev =>
         {
             if (!ev.IsHistorical && string.Equals(ev.EventType, "LoadGame", StringComparison.OrdinalIgnoreCase))
@@ -543,6 +626,12 @@ public partial class MainWindow : Window
         UpdateShipUi(_fileWatcher.State);
         RefreshAlertsUi();
         RefreshDiagnosticIssuesUi();
+        RefreshActiveCovasProfileUi();
+        RefreshLogbookEntriesUi();
+        RefreshRecentScreenshotsUi();
+        RefreshTacticalEncountersUi();
+        RefreshSessionLedgerUi();
+        RefreshPluginWidgetsUi(_fileWatcher.State);
         SwitchView(0);
 
         Loaded += async (_, _) => await RunUiAsync("MainWindow Loaded", async () =>
@@ -831,6 +920,9 @@ public partial class MainWindow : Window
                 SafeDispose(_galnetService);
                 SafeDispose(_galpedia);
                 SafeDispose(_eliteBgsWatchlist);
+                SafeDispose(_spanshFactionsDump);
+                SafeDispose(_wingSync);
+                SafeDispose(_powerplayTactical);
                 SafeDispose(_ardentMarket);
                 SafeDispose(_edastroCanonn);
                 SafeDispose(_discord);
@@ -913,6 +1005,7 @@ public partial class MainWindow : Window
             RefreshCockpitRadioStationsUi();
             TxtMiningTargets.Text = cfg.MiningTargetMinerals;
             TxtMiningMinPercent.Text = Math.Clamp(cfg.MiningMinPercent, 1, 100).ToString();
+            TxtMiningTargetCores.Text = cfg.MiningTargetCores;
             RefreshSurfaceBookmarksUi();
             UpdateAiConfigVisibility();
             UpdateCommunitySyncVisibility();
@@ -988,8 +1081,31 @@ public partial class MainWindow : Window
             sv.ChkAiTacticalValuableSignals.IsChecked = cfg.AiTacticalValuableSignals;
             sv.ChkAiTacticalMiningProspector.IsChecked = cfg.AiTacticalMiningProspector;
             sv.ChkAiTacticalRadioChatter.IsChecked = cfg.AiTacticalRadioChatter;
+            sv.ChkAiApproachBriefing.IsChecked = cfg.AiApproachBriefing;
+            sv.ChkAiChatterUseCommsDsp.IsChecked = cfg.AiChatterUseCommsDsp;
             sv.ChkAiVoiceMacrosEnabled.IsChecked = cfg.AiVoiceMacrosEnabled;
+            sv.ChkEnableShipCovasProfiles.IsChecked = cfg.EnableShipCovasProfiles;
+            PopulateShipCovasProfileCombos(sv);
+            sv.CmbShipProfileRole.SelectedValue = "combat";
+            LoadShipCovasRoleFields(sv);
+            RefreshMacroBuilderActions(sv);
+            if (sv.CmbMacroStepRepeat.SelectedIndex < 0) sv.CmbMacroStepRepeat.SelectedIndex = 0;
+            if (sv.CmbMacroStepDelay.SelectedIndex < 0) sv.CmbMacroStepDelay.SelectedValue = "1000";
+            if (sv.CmbMacroPreset.SelectedIndex < 0) sv.CmbMacroPreset.SelectedIndex = 0;
             RefreshAiVoiceMacrosUi();
+            RefreshMacroRunningUi();
+            sv.ChkEnableScreenshotManager.IsChecked = cfg.EnableScreenshotManager;
+            sv.TxtScreenshotSourceFolder.Text = string.IsNullOrWhiteSpace(cfg.ScreenshotSourceFolder) ? AppConfig.GetDefaultScreenshotsPath() : cfg.ScreenshotSourceFolder;
+            sv.TxtScreenshotOutputFolder.Text = cfg.ScreenshotOutputFolder ?? "";
+            sv.CmbScreenshotFormat.SelectedValue = string.Equals(cfg.ScreenshotFormat, "jpg", StringComparison.OrdinalIgnoreCase) ? "jpg" : "png";
+            int jpgQ = Math.Clamp(cfg.ScreenshotJpegQuality, 50, 100);
+            sv.SldScreenshotJpegQuality.Value = jpgQ;
+            sv.TxtScreenshotJpegQualityVal.Text = $"{jpgQ}%";
+            sv.TxtScreenshotTemplate.Text = string.IsNullOrWhiteSpace(cfg.ScreenshotFilenameTemplate) ? "{date}_{system}_{body}" : cfg.ScreenshotFilenameTemplate;
+            sv.ChkScreenshotSubfolderBySystem.IsChecked = cfg.ScreenshotSubfolderBySystem;
+            sv.ChkScreenshotDeleteOriginalBmp.IsChecked = cfg.ScreenshotDeleteOriginalBmp;
+            sv.ChkScreenshotSendToDiscord.IsChecked = cfg.ScreenshotSendToDiscord;
+            UpdateScreenshotManagerVisibility(sv);
             sv.ChkAiGlobalPttHotkey.IsChecked = cfg.AiGlobalPttHotkeyEnabled;
             sv.CmbAiGlobalPttHotkey.SelectedValue = string.IsNullOrWhiteSpace(cfg.AiGlobalPttHotkey) ? "Ctrl+Alt+V" : cfg.AiGlobalPttHotkey;
             RefreshAiMemoryPreview();
@@ -1007,6 +1123,51 @@ public partial class MainWindow : Window
             sv.TxtProcessExitGraceSeconds.Text = cfg.GameProcessExitGraceSeconds.ToString();
             sv.TxtCustomAccentHex.Text = cfg.ThemeAccentHex;
             sv.TxtCustomSecondaryHex.Text = cfg.ThemeSecondaryHex;
+            sv.ChkOverlayClickThrough.IsChecked = cfg.OverlayClickThrough;
+            sv.ChkOverlayHideMainWindow.IsChecked = cfg.OverlayHideMainWindow;
+            sv.ChkOverlayVrCaptureMode.IsChecked = cfg.OverlayVrCaptureMode;
+            int ovOpPct = Math.Clamp((int)Math.Round((double.IsFinite(cfg.OverlayOpacity) ? cfg.OverlayOpacity : 0.84) * 100.0), 25, 100);
+            sv.SldOverlayOpacity.Value = ovOpPct;
+            sv.TxtOverlayOpacityVal.Text = $"{ovOpPct}%";
+            int ovScalePct = Math.Clamp(cfg.OverlayFontScalePercent, 80, 200);
+            sv.SldOverlayFontScale.Value = ovScalePct;
+            sv.TxtOverlayFontScaleVal.Text = $"{ovScalePct}%";
+            sv.CmbOverlayToggleHotkey.SelectedValue = string.IsNullOrWhiteSpace(cfg.OverlayToggleHotkey) ? "Ctrl+Alt+O" : cfg.OverlayToggleHotkey;
+            sv.ChkEnableObsOverlay.IsChecked = cfg.EnableObsOverlay;
+            if (sv.CmbObsLayout.SelectedIndex < 0) sv.CmbObsLayout.SelectedIndex = 0;
+            RefreshObsOverlayUrlUi();
+            sv.ChkEnableMobilePush.IsChecked = cfg.EnableMobilePush;
+            sv.TxtPushNtfyUrl.Text = cfg.PushNtfyUrl ?? "";
+            sv.TxtPushNtfyToken.Text = cfg.PushNtfyToken ?? "";
+            sv.TxtPushTelegramBotToken.Text = cfg.PushTelegramBotToken ?? "";
+            sv.TxtPushTelegramChatId.Text = cfg.PushTelegramChatId ?? "";
+            sv.ChkPushCarrierJump.IsChecked = cfg.PushOnCarrierJump;
+            sv.ChkPushLowTritium.IsChecked = cfg.PushOnCarrierLowTritium;
+            sv.TxtPushTritiumThreshold.Text = Math.Clamp(cfg.PushCarrierTritiumThreshold, 50, 1000).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            sv.ChkPushCovasTimer.IsChecked = cfg.PushOnCovasTimer;
+            sv.ChkPushDiscovery.IsChecked = cfg.PushOnValuableDiscovery;
+            sv.ChkPushBgs.IsChecked = cfg.PushOnBgsAlert;
+            sv.MobilePushOptionsPanel.Visibility = cfg.EnableMobilePush ? Visibility.Visible : Visibility.Collapsed;
+            sv.ChkEnableRavenColonial.IsChecked = cfg.EnableRavenColonial;
+            sv.TxtRavenBuildId.Text = cfg.RavenColonialBuildId ?? "";
+            sv.TxtRavenApiKey.Text = cfg.RavenColonialApiKey ?? "";
+            sv.ChkRavenAutoContribute.IsChecked = cfg.RavenColonialAutoContribute;
+            sv.RavenColonialOptionsPanel.Visibility = cfg.EnableRavenColonial ? Visibility.Visible : Visibility.Collapsed;
+            sv.TxtRavenStatus.Text = _ravenColonial.LastStatus;
+            sv.ChkAllowPluginWebhooks.IsChecked = cfg.AllowPluginWebhooks;
+            sv.ChkEnableHaptics.IsChecked = cfg.EnableHaptics;
+            int hGain = Math.Clamp(cfg.HapticGainPercent, 10, 100);
+            sv.SldHapticGain.Value = hGain;
+            sv.TxtHapticGainVal.Text = $"{hGain}%";
+            sv.ChkEnableHardwareApi.IsChecked = cfg.EnableHardwareApi;
+            sv.ChkEnableHardwareUdp.IsChecked = cfg.EnableHardwareUdp;
+            sv.TxtHardwareUdpHost.Text = cfg.HardwareUdpHost ?? "127.0.0.1";
+            sv.TxtHardwareUdpPort.Text = cfg.HardwareUdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            sv.TxtHardwareApiEndpoint.Text = $"https://127.0.0.1:{cfg.WebServerPort}/api/hardware/state  |  /ws/hardware";
+            RefreshFlightRecorderUi();
+            RefreshDeclarativePluginsUi();
+            RefreshHardwareStatusUi(_fileWatcher.State);
+            SyncWingSyncSettingsUi(forceOverwriteEditableText: true);
             sv.TxtAboutVersion.Text = $"v{HttpClientHeaderDefaults.ProductVersion}";
             sv.TxtAboutAuthor.Text = $"{HttpClientHeaderDefaults.Authors} ({HttpClientHeaderDefaults.Copyright})";
             sv.TxtAboutLicense.Text = HttpClientHeaderDefaults.License;
@@ -1039,6 +1200,13 @@ public partial class MainWindow : Window
             sv.SldAlertToastDuration.Value = toastSec;
             sv.TxtAlertToastDurationVal.Text = $"{toastSec} s";
             sv.ChkSuppressInfoAlertsInCombat.IsChecked = cfg.SuppressInfoAlertsInCombat;
+            sv.ChkEnableAnomalyPredictor.IsChecked = cfg.EnableAnomalyPredictor;
+            sv.TxtAnomalyHighG.Text = Math.Clamp(cfg.AnomalyHighGravityThresholdG, 1.5, 10.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+            sv.TxtAnomalyEccentricity.Text = Math.Clamp(cfg.AnomalyEccentricityThreshold, 0.50, 0.99).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            sv.ChkAnomalyShepherd.IsChecked = cfg.AnomalyEnableShepherdMoons;
+            sv.ChkAnomalyRingGrazing.IsChecked = cfg.AnomalyEnableRingGrazing;
+            sv.ChkAnomalyHeliumBoxel.IsChecked = cfg.AnomalyEnableHeliumRichBoxel;
+            sv.ChkAnomalyHgePredictor.IsChecked = cfg.AnomalyEnableHgePredictor;
             sv.SldAlertSoundVolume.Value = Math.Clamp(cfg.AlertSoundVolumePercent, 0, 100);
             int speechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
             sv.SldSpeechRate.Value = speechRate;
@@ -1375,8 +1543,9 @@ public partial class MainWindow : Window
         ViewNavigation.ApplyControlWidths(newScale);
         ViewInventory.ApplyControlWidths(newScale);
         ViewActivity.ApplyControlWidths(newScale);
-        TxtMiningTargets.Width = 280 * newScale;
-        TxtMiningMinPercent.Width = 52 * newScale;
+        TxtMiningTargets.Width = 260 * newScale;
+        TxtMiningMinPercent.Width = 56 * newScale;
+        TxtMiningTargetCores.Width = 170 * newScale;
         _settingsView?.ApplyControlWidths(newScale);
 
         _desktopFontScale = newScale;
@@ -1672,8 +1841,15 @@ public partial class MainWindow : Window
         UpdateEngineeringWishlistUi(s);
         UpdateFrontierCapiDataUi(s);
         UpdateBgsAndSystemNoteUi(s);
+        UpdatePowerplayTacticalUi(_powerplayTactical.Current);
+        UpdateWingSyncUi(_wingSync.Current);
         UpdateSessionStatsUi(s);
         AdvanceSpanshRouteOnSystemChange(s);
+        UpdateRouteStarMapUi(s);
+        UpdateBoxelSurveyUi(s);
+        UpdateSurfaceSiteTacticalUi(s);
+        RefreshPluginWidgetsUi(s);
+        RefreshHardwareStatusUi(s);
         UpdateSurfaceNavigationUi(s);
         UpdateAvionicsVisuals(s);
         _cockpitRadio.SetCombatDucked(s.IsInDanger || s.BeingInterdicted);

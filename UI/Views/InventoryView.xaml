@@ -120,8 +120,10 @@
                             <WrapPanel Margin="0,0,0,8">
                                 <ComboBox x:Name="CmbEngineeringBlueprint" Width="300" Margin="0,0,8,4" SelectedValuePath="Id" DisplayMemberPath="DisplayName" />
                                 <Button x:Name="BtnAddBlueprintToWishlist" Content="➕" local:UiText.TooltipKey="wishlistAddBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,4" Click="BtnAddBlueprintToWishlist_Click" />
-                                <Button x:Name="BtnClearWishlist" Content="🗑" local:UiText.TooltipKey="wishlistClearBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,6,4" Click="BtnClearWishlist_Click" />
-                                <Button x:Name="BtnWishlistFindTrader" Content="🔍" local:UiText.TooltipKey="wishlistFindTraderBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" Padding="8,4" Margin="0,0,0,4" Click="BtnWishlistFindTrader_Click" />
+                                <Button x:Name="BtnClearWishlist" Content="🗑" local:UiText.TooltipKey="wishlistClearBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,4" Click="BtnClearWishlist_Click" />
+                                <Button x:Name="BtnWishlistFindTrader" Content="🔍" local:UiText.TooltipKey="wishlistFindTraderBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="8,4" Margin="0,0,6,4" Click="BtnWishlistFindTrader_Click" />
+                                <Button x:Name="BtnPlanShoppingTrip" Content="🛣 Ruta de compras" local:UiText.Key="shoppingTripPlanBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnPlanShoppingTrip_Click" />
+                                <Button x:Name="BtnLoadShoppingTripRoute" Content="🧭 Cargar en Ruta" local:UiText.Key="shoppingTripLoadRouteBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Visibility="Collapsed" Click="BtnLoadShoppingTripRoute_Click" />
                             </WrapPanel>
                             <TextBlock x:Name="TxtEngineeringWishlistSummary" Foreground="{StaticResource HudMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
                             <DataGrid x:Name="GridEngineeringWishlist" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="300"
@@ -130,10 +132,23 @@
                                       ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Material" local:TableHeader.Key="material" Binding="{Binding MaterialName}" Width="*" MinWidth="130" />
-                                    <DataGridTextColumn Header="Categoría" local:TableHeader.Key="category" Binding="{Binding Category}" Width="80" MinWidth="70" Visibility="Collapsed" />
+                                    <DataGridTextColumn Header="Categoría" local:TableHeader.Key="category" Binding="{Binding TraderCategory}" Width="95" MinWidth="85" />
                                     <DataGridTextColumn Header="Necesario" local:TableHeader.Key="required" Binding="{Binding Required}" Width="80" MinWidth="70" Visibility="Collapsed" />
                                     <DataGridTextColumn Header="Actual" local:TableHeader.Key="current" Binding="{Binding Owned}" Width="80" MinWidth="70" />
                                     <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusDisplay}" Width="105" MinWidth="90" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock x:Name="TxtShoppingTripSummary" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,4" />
+                            <DataGrid x:Name="GridShoppingTripStops" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="190"
+                                      Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="44" MinWidth="40" />
+                                    <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding Role}" Width="140" MinWidth="110" />
+                                    <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="130" MinWidth="110" />
+                                    <DataGridTextColumn Header="Estación" local:TableHeader.Key="station" Binding="{Binding StationOrBase}" Width="160" MinWidth="120" />
+                                    <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Details}" Width="*" MinWidth="160" Visibility="Collapsed" />
                                 </DataGrid.Columns>
                             </DataGrid>
                         </StackPanel>
@@ -188,10 +203,11 @@
                 <TextBlock x:Name="TxtMarketStatus" DockPanel.Dock="Top" Text="No hay datos de mercado disponibles." Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
                 <StackPanel DockPanel.Dock="Top">
                     <WrapPanel>
-                        <TextBox x:Name="TxtMarketSearch" Width="190" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TableFilter_Changed" />
-                        <ComboBox x:Name="CmbMarketCategory" Width="180" Margin="0,0,8,6" SelectedValuePath="Key" SelectionChanged="TableFilter_Changed">
+                        <TextBox x:Name="TxtMarketSearch" Width="190" MinHeight="38" Margin="0,0,8,6" Padding="6,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="TableFilter_Changed" />
+                        <ComboBox x:Name="CmbMarketCategory" Width="180" MinHeight="38" Margin="0,0,8,6" SelectedValuePath="Key" SelectionChanged="TableFilter_Changed">
                             <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
                         </ComboBox>
+                        <CheckBox x:Name="ChkMarketColonisationOnly" Content="🏗 Solo Colonización" local:UiText.Key="marketColonisationOnly" MinHeight="38" VerticalContentAlignment="Center" Foreground="{StaticResource HudTextBrush}" Margin="0,0,0,6" Click="TableFilter_Changed" />
                     </WrapPanel>
                     <TextBlock x:Name="TxtMarketFilterStatus" Foreground="{StaticResource HudMutedBrush}" FontSize="11" Margin="0,0,0,4" />
                     <TextBlock x:Name="TxtMarketColonisationSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />

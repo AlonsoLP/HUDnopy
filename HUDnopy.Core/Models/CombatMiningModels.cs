@@ -90,11 +90,40 @@ public sealed class TargetShipState
     public string Subsystem { get; set; } = "";
     public double? SubsystemHealth { get; set; }
     public int ScanStage { get; set; }
+    public bool IsMassacreTarget { get; set; }
+    public int EncounterCount { get; set; }
+    public int InterdictionCount { get; set; }
+    public string WatchlistTag { get; set; } = "";
+    public string WatchlistNotes { get; set; } = "";
     public bool IsWanted =>
         LegalStatus.Equals("Wanted", StringComparison.OrdinalIgnoreCase) ||
         LegalStatus.Equals("WantedEnemy", StringComparison.OrdinalIgnoreCase);
 
     internal TargetShipState Snapshot() => (TargetShipState)MemberwiseClone();
+}
+
+/// <summary>
+/// Persisted encounter history record for a previously targeted CMDR or NPC pilot.
+/// </summary>
+public sealed class TacticalEncounterRecord
+{
+    public string PilotName { get; set; } = "";
+    public bool IsCommander { get; set; }
+    public string LastShip { get; set; } = "";
+    public string LastFaction { get; set; } = "";
+    public string LastSystem { get; set; } = "";
+    public int TimesSeen { get; set; }
+    public int InterdictionsByPilot { get; set; }
+    public int KillsOfPilot { get; set; }
+    public string WatchlistTag { get; set; } = "";
+    public string WatchlistNotes { get; set; } = "";
+    public DateTimeOffset FirstSeenUtc { get; set; }
+    public DateTimeOffset LastSeenUtc { get; set; }
+
+    public string RoleDisplay => IsCommander ? "CMDR" : "NPC";
+    public string LastSeenDisplay => LastSeenUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    internal TacticalEncounterRecord Snapshot() => (TacticalEncounterRecord)MemberwiseClone();
 }
 
 public sealed class MassacreStackItem

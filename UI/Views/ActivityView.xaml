@@ -182,7 +182,11 @@
         <Border x:Name="ActivityAiSection" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
             <StackPanel>
                 <DockPanel Margin="0,0,0,8">
-                    <TextBlock x:Name="TxtAiProviderBadge" DockPanel.Dock="Right" Text="OFF" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtAiActiveProfileBadge" Text="" Foreground="{DynamicResource HudAccentBrush}" FontFamily="Consolas" FontSize="11" Margin="0,0,10,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TxtAiSavingsBadge" Text="⚡ 0-token: 0 · LLM: 0" Foreground="{StaticResource HudMutedBrush}" FontFamily="Consolas" FontSize="11" Margin="0,0,10,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TxtAiProviderBadge" Text="OFF" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                    </StackPanel>
                     <TextBlock Text="COPILOTO IA CONVERSACIONAL (COVAS)" local:UiText.Key="aiCopilotTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" />
                 </DockPanel>
                 <WrapPanel Margin="0,0,0,8">
@@ -297,6 +301,52 @@
                         <controls:AudioSpectrumVisualizerControl x:Name="RadioSpectrumVisualizer" Margin="0,10,0,0" />
                     </StackPanel>
                 </Border>
+            </StackPanel>
+        </Border>
+        <Border x:Name="ActivityLogbookSection" Visibility="Collapsed" Background="{StaticResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
+            <StackPanel>
+                <TextBlock Text="BITÁCORA DEL COMANDANTE Y CAPTURAS" local:UiText.Key="logbookTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" Margin="0,0,0,10" />
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
+                    <TextBlock Text="Rango:" local:UiText.Key="logbookScopeLabel" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,4" />
+                    <ComboBox x:Name="CmbLogbookScope" MinWidth="170" MinHeight="38" SelectedValuePath="Tag" Margin="0,0,8,4">
+                        <ComboBoxItem Content="Sesión actual" local:UiText.Key="logbookScopeSession" Tag="session" />
+                        <ComboBoxItem Content="Últimos 7 días" local:UiText.Key="logbookScope7d" Tag="7d" />
+                        <ComboBoxItem Content="Últimos 30 días" local:UiText.Key="logbookScope30d" Tag="30d" />
+                        <ComboBoxItem Content="Expedición (100 diarios)" local:UiText.Key="logbookScopeExpedition" Tag="expedition" />
+                    </ComboBox>
+                    <Button x:Name="BtnGenerateLogbookZeroToken" Content="📖 Generar (0 tokens)" local:UiText.Key="logbookGenerateZeroBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnGenerateLogbookZeroToken_Click" />
+                    <Button x:Name="BtnGenerateLogbookAi" Content="✨ Narrar con COVAS IA" local:UiText.Key="logbookGenerateAiBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnGenerateLogbookAi_Click" />
+                    <Button x:Name="BtnCopyLogbookMd" Content="📋 Copiar MD" local:UiText.Key="logbookCopyMdBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnCopyLogbookMd_Click" />
+                    <Button x:Name="BtnCopyLogbookInara" Content="📋 BBCode Inara" local:UiText.Key="logbookCopyInaraBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnCopyLogbookInara_Click" />
+                    <Button x:Name="BtnExportLogbookMd" Content="💾 Exportar .md" local:UiText.Key="logbookExportMdBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnExportLogbookMd_Click" />
+                    <Button x:Name="BtnOpenInaraLogbook" Content="🌐 Inara Logbook" local:UiText.Key="logbookOpenInaraBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnOpenInaraLogbook_Click" />
+                </WrapPanel>
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
+                    <TextBlock Text="Guardadas:" local:UiText.Key="logbookSavedLabel" Foreground="{StaticResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,4" />
+                    <ComboBox x:Name="CmbLogbookSavedEntries" MinWidth="280" MinHeight="38" SelectedValuePath="Key" Margin="0,0,6,4" SelectionChanged="CmbLogbookSavedEntries_SelectionChanged">
+                        <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button x:Name="BtnDeleteLogbookEntry" Content="🗑" local:UiText.TooltipKey="logbookDeleteBtn" Style="{StaticResource HudButtonStyle}" MinWidth="38" MinHeight="38" Padding="6,4" Margin="0,0,0,4" Click="BtnDeleteLogbookEntry_Click" />
+                </WrapPanel>
+                <TextBlock x:Name="TxtLogbookStatus" Text="Genera una entrada de bitácora a partir de los hitos del Journal." local:UiText.Key="logbookEmptyStatus" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                <TextBox x:Name="TxtLogbookPreview" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="180" MaxHeight="320" VerticalScrollBarVisibility="Auto" Background="#080A0E" Foreground="{StaticResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" FontFamily="Consolas" FontSize="12" Padding="10,8" Margin="0,0,0,14" />
+
+                <DockPanel Margin="0,0,0,6">
+                    <Button x:Name="BtnOpenScreenshotsFolder" DockPanel.Dock="Right" Content="📁 Abrir carpeta" local:UiText.Key="screenshotsOpenFolderBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="8,0,0,0" Click="BtnOpenScreenshotsFolder_Click" />
+                    <TextBlock Text="CAPTURAS CONVERTIDAS RECIENTES" local:UiText.Key="screenshotsRecentTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" VerticalAlignment="Center" />
+                </DockPanel>
+                <TextBlock x:Name="TxtScreenshotsStatus" Text="Aún no se ha convertido ninguna captura en esta sesión." local:UiText.Key="screenshotsEmptyStatus" Foreground="{StaticResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                <DataGrid x:Name="GridRecentScreenshots" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="220"
+                          Background="#090C10" Foreground="{StaticResource HudTextBrush}" RowBackground="#0E131A"
+                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Hora" local:TableHeader.Key="screenshotsColTime" Binding="{Binding TimeDisplay}" Width="80" />
+                        <DataGridTextColumn Header="Sistema / Cuerpo" local:TableHeader.Key="screenshotsColSystem" Binding="{Binding LocationDisplay}" Width="210" />
+                        <DataGridTextColumn Header="Archivo" local:TableHeader.Key="screenshotsColOutput" Binding="{Binding OutputFileName}" Width="*" />
+                        <DataGridTextColumn Header="Tamaño / Ahorro" local:TableHeader.Key="screenshotsColSaved" Binding="{Binding SizeDisplay}" Width="145" />
+                    </DataGrid.Columns>
+                </DataGrid>
             </StackPanel>
         </Border>
         </StackPanel>

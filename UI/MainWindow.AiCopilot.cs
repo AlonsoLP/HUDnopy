@@ -25,6 +25,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
+using HUDnopy.UI.Views;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
@@ -193,8 +194,26 @@ public partial class MainWindow
         cfg.AiTacticalValuableSignals = sv.ChkAiTacticalValuableSignals?.IsChecked == true;
         cfg.AiTacticalMiningProspector = sv.ChkAiTacticalMiningProspector?.IsChecked == true;
         cfg.AiTacticalRadioChatter = sv.ChkAiTacticalRadioChatter?.IsChecked == true;
+        cfg.AiApproachBriefing = sv.ChkAiApproachBriefing?.IsChecked == true;
+        cfg.AiChatterUseCommsDsp = sv.ChkAiChatterUseCommsDsp?.IsChecked == true;
         cfg.AiVoiceMacrosEnabled = sv.ChkAiVoiceMacrosEnabled?.IsChecked == true;
         TrySaveConfig("AI Tactical Options");
+        RefreshAiSummaryLabels();
+    }
+
+    private void RefreshAiSummaryLabels()
+    {
+        if (_settingsView is not { } sv || _configService is null) return;
+        if (sv.LblExpAiTactical is not null)
+        {
+            var cfg = _configService.Current;
+            var t = SettingsTranslations.ForLanguage(_uiLanguage);
+            int count = (cfg.AiTacticalHighGravity ? 1 : 0) + (cfg.AiTacticalValuableSignals ? 1 : 0) +
+                        (cfg.AiTacticalMiningProspector ? 1 : 0) + (cfg.AiTacticalRadioChatter ? 1 : 0) +
+                        (cfg.AiApproachBriefing ? 1 : 0) + (cfg.AiChatterUseCommsDsp ? 1 : 0) +
+                        (cfg.AiVoiceMacrosEnabled ? 1 : 0);
+            sv.LblExpAiTactical.Text = $"{t["aiGroupTactical"]} ({count}/7)";
+        }
     }
 
     private void RefreshAiVoiceMacrosUi()
@@ -217,10 +236,17 @@ public partial class MainWindow
         if (_settingsView is not { } sv) return;
         if (_configService is null) return;
         string trigger = (sv.TxtVoiceMacroTrigger?.Text ?? "").Trim();
-        string steps = (sv.TxtVoiceMacroSteps?.Text ?? "").Trim();
+        string rawSteps = (sv.TxtVoiceMacroSteps?.Text ?? "").Trim();
         string confirm = (sv.TxtVoiceMacroConfirm?.Text ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(steps))
+        if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(rawSteps))
             return;
+
+        var (valid, normalizedSteps, error) = InputSimulatorService.ValidateAndNormalizeMacroSteps(rawSteps);
+        if (!valid)
+        {
+            SetStatusBarMessage($"⚠ {error}");
+            return;
+        }
 
         lock (ConfigService.StateSyncRoot)
         {
@@ -228,7 +254,7 @@ public partial class MainWindow
             _configService.Current.AiVoiceMacros.Add(new VoiceMacroDefinition
             {
                 TriggerPhrase = trigger,
-                Steps = steps,
+                Steps = normalizedSteps,
                 SpokenConfirmation = confirm
             });
         }
@@ -237,6 +263,8 @@ public partial class MainWindow
         if (sv.TxtVoiceMacroSteps is not null) sv.TxtVoiceMacroSteps.Clear();
         if (sv.TxtVoiceMacroConfirm is not null) sv.TxtVoiceMacroConfirm.Clear();
         RefreshAiVoiceMacrosUi();
+        if (_webServer is not null)
+            ObserveBackgroundTask("Voice Macro Add Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void BtnRemoveVoiceMacro_Click(object sender, RoutedEventArgs e)
@@ -259,6 +287,8 @@ public partial class MainWindow
 
         TrySaveConfig("Remove Voice Macro");
         RefreshAiVoiceMacrosUi();
+        if (_webServer is not null)
+            ObserveBackgroundTask("Voice Macro Remove Broadcast", _webServer.BroadcastStateAsync());
     }
 
     internal void BtnResetVoiceMacros_Click(object sender, RoutedEventArgs e)
@@ -268,6 +298,113 @@ public partial class MainWindow
             _configService.Current.AiVoiceMacros = VoiceMacroDefinition.CreateDefaults();
         TrySaveConfig("Reset Voice Macros");
         RefreshAiVoiceMacrosUi();
+        if (_webServer is not null)
+            ObserveBackgroundTask("Voice Macro Reset Broadcast", _webServer.BroadcastStateAsync());
+    }
+
+    internal void BtnMacroAddAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string? actionId = sv.CmbMacroStepAction?.SelectedValue as string;
+        if (string.IsNullOrWhiteSpace(actionId)) return;
+        string repeat = sv.CmbMacroStepRepeat?.SelectedValue as string ?? "1";
+        string token = repeat is "2" or "3" or "4" ? $"{actionId}*{repeat}" : actionId;
+        AppendMacroBuilderToken(sv, token);
+    }
+
+    internal void BtnMacroAddDelay_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string ms = sv.CmbMacroStepDelay?.SelectedValue as string ?? "1000";
+        AppendMacroBuilderToken(sv, $"DELAY:{ms}");
+    }
+
+    internal void BtnMacroLoadPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || sv.TxtVoiceMacroSteps is null) return;
+        string preset = sv.CmbMacroPreset?.SelectedValue as string ?? "Macro:TakeoffSequence";
+        sv.TxtVoiceMacroSteps.Text = preset switch
+        {
+            "Macro:TakeoffSequence" => "LandingGearToggle, DELAY:2000, ResetPowerDistribution, IncreaseEnginesPower*4, UseBoostJuice",
+            "Macro:LandingPrep" => "SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle",
+            "Macro:ExplorationFss" => "SetSpeedZero, DELAY:200, PlayerHUDModeToggle, DELAY:150, ExplorationFSSEnter",
+            "Macro:CombatPosture" => "ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseWeaponsPower*2, DeployHardpointToggle",
+            "Macro:EscapePosture" => "ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseEnginesPower*2, UseBoostJuice",
+            "Macro:SilentEscape" => "ToggleButtonUpInput, DeployHeatSink, UseBoostJuice",
+            _ => preset
+        };
+    }
+
+    internal void BtnTestVoiceMacro_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string rawSteps = (sv.TxtVoiceMacroSteps?.Text ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(rawSteps) && sv.LstAiVoiceMacros?.SelectedIndex >= 0)
+        {
+            lock (ConfigService.StateSyncRoot)
+            {
+                var list = _configService.Current.AiVoiceMacros;
+                int idx = sv.LstAiVoiceMacros.SelectedIndex;
+                if (list is not null && idx >= 0 && idx < list.Count)
+                    rawSteps = list[idx].Steps;
+            }
+        }
+        var (valid, normalized, err) = InputSimulatorService.ValidateAndNormalizeMacroSteps(rawSteps);
+        if (!valid)
+        {
+            SetStatusBarMessage($"⚠ {err}");
+            return;
+        }
+        string cmd = normalized.Contains(',', StringComparison.Ordinal) ? "Seq:" + normalized : normalized;
+        ObserveBackgroundTask("Test Timed Macro", RunTestMacroAsync(cmd));
+    }
+
+    private async Task RunTestMacroAsync(string cmd)
+    {
+        var (ok, msg) = await _inputSimulator.ExecuteActionAsync(cmd, _windowLifetimeCts.Token);
+        SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+    }
+
+    internal void BtnStopActiveMacro_Click(object sender, RoutedEventArgs e)
+    {
+        _inputSimulator.CancelActiveMacro();
+        RefreshMacroRunningUi();
+    }
+
+    private static void AppendMacroBuilderToken(SettingsView sv, string token)
+    {
+        if (sv.TxtVoiceMacroSteps is null || string.IsNullOrWhiteSpace(token)) return;
+        string cur = sv.TxtVoiceMacroSteps.Text.Trim();
+        sv.TxtVoiceMacroSteps.Text = string.IsNullOrEmpty(cur) ? token : $"{cur}, {token}";
+    }
+
+    internal void RefreshMacroRunningUi()
+    {
+        if (_settingsView is { } sv && sv.BtnStopActiveMacro is not null)
+            sv.BtnStopActiveMacro.IsEnabled = _inputSimulator.IsMacroRunning;
+    }
+
+    internal void RefreshMacroBuilderActions(SettingsView sv)
+    {
+        if (sv.CmbMacroStepAction is null || _bindingsService is null) return;
+        var items = _bindingsService.Bindings
+            .Select(b => new FilterOption(b.ActionId, DeckTranslations.Present(b, _uiLanguage).DisplayName))
+            .OrderBy(static o => o.Label, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        string prev = sv.CmbMacroStepAction.SelectedValue as string ?? "";
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            sv.CmbMacroStepAction.ItemsSource = items;
+            sv.CmbMacroStepAction.SelectedValue = items.Any(o => o.Key == prev)
+                ? prev
+                : (items.FirstOrDefault()?.Key ?? "");
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
     }
 
     internal void ChkAiGlobalPttHotkey_Click(object sender, RoutedEventArgs e)
@@ -352,7 +489,176 @@ public partial class MainWindow
         sv.AiCustomPersonalityPanel.Visibility = enabled && personality == "custom" ? Visibility.Visible : Visibility.Collapsed;
         if (ViewActivity.TxtAiProviderBadge is not null && _aiCopilot is not null)
             ViewActivity.TxtAiProviderBadge.Text = _aiCopilot.GetActiveProviderSummary();
+        RefreshAiSavingsBadge();
+        RefreshActiveCovasProfileUi();
         UpdateAiStatusBadge();
+    }
+
+    internal void RefreshActiveCovasProfileUi()
+    {
+        if (_aiCopilot is null) return;
+        var prof = _aiCopilot.GetActiveCovasProfile();
+        if (ViewActivity.TxtAiActiveProfileBadge is not null)
+        {
+            ViewActivity.TxtAiActiveProfileBadge.Text = prof.Enabled
+                ? $"🧭 {prof.RoleKey.ToUpperInvariant()} ({prof.Personality}/{prof.VoiceDspMode})"
+                : "";
+        }
+        if (_settingsView is { } sv && sv.TxtShipProfileDetectedRole is not null)
+            sv.TxtShipProfileDetectedRole.Text = prof.RoleKey.ToUpperInvariant();
+    }
+
+    internal void ChkEnableShipCovasProfiles_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        bool enabled = sv.ChkEnableShipCovasProfiles?.IsChecked == true;
+        _configService.Current.EnableShipCovasProfiles = enabled;
+        if (sv.ShipCovasProfilesPanel is not null)
+            sv.ShipCovasProfilesPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        TrySaveConfig("Toggle Ship COVAS Profiles");
+        RefreshActiveCovasProfileUi();
+        if (_webServer is not null)
+            ObserveBackgroundTask("Ship Profile Broadcast", _webServer.BroadcastStateAsync());
+    }
+
+    internal void CmbShipProfileRole_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents) return;
+        LoadShipCovasRoleFields(sv);
+    }
+
+    internal void BtnSaveShipRoleProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _configService is null) return;
+        string role = sv.CmbShipProfileRole?.SelectedValue as string ?? "combat";
+        var profile = ReadShipCovasProfileFields(sv);
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.ShipRoleCovasProfiles ??= ShipCovasProfile.CreateDefaultRoleProfiles();
+            _configService.Current.ShipRoleCovasProfiles[role] = profile;
+        }
+        TrySaveConfig("Save Role COVAS Profile");
+        RefreshActiveCovasProfileUi();
+        SetStatusBarMessage($"✓ {role}: {profile.Personality}/{profile.VoiceDspMode}");
+        if (_webServer is not null)
+            ObserveBackgroundTask("Role Profile Broadcast", _webServer.BroadcastStateAsync());
+    }
+
+    internal void BtnSaveCurrentShipProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _configService is null) return;
+        var st = _fileWatcher.State;
+        string key = !string.IsNullOrWhiteSpace(st.ShipName) && st.ShipName != "SIN SEÑAL"
+            ? st.ShipName.Trim()
+            : (!string.IsNullOrWhiteSpace(st.ShipType) && st.ShipType != "---" ? st.ShipType.Trim() : "");
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            SetStatusBarMessage("⚠ No active ship detected.");
+            return;
+        }
+        var profile = ReadShipCovasProfileFields(sv);
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.ShipSpecificCovasProfiles ??= new Dictionary<string, ShipCovasProfile>(StringComparer.OrdinalIgnoreCase);
+            _configService.Current.ShipSpecificCovasProfiles[key] = profile;
+        }
+        TrySaveConfig("Save Ship COVAS Override");
+        RefreshActiveCovasProfileUi();
+        SetStatusBarMessage($"✓ {key}: {profile.Personality}/{profile.VoiceDspMode}");
+        if (_webServer is not null)
+            ObserveBackgroundTask("Ship Override Broadcast", _webServer.BroadcastStateAsync());
+    }
+
+    internal void BtnClearCurrentShipProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (_configService is null) return;
+        var st = _fileWatcher.State;
+        bool removed = false;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var dict = _configService.Current.ShipSpecificCovasProfiles;
+            if (dict is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(st.ShipName))
+                    removed |= dict.Remove(st.ShipName.Trim());
+                if (!string.IsNullOrWhiteSpace(st.ShipType))
+                    removed |= dict.Remove(st.ShipType.Trim());
+            }
+        }
+        if (removed)
+        {
+            TrySaveConfig("Clear Ship COVAS Override");
+            RefreshActiveCovasProfileUi();
+            if (_settingsView is { } sv) LoadShipCovasRoleFields(sv);
+            if (_webServer is not null)
+                ObserveBackgroundTask("Clear Ship Override Broadcast", _webServer.BroadcastStateAsync());
+        }
+    }
+
+    internal void PopulateShipCovasProfileCombos(SettingsView sv)
+    {
+        if (sv.CmbShipProfilePiperVoice is null) return;
+        var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        var items = new List<FilterOption> { new("", t["shipProfileInherited"]) };
+        foreach (var v in PiperTtsService.Catalog)
+            items.Add(new FilterOption(v.Id, v.DisplayName));
+        string prev = sv.CmbShipProfilePiperVoice.SelectedValue as string ?? "";
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            sv.CmbShipProfilePiperVoice.ItemsSource = items;
+            sv.CmbShipProfilePiperVoice.SelectedValue = items.Any(o => o.Key == prev) ? prev : "";
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+        if (sv.ShipCovasProfilesPanel is not null)
+            sv.ShipCovasProfilesPanel.Visibility = _configService.Current.EnableShipCovasProfiles ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void LoadShipCovasRoleFields(SettingsView sv)
+    {
+        if (_configService is null) return;
+        string role = sv.CmbShipProfileRole?.SelectedValue as string ?? "combat";
+        ShipCovasProfile? profile = null;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.ShipRoleCovasProfiles?.TryGetValue(role, out profile);
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            sv.CmbShipProfilePersonality.SelectedValue = profile?.Personality ?? "";
+            sv.CmbShipProfileVerbosity.SelectedValue = profile?.Verbosity ?? "";
+            sv.CmbShipProfileDsp.SelectedValue = profile?.VoiceDspMode ?? "";
+            sv.CmbShipProfilePiperVoice.SelectedValue = profile?.PiperVoiceId ?? "";
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+        RefreshActiveCovasProfileUi();
+    }
+
+    private static ShipCovasProfile ReadShipCovasProfileFields(SettingsView sv) => new()
+    {
+        Personality = sv.CmbShipProfilePersonality?.SelectedValue as string ?? "",
+        Verbosity = sv.CmbShipProfileVerbosity?.SelectedValue as string ?? "",
+        VoiceDspMode = sv.CmbShipProfileDsp?.SelectedValue as string ?? "",
+        PiperVoiceId = sv.CmbShipProfilePiperVoice?.SelectedValue as string ?? ""
+    };
+
+    internal void RefreshAiSavingsBadge()
+    {
+        if (ViewActivity.TxtAiSavingsBadge is null || _aiCopilot is null)
+            return;
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        ViewActivity.TxtAiSavingsBadge.Text = string.Format(
+            UiCulture,
+            ops["covasSavingsBadge"],
+            _aiCopilot.ZeroTokenResponses,
+            _aiCopilot.LlmTurns);
     }
 
     /// <summary>
@@ -2437,6 +2743,256 @@ public partial class MainWindow
             : SettingsTranslations.ForLanguage(_uiLanguage)["whisperInstallBtn"];
     }
 
+    // =========================================================================
+    // Commander Logbook & Automatic Screenshot Manager (v0.8.0)
+    // =========================================================================
+
+    internal sealed record ScreenshotGridRow(
+        string TimeDisplay,
+        string LocationDisplay,
+        string OutputFileName,
+        string SizeDisplay);
+
+    internal void BtnGenerateLogbookZeroToken_Click(object sender, RoutedEventArgs e) =>
+        ObserveBackgroundTask("Generate Logbook (0-token)", GenerateLogbookFromUiAsync(useAi: false));
+
+    internal void BtnGenerateLogbookAi_Click(object sender, RoutedEventArgs e) =>
+        ObserveBackgroundTask("Generate Logbook (COVAS AI)", GenerateLogbookFromUiAsync(useAi: true));
+
+    private async Task GenerateLogbookFromUiAsync(bool useAi)
+    {
+        string scope = ViewActivity.CmbLogbookScope?.SelectedValue as string ?? "session";
+        if (ViewActivity.BtnGenerateLogbookZeroToken is not null) ViewActivity.BtnGenerateLogbookZeroToken.IsEnabled = false;
+        if (ViewActivity.BtnGenerateLogbookAi is not null) ViewActivity.BtnGenerateLogbookAi.IsEnabled = false;
+        try
+        {
+            var (ok, entry, msg) = await _commanderLogbook.GenerateEntryAsync(scope, useAi, _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
+            if (ViewActivity.TxtLogbookStatus is not null)
+                ViewActivity.TxtLogbookStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
+            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            RefreshLogbookEntriesUi(entry?.Id);
+        }
+        finally
+        {
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+            {
+                if (ViewActivity.BtnGenerateLogbookZeroToken is not null) ViewActivity.BtnGenerateLogbookZeroToken.IsEnabled = true;
+                if (ViewActivity.BtnGenerateLogbookAi is not null) ViewActivity.BtnGenerateLogbookAi.IsEnabled = true;
+            }
+        }
+    }
+
+    internal void BtnCopyLogbookMd_Click(object sender, RoutedEventArgs e)
+    {
+        var entry = GetSelectedLogbookEntry();
+        if (entry is not null && TrySetClipboardText(entry.Markdown))
+            SetStatusBarMessage("✓ Markdown copied to clipboard.");
+    }
+
+    internal void BtnCopyLogbookInara_Click(object sender, RoutedEventArgs e)
+    {
+        var entry = GetSelectedLogbookEntry();
+        if (entry is not null && TrySetClipboardText(entry.InaraBbCode))
+            SetStatusBarMessage("✓ Inara BBCode copied to clipboard.");
+    }
+
+    internal void BtnExportLogbookMd_Click(object sender, RoutedEventArgs e)
+    {
+        var entry = GetSelectedLogbookEntry();
+        if (entry is null) return;
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = OperationsTranslations.ForLanguage(_uiLanguage)["logbookExportMdBtn"],
+            Filter = "Markdown (*.md)|*.md|Text (*.txt)|*.txt",
+            FileName = $"Logbook_{entry.CreatedUtc:yyyy-MM-dd_HH-mm-ss}_{entry.Scope}.md"
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            _commanderLogbook.ExportEntryToMarkdownFile(entry, dlg.FileName);
+            SetStatusBarMessage($"✓ {Path.GetFileName(dlg.FileName)}");
+        }
+    }
+
+    internal void BtnOpenInaraLogbook_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = "https://inara.cz/elite/cmdr-logbook/", UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Logbook", $"Failed to open Inara Logbook URL: {ex.Message}");
+        }
+    }
+
+    internal void CmbLogbookSavedEntries_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        UpdateLogbookPreviewFromSelection();
+    }
+
+    internal void BtnDeleteLogbookEntry_Click(object sender, RoutedEventArgs e)
+    {
+        string? id = ViewActivity.CmbLogbookSavedEntries?.SelectedValue as string;
+        if (!string.IsNullOrWhiteSpace(id) && _commanderLogbook.DeleteEntry(id))
+            RefreshLogbookEntriesUi();
+    }
+
+    private CommanderLogbookEntry? GetSelectedLogbookEntry()
+    {
+        var entries = _commanderLogbook.GetEntries();
+        if (entries.Count == 0) return null;
+        string? id = ViewActivity.CmbLogbookSavedEntries?.SelectedValue as string;
+        return entries.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase)) ?? entries[0];
+    }
+
+    internal void RefreshLogbookEntriesUi(string? selectId = null)
+    {
+        if (_commanderLogbook is null || ViewActivity.CmbLogbookSavedEntries is null) return;
+        var entries = _commanderLogbook.GetEntries();
+        var options = entries.Select(e => new FilterOption(
+            e.Id,
+            $"{e.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm} · {(e.IsAiNarrative ? "✨ " : "")}{e.Title}")).ToList();
+
+        string targetId = !string.IsNullOrWhiteSpace(selectId)
+            ? selectId
+            : (ViewActivity.CmbLogbookSavedEntries.SelectedValue as string ?? "");
+
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            ViewActivity.CmbLogbookSavedEntries.ItemsSource = options;
+            ViewActivity.CmbLogbookSavedEntries.SelectedValue = options.Any(o => o.Key == targetId)
+                ? targetId
+                : (options.FirstOrDefault()?.Key ?? "");
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+        UpdateLogbookPreviewFromSelection();
+    }
+
+    private void UpdateLogbookPreviewFromSelection()
+    {
+        var entry = GetSelectedLogbookEntry();
+        if (ViewActivity.TxtLogbookPreview is not null)
+            ViewActivity.TxtLogbookPreview.Text = entry?.Markdown ?? "";
+        if (ViewActivity.BtnCopyLogbookMd is not null) ViewActivity.BtnCopyLogbookMd.IsEnabled = entry is not null;
+        if (ViewActivity.BtnCopyLogbookInara is not null) ViewActivity.BtnCopyLogbookInara.IsEnabled = entry is not null;
+        if (ViewActivity.BtnExportLogbookMd is not null) ViewActivity.BtnExportLogbookMd.IsEnabled = entry is not null;
+        if (ViewActivity.BtnDeleteLogbookEntry is not null) ViewActivity.BtnDeleteLogbookEntry.IsEnabled = entry is not null;
+    }
+
+    internal void RefreshRecentScreenshotsUi()
+    {
+        if (_screenshotManager is null || ViewActivity.GridRecentScreenshots is null) return;
+        var recent = _screenshotManager.GetRecentScreenshots();
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        var rows = recent.Select(s => new ScreenshotGridRow(
+            s.TimestampUtc.ToLocalTime().ToString("HH:mm:ss", UiCulture),
+            string.IsNullOrWhiteSpace(s.BodyName) ? s.SystemName : $"{s.SystemName} / {s.BodyName}",
+            s.OutputFileName,
+            $"{s.ConvertedBytes / 1024} KB (-{s.SavedPercent}%)")).ToList();
+        ViewActivity.GridRecentScreenshots.ItemsSource = rows;
+        if (ViewActivity.TxtScreenshotsStatus is not null)
+        {
+            ViewActivity.TxtScreenshotsStatus.Text = rows.Count == 0
+                ? ops["screenshotsEmptyStatus"]
+                : $"{rows.Count} · {recent[0].OutputPath}";
+        }
+    }
+
+    internal void BtnOpenScreenshotsFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var cfg = _configService.Current;
+        string dir = !string.IsNullOrWhiteSpace(cfg.ScreenshotOutputFolder) && Directory.Exists(cfg.ScreenshotOutputFolder)
+            ? cfg.ScreenshotOutputFolder
+            : (Directory.Exists(cfg.ScreenshotSourceFolder) ? cfg.ScreenshotSourceFolder : AppConfig.GetDefaultScreenshotsPath());
+        try
+        {
+            if (Directory.Exists(dir))
+                Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed to open folder '{dir}': {ex.Message}");
+        }
+    }
+
+    internal void ScreenshotManagerOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        var cfg = _configService.Current;
+        cfg.EnableScreenshotManager = sv.ChkEnableScreenshotManager?.IsChecked == true;
+        cfg.ScreenshotFormat = sv.CmbScreenshotFormat?.SelectedValue as string ?? "png";
+        cfg.ScreenshotSubfolderBySystem = sv.ChkScreenshotSubfolderBySystem?.IsChecked == true;
+        cfg.ScreenshotDeleteOriginalBmp = sv.ChkScreenshotDeleteOriginalBmp?.IsChecked == true;
+        cfg.ScreenshotSendToDiscord = sv.ChkScreenshotSendToDiscord?.IsChecked == true;
+        UpdateScreenshotManagerVisibility(sv);
+        TrySaveConfig("Screenshot Manager Options");
+        if (_webServer is not null)
+            ObserveBackgroundTask("Screenshot Manager Broadcast", _webServer.BroadcastStateAsync());
+    }
+
+    internal void ScreenshotManagerText_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null) return;
+        var cfg = _configService.Current;
+        cfg.ScreenshotSourceFolder = (sv.TxtScreenshotSourceFolder?.Text ?? "").Trim();
+        cfg.ScreenshotOutputFolder = (sv.TxtScreenshotOutputFolder?.Text ?? "").Trim();
+        cfg.ScreenshotFilenameTemplate = string.IsNullOrWhiteSpace(sv.TxtScreenshotTemplate?.Text)
+            ? "{date}_{system}_{body}"
+            : sv.TxtScreenshotTemplate.Text.Trim();
+        TrySaveConfig("Screenshot Manager Paths");
+    }
+
+    internal void BtnBrowseScreenshotSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string? dir = BrowseForFolder(sv.TxtScreenshotSourceFolder.Text, "screenshotSourceLabel");
+        if (dir is not null)
+        {
+            sv.TxtScreenshotSourceFolder.Text = dir;
+            _configService.Current.ScreenshotSourceFolder = dir;
+            TrySaveConfig("Screenshot Source Folder");
+        }
+    }
+
+    internal void BtnBrowseScreenshotOutput_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string? dir = BrowseForFolder(sv.TxtScreenshotOutputFolder.Text, "screenshotOutputLabel");
+        if (dir is not null)
+        {
+            sv.TxtScreenshotOutputFolder.Text = dir;
+            _configService.Current.ScreenshotOutputFolder = dir;
+            TrySaveConfig("Screenshot Output Folder");
+        }
+    }
+
+    internal void SldScreenshotJpegQuality_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_settingsView is not { } sv) return;
+        int q = Math.Clamp((int)Math.Round(e.NewValue), 50, 100);
+        if (sv.TxtScreenshotJpegQualityVal is not null)
+            sv.TxtScreenshotJpegQualityVal.Text = $"{q}%";
+        if (_suppressEvents || _configService is null) return;
+        _configService.Current.ScreenshotJpegQuality = q;
+        TrySaveConfig("Screenshot JPEG Quality");
+    }
+
+    private static void UpdateScreenshotManagerVisibility(SettingsView sv)
+    {
+        bool enabled = sv.ChkEnableScreenshotManager?.IsChecked == true;
+        if (sv.ScreenshotOptionsPanel is not null)
+            sv.ScreenshotOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        bool isJpg = string.Equals(sv.CmbScreenshotFormat?.SelectedValue as string, "jpg", StringComparison.OrdinalIgnoreCase);
+        if (sv.ScreenshotQualityPanel is not null)
+            sv.ScreenshotQualityPanel.Visibility = isJpg ? Visibility.Visible : Visibility.Collapsed;
+    }
 }
 
 

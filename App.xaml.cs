@@ -52,7 +52,8 @@ public partial class App : System.Windows.Application
         {
             var services = new ApplicationServices(
                 themeApplier: new HUDnopy.UI.WpfThemeApplier(),
-                screenCaptureProvider: new HUDnopy.UI.WindowsScreenCaptureProvider());
+                screenCaptureProvider: new HUDnopy.UI.WindowsScreenCaptureProvider(),
+                screenshotConverter: new HUDnopy.UI.WpfScreenshotImageConverter());
             _services = services;
             _activeConfig = services.Configuration.Current;
             AppDiagnosticsLogger.LogStartupBanner(_activeConfig);

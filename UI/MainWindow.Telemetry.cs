@@ -89,6 +89,7 @@ public partial class MainWindow
         }
         ViewNavigation.GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshServiceHealthUi();
+        RefreshSpanshCacheUi();
     }
 
     private void UpdateCarrierUi(ShipState state)
@@ -219,6 +220,7 @@ public partial class MainWindow
         UpdateCopilotTacticalUi(s, flight, culture);
         UpdateShipModulesAndVehiclesUi(s, flight, culture);
         UpdateExplorationProgressAndTracker(s);
+        RefreshActiveCovasProfileUi();
     }
 
     private IReadOnlyList<ShipModuleItem>? _lastShipModulesSource;
@@ -478,6 +480,8 @@ public partial class MainWindow
             }
         }
 
+        UpdateBgsWatchlistDeltasUi(s.WatchedBgsFactions);
+
         bool validSystem = !string.IsNullOrWhiteSpace(s.CurrentSystem) &&
                            !string.Equals(s.CurrentSystem.Trim(), "---", StringComparison.Ordinal);
 
@@ -502,6 +506,135 @@ public partial class MainWindow
         {
             _lastEdsmDiscoverySystem = s.CurrentSystem;
             ObserveBackgroundTask("EDSM Discovery Sync", _communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem));
+        }
+    }
+
+    private string _lastBgsDeltaSignature = "";
+    private string _lastPpTacticalSignature = "";
+    private string _lastWingSyncUiSignature = "";
+
+    private void UpdateBgsWatchlistDeltasUi(IReadOnlyList<EliteBgsFactionWatchItem> items)
+    {
+        if (ViewNavigation.BgsWatchlistDeltaPanel is null)
+            return;
+
+        var changes = _eliteBgsWatchlist.RecentChanges;
+        bool visible = _configService.Current.EnableEliteBgsWatchlist || items.Count > 0 || changes.Count > 0;
+        ViewNavigation.BgsWatchlistDeltaPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible)
+            return;
+
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        if (ViewNavigation.TxtBgsRecentChanges is not null)
+        {
+            if (changes.Count == 0)
+            {
+                ViewNavigation.TxtBgsRecentChanges.Text = flight["bgsWatchNoChanges"];
+            }
+            else
+            {
+                var latest = changes[0];
+                string deltaStr = latest.DeltaPercent > 0
+                    ? $"+{latest.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
+                    : $"{latest.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%";
+                ViewNavigation.TxtBgsRecentChanges.Text = string.Format(
+                    flight["bgsWatchLatestChange"],
+                    latest.FactionName,
+                    latest.SystemName,
+                    deltaStr,
+                    string.IsNullOrWhiteSpace(latest.CurrentState) ? "None" : latest.CurrentState);
+            }
+        }
+
+        if (ViewNavigation.GridBgsWatchDeltas is not null)
+        {
+            string sig = string.Join('|', items.Select(static i => $"{i.FactionName}:{i.SystemName}:{i.InfluenceDisplay}:{i.InfluenceDeltaDisplay}:{i.StateTransitionDisplay}"));
+            if (!string.Equals(sig, _lastBgsDeltaSignature, StringComparison.Ordinal))
+            {
+                _lastBgsDeltaSignature = sig;
+                ViewNavigation.GridBgsWatchDeltas.ItemsSource = items.ToList();
+            }
+        }
+    }
+
+    private void UpdatePowerplayTacticalUi(PowerplayTacticalSnapshot pp)
+    {
+        if (ViewNavigation.PowerplayTacticalCard is null)
+            return;
+
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        if (ViewNavigation.TxtPowerplayRankSummary is not null)
+        {
+            ViewNavigation.TxtPowerplayRankSummary.Text = string.IsNullOrWhiteSpace(pp.PledgedPower)
+                ? flight["ppUnpledged"]
+                : string.Format(flight["ppRankSummary"], pp.PledgedPower, pp.Rank, pp.TotalMerits, pp.NextRankMerits, pp.RankProgressPercent);
+        }
+
+        if (ViewNavigation.BarPowerplayRank is not null)
+            ViewNavigation.BarPowerplayRank.Value = Math.Clamp(pp.RankProgressPercent, 0, 100);
+
+        if (ViewNavigation.TxtPowerplayMeritsRate is not null)
+        {
+            ViewNavigation.TxtPowerplayMeritsRate.Text = string.Format(
+                flight["ppMeritsRate"],
+                pp.SessionMerits,
+                pp.MeritsPerHour,
+                pp.WeeklyCycleMerits,
+                pp.MeritsToNextRank);
+        }
+
+        if (ViewNavigation.TxtPowerplaySystemRole is not null)
+        {
+            var sys = pp.CurrentSystem;
+            string ctrlPct = sys.ControlProgressPercent.HasValue
+                ? $"{sys.ControlProgressPercent.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
+                : "—";
+            ViewNavigation.TxtPowerplaySystemRole.Text = string.IsNullOrWhiteSpace(sys.ControllingPower) && string.IsNullOrWhiteSpace(sys.PowerplayState)
+                ? flight["ppSystemNeutral"]
+                : string.Format(flight["ppSystemStatusLine"], sys.SystemName, sys.TacticalRole.ToUpperInvariant(), string.IsNullOrWhiteSpace(sys.ControllingPower) ? "—" : sys.ControllingPower, string.IsNullOrWhiteSpace(sys.PowerplayState) ? "—" : sys.PowerplayState, ctrlPct);
+        }
+
+        if (ViewNavigation.GridPowerplaySuggestions is not null)
+        {
+            string sig = string.Join('|', pp.SuggestedActivities.Select(static a => $"{a.Priority}:{a.Activity}:{a.Reason}"));
+            if (!string.Equals(sig, _lastPpTacticalSignature, StringComparison.Ordinal))
+            {
+                _lastPpTacticalSignature = sig;
+                ViewNavigation.GridPowerplaySuggestions.ItemsSource = pp.SuggestedActivities;
+            }
+        }
+    }
+
+    private void UpdateWingSyncUi(WingSyncSnapshot wing)
+    {
+        if (ViewNavigation.WingSyncCard is null)
+            return;
+
+        bool visible = wing.Enabled || wing.Members.Count > 0;
+        ViewNavigation.WingSyncCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        RefreshWingSyncStatusUi(wing);
+        if (!visible)
+            return;
+
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        if (ViewNavigation.TxtWingCardStatus is not null)
+        {
+            ViewNavigation.TxtWingCardStatus.Text = string.Format(
+                flight["wingCardStatusLine"],
+                wing.Mode.ToUpperInvariant(),
+                string.IsNullOrWhiteSpace(wing.RoomId) ? "—" : wing.RoomId,
+                wing.StatusText,
+                wing.PeerCount);
+        }
+
+        if (ViewNavigation.GridWingMembers is not null)
+        {
+            string sig = string.Join('|', wing.Members.Select(static m => $"{m.Commander}:{m.DisplayLocation}:{m.VitalsDisplay}:{m.TargetOrAlertDisplay}:{m.ExobioDisplay}"));
+            if (!string.Equals(sig, _lastWingSyncUiSignature, StringComparison.Ordinal))
+            {
+                _lastWingSyncUiSignature = sig;
+                ViewNavigation.GridWingMembers.ItemsSource = wing.Members;
+            }
         }
     }
 
@@ -608,6 +741,63 @@ public partial class MainWindow
     private void BtnResetSessionStats_Click(object sender, RoutedEventArgs e)
     {
         _fileWatcher.ResetSessionStats();
+    }
+
+    private void RefreshSessionLedgerUi()
+    {
+        if (GridSessionLedger is null)
+            return;
+
+        var snap = _sessionLedger.GetSnapshot();
+        var culture = UiCulture;
+        GridSessionLedger.ItemsSource = snap.Activities;
+
+        if (TxtSessionLedgerComparison is not null)
+        {
+            string deltaStr = snap.DeltaVsAveragePercent.HasValue
+                ? $" ({(snap.DeltaVsAveragePercent.Value >= 0 ? "+" : "")}{snap.DeltaVsAveragePercent.Value.ToString("0.0", culture)}% vs avg {snap.HistoricalAvgCreditsPerHour.ToString("N0", culture)} CR/h)"
+                : "";
+            TxtSessionLedgerComparison.Text =
+                $"{snap.TotalNetCredits.ToString("N0", culture)} CR · {snap.TotalCreditsPerHour.ToString("N0", culture)} CR/h{deltaStr} · {snap.RecentSessions.Count} archived";
+        }
+
+        if (TxtSessionLedgerRareMats is not null)
+        {
+            if (snap.RareMaterialsCollected > 0 || snap.TopRareMaterials.Count > 0)
+            {
+                TxtSessionLedgerRareMats.Text = $"★ G4/G5 Rare: {snap.RareMaterialsCollected} ({string.Join(", ", snap.TopRareMaterials)})";
+                TxtSessionLedgerRareMats.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TxtSessionLedgerRareMats.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private void BtnArchiveSessionLedger_Click(object sender, RoutedEventArgs e)
+    {
+        bool archived = _sessionLedger.ArchiveAndResetSession();
+        RefreshSessionLedgerUi();
+        SetStatusBarMessage(archived
+            ? "💾 Session profitability archived."
+            : "Session ledger reset.");
+    }
+
+    private void BtnExportSessionLedgerCsv_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = $"hudnopy-session-ledger-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+            Filter = "CSV (*.csv)|*.csv|Markdown (*.md)|*.md"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+        string content = dlg.FileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+            ? _sessionLedger.ExportMarkdown()
+            : _sessionLedger.ExportCsv();
+        File.WriteAllText(dlg.FileName, content, System.Text.Encoding.UTF8);
+        SetStatusBarMessage($"⬇ Exported: {Path.GetFileName(dlg.FileName)}");
     }
 
     private void RefreshJournalHistoryList()
