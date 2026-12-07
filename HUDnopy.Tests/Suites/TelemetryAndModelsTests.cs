@@ -27,9 +27,8 @@ internal static partial class Program
 {
     private static void TestTelemetryWatcherSynthetic()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_telemetry_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("telemetry");
+        string tempDir = tempScope.Path;
         {
             File.WriteAllText(Path.Combine(tempDir, "Status.json"),
                 """{"timestamp":"2026-11-21T12:00:05Z","Flags":16777224,"Flags2":0,"Pips":[4,8,0],"Fuel":{"FuelMain":24.5,"FuelReservoir":0.4},"Cargo":12.0,"LegalState":"Clean"}""");
@@ -50,7 +49,7 @@ internal static partial class Program
             var bindings = new BindingsService(cfgSvc);
             using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var eventHub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, eventHub);
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, eventHub, autoStart: false);
             watcher.RefreshStateForTest();
 
             var st = watcher.State;
@@ -69,17 +68,12 @@ internal static partial class Program
             Assert(watcher.State.CurrentSystem == "Sol", $"Expected Sol after FSDJump, got '{watcher.State.CurrentSystem}'.");
             Assert(watcher.State.AssignedLandingPad is null or 0, $"Expected AssignedLandingPad cleared after FSDJump, got '{watcher.State.AssignedLandingPad}'.");
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static void TestFullSessionJournalReplay()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_replay_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("replay");
+        string tempDir = tempScope.Path;
         {
             string journalPath = Path.Combine(tempDir, "Journal.2026-11-22T010000.01.log");
             File.WriteAllLines(journalPath,
@@ -103,7 +97,7 @@ internal static partial class Program
             var bindings = new BindingsService(cfgSvc);
             using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub, autoStart: false);
             watcher.RefreshStateForTest();
 
             var st = watcher.State;
@@ -115,10 +109,6 @@ internal static partial class Program
                 $"Expected 1 kill / 350k CR bounty, got {st.CombatSession.TotalKills} / {st.CombatSession.PendingCredits}.");
             Assert(st.AssignedLandingPad == 27, $"Expected LandingPad 27, got {st.AssignedLandingPad}.");
             Assert(st.RecentEvents.Count >= 4, $"Expected >= 4 recent flight-log events, got {st.RecentEvents.Count}.");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 
@@ -161,9 +151,8 @@ internal static partial class Program
 
     private static void TestDeterministicFuzzingAndCorruptionResilience()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_fuzz_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("fuzz");
+        string tempDir = tempScope.Path;
         {
             // 1. Corrupt/truncated/wrong-type Journal lines mixed with a valid final event
             string journalPath = Path.Combine(tempDir, "Journal.2026-11-22T020000.01.log");
@@ -185,14 +174,11 @@ internal static partial class Program
             File.WriteAllText(Path.Combine(tempDir, "Status.json"), "{ \"Flags\": \"broken\", ");
             File.WriteAllText(Path.Combine(tempDir, "Cargo.json"), "[]");
 
-            var cfgSvc = new ConfigService(Path.Combine(tempDir, "config.json"));
-            cfgSvc.Current.JournalFolderPath = tempDir;
-            cfgSvc.Current.CaptureUnhandledEvents = false;
-            cfgSvc.Current.EnableEdsmSync = false;
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub, autoStart: false);
             watcher.RefreshStateForTest();
 
             Assert(watcher.State.CurrentSystem == "Beagle Point",
@@ -292,10 +278,6 @@ internal static partial class Program
                 AppDiagnosticsLogger.LogsDirectory = prevLogsDir;
             }
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static void TestPropertyBasedInvariants()
@@ -378,10 +360,9 @@ internal static partial class Program
 
     private static Task TestBlockATelemetryAndModelHardeningAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_blocka_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        string cfgPath = Path.Combine(tempDir, "config.json");
-        try
+        using var tempScope = new TempTestDir("blocka");
+        string tempDir = tempScope.Path;
+        string cfgPath = tempScope.Combine("config.json");
         {
             var cfg = new ConfigService(cfgPath);
             cfg.Current.JournalFolderPath = tempDir;
@@ -443,8 +424,8 @@ internal static partial class Program
             string? hubSawSystem = null;
 
             var bindings = new BindingsService(reloadedCfg);
-            var inputSim = new InputSimulatorService(bindings, reloadedCfg);
-            using var watcher = new EliteFileWatcherService(reloadedCfg, inputSim, hub);
+            using var inputSim = new InputSimulatorService(bindings, reloadedCfg);
+            using var watcher = new EliteFileWatcherService(reloadedCfg, inputSim, hub, autoStart: false);
             hub.JournalEventReceived += e =>
             {
                 if (e.EventType == "FSDJump")
@@ -624,7 +605,8 @@ internal static partial class Program
             var contCfg = new ConfigService(Path.Combine(tempDir, "cont_config.json"));
             contCfg.Current.JournalFolderPath = contDir;
             contCfg.Current.CaptureUnhandledEvents = false;
-            using (var contWatcher = new EliteFileWatcherService(contCfg, new InputSimulatorService(new BindingsService(contCfg), contCfg), new GameEventHub()))
+            using (var contInput = new InputSimulatorService(new BindingsService(contCfg), contCfg))
+            using (var contWatcher = new EliteFileWatcherService(contCfg, contInput, new GameEventHub(), autoStart: false))
             {
                 contWatcher.RefreshStateForTest();
                 Assert(contWatcher.State.IsGameDetected &&
@@ -714,11 +696,88 @@ internal static partial class Program
                    MaterialMetadataCatalog.TryGetGrade("elements", "selenium", out int selGrade) && selGrade == 4,
                 "Model catalog, soft-hyphen, WantedEnemy, FormattedBind, and frozen MaterialMetadataCatalog invariants must hold.");
 
+            // 7h. Bloque 1 regressions: Repair Items+Canopy, SRV cargo protection, NewShipID swap, Allegiance fallback,
+            //     Missions Expires clamp, CarrierStats all-inactive Crew + updateCache, NavRoute guard, CSV CWE-1236, HeaderTelemetry(onlyEnabled)
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:00:00Z","event":"CockpitBreached"}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:00:01Z","event":"HullDamage","Health":0.55}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:00:02Z","event":"Loadout","Ship":"Krait_MkII","ShipID":88,"Modules":[{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_size5_class5","On":true,"Priority":0,"Health":0.40}]}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:00:05Z","event":"Repair","Items":["LifeSupport","Hull","int_hyperdrive_size5_class5"]}""", flushBatch: true);
+            var repSnap = engine.CreateSnapshot();
+            Assert(!repSnap.CockpitBreached &&
+                   Math.Abs(repSnap.HullHealth - 100.0) < 0.01 &&
+                   repSnap.FsdHealthPercent == 100 &&
+                   repSnap.ShipModules.First(m => m.Slot == "FrameShiftDrive").HealthPercent == 100,
+                $"Repair with LifeSupport+Items must fix canopy, hull, and FSD (breach={repSnap.CockpitBreached}, hull={repSnap.HullHealth}, fsd={repSnap.FsdHealthPercent}).");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:01:00Z","event":"MarketBuy","Type":"gold","Count":10,"BuyPrice":50000,"TotalCost":500000}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:01:05Z","event":"LaunchSRV"}""", flushBatch: true);
+            using (var srvStatusDoc = JsonDocument.Parse("""{"timestamp":"2026-12-07T10:01:10Z","event":"Status","Flags":67108864,"Flags2":0,"Cargo":0}"""))
+                engine.ApplyStatusJson(srvStatusDoc.RootElement);
+            using (var srvCargoDoc = JsonDocument.Parse("""{"timestamp":"2026-12-07T10:01:11Z","event":"Cargo","Vessel":"SRV","Inventory":[]}"""))
+                engine.ApplyCargoJson(srvCargoDoc.RootElement);
+            Assert(engine.CreateSnapshot().CargoValueAtRiskCredits == 500000,
+                $"SRV telemetry with empty SRV hold must NOT wipe ship CargoValueAtRiskCredits (got {engine.CreateSnapshot().CargoValueAtRiskCredits}).");
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:01:20Z","event":"DockSRV"}""", flushBatch: true);
+            using (var shipCargoEmptyDoc = JsonDocument.Parse("""{"timestamp":"2026-12-07T10:01:25Z","event":"Cargo","Vessel":"Ship","Inventory":[]}"""))
+                engine.ApplyCargoJson(shipCargoEmptyDoc.RootElement);
+            Assert(engine.CreateSnapshot().CargoValueAtRiskCredits == 0, "Empty ship Cargo.json after DockSRV must clear CargoValueAtRiskCredits.");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:02:00Z","event":"ShipyardSwap","ShipType":"asp","ShipType_Localised":"Asp Explorer","NewShipID":999,"ShipID":88}""", flushBatch: true);
+            var swapSnap = engine.CreateSnapshot();
+            Assert(swapSnap.ShipId == 999 && !swapSnap.HasLoadoutTelemetry && swapSnap.ShipModules.Count == 0 && swapSnap.FsdHealthPercent is null,
+                $"ShipyardSwap must prefer NewShipID and clear stale loadout/modules (id={swapSnap.ShipId}, mods={swapSnap.ShipModules.Count}).");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:03:00Z","event":"Location","StarSystem":"UnclaimedTest","SystemAddress":777111,"SystemAllegiance":""}""", flushBatch: true);
+            Assert(engine.CreateSnapshot().AllegianceIsFallback, "Empty SystemAllegiance must activate AllegianceIsFallback.");
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:03:10Z","event":"Location","StarSystem":"Sol","SystemAddress":10477373803,"SystemAllegiance":"Federation"}""", flushBatch: true);
+            Assert(!engine.CreateSnapshot().AllegianceIsFallback && engine.CreateSnapshot().Allegiance == "Federation",
+                "Populated SystemAllegiance must clear AllegianceIsFallback.");
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:03:20Z","event":"Docked","StationName":"Galileo","StationType":"Coriolis","StationEconomy_Localised":"High Tech"}""", flushBatch: true);
+            var dockedStations = UnifiedDataMerger.BuildUnifiedStations(engine.CreateSnapshot(), null);
+            Assert(dockedStations.Count == 1 && dockedStations[0].Type == "Coriolis" && dockedStations[0].Economy == "High Tech",
+                $"DockedStationType/Economy must survive into UnifiedDataMerger (type='{dockedStations.FirstOrDefault()?.Type}', eco='{dockedStations.FirstOrDefault()?.Economy}').");
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:03:30Z","event":"Undocked","StationName":"Galileo"}""", flushBatch: true);
+            Assert(string.IsNullOrEmpty(engine.CreateSnapshot().DockedStationType) && string.IsNullOrEmpty(engine.CreateSnapshot().DockedStationEconomy),
+                "Undocked must clear DockedStationType and DockedStationEconomy.");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:04:00Z","event":"Missions","Active":[{"MissionID":601,"Name":"Extreme Clamp Test","Expires":9223372036854775807}]}""", flushBatch: true);
+            Assert(engine.CreateSnapshot().ActiveMissions.Any(m => m.Id == "601" && m.Expiry.HasValue),
+                "Missions with extreme Expires value must clamp safely without throwing.");
+
+            var carrierTestState = new ShipState();
+            CarrierJournal.Reset();
+            using (var activeCrewDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3700001,"Callsign":"TST-001","Name":"ActiveCrew","Crew":[{"CrewRole":"Outfitting","Activated":true,"Enabled":true}]}"""))
+                CarrierJournal.Apply(carrierTestState, "CarrierStats", activeCrewDoc.RootElement);
+            Assert(carrierTestState.Carrier?.CrewServices.Count == 1, "Initial CarrierStats must populate 1 active crew service.");
+            using (var emptyCrewDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3700001,"Callsign":"TST-001","Name":"ActiveCrew","Crew":[]}"""))
+                CarrierJournal.Apply(carrierTestState, "CarrierStats", emptyCrewDoc.RootElement);
+            Assert(carrierTestState.Carrier?.CrewServices.Count == 0 &&
+                   carrierTestState.Carrier?.WeeklyUpkeep == CarrierCrewCatalog.CoreBaseWeeklyUpkeep,
+                "All-inactive Crew array in CarrierStats must clear stale CrewServices and reset upkeep.");
+            using (var isolatedReplayDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3709999,"Callsign":"RPL-999","Name":"ReplayIsolated","Crew":[]}"""))
+                CarrierJournal.Apply(new ShipState(), "CarrierStats", isolatedReplayDoc.RootElement, updateCache: false);
+            Assert(CarrierJournal.GetMostRecent()?.Id != 3709999,
+                "CarrierJournal.Apply(..., updateCache: false) must not pollute static carrier cache.");
+            CarrierJournal.Reset();
+
+            using (var badRouteDoc = JsonDocument.Parse("""{"Route":["malformed",{"StarSystem":"Sol","StarPos":[0,0,0]},{"StarSystem":"Lave"}]}"""))
+                Assert(engine.ApplyNavRouteJson(badRouteDoc.RootElement, emitUpdateEvent: false) &&
+                       engine.CreateSnapshot().NavRoute.Count == 2,
+                    "ApplyNavRouteJson must skip malformed non-object items and handle missing StarPos.");
+
+            Assert(JournalEventHelpers.EscapeCsvCell("  =CMD()") == "\"'  =CMD()\"",
+                "EscapeCsvCell must neutralize leading whitespace formula prefixes (CWE-1236).");
+
+            var hdrCfg = new AppConfig
+            {
+                HeaderModules = ["system", "fuel", "hullShield"]
+            };
+            var fullHdr = HeaderTelemetry.Present(swapSnap, hdrCfg, "en-GB").Where(m => m.Enabled).Select(m => m.Id).ToArray();
+            var fastHdr = HeaderTelemetry.Present(swapSnap, hdrCfg, "en-GB", onlyEnabled: true).Select(m => m.Id).ToArray();
+            Assert(fullHdr.SequenceEqual(fastHdr) && fastHdr.Length == 3 && !fastHdr.Contains("credits") && !fastHdr.Contains("radio"),
+                "HeaderTelemetry.Present(..., onlyEnabled: true) must match enabled modules cleanly.");
+
             return Task.CompletedTask;
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 

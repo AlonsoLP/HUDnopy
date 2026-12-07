@@ -22,11 +22,23 @@ namespace HUDnopy.Services;
 /// </summary>
 public partial class EliteFileWatcherService
 {
-    private void ReadLatestJournal(string folder)
+    private void ReadLatestJournal(string folder, bool allowDirectoryRescan = true)
     {
         try
         {
-            FileInfo? latestInfo = FindLatestJournalFileInfo(folder);
+            FileInfo? latestInfo;
+            if (!allowDirectoryRescan &&
+                _hasCompletedInitialJournalLoad &&
+                !string.IsNullOrEmpty(_currentJournalFile) &&
+                File.Exists(_currentJournalFile))
+            {
+                latestInfo = new FileInfo(_currentJournalFile);
+            }
+            else
+            {
+                latestInfo = FindLatestJournalFileInfo(folder);
+                _lastJournalDirScanTick = Environment.TickCount64;
+            }
             if (latestInfo == null) return;
             string latest = latestInfo.FullName;
 
@@ -144,11 +156,8 @@ public partial class EliteFileWatcherService
                 }
             }
 
-            if (batchChanged || !string.IsNullOrWhiteSpace(_engine.CurrentSystemAddress))
-            {
-                if (_engine.CurrentSystemAddress is { Length: > 0 } sysAddr)
-                    RestoreExplorationBodyHistory(folder, sysAddr);
-            }
+            if (_engine.CurrentSystemAddress is { Length: > 0 } sysAddr)
+                RestoreExplorationBodyHistory(folder, sysAddr);
         }
         catch
         {
@@ -165,16 +174,30 @@ public partial class EliteFileWatcherService
     {
         try
         {
+            string probePath = !string.IsNullOrWhiteSpace(latestJournalPath)
+                ? latestJournalPath
+                : (FindLatestJournalFileInfo(folder)?.FullName ?? "");
+            string activeFid = ResolveCommanderFidFromJournalOrConfig(folder, probePath);
+            _carrierHistoryRestoredFid = activeFid;
+
             var recentJournals = new DirectoryInfo(folder)
                 .EnumerateFiles("Journal.*.log")
                 .Where(f => !string.Equals(f.FullName, latestJournalPath, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(static f => f.LastWriteTimeUtc)
-                .Take(20)
-                .OrderBy(static f => f.LastWriteTimeUtc)
                 .ToList();
+            recentJournals.Sort(CompareJournalInfoNewestFirst);
+            var selected = recentJournals.Take(20).ToList();
+            selected.Sort(CompareJournalInfoOldestFirst);
 
-            foreach (var journalInfo in recentJournals)
+            foreach (var journalInfo in selected)
             {
+                if (!string.IsNullOrEmpty(activeFid) &&
+                    TryResolveJournalSessionFid(folder, journalInfo.FullName, out string journalFid) &&
+                    !string.IsNullOrEmpty(journalFid) &&
+                    !string.Equals(journalFid, activeFid, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 try
                 {
                     using var stream = new FileStream(journalInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -211,6 +234,18 @@ public partial class EliteFileWatcherService
         }
     }
 
+    private static string DecodeTrimmedJournalLine(ReadOnlySpan<byte> span)
+    {
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+            span = span[3..];
+        if (span.Length > 0 && span[^1] == (byte)'\r')
+            span = span[..^1];
+        if (span.IsEmpty)
+            return "";
+        string line = Encoding.UTF8.GetString(span);
+        return line.Length > 0 && line[0] == '\uFEFF' ? line.TrimStart('\uFEFF') : line;
+    }
+
     private static IEnumerable<(string Line, long EndPosition)> ReadCompleteJournalLines(FileStream stream)
     {
         MemoryStream? pendingLine = null;
@@ -229,14 +264,14 @@ public partial class EliteFileWatcherService
                     if (pendingLine is not null && pendingLine.Length > 0)
                     {
                         pendingLine.Write(buffer, start, i - start);
-                        line = Encoding.UTF8.GetString(pendingLine.GetBuffer(), 0, (int)pendingLine.Length);
+                        line = DecodeTrimmedJournalLine(pendingLine.GetBuffer().AsSpan(0, (int)pendingLine.Length));
                         pendingLine.SetLength(0);
                     }
                     else
                     {
-                        line = Encoding.UTF8.GetString(buffer.AsSpan(start, i - start));
+                        line = DecodeTrimmedJournalLine(buffer.AsSpan(start, i - start));
                     }
-                    yield return (line.TrimEnd('\r').TrimStart('\uFEFF'), bufferStart + i + 1);
+                    yield return (line, bufferStart + i + 1);
                     start = i + 1;
                 }
                 if (start < bytesRead)
@@ -273,6 +308,61 @@ public partial class EliteFileWatcherService
         }
         return best;
     }
+
+    private string ResolveCommanderFidFromJournalOrConfig(string folder, string journalPath)
+    {
+        if (!string.IsNullOrEmpty(journalPath) &&
+            TryResolveJournalSessionFid(folder, journalPath, out string fid) &&
+            !string.IsNullOrEmpty(fid))
+        {
+            return fid;
+        }
+
+        string stateFid = CommanderProfileService.SanitizeFid(_engine.RawState.CommanderFid);
+        if (!string.IsNullOrEmpty(stateFid))
+            return stateFid;
+
+        return CommanderProfileService.SanitizeFid(_configService.Current.ActiveCommanderFid);
+    }
+
+    private static bool TryResolveJournalSessionFid(string folder, string journalPath, out string fid)
+    {
+        fid = "";
+        if (string.IsNullOrWhiteSpace(journalPath))
+            return false;
+
+        if (CommanderProfileService.TryReadJournalHeader(journalPath, out fid, out _, out _, out _) &&
+            !string.IsNullOrEmpty(fid))
+        {
+            return true;
+        }
+
+        // Continuation logs (.02.log+) start with a Continued header without FID; fall back to .01.log of the same session.
+        if (TryParseJournalContinuationPart(journalPath, out string sessionPrefix, out int part) && part > 1)
+        {
+            string partOnePath = Path.Combine(folder, $"{sessionPrefix}.01.log");
+            if (File.Exists(partOnePath) &&
+                CommanderProfileService.TryReadJournalHeader(partOnePath, out fid, out _, out _, out _) &&
+                !string.IsNullOrEmpty(fid))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int CompareJournalInfoOldestFirst(FileInfo a, FileInfo b)
+    {
+        int cmp = a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc);
+        if (cmp != 0)
+            return cmp;
+        int recency = CompareJournalFileRecency(a.FullName, b.FullName);
+        return recency != 0 ? recency : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int CompareJournalInfoNewestFirst(FileInfo a, FileInfo b) =>
+        CompareJournalInfoOldestFirst(b, a);
 
     private static int CompareJournalFileRecency(string pathA, string pathB)
     {
@@ -403,16 +493,17 @@ public partial class EliteFileWatcherService
         return entries;
     }
 
+    private static readonly string[] GenericHistoricalCandidateKeys =
+    {
+        "StarSystem", "StationName", "BodyName", "Name_Localised", "Name",
+        "Species_Localised", "Type_Localised", "Ship_Localised", "Ship",
+        "Target_Localised", "Faction", "Message_Localised", "Message"
+    };
+
     private static string BuildGenericHistoricalSummary(string evt, JsonElement root)
     {
-        string[] candidateKeys =
-        {
-            "StarSystem", "StationName", "BodyName", "Name_Localised", "Name",
-            "Species_Localised", "Type_Localised", "Ship_Localised", "Ship",
-            "Target_Localised", "Faction", "Message_Localised", "Message"
-        };
         var parts = new List<string>();
-        foreach (string key in candidateKeys)
+        foreach (string key in GenericHistoricalCandidateKeys)
         {
             string val = TelemetryStateEngine.ReadJsonString(root, key);
             if (!string.IsNullOrWhiteSpace(val) && !parts.Contains(val, StringComparer.OrdinalIgnoreCase))

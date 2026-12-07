@@ -149,9 +149,10 @@ public sealed partial class AiCopilotService
         bool allowActions = true,
         CancellationToken ct = default)
     {
-        // Always strip any residual [[QUERY:...]] tags and extract safe [[PROPOSE_CONFIG|...]] proposals
+        // Always strip any residual [[QUERY:...]] tags; extract [[PROPOSE_CONFIG|...]] only when actions are allowed.
         string sanitized = AiTextUtilities.QueryTagRegex().Replace(rawReply, "").Trim();
-        _proposalManager.ExtractConfigProposals(ref sanitized);
+        if (allowActions)
+            _proposalManager.ExtractConfigProposals(ref sanitized);
 
         if (!allowActions || !cfg.AiAllowActions || !sanitized.Contains("ACTION", StringComparison.OrdinalIgnoreCase))
         {
@@ -535,7 +536,11 @@ public sealed partial class AiCopilotService
                 case "DISCORD_EXPEDITION":
                     if (_discord is not null)
                     {
-                        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: ct).ConfigureAwait(false);
+                        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(
+                            _configService.Current.JournalFolderPath,
+                            maxFiles: 100,
+                            commanderFidFilter: _fileWatcher.State.CommanderFid,
+                            ct: ct).ConfigureAwait(false);
                         string body = $"**Journals:** {exp.JournalsScanned:N0} | **Jumps:** {exp.TotalJumps:N0} ({exp.TotalDistanceLy:N1} LY)\n**Unique Systems:** {exp.UniqueSystems:N0} | **ELW/WW/AW:** {exp.EarthLikeWorlds}/{exp.WaterWorlds}/{exp.AmmoniaWorlds}\n**Exobiology:** {exp.OrganicsAnalysed:N0} | **Missions:** {exp.MissionsCompleted:N0} | **Earnings:** {exp.TotalBountiesAndSalesCredits:N0} CR";
                         var (deOk, deMsg) = await _discord.SendWebhookAsync($"🧭 {_fileWatcher.State.CommanderName} — Expedition Report", body, 0x3498DB, ct: ct).ConfigureAwait(false);
                         actionLogs.Add(deOk ? $"📨 {deMsg}" : $"⚠ {deMsg}");
@@ -765,10 +770,9 @@ public sealed partial class AiCopilotService
                 case "TOGGLE_INTEGRATION":
                     {
                         string[] tgParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
-                        if (tgParts.Length == 2)
+                        if (tgParts.Length == 2 && AiConfigProposalManager.TryParseFlexibleBool(tgParts[1], out bool enable))
                         {
                             string api = tgParts[0].ToLowerInvariant();
-                            bool enable = tgParts[1].Equals("on", StringComparison.OrdinalIgnoreCase) || tgParts[1].Equals("true", StringComparison.OrdinalIgnoreCase);
                             string? mappedKey = api switch
                             {
                                 "bgs" or "elitebgs" => "EnableEliteBgsWatchlist",
@@ -1024,8 +1028,47 @@ public sealed partial class AiCopilotService
         " et ", " mais ", " pourquoi ", " parce que ",
         " und ", " aber ", " warum ", " weil ",
         " и ", " но ", " почему ", " потому ",
-        " e ", " mas ", " porque "
+        " e ", " mas "
     ];
+
+    private static readonly string[] FactionQueryPrefixes =
+    [
+        "faccion ", "faction ", "fraktion ", "фракция ", "facao "
+    ];
+
+    [GeneratedRegex(@"^\s*(?:save note|pin note|field note|guardar nota|anotar)\s*[:\-]?\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FieldNoteCommandRegex();
+
+    [GeneratedRegex(@"^\s*(?:navigate to|navegar a|guiame a|go to coordinates|coordenadas)\s+(-?\d+(?:[.,]\d+)?)\s*[,;\s]\s*(-?\d+(?:[.,]\d+)?)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CoordinateNavRegex();
+
+    [GeneratedRegex(@"^\s*(?:how to farm|where to farm|farm material|donde farmear|como farmear|farmear)\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FarmMaterialRegex();
+
+    private static string StripLeadingWakeWordRaw(string rawPrompt, string? wakeWord)
+    {
+        string trimmed = (rawPrompt ?? "").Trim();
+        string wake = (wakeWord ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed) || string.IsNullOrEmpty(wake))
+            return trimmed;
+
+        if (trimmed.StartsWith(wake, StringComparison.OrdinalIgnoreCase))
+        {
+            if (trimmed.Length == wake.Length)
+                return "";
+
+            char boundary = trimmed[wake.Length];
+            if (!char.IsLetterOrDigit(boundary))
+            {
+                int idx = wake.Length;
+                while (idx < trimmed.Length && (char.IsWhiteSpace(trimmed[idx]) || trimmed[idx] is ',' or ':' or ';' or '-'))
+                    idx++;
+                return trimmed[idx..];
+            }
+        }
+
+        return trimmed;
+    }
 
     private static string StripInstantQueryLeadIn(string norm)
     {
@@ -1053,6 +1096,19 @@ public sealed partial class AiCopilotService
         string rawPrompt,
         string? preNormalizedInput = null)
     {
+        string wakeStrippedRaw = StripLeadingWakeWordRaw(rawPrompt, cfg.AiWakeWord);
+
+        // Allow free-form field notes containing connectors or more than 8 words to bypass the LLM.
+        if (FieldNotes is not null && !string.IsNullOrWhiteSpace(wakeStrippedRaw))
+        {
+            var noteMatch = FieldNoteCommandRegex().Match(wakeStrippedRaw);
+            if (noteMatch.Success)
+            {
+                var (_, _, msg) = FieldNotes.AddNote(noteMatch.Groups[1].Value);
+                return (true, msg);
+            }
+        }
+
         string norm = string.IsNullOrWhiteSpace(preNormalizedInput)
             ? AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord)
             : preNormalizedInput;
@@ -1076,10 +1132,10 @@ public sealed partial class AiCopilotService
 
         // Try matching direct phrase first, then after stripping polite lead-ins (e.g. "dime cuanto combustible").
         string stripped = StripInstantQueryLeadIn(norm);
-        return TryMatchInstantQueryCore(cfg, rawPrompt, norm, s, ops, cult) is { Matched: true } direct
+        return TryMatchInstantQueryCore(cfg, wakeStrippedRaw, norm, s, ops, cult) is { Matched: true } direct
             ? direct
             : (!string.Equals(stripped, norm, StringComparison.Ordinal)
-                ? TryMatchInstantQueryCore(cfg, rawPrompt, stripped, s, ops, cult)
+                ? TryMatchInstantQueryCore(cfg, wakeStrippedRaw, stripped, s, ops, cult)
                 : (false, ""));
     }
 
@@ -1091,6 +1147,158 @@ public sealed partial class AiCopilotService
         IReadOnlyDictionary<string, string> ops,
         CultureInfo cult)
     {
+        if (FlightChecklist is not null)
+        {
+            if (norm is "checklist" or "pre flight checklist" or "preflight checklist" or "checklist estandar" or "standard checklist" or "start standard checklist")
+            {
+                FlightChecklist.SelectProfile("standard");
+                var snap = FlightChecklist.Current;
+                return (true, string.IsNullOrWhiteSpace(snap.NextPendingLabel)
+                    ? snap.StatusSummary
+                    : $"{snap.ProfileName}: {snap.NextPendingLabel}");
+            }
+            if (norm is "checklist mineria" or "mining checklist" or "start mining checklist" or "iniciar checklist mineria")
+            {
+                FlightChecklist.SelectProfile("mining");
+                var snap = FlightChecklist.Current;
+                return (true, string.IsNullOrWhiteSpace(snap.NextPendingLabel)
+                    ? snap.StatusSummary
+                    : $"{snap.ProfileName}: {snap.NextPendingLabel}");
+            }
+            if (norm is "checklist exploracion" or "exploration checklist" or "expedition checklist" or "start exploration checklist" or "iniciar checklist exploracion")
+            {
+                FlightChecklist.SelectProfile("exploration");
+                var snap = FlightChecklist.Current;
+                return (true, string.IsNullOrWhiteSpace(snap.NextPendingLabel)
+                    ? snap.StatusSummary
+                    : $"{snap.ProfileName}: {snap.NextPendingLabel}");
+            }
+            if (norm is "checklist combate" or "combat checklist" or "start combat checklist" or "iniciar checklist combate")
+            {
+                FlightChecklist.SelectProfile("combat");
+                var snap = FlightChecklist.Current;
+                return (true, string.IsNullOrWhiteSpace(snap.NextPendingLabel)
+                    ? snap.StatusSummary
+                    : $"{snap.ProfileName}: {snap.NextPendingLabel}");
+            }
+            if (norm is "reset checklist" or "reiniciar checklist")
+            {
+                FlightChecklist.ResetChecks();
+                var snap = FlightChecklist.Current;
+                return (true, string.IsNullOrWhiteSpace(snap.NextPendingLabel)
+                    ? snap.StatusSummary
+                    : $"{snap.ProfileName} reset. Next: {snap.NextPendingLabel}");
+            }
+            if (norm is "check" or "checklist check" or "check siguiente" or "next check" or "next checklist" or "confirmado" or "checked")
+            {
+                var (checkedLbl, nextLbl, allDone) = FlightChecklist.CheckNextPending();
+                if (allDone)
+                    return (true, $"{(string.IsNullOrWhiteSpace(checkedLbl) ? "Checklist" : checkedLbl)} checked. All checks complete — cleared for launch!");
+                return (true, $"{checkedLbl} checked. Next: {nextLbl}.");
+            }
+            if (norm.EndsWith(" check", StringComparison.Ordinal) || norm.StartsWith("check ", StringComparison.Ordinal))
+            {
+                var (matchedKw, checkedLbl, nextLbl, allDone) = FlightChecklist.CheckByKeyword(norm);
+                if (matchedKw)
+                {
+                    return (true, allDone
+                        ? $"{checkedLbl} checked. All checks complete — cleared for launch!"
+                        : $"{checkedLbl} checked. Next: {nextLbl}.");
+                }
+            }
+        }
+
+        if (PlanetaryNav is not null)
+        {
+            var coordMatch = CoordinateNavRegex().Match(rawPrompt);
+            if (coordMatch.Success &&
+                double.TryParse(coordMatch.Groups[1].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLat) &&
+                double.TryParse(coordMatch.Groups[2].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLon))
+            {
+                var (ok, msg) = PlanetaryNav.SetTarget(pLat, pLon, "Voice Target");
+                return (true, ok ? $"Surface target locked. {PlanetaryNav.BuildVoiceStatusSummary()}" : msg);
+            }
+
+            if (norm is "clear surface target" or "borrar destino de superficie" or "borrar coordenadas")
+            {
+                PlanetaryNav.ClearTarget();
+                return (true, "Surface coordinates target cleared.");
+            }
+
+            if (norm is "surface target" or "bearing to target" or "rumbo al objetivo" or "glide status" or "angulo de descenso" or "estado del planeo")
+                return (true, PlanetaryNav.BuildVoiceStatusSummary());
+        }
+
+        if (RouteFeeder is not null &&
+            norm is "next route system" or "siguiente salto" or "siguiente salto de ruta" or "copiar siguiente sistema" or "copy next system")
+        {
+            var (copied, sysName) = RouteFeeder.RequestCopyCurrent();
+            var rf = RouteFeeder.Current;
+            if (!copied || string.IsNullOrWhiteSpace(sysName))
+                return (true, "No external route loaded in the Route Feeder.");
+
+            string detailSuffix = string.IsNullOrWhiteSpace(rf.NextDetails) ? "" : $" Targets: {rf.NextDetails}.";
+            return (true, $"Next route jump copied to clipboard: {sysName} ({rf.RemainingCount} remaining).{detailSuffix}");
+        }
+
+        if (CarrierAnalytics is not null &&
+            norm is "carrier upkeep" or "carrier runway" or "mantenimiento del portanaves" or "mantenimiento portanaves"
+                or "carrier orders" or "ordenes del portanaves")
+        {
+            return (true, CarrierAnalytics.BuildVoiceSummary());
+        }
+
+        if (AntiXenoTactical is not null &&
+            norm is "ax status" or "thargoid kills" or "caustic status" or "bajas thargoid" or "estado ax" or "estado caustico")
+        {
+            return (true, AntiXenoTactical.BuildVoiceSummary());
+        }
+
+        if (SmugglingAndRareGoods is not null &&
+            norm is "smuggling check" or "smuggling status" or "illicit cargo" or "protocolo contrabando" or "carga ilegal" or "contrabando")
+        {
+            return (true, SmugglingAndRareGoods.BuildSmugglingSummary());
+        }
+
+        if (SmugglingAndRareGoods is not null &&
+            norm is "rare goods" or "rare route" or "mercancias raras" or "ruta de raras")
+        {
+            return (true, SmugglingAndRareGoods.BuildRareGoodsSummary());
+        }
+
+        if (FieldNotes is not null &&
+            norm is "list field notes" or "field notes" or "notas de campo" or "mis notas")
+        {
+            return (true, FieldNotes.BuildVoiceSummary());
+        }
+
+        if (GalnetPlayer is not null)
+        {
+            if (norm is "read galnet" or "play galnet" or "leer galnet" or "noticias galnet")
+                return (true, GalnetPlayer.Play().Message);
+            if (norm is "next galnet" or "siguiente noticia" or "siguiente galnet")
+                return (true, GalnetPlayer.Next().Message);
+            if (norm is "previous galnet" or "noticia anterior" or "galnet anterior")
+                return (true, GalnetPlayer.Previous().Message);
+            if (norm is "pause galnet" or "pausar galnet")
+                return (true, GalnetPlayer.TogglePause().Message);
+            if (norm is "stop galnet" or "parar galnet" or "detener galnet")
+                return (true, GalnetPlayer.Stop().Message);
+        }
+
+        if (CommanderProfiles is not null &&
+            norm is "active commander" or "commander profiles" or "comandante activo" or "perfiles de comandante")
+        {
+            return (true, CommanderProfiles.BuildVoiceSummary());
+        }
+
+        var farmMatch = FarmMaterialRegex().Match(rawPrompt);
+        if (farmMatch.Success)
+        {
+            var entry = MaterialFarmingCatalog.FindBestMatch(farmMatch.Groups[1].Value);
+            return (true, $"{entry.DisplayName}: {entry.BestMethod} at {entry.ReferenceSystem} ({entry.BodyOrCondition}). Tip: {entry.ProTip}");
+        }
+
         if (norm is "combustible" or "nivel de combustible" or "cuanto combustible" or "cuanto combustible tengo" or "combustible tengo" or "combustible queda"
             or "fuel" or "fuel level" or "how much fuel" or "how much fuel left" or "fuel left"
             or "carburant" or "niveau de carburant" or "treibstoff" or "treibstoffstand"
@@ -1125,7 +1333,7 @@ public sealed partial class AiCopilotService
         if (norm is "saltos" or "cuantos saltos" or "cuantos saltos quedan" or "saltos restantes" or "saltos quedan"
             or "jumps" or "jumps left" or "jumps remaining" or "how many jumps left"
             or "sauts" or "combien de sauts" or "sprunge" or "wie viele sprunge"
-            or "прыжки" or "сколько прыжков" or "quantos saltos" or "saltos restantes")
+            or "прыжки" or "сколько прыжков" or "quantos saltos" )
         {
             int curIdx = s.NavRoute.FindIndex(static w => w.IsCurrentSystem);
             int rem = Math.Max(0, s.NavRoute.Count - 1 - Math.Max(0, curIdx));
@@ -1331,7 +1539,7 @@ public sealed partial class AiCopilotService
         if (cfg.EnableSpanshFactionsDump && SpanshFactionsDump is not null && !rawPrompt.Contains('?'))
         {
             string? factionPrefix = null;
-            foreach (string pfx in new[] { "faccion ", "faction ", "fraktion ", "фракция ", "facao " })
+            foreach (string pfx in FactionQueryPrefixes)
             {
                 if (norm.StartsWith(pfx, StringComparison.Ordinal) && norm.Length > pfx.Length + 1)
                 {

@@ -28,7 +28,8 @@ internal interface IAiProviderClient : IDisposable
         List<(string Role, string Content)> messages,
         int thinkingBudget = 0,
         SentenceStreamSpeaker? streamSpeaker = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        int? maxTokensOverride = null);
 
     /// <summary>Sends a JPEG cockpit screen capture alongside a user vision prompt.</summary>
     Task<(bool Success, string Reply)> SendVisionRequestAsync(
@@ -37,7 +38,8 @@ internal interface IAiProviderClient : IDisposable
         string userPrompt,
         byte[] jpegBytes,
         SentenceStreamSpeaker? streamSpeaker,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        int? maxTokensOverride = null);
 
     /// <summary>Streams a WAV voice utterance directly to Gemini multimodal audio understanding.</summary>
     Task<(bool Success, string Reply)> SendGeminiAudioAsync(

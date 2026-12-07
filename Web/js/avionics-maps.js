@@ -69,10 +69,107 @@ export function updateWebSurfaceGuidance(stateArg) {
 }
 
 
+let _surfaceSyncTimer = null;
+
+function scheduleWebSurfaceTargetSync() {
+  if (_surfaceSyncTimer) clearTimeout(_surfaceSyncTimer);
+  _surfaceSyncTimer = setTimeout(async () => {
+    const latRaw = (document.getElementById('webTargetLat')?.value || '').trim().replace(',', '.');
+    const lonRaw = (document.getElementById('webTargetLon')?.value || '').trim().replace(',', '.');
+    if (!latRaw && !lonRaw) {
+      try { await postWebJson('/api/surface/target', { clear: true }); } catch {}
+      return;
+    }
+    const lat = parseFloat(latRaw);
+    const lon = parseFloat(lonRaw);
+    if (Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lon) && lon >= -180 && lon <= 180) {
+      try { await postWebJson('/api/surface/target', { latitude: lat, longitude: lon }); } catch {}
+    }
+  }, 350);
+}
+
+export async function clearWebSurfaceTarget() {
+  const latEl = document.getElementById('webTargetLat');
+  const lonEl = document.getElementById('webTargetLon');
+  if (latEl) latEl.value = '';
+  if (lonEl) lonEl.value = '';
+  try {
+    await postWebJson('/api/surface/target', { clear: true });
+    updateWebSurfaceGuidance();
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function updateWebSurfaceOptions() {
+  const voiceGuidance = !!document.getElementById('webSurfaceVoiceToggle')?.checked;
+  const glideAudio = !!document.getElementById('webGlideAudioToggle')?.checked;
+  try {
+    await postWebJson('/api/surface/options', { voiceGuidance, glideAudio });
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function renderWebPlanetaryNav(payload) {
+  const nav = payload?.planetaryNav;
+  if (!nav) return;
+
+  const latEl = document.getElementById('webTargetLat');
+  const lonEl = document.getElementById('webTargetLon');
+  const hasTarget = Boolean(nav.HasTarget ?? nav.hasTarget);
+  const tLat = nav.TargetLatitude ?? nav.targetLatitude;
+  const tLon = nav.TargetLongitude ?? nav.targetLongitude;
+
+  if (latEl && lonEl && document.activeElement !== latEl && document.activeElement !== lonEl) {
+    if (hasTarget && Number.isFinite(tLat) && Number.isFinite(tLon)) {
+      const sLat = Number(tLat).toFixed(4);
+      const sLon = Number(tLon).toFixed(4);
+      if (latEl.value !== sLat) latEl.value = sLat;
+      if (lonEl.value !== sLon) lonEl.value = sLon;
+    } else if (!hasTarget && (latEl.value || lonEl.value)) {
+      latEl.value = '';
+      lonEl.value = '';
+    }
+  }
+
+  const vChk = document.getElementById('webSurfaceVoiceToggle');
+  if (vChk) vChk.checked = Boolean(nav.VoiceGuidanceEnabled ?? nav.voiceGuidanceEnabled);
+  const gChk = document.getElementById('webGlideAudioToggle');
+  if (gChk) gChk.checked = Boolean(nav.GlideAudioEnabled ?? nav.glideAudioEnabled);
+
+  const badge = document.getElementById('webGlideStatusBadge');
+  const metrics = document.getElementById('webGlideMetrics');
+  const fill = document.getElementById('webGlideAngleFill');
+  const gStatus = String(nav.GlideStatus ?? nav.glideStatus ?? 'off');
+  const gAdvice = String(nav.GlideAdvice ?? nav.glideAdvice ?? 'Standby');
+  const vs = Number(nav.VerticalSpeedMps ?? nav.verticalSpeedMps ?? 0);
+  const fpa = Number(nav.FlightPathAngleDeg ?? nav.flightPathAngleDeg ?? 0);
+  const reqA = nav.RequiredGlideAngleDeg ?? nav.requiredGlideAngleDeg;
+
+  if (badge) {
+    badge.textContent = gAdvice;
+    badge.style.color = (gStatus === 'steep' || gStatus === 'sink-rate')
+      ? 'var(--hud-danger)'
+      : gStatus === 'shallow'
+        ? 'var(--hud-accent)'
+        : (gStatus === 'optimal' || gStatus === 'glide-active')
+          ? 'var(--hud-ok)'
+          : 'var(--hud-secondary)';
+  }
+  if (metrics) {
+    metrics.textContent = `V/S ${Math.round(vs)} m/s · FPA ${fpa.toFixed(1)}°` + (typeof reqA === 'number' ? ` · Req ${reqA.toFixed(1)}°` : '');
+  }
+  if (fill) {
+    const pct = Math.max(0, Math.min(100, (fpa / 90) * 100));
+    fill.style.width = `${pct.toFixed(1)}%`;
+  }
+}
+
 export function initAvionicsListeners() {
 
-document.getElementById('webTargetLat')?.addEventListener('input', () => updateWebSurfaceGuidance());
-document.getElementById('webTargetLon')?.addEventListener('input', () => updateWebSurfaceGuidance());
+document.getElementById('webTargetLat')?.addEventListener('input', () => { updateWebSurfaceGuidance(); scheduleWebSurfaceTargetSync(); });
+document.getElementById('webTargetLon')?.addEventListener('input', () => { updateWebSurfaceGuidance(); scheduleWebSurfaceTargetSync(); });
 
 const routeCanvas = document.getElementById('webRouteStarMapCanvas');
 if (routeCanvas) {
@@ -1266,5 +1363,83 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
     attachInspect(gm, m);
     svg.appendChild(gm);
   });
+}
+
+export function renderWebGalaxyHeatmap(snapshot) {
+  const canvas = document.getElementById('webGalaxyHeatmapCanvas');
+  if (!canvas || !canvas.getContext) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width || 560;
+  const h = canvas.height || 220;
+  ctx.fillStyle = '#080B10';
+  ctx.fillRect(0, 0, w, h);
+
+  const minX = -45000, maxX = 45000;
+  const minZ = -25000, maxZ = 70000;
+  const proj = (gx, gz) => [
+    Math.max(2, Math.min(w - 2, ((gx - minX) / (maxX - minX)) * w)),
+    Math.max(2, Math.min(h - 2, (1 - (gz - minZ) / (maxZ - minZ)) * h))
+  ];
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 0.8;
+  for (let x = -40000; x <= 40000; x += 20000) {
+    const [px1, py1] = proj(x, minZ);
+    const [px2, py2] = proj(x, maxZ);
+    ctx.beginPath(); ctx.moveTo(px1, py1); ctx.lineTo(px2, py2); ctx.stroke();
+  }
+  for (let z = -20000; z <= 60000; z += 20000) {
+    const [px1, py1] = proj(minX, z);
+    const [px2, py2] = proj(maxX, z);
+    ctx.beginPath(); ctx.moveTo(px1, py1); ctx.lineTo(px2, py2); ctx.stroke();
+  }
+
+  const [sx, sy] = proj(25, 25900);
+  const rxScale = w / (maxX - minX);
+  const rzScale = h / (maxZ - minZ);
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  for (const rLy of [15000, 30000, 45000]) {
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, rLy * rxScale, rLy * rzScale, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const cells = snapshot?.heatmapCells || snapshot?.HeatmapCells || [];
+  if (cells.length > 0) {
+    const maxV = Math.max(1, ...cells.map(c => Number(c.visits ?? c.Visits ?? 1)));
+    const cw = Math.max(4, 1000 * rxScale);
+    const ch = Math.max(4, 1000 * rzScale);
+    const denom = Math.log(1 + maxV);
+    const css = getComputedStyle(document.documentElement);
+    const accent = css.getPropertyValue('--hud-accent').trim() || '#FF7100';
+    for (const c of cells) {
+      const gx = Number(c.gridX ?? c.GridX ?? 0) * 1000;
+      const gz = Number(c.gridZ ?? c.GridZ ?? 0) * 1000;
+      const v = Number(c.visits ?? c.Visits ?? 1);
+      const t = denom > 0 ? Math.log(1 + v) / denom : 1;
+      const [px, py] = proj(gx, gz);
+      ctx.globalAlpha = Math.min(1, 0.3 + t * 0.7);
+      ctx.fillStyle = accent;
+      ctx.fillRect(px - cw * 0.5, py - ch * 0.5, cw, ch);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.font = '10px Consolas, monospace';
+  const marks = [
+    ['Sol', 0, 0, '#FFB300'],
+    ['Sag A*', 25, 25900, '#FF7100'],
+    ['Colonia', -9530, 19808, '#F2F5FA'],
+    ['Beagle', -1111, 65269, '#9FB0C7']
+  ];
+  for (const [label, x, z, color] of marks) {
+    const [px, py] = proj(x, z);
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(px, py, 3.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#F2F5FA';
+    ctx.fillText(label, Math.min(w - 46, px + 5), Math.max(10, py + 3));
+  }
 }
 

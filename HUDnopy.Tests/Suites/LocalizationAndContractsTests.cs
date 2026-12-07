@@ -228,9 +228,8 @@ internal static partial class Program
         Assert(!LanguageCatalog.TryNormalize("zz-ZZ", out _), "Unknown language code should return false.");
 
         // BindingsService XML parsing
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_binds_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("binds");
+        string tempDir = tempScope.Path;
         {
             string bindsXml = """
                 <?xml version="1.0" encoding="UTF-8" ?>
@@ -255,10 +254,6 @@ internal static partial class Program
             Assert(gear is not null && gear.PrimaryKey == "Key_G", $"Expected LandingGearToggle -> Key_G, got '{gear?.PrimaryKey}'.");
             Assert(gear!.PrimaryModifiers.Contains("Key_LeftControl"), "Expected Key_LeftControl modifier on LandingGearToggle.");
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static void TestDesktopWebSectionParity()
@@ -281,18 +276,18 @@ internal static partial class Program
 
     private static IEnumerable<(string RelativeName, string Content)> LoadWpfXamlFiles()
     {
-        string repoRoot = FindRepoRoot();
-        yield return ("App.xaml", File.ReadAllText(Path.Combine(repoRoot, "App.xaml"), Encoding.UTF8));
-        yield return ("MainWindow.xaml", File.ReadAllText(Path.Combine(repoRoot, "MainWindow.xaml"), Encoding.UTF8));
+        string desktopRoot = Path.Combine(FindRepoRoot(), "HUDnopy.Desktop");
+        yield return ("App.xaml", File.ReadAllText(Path.Combine(desktopRoot, "App.xaml"), Encoding.UTF8));
+        yield return ("MainWindow.xaml", File.ReadAllText(Path.Combine(desktopRoot, "MainWindow.xaml"), Encoding.UTF8));
 
-        string viewsDir = Path.Combine(repoRoot, "UI", "Views");
+        string viewsDir = Path.Combine(desktopRoot, "UI", "Views");
         if (Directory.Exists(viewsDir))
         {
             foreach (string path in Directory.GetFiles(viewsDir, "*.xaml").OrderBy(p => p, StringComparer.Ordinal))
                 yield return ($"UI/Views/{Path.GetFileName(path)}", File.ReadAllText(path, Encoding.UTF8));
         }
 
-        string themesDir = Path.Combine(repoRoot, "UI", "Themes");
+        string themesDir = Path.Combine(desktopRoot, "UI", "Themes");
         if (Directory.Exists(themesDir))
         {
             foreach (string path in Directory.GetFiles(themesDir, "*.xaml").OrderBy(p => p, StringComparer.Ordinal))
@@ -302,8 +297,8 @@ internal static partial class Program
 
     private static void TestWpfXamlContracts()
     {
-        string repoRoot = FindRepoRoot();
-        string locCsPath = Path.Combine(repoRoot, "UI", "MainWindow.Localization.cs");
+        string desktopRoot = Path.Combine(FindRepoRoot(), "HUDnopy.Desktop");
+        string locCsPath = Path.Combine(desktopRoot, "UI", "MainWindow", "MainWindow.Localization.cs");
         string enJsonPath = Path.Combine(GetLanguagesDirectory(), "en-GB.json");
 
         var xamlFiles = LoadWpfXamlFiles().ToList();
@@ -348,7 +343,7 @@ internal static partial class Program
         Assert(initBlock.Success, "Could not locate InitializeTableHeaderKeys() tables array in MainWindow.Localization.cs.");
 
         var gridSources = new List<string> { initBlock.Groups["body"].Value };
-        string viewsDir = Path.Combine(repoRoot, "UI", "Views");
+        string viewsDir = Path.Combine(desktopRoot, "UI", "Views");
         if (Directory.Exists(viewsDir))
         {
             foreach (string viewCs in Directory.GetFiles(viewsDir, "*.xaml.cs"))
@@ -389,6 +384,60 @@ internal static partial class Program
                 }
             }
         }
+
+        // 5. Centered CheckBox glyph host & shared tactile HudToggleSwitchStyle across App, Settings, and First-Run Wizard
+        string appXaml = xamlFiles.First(f => f.RelativeName == "App.xaml").Content;
+        Assert(appXaml.Contains("x:Name=\"CheckBoxGlyphHost\"", StringComparison.Ordinal) &&
+               appXaml.Contains("x:Key=\"HudToggleSwitchStyle\"", StringComparison.Ordinal),
+            "App.xaml must center CheckBox marks inside CheckBoxGlyphHost and expose shared HudToggleSwitchStyle.");
+
+        string settingsStylesXaml = xamlFiles.First(f => f.RelativeName == "UI/Themes/SettingsStyles.xaml").Content;
+        Assert(settingsStylesXaml.Contains("BasedOn=\"{StaticResource HudToggleSwitchStyle}\"", StringComparison.Ordinal),
+            "UI/Themes/SettingsStyles.xaml CheckBox style must reuse HudToggleSwitchStyle.");
+
+        string wizardCs = File.ReadAllText(Path.Combine(desktopRoot, "UI", "Windows", "FirstRunWizardWindow.cs"), Encoding.UTF8);
+        Assert(wizardCs.Contains("\"HudToggleSwitchStyle\"", StringComparison.Ordinal),
+            "FirstRunWizardWindow must style its toggles with HudToggleSwitchStyle.");
+
+        // 6. Simplified Integrations Settings UI contracts (zero obsolete ClientID / manual CMDR / ghost EDDN buttons)
+        string settingsViewXaml = xamlFiles.First(f => f.RelativeName == "UI/Views/SettingsView.xaml").Content;
+        foreach (string removedId in new[] { "TxtFrontierClientId", "TxtFrontierCallbackPort", "TxtFrontierRedirectUri", "TxtEdsmCommander", "TxtInaraCommander", "CommunitySyncActionsPanel", "x:Name=\"BtnSaveCommunitySync\"" })
+        {
+            Assert(!settingsViewXaml.Contains(removedId, StringComparison.Ordinal),
+                $"SettingsView.xaml must not reintroduce obsolete Integration control '{removedId}'.");
+        }
+        foreach (string requiredToken in new[]
+        {
+            "BadgeIntFrontier",
+            "BadgeIntRavenColonial",
+            "BtnTestEdsmCommunitySync",
+            "BtnTestInaraCommunitySync",
+            "Click=\"BtnSaveEdsm_Click\"",
+            "Click=\"BtnSyncEdsm_Click\"",
+            "Click=\"BtnSaveInara_Click\"",
+            "Click=\"BtnSyncInara_Click\"",
+            "TxtEliteBgsDeltaThreshold|-0.5|0.1|25.0"
+        })
+        {
+            Assert(settingsViewXaml.Contains(requiredToken, StringComparison.Ordinal),
+                $"SettingsView.xaml missing simplified Integration token '{requiredToken}'.");
+        }
+        Assert(!settingsViewXaml.Contains("BtnSaveCommunitySync_Click", StringComparison.Ordinal) &&
+               !settingsViewXaml.Contains("BtnTestCommunitySync_Click", StringComparison.Ordinal),
+            "SettingsView.xaml must not share Click handlers between EDSM and Inara.");
+
+        // 7. GitHub workflows and Dependabot alignment after HUDnopy.Desktop move
+        string repoRoot = FindRepoRoot();
+        string dependabotYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "dependabot.yml"), Encoding.UTF8);
+        string releaseYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "release.yml"), Encoding.UTF8);
+        string ciYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "ci.yml"), Encoding.UTF8);
+        Assert(dependabotYml.Contains("\"/HUDnopy.Desktop\"", StringComparison.Ordinal) &&
+               !dependabotYml.Contains("      - \"/\"", StringComparison.Ordinal),
+            ".github/dependabot.yml must target /HUDnopy.Desktop for NuGet updates.");
+        Assert(releaseYml.Contains("HUDnopy.Desktop/HUDnopy.Desktop.csproj", StringComparison.Ordinal) &&
+               ciYml.Contains("Web/obs-overlay.js", StringComparison.Ordinal) &&
+               releaseYml.Contains("Web/obs-overlay.js", StringComparison.Ordinal),
+            "GitHub CI/release workflows must target HUDnopy.Desktop.csproj and validate Web/obs-overlay.js.");
     }
 
     private static void AssertJsBalanced(string relName, string js)
@@ -660,7 +709,8 @@ internal static partial class Program
             }
         }
 
-        string detailCs = File.ReadAllText(Path.Combine(repoRoot, "UI", "MainWindow.DetailInspector.cs"));
+        string desktopRoot = Path.Combine(repoRoot, "HUDnopy.Desktop");
+        string detailCs = File.ReadAllText(Path.Combine(desktopRoot, "UI", "MainWindow", "MainWindow.DetailInspector.cs"));
         Assert(detailCs.Contains("GetParentSafe(", StringComparison.Ordinal) &&
                detailCs.Contains("LogicalTreeHelper.GetParent", StringComparison.Ordinal),
             "MainWindow.DetailInspector.cs must handle ContentElement nodes safely before VisualTreeHelper.GetParent.");
@@ -705,7 +755,7 @@ internal static partial class Program
         Assert(idxTradeCard > 0 && idxArdentCard > idxTradeCard && idxGridMarket > idxArdentCard,
             "InventoryView.xaml must place DockPanel.Dock='Bottom' market cards before GridMarket (LastChildFill).");
 
-        string locCsText = File.ReadAllText(Path.Combine(repoRoot, "UI", "MainWindow.Localization.cs"));
+        string locCsText = File.ReadAllText(Path.Combine(desktopRoot, "UI", "MainWindow", "MainWindow.Localization.cs"));
         Assert(locCsText.Contains("SetColumn(ViewInventory.GridMarket, 10, OperationsValue.MarketFlags);", StringComparison.Ordinal),
             "MainWindow.Localization.cs must bind OperationsValue.MarketFlags to GridMarket column index 10.");
 
@@ -804,9 +854,8 @@ internal static partial class Program
         }
 
         // Verify IHudThemeApplier & IScreenCaptureProvider ports decouple Core from WPF/WinForms
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_arch_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("arch");
+        string tempDir = tempScope.Path;
         {
             var themeApplier = new RecordingThemeApplier();
             var cfgSvc = new ConfigService(Path.Combine(tempDir, "config.json"), themeApplier);
@@ -819,9 +868,9 @@ internal static partial class Program
             byte[] stubJpeg = { 0xFF, 0xD8, 0xFF, 0xE0 };
             var captureStub = new StubScreenCaptureProvider(stubJpeg);
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfgSvc, new InputSimulatorService(new BindingsService(cfgSvc), cfgSvc), hub);
             var bindings = new BindingsService(cfgSvc);
             using var inputSim = new InputSimulatorService(bindings, cfgSvc);
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub, autoStart: false);
             using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
             using var comm = new CommunitySyncService(cfgSvc, watcher, hub);
             using var galnet = new GalnetService();
@@ -838,10 +887,6 @@ internal static partial class Program
             Assert(captured is not null && captured.SequenceEqual(stubJpeg) &&
                    captureStub.LastMaxWidth == 640 && captureStub.LastJpegQuality == 75,
                 "AiCopilotService.CapturePrimaryScreenJpeg() must delegate cleanly to IScreenCaptureProvider.");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 

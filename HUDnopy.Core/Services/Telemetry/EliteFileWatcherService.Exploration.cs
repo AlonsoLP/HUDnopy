@@ -75,17 +75,26 @@ public partial class EliteFileWatcherService
 
     private void RestoreExplorationBodyHistory(string folder, string systemAddress)
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_engine.TryMarkExplorationHistoryRequested(systemAddress))
+        if (Volatile.Read(ref _disposed) != 0 ||
+            Volatile.Read(ref _isReplayMode) != 0 ||
+            !_engine.TryMarkExplorationHistoryRequested(systemAddress))
+        {
             return;
+        }
 
         string excludedJournalFile = _currentJournalFile;
-        _ = Task.Run(() => RestoreExplorationBodyHistoryAsync(folder, systemAddress, excludedJournalFile));
+        string activeFid = ResolveCommanderFidFromJournalOrConfig(folder, excludedJournalFile);
+        _ = Task.Run(() => RestoreExplorationBodyHistoryAsync(folder, systemAddress, excludedJournalFile, activeFid));
     }
 
-    private void RestoreExplorationBodyHistoryAsync(string folder, string systemAddress, string excludedJournalFile)
+    private void RestoreExplorationBodyHistoryAsync(string folder, string systemAddress, string excludedJournalFile, string activeFid)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
+        {
+            lock (_refreshLock)
+                _engine.ClearExplorationHistoryRequested(systemAddress);
             return;
+        }
 
         FileInfo[] journals;
         try
@@ -93,14 +102,13 @@ public partial class EliteFileWatcherService
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
                 return;
 
-            journals = new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
+            var candidates = new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
                 .Where(info => !string.Equals(info.FullName, excludedJournalFile, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(static info => info.LastWriteTimeUtc)
-                .ThenByDescending(static info => info.Name, StringComparer.OrdinalIgnoreCase)
-                .Take(40)
-                .OrderBy(static info => info.LastWriteTimeUtc)
-                .ThenBy(static info => info.Name, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+                .ToList();
+            candidates.Sort(CompareJournalInfoNewestFirst);
+            var recent = candidates.Take(40).ToList();
+            recent.Sort(CompareJournalInfoOldestFirst);
+            journals = recent.ToArray();
         }
         catch (Exception ex)
         {
@@ -117,17 +125,33 @@ public partial class EliteFileWatcherService
         var restoredEvents = new List<(string EventType, JsonElement Data)>();
         foreach (var journalInfo in journals)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
+            {
+                lock (_refreshLock)
+                    _engine.ClearExplorationHistoryRequested(systemAddress);
                 return;
+            }
 
             string journalFile = journalInfo.FullName;
+            if (!string.IsNullOrEmpty(activeFid) &&
+                TryResolveJournalSessionFid(folder, journalFile, out string journalFid) &&
+                !string.IsNullOrEmpty(journalFid) &&
+                !string.Equals(journalFid, activeFid, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             try
             {
                 using var stream = new FileStream(journalFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 foreach (var (line, _) in ReadCompleteJournalLines(stream))
                 {
-                    if (Volatile.Read(ref _disposed) != 0)
+                    if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
+                    {
+                        lock (_refreshLock)
+                            _engine.ClearExplorationHistoryRequested(systemAddress);
                         return;
+                    }
                     if (string.IsNullOrWhiteSpace(line) ||
                         !line.Contains("SystemAddress", StringComparison.Ordinal) ||
                         !line.Contains(systemAddress, StringComparison.Ordinal))
@@ -161,8 +185,12 @@ public partial class EliteFileWatcherService
             }
         }
 
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
+        {
+            lock (_refreshLock)
+                _engine.ClearExplorationHistoryRequested(systemAddress);
             return;
+        }
 
         if (restoredEvents.Count == 0)
         {
@@ -177,8 +205,11 @@ public partial class EliteFileWatcherService
         PendingDispatchBatch? batch = null;
         lock (_refreshLock)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
+            {
+                _engine.ClearExplorationHistoryRequested(systemAddress);
                 return;
+            }
 
             if (_engine.CompleteExplorationHistoryRestore(systemAddress, restoredEvents))
             {

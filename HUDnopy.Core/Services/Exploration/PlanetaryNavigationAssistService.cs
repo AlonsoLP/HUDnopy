@@ -1,0 +1,458 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/PlanetaryNavigationAssistService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Synchronized surface Lat/Lon bearing navigator with voice callouts
+//              and orbital approach Glide Helper / GPWS sink-rate cueing.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Globalization;
+using System.Threading;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Combines synchronized planetary coordinate guidance (with optional voice bearing callouts)
+/// and real-time orbital descent / Glide Helper instrument monitoring.
+/// </summary>
+public sealed class PlanetaryNavigationAssistService : IDisposable
+{
+    private static readonly double[] DistanceMilestonesMeters = [50_000, 10_000, 2_000, 500, 150];
+    private static readonly TimeSpan VoiceCalloutCooldown = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan GlideToneCooldown = TimeSpan.FromMilliseconds(2500);
+
+    private readonly ConfigService _configService;
+    private readonly EliteFileWatcherService _fileWatcher;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly object _sync = new();
+
+    private double? _targetLat;
+    private double? _targetLon;
+    private string _targetLabel = "";
+
+    private string _prevBody = "";
+    private double _prevLat;
+    private double _prevLon;
+    private double _prevAlt;
+    private double _prevRadius;
+    private DateTimeOffset _prevSampleUtc;
+    private double _emaVerticalMps;
+    private double _emaHorizontalMps;
+
+    private int _nextMilestoneIndex;
+    private bool _announcedArrival;
+    private DateTimeOffset _lastVoiceCalloutUtc;
+    private bool _wasGliding;
+    private DateTimeOffset _lastGlideToneUtc;
+
+    private int _disposed;
+    private volatile PlanetaryNavigationSnapshot _current = PlanetaryNavigationSnapshot.Empty;
+
+    public PlanetaryNavigationSnapshot Current => _current;
+
+    public event Action<PlanetaryNavigationSnapshot>? SnapshotUpdated;
+    public event Action<string>? VoiceGuidanceRequested;
+    public event Action<double, int>? GlideToneRequested;
+
+    public PlanetaryNavigationAssistService(
+        ConfigService configService,
+        EliteFileWatcherService fileWatcher,
+        Func<DateTimeOffset>? utcNowProvider = null)
+    {
+        _configService = configService;
+        _fileWatcher = fileWatcher;
+        _utcNow = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
+        _fileWatcher.StateUpdated += OnShipStateUpdated;
+        EvaluateState(_fileWatcher.State);
+    }
+
+    public (bool Success, string Message) SetTarget(double latitude, double longitude, string? label = null)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed.");
+        if (!double.IsFinite(latitude) || latitude < -90.0 || latitude > 90.0 ||
+            !double.IsFinite(longitude) || longitude < -180.0 || longitude > 180.0)
+        {
+            return (false, "Coordinates must be finite lat [-90..90] and lon [-180..180].");
+        }
+
+        lock (_sync)
+        {
+            _targetLat = Math.Round(latitude, 4);
+            _targetLon = Math.Round(longitude, 4);
+            _targetLabel = (label ?? "").Trim();
+            _nextMilestoneIndex = 0;
+            _announcedArrival = false;
+            _lastVoiceCalloutUtc = default;
+        }
+
+        var snap = EvaluateState(_fileWatcher.State);
+        return (true, snap.SummaryText);
+    }
+
+    public void ClearTarget()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_sync)
+        {
+            _targetLat = null;
+            _targetLon = null;
+            _targetLabel = "";
+            _nextMilestoneIndex = 0;
+            _announcedArrival = false;
+        }
+
+        EvaluateState(_fileWatcher.State);
+    }
+
+    public void RefreshConfig()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+        EvaluateState(_fileWatcher.State);
+    }
+
+    public string BuildVoiceStatusSummary()
+    {
+        var snap = _current;
+        if (!snap.HasSurfaceTelemetry)
+            return "No surface telemetry active right now.";
+
+        if (snap.HasTarget && snap.BearingDegrees is double brg && snap.TurnDeltaDegrees is double delta)
+        {
+            string turnCue = Math.Abs(delta) <= 4
+                ? "on heading"
+                : delta > 0
+                    ? $"turn right {Math.Round(delta):0} degrees"
+                    : $"turn left {Math.Round(Math.Abs(delta)):0} degrees";
+            return $"Target bearing {Math.Round(brg):0} degrees, distance {snap.DistanceDisplay}, {turnCue}. {snap.GlideAdvice}";
+        }
+
+        return $"{snap.GlideAdvice} Vertical speed {snap.VerticalSpeedMps:0} meters per second.";
+    }
+
+    public PlanetaryNavigationSnapshot EvaluateState(ShipState state)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || state is null)
+            return _current;
+
+        bool voiceEnabled;
+        bool glideAudioEnabled;
+        lock (ConfigService.StateSyncRoot)
+        {
+            voiceEnabled = _configService.Current.EnableSurfaceVoiceGuidance;
+            glideAudioEnabled = _configService.Current.EnableGlideHelperAudio;
+        }
+
+        DateTimeOffset now = _utcNow();
+        PlanetaryNavigationSnapshot published;
+        string? voiceMessage = null;
+        (double Freq, int Ms)? toneCue = null;
+
+        lock (_sync)
+        {
+            bool hasTarget = _targetLat is double tLat && _targetLon is double tLon;
+            bool hasSurface = state.HasLatLong && double.IsFinite(state.Latitude) && double.IsFinite(state.Longitude);
+
+            double vertMps = 0;
+            double horizMps = 0;
+            if (hasSurface)
+            {
+                UpdateVelocityEstimateLocked(state, now);
+                vertMps = _emaVerticalMps;
+                horizMps = _emaHorizontalMps;
+            }
+            else
+            {
+                ResetVelocityLocked();
+            }
+
+            double? bearing = null;
+            double? turnDelta = null;
+            double? distM = null;
+            string arrow = "";
+            string tape = "";
+            string distDisplay = "—";
+            double? reqAngleDeg = null;
+
+            if (hasTarget && hasSurface)
+            {
+                var sol = SurfaceNavigationService.Compute(
+                    state.Latitude,
+                    state.Longitude,
+                    state.Heading,
+                    _targetLat!.Value,
+                    _targetLon!.Value,
+                    state.PlanetRadius);
+
+                bearing = Math.Round(sol.BearingDegrees, 1);
+                turnDelta = Math.Round(sol.TurnDeltaDegrees, 1);
+                distM = Math.Round(sol.DistanceMeters, 1);
+                arrow = sol.SteeringArrow;
+                tape = sol.CompassTape;
+                distDisplay = SurfaceNavigationService.FormatDistance(sol.DistanceMeters);
+
+                if (sol.DistanceMeters > 200 && state.Altitude > 500)
+                {
+                    double req = Math.Atan2(state.Altitude, sol.DistanceMeters) * (180.0 / Math.PI);
+                    if (double.IsFinite(req))
+                        reqAngleDeg = Math.Round(Math.Clamp(req, 0.0, 89.0), 1);
+                }
+
+                if (voiceEnabled && !state.Landed)
+                    voiceMessage = TryBuildVoiceCalloutLocked(sol, distDisplay, now);
+            }
+
+            double flightPathDeg = vertMps < -1.0 && (horizMps > 2.0 || vertMps < -10.0)
+                ? Math.Round(Math.Atan2(-vertMps, Math.Max(1.0, horizMps)) * (180.0 / Math.PI), 1)
+                : 0.0;
+
+            var (phase, glideStatus, glideAdvice) = hasSurface
+                ? ClassifyGlideStatus(
+                    state.Supercruise,
+                    state.GlideMode,
+                    state.Landed,
+                    state.Altitude,
+                    vertMps,
+                    flightPathDeg,
+                    reqAngleDeg)
+                : ("idle", "off", "No surface telemetry");
+
+            if (glideAudioEnabled && hasSurface)
+                toneCue = TrySelectGlideToneLocked(glideStatus, state.GlideMode, now);
+            else
+                _wasGliding = state.GlideMode;
+
+            string targetName = string.IsNullOrWhiteSpace(_targetLabel) && hasTarget
+                ? $"{_targetLat!.Value.ToString("0.00", CultureInfo.InvariantCulture)}°, {_targetLon!.Value.ToString("0.00", CultureInfo.InvariantCulture)}°"
+                : _targetLabel;
+
+            string summary = hasTarget
+                ? (bearing.HasValue
+                    ? $"{targetName}: BRG {Math.Round(bearing.Value):0}° · {distDisplay}"
+                    : $"Target locked: {targetName}")
+                : (hasSurface ? glideAdvice : "No surface target");
+
+            published = new PlanetaryNavigationSnapshot(
+                hasTarget,
+                _targetLat,
+                _targetLon,
+                _targetLabel,
+                voiceEnabled,
+                glideAudioEnabled,
+                hasSurface,
+                bearing,
+                turnDelta,
+                distM,
+                arrow,
+                tape,
+                distDisplay,
+                phase,
+                Math.Round(vertMps, 1),
+                Math.Round(horizMps, 1),
+                flightPathDeg,
+                reqAngleDeg,
+                glideStatus,
+                glideAdvice,
+                summary);
+
+            _current = published;
+        }
+
+        SnapshotUpdated?.Invoke(published);
+        if (!string.IsNullOrWhiteSpace(voiceMessage))
+            VoiceGuidanceRequested?.Invoke(voiceMessage);
+        if (toneCue is { } cue)
+            GlideToneRequested?.Invoke(cue.Freq, cue.Ms);
+
+        return published;
+    }
+
+    internal static (string Phase, string Status, string Advice) ClassifyGlideStatus(
+        bool supercruise,
+        bool glideMode,
+        bool landed,
+        double altitudeMeters,
+        double verticalSpeedMps,
+        double flightPathAngleDeg,
+        double? requiredAngleDeg)
+    {
+        if (landed)
+            return ("landed", "off", "Landed");
+
+        if (glideMode)
+            return ("glide", "glide-active", $"GLIDE ACTIVE ({flightPathAngleDeg:0}°)");
+
+        if (supercruise && altitudeMeters is >= 25_000 and <= 500_000)
+        {
+            if (flightPathAngleDeg > 54.0)
+                return ("approach", "steep", $"TOO STEEP ({flightPathAngleDeg:0}°) — Pitch up toward 35°–45°");
+
+            if (flightPathAngleDeg >= 24.0 && flightPathAngleDeg <= 50.0)
+            {
+                string reqSuffix = requiredAngleDeg.HasValue ? $" · Req {requiredAngleDeg.Value:0}°" : "";
+                return ("approach", "optimal", $"ON GLIDESLOPE ({flightPathAngleDeg:0}°{reqSuffix})");
+            }
+
+            if (flightPathAngleDeg > 1.0 && flightPathAngleDeg < 18.0 &&
+                (requiredAngleDeg is null || requiredAngleDeg.Value >= 18.0))
+            {
+                return ("approach", "shallow", $"SHALLOW ({flightPathAngleDeg:0}°) — Nose down for Glide");
+            }
+
+            return ("orbital", "off", requiredAngleDeg.HasValue
+                ? $"ORBITAL · Req {requiredAngleDeg.Value:0}°"
+                : "ORBITAL APPROACH");
+        }
+
+        if (!supercruise && !glideMode && altitudeMeters is > 5.0 and <= 2_500.0)
+        {
+            if (verticalSpeedMps < -45.0)
+                return ("final", "sink-rate", $"SINK RATE ({Math.Abs(verticalSpeedMps):0} m/s) — Arrest descent");
+            return ("final", "optimal", $"FINAL DESCENT ({altitudeMeters:0} m · {verticalSpeedMps:0} m/s)");
+        }
+
+        return ("idle", "off", "Standby");
+    }
+
+    private void UpdateVelocityEstimateLocked(ShipState state, DateTimeOffset now)
+    {
+        string bodyKey = string.IsNullOrWhiteSpace(state.BodyName) ? state.CurrentSystem : state.BodyName;
+        double radius = double.IsFinite(state.PlanetRadius) && state.PlanetRadius > 1000
+            ? state.PlanetRadius
+            : 1_500_000.0;
+
+        if (_prevSampleUtc != default && string.Equals(_prevBody, bodyKey, StringComparison.OrdinalIgnoreCase))
+        {
+            double dt = (now - _prevSampleUtc).TotalSeconds;
+            if (dt is >= 0.15 and <= 6.0)
+            {
+                double distStep = SurfaceNavigationService.CalculateDistanceMeters(
+                    _prevLat, _prevLon, state.Latitude, state.Longitude,
+                    _prevRadius > 1000 ? _prevRadius : radius);
+                double rawHoriz = distStep / dt;
+                double rawVert = (state.Altitude - _prevAlt) / dt;
+
+                if (double.IsFinite(rawHoriz) && rawHoriz < 300_000 &&
+                    double.IsFinite(rawVert) && Math.Abs(rawVert) < 300_000)
+                {
+                    const double alpha = 0.45;
+                    _emaHorizontalMps = _emaHorizontalMps == 0 ? rawHoriz : (_emaHorizontalMps * (1.0 - alpha) + rawHoriz * alpha);
+                    _emaVerticalMps = _emaVerticalMps == 0 ? rawVert : (_emaVerticalMps * (1.0 - alpha) + rawVert * alpha);
+                }
+            }
+            else if (dt > 6.0)
+            {
+                _emaHorizontalMps = 0;
+                _emaVerticalMps = 0;
+            }
+        }
+        else
+        {
+            _emaHorizontalMps = 0;
+            _emaVerticalMps = 0;
+        }
+
+        _prevBody = bodyKey;
+        _prevLat = state.Latitude;
+        _prevLon = state.Longitude;
+        _prevAlt = state.Altitude;
+        _prevRadius = radius;
+        _prevSampleUtc = now;
+    }
+
+    private void ResetVelocityLocked()
+    {
+        _prevSampleUtc = default;
+        _emaHorizontalMps = 0;
+        _emaVerticalMps = 0;
+    }
+
+    private string? TryBuildVoiceCalloutLocked(SurfaceNavigationSolution sol, string distDisplay, DateTimeOffset now)
+    {
+        int brg = (int)Math.Round(sol.BearingDegrees);
+        string steer = Math.Abs(sol.TurnDeltaDegrees) <= 6
+            ? "on bearing"
+            : sol.TurnDeltaDegrees > 0
+                ? $"right {Math.Round(sol.TurnDeltaDegrees):0}"
+                : $"left {Math.Round(Math.Abs(sol.TurnDeltaDegrees)):0}";
+
+        if (sol.DistanceMeters <= 150.0)
+        {
+            if (!_announcedArrival)
+            {
+                _announcedArrival = true;
+                _nextMilestoneIndex = DistanceMilestonesMeters.Length;
+                _lastVoiceCalloutUtc = now;
+                return "Arriving at surface target.";
+            }
+            return null;
+        }
+
+        bool crossedMilestone = false;
+        while (_nextMilestoneIndex < DistanceMilestonesMeters.Length &&
+               sol.DistanceMeters <= DistanceMilestonesMeters[_nextMilestoneIndex])
+        {
+            _nextMilestoneIndex++;
+            crossedMilestone = true;
+        }
+
+        if (crossedMilestone)
+        {
+            _lastVoiceCalloutUtc = now;
+            return $"{distDisplay} to target. Heading {brg} degrees, {steer}.";
+        }
+
+        if (_lastVoiceCalloutUtc == default ||
+            (Math.Abs(sol.TurnDeltaDegrees) >= 18.0 && (now - _lastVoiceCalloutUtc) >= VoiceCalloutCooldown))
+        {
+            _lastVoiceCalloutUtc = now;
+            return $"Target {distDisplay}, bearing {brg}, {steer}.";
+        }
+
+        return null;
+    }
+
+    private (double Freq, int Ms)? TrySelectGlideToneLocked(string glideStatus, bool glideMode, DateTimeOffset now)
+    {
+        bool enteredGlide = glideMode && !_wasGliding;
+        _wasGliding = glideMode;
+
+        if (enteredGlide)
+        {
+            _lastGlideToneUtc = now;
+            return (880.0, 180);
+        }
+
+        if (_lastGlideToneUtc != default && (now - _lastGlideToneUtc) < GlideToneCooldown)
+            return null;
+
+        (double Freq, int Ms)? cue = glideStatus switch
+        {
+            "steep" => (1180.0, 140),
+            "shallow" => (520.0, 120),
+            "sink-rate" => (1420.0, 160),
+            _ => null
+        };
+
+        if (cue is not null)
+            _lastGlideToneUtc = now;
+
+        return cue;
+    }
+
+    private void OnShipStateUpdated(ShipState state) => EvaluateState(state);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        _fileWatcher.StateUpdated -= OnShipStateUpdated;
+    }
+}

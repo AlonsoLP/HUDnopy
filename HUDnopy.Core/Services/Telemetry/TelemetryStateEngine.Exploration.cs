@@ -41,6 +41,7 @@ internal sealed partial class TelemetryStateEngine
                 _state.ApproachBodyName = "";
                 _state.ApproachBodyGravityG = null;
                 _activeExoSampleCoords.Clear();
+                ResetExoProjectionCache();
                 _state.ExobiologyTracker = null;
             }
 
@@ -125,7 +126,10 @@ internal sealed partial class TelemetryStateEngine
         if (eventType == "Scan")
         {
             if (!isHistoryRestore)
+            {
                 _sessionBodiesScanned++;
+                _sessionStatsChanged = true;
+            }
             if (data.TryGetProperty("Parents", out var parentsProp) && parentsProp.ValueKind == JsonValueKind.Array)
             {
                 var parsedParents = new List<ExplorationParentRef>();
@@ -154,20 +158,20 @@ internal sealed partial class TelemetryStateEngine
                 body.MassEarth = massEarth;
             if (TryGetJournalDouble(data, "StellarMass", out double stellarMass) && stellarMass > 0)
                 body.StellarMass = stellarMass;
-            body.RadiusMeters = ReadJournalDouble(data, "Radius") ?? body.RadiusMeters;
-            body.SurfaceGravity = ReadJournalDouble(data, "SurfaceGravity") ?? body.SurfaceGravity;
-            body.SurfaceTemperatureKelvin = ReadJournalDouble(data, "SurfaceTemperature") ?? body.SurfaceTemperatureKelvin;
-            body.SurfacePressure = ReadJournalDouble(data, "SurfacePressure") ?? body.SurfacePressure;
-            body.AgeMillionsOfYears = ReadJournalDouble(data, "Age_MY") ?? body.AgeMillionsOfYears;
-            body.DistanceFromArrivalLs = ReadJournalDouble(data, "DistanceFromArrivalLS") ?? body.DistanceFromArrivalLs;
-            body.RotationPeriodSeconds = ReadJournalDouble(data, "RotationPeriod") ?? body.RotationPeriodSeconds;
-            body.OrbitalPeriodSeconds = ReadJournalDouble(data, "OrbitalPeriod") ?? body.OrbitalPeriodSeconds;
-            body.SemiMajorAxisMeters = ReadJournalDouble(data, "SemiMajorAxis") ?? body.SemiMajorAxisMeters;
-            body.Eccentricity = ReadJournalDouble(data, "Eccentricity") ?? body.Eccentricity;
-            body.OrbitalInclination = ReadJournalDouble(data, "OrbitalInclination") ?? body.OrbitalInclination;
-            body.Periapsis = ReadJournalDouble(data, "Periapsis") ?? body.Periapsis;
-            body.AxialTilt = ReadJournalDouble(data, "AxialTilt") ?? body.AxialTilt;
-            body.TidalLock = GetJournalNullableBool(data, "TidalLock") ?? body.TidalLock;
+            body.RadiusMeters = TryGetStatusDouble(data, "Radius") ?? body.RadiusMeters;
+            body.SurfaceGravity = TryGetStatusDouble(data, "SurfaceGravity") ?? body.SurfaceGravity;
+            body.SurfaceTemperatureKelvin = TryGetStatusDouble(data, "SurfaceTemperature") ?? body.SurfaceTemperatureKelvin;
+            body.SurfacePressure = TryGetStatusDouble(data, "SurfacePressure") ?? body.SurfacePressure;
+            body.AgeMillionsOfYears = TryGetStatusDouble(data, "Age_MY") ?? body.AgeMillionsOfYears;
+            body.DistanceFromArrivalLs = TryGetStatusDouble(data, "DistanceFromArrivalLS") ?? body.DistanceFromArrivalLs;
+            body.RotationPeriodSeconds = TryGetStatusDouble(data, "RotationPeriod") ?? body.RotationPeriodSeconds;
+            body.OrbitalPeriodSeconds = TryGetStatusDouble(data, "OrbitalPeriod") ?? body.OrbitalPeriodSeconds;
+            body.SemiMajorAxisMeters = TryGetStatusDouble(data, "SemiMajorAxis") ?? body.SemiMajorAxisMeters;
+            body.Eccentricity = TryGetStatusDouble(data, "Eccentricity") ?? body.Eccentricity;
+            body.OrbitalInclination = TryGetStatusDouble(data, "OrbitalInclination") ?? body.OrbitalInclination;
+            body.Periapsis = TryGetStatusDouble(data, "Periapsis") ?? body.Periapsis;
+            body.AxialTilt = TryGetStatusDouble(data, "AxialTilt") ?? body.AxialTilt;
+            body.TidalLock = ReadJsonNullableBool(data, "TidalLock") ?? body.TidalLock;
             if (data.TryGetProperty("Materials", out _))
                 body.Materials = ReadExplorationMaterials(data, "Materials", "Name", "Name_Localised");
             if (data.TryGetProperty("AtmosphereComposition", out _))
@@ -177,9 +181,9 @@ internal sealed partial class TelemetryStateEngine
             {
                 body.Composition = new ExplorationComposition
                 {
-                    Ice = ReadJournalDouble(composition, "Ice"),
-                    Rock = ReadJournalDouble(composition, "Rock"),
-                    Metal = ReadJournalDouble(composition, "Metal")
+                    Ice = TryGetStatusDouble(composition, "Ice"),
+                    Rock = TryGetStatusDouble(composition, "Rock"),
+                    Metal = TryGetStatusDouble(composition, "Metal")
                 };
             }
             if (data.TryGetProperty("Rings", out var rings) && rings.ValueKind == JsonValueKind.Array)
@@ -188,16 +192,16 @@ internal sealed partial class TelemetryStateEngine
                 {
                     Name = GetJournalText(ring, "Name_Localised", "Name") ?? "",
                     RingClass = GetJournalText(ring, "RingClass") ?? "",
-                    MassMegatons = ReadJournalDouble(ring, "MassMT"),
-                    InnerRadiusMeters = ReadJournalDouble(ring, "InnerRad"),
-                    OuterRadiusMeters = ReadJournalDouble(ring, "OuterRad")
+                    MassMegatons = TryGetStatusDouble(ring, "MassMT"),
+                    InnerRadiusMeters = TryGetStatusDouble(ring, "InnerRad"),
+                    OuterRadiusMeters = TryGetStatusDouble(ring, "OuterRad")
                 }).ToList();
             }
             body.ReserveLevel = GetJournalRawText(data, "ReserveLevel") ?? body.ReserveLevel;
-            body.Landable = GetJournalNullableBool(data, "Landable") ?? body.Landable;
-            body.WasDiscovered = GetJournalNullableBool(data, "WasDiscovered") ?? body.WasDiscovered;
-            body.WasMapped = GetJournalNullableBool(data, "WasMapped") ?? body.WasMapped;
-            body.WasFootfalled = GetJournalNullableBool(data, "WasFootfalled") ?? body.WasFootfalled;
+            body.Landable = ReadJsonNullableBool(data, "Landable") ?? body.Landable;
+            body.WasDiscovered = ReadJsonNullableBool(data, "WasDiscovered") ?? body.WasDiscovered;
+            body.WasMapped = ReadJsonNullableBool(data, "WasMapped") ?? body.WasMapped;
+            body.WasFootfalled = ReadJsonNullableBool(data, "WasFootfalled") ?? body.WasFootfalled;
         }
         else if (eventType == "SAAScanComplete")
         {
@@ -278,10 +282,12 @@ internal sealed partial class TelemetryStateEngine
                     !string.Equals(_state.ExobiologyTracker.Species, speciesDisplay, StringComparison.OrdinalIgnoreCase))
                 {
                     _activeExoSampleCoords.Clear();
+                    ResetExoProjectionCache();
                 }
 
                 if (_state.HasLatLong)
                     _activeExoSampleCoords.Add((_state.Latitude, _state.Longitude));
+                ResetExoProjectionCache();
 
                 int sampleNumber = isFirst ? 1 : Math.Min(2, (_state.ExobiologyTracker?.SamplesCollected ?? 1) + 1);
                 _state.ExobiologyTracker = new ExobiologyTrackerState
@@ -303,7 +309,10 @@ internal sealed partial class TelemetryStateEngine
             else if (scanType.Equals("Analyse", StringComparison.OrdinalIgnoreCase))
             {
                 if (!isHistoryRestore)
+                {
                     _sessionOrganicsAnalysed++;
+                    _sessionStatsChanged = true;
+                }
                 if (!string.IsNullOrWhiteSpace(species) &&
                     !body.AnalysedSpecies.Contains(species, StringComparer.OrdinalIgnoreCase))
                     body.AnalysedSpecies.Add(species);
@@ -315,6 +324,7 @@ internal sealed partial class TelemetryStateEngine
                 if (!isHistoryRestore)
                 {
                     _activeExoSampleCoords.Clear();
+                    ResetExoProjectionCache();
                     _state.ExobiologyTracker = null;
 
                     string rawSp = rawSpecies ?? species ?? rawGenus ?? genusName ?? "organic";
@@ -333,13 +343,14 @@ internal sealed partial class TelemetryStateEngine
         }
 
         ExplorationValueEstimator.UpdateEstimate(body);
-        var currentSysBodies = _explorationBodies.Values
-            .Where(item => string.Equals(item.SystemName, systemName, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        ExobiologyPredictor.UpdateBodyInsights(body, currentSysBodies);
-        var anomalyHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, currentSysBodies, _configService.Current, _configService.Current.InterfaceLanguage);
-        if (anomalyHits.Any(static h => h.IsHeliumRichBoxel))
-            _state.CurrentBoxelHeliumRich = true;
+        if (!isHistoryRestore)
+        {
+            var currentSysBodies = GetSystemBodies(systemName);
+            ExobiologyPredictor.UpdateBodyInsights(body, currentSysBodies);
+            var anomalyHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, currentSysBodies, _configService.Current, _configService.Current.InterfaceLanguage);
+            if (anomalyHits.Any(static h => h.IsHeliumRichBoxel))
+                _state.CurrentBoxelHeliumRich = true;
+        }
         bool isNavBeaconScan = eventType == "Scan" &&
             string.Equals(GetJournalRawText(data, "ScanType"), "NavBeaconDetail", StringComparison.OrdinalIgnoreCase);
         if (!isHistoryRestore &&
@@ -356,11 +367,7 @@ internal sealed partial class TelemetryStateEngine
 
     public void RebuildExplorationBodiesSnapshot()
     {
-        var currentSystemBodies = _explorationBodies.Values
-            .Where(item =>
-                string.Equals(item.SystemName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
-                !IsNonCelestialBody(item.BodyName, item.BodyType))
-            .ToList();
+        var currentSystemBodies = GetSystemBodies(_state.CurrentSystem, celestialOnly: true);
         _state.SystemScannedBodies = currentSystemBodies.Count(static item => !item.IsExternalOnly);
         _state.ExplorationBodies = currentSystemBodies
             .OrderBy(static item => item.BodyId ?? int.MaxValue)
@@ -368,6 +375,37 @@ internal sealed partial class TelemetryStateEngine
             .Select(static item => item.Snapshot())
             .ToList();
         _explorationBodiesChanged = false;
+    }
+
+    private List<ExplorationBodyItem> GetSystemBodies(string? systemName, bool celestialOnly = false)
+    {
+        var result = new List<ExplorationBodyItem>();
+        if (string.IsNullOrWhiteSpace(systemName) ||
+            !_bodyKeysBySystem.TryGetValue(systemName, out var keys) ||
+            keys.Count == 0)
+        {
+            return result;
+        }
+
+        foreach (string key in keys)
+        {
+            if (_explorationBodies.TryGetValue(key, out var item) &&
+                (!celestialOnly || !IsNonCelestialBody(item.BodyName, item.BodyType)))
+            {
+                result.Add(item);
+            }
+        }
+        return result;
+    }
+
+    private void ClearExplorationBodyTracking()
+    {
+        _explorationBodies.Clear();
+        _explorationBodiesByNormName.Clear();
+        _bodyKeysBySystem.Clear();
+        _explorationBodyOrder.Clear();
+        _explorationHistoryResolvedSystems.Clear();
+        _pendingStationsByBodyKey.Clear();
     }
 
     private static bool IsNonCelestialBody(string? bodyName, string? bodyType)
@@ -596,13 +634,33 @@ internal sealed partial class TelemetryStateEngine
 
     private void IndexExplorationBody(string key, ExplorationBodyItem body)
     {
-        if (!string.IsNullOrWhiteSpace(body.SystemName) && !string.IsNullOrWhiteSpace(body.BodyName))
+        if (string.IsNullOrWhiteSpace(body.SystemName))
+            return;
+
+        if (!_bodyKeysBySystem.TryGetValue(body.SystemName, out var sysKeys))
+        {
+            sysKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            _bodyKeysBySystem[body.SystemName] = sysKeys;
+        }
+        sysKeys.Add(key);
+
+        if (!string.IsNullOrWhiteSpace(body.BodyName))
             _explorationBodiesByNormName[new ExplorationBodyNameKey(body.SystemName, NormalizeExplorationBodyName(body.SystemName, body.BodyName))] = key;
     }
 
     private void UnindexExplorationBody(string key, ExplorationBodyItem body)
     {
-        if (string.IsNullOrWhiteSpace(body.SystemName) || string.IsNullOrWhiteSpace(body.BodyName))
+        if (string.IsNullOrWhiteSpace(body.SystemName))
+            return;
+
+        if (_bodyKeysBySystem.TryGetValue(body.SystemName, out var sysKeys))
+        {
+            sysKeys.Remove(key);
+            if (sysKeys.Count == 0)
+                _bodyKeysBySystem.Remove(body.SystemName);
+        }
+
+        if (string.IsNullOrWhiteSpace(body.BodyName))
             return;
         var nk = new ExplorationBodyNameKey(body.SystemName, NormalizeExplorationBodyName(body.SystemName, body.BodyName));
         if (_explorationBodiesByNormName.TryGetValue(nk, out string? mapped) &&
@@ -663,8 +721,7 @@ internal sealed partial class TelemetryStateEngine
             if (!string.Equals(item.Id, candidateKey, StringComparison.OrdinalIgnoreCase))
                 continue;
             if (!string.IsNullOrWhiteSpace(_state.CurrentSystem) &&
-                string.Equals(item.SystemName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
-                _explorationBodies.Count > 2000)
+                string.Equals(item.SystemName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase))
             {
                 _explorationBodyOrder.Enqueue(candidateKey);
                 continue;
@@ -730,14 +787,25 @@ internal sealed partial class TelemetryStateEngine
     {
         if (snapshot is not null)
         {
-            string checkSysAddr = snapshot.Id64.ToString(CultureInfo.InvariantCulture);
+            string checkSysAddr = snapshot.Id64 > 0 ? snapshot.Id64.ToString(CultureInfo.InvariantCulture) : "";
             bool addrMatches = !string.IsNullOrWhiteSpace(_state.SystemAddress) &&
+                !string.IsNullOrWhiteSpace(checkSysAddr) &&
                 string.Equals(_state.SystemAddress, checkSysAddr, StringComparison.Ordinal);
             bool nameMatches = !string.IsNullOrWhiteSpace(snapshot.Name) &&
                 string.Equals(_state.CurrentSystem, snapshot.Name, StringComparison.OrdinalIgnoreCase);
 
-            if (!string.IsNullOrWhiteSpace(_state.SystemAddress) && !addrMatches && !nameMatches)
+            if (!string.IsNullOrWhiteSpace(_state.SystemAddress))
+            {
+                if (!addrMatches && !nameMatches)
+                    return false;
+            }
+            else if (!string.IsNullOrWhiteSpace(_state.CurrentSystem) &&
+                     !string.Equals(_state.CurrentSystem, "---", StringComparison.Ordinal) &&
+                     !string.IsNullOrWhiteSpace(snapshot.Name) &&
+                     !nameMatches)
+            {
                 return false;
+            }
         }
 
         var staleKeys = _explorationBodies
@@ -770,8 +838,34 @@ internal sealed partial class TelemetryStateEngine
             return true;
         }
 
-        string sysAddr = snapshot.Id64.ToString(CultureInfo.InvariantCulture);
         string sysName = !string.IsNullOrWhiteSpace(snapshot.Name) ? snapshot.Name : _state.CurrentSystem;
+        string sysAddr = snapshot.Id64 > 0
+            ? snapshot.Id64.ToString(CultureInfo.InvariantCulture)
+            : (!string.IsNullOrWhiteSpace(_state.SystemAddress) ? _state.SystemAddress : sysName);
+
+        Dictionary<string, List<string>>? stationsByNormBody = null;
+        if (snapshot.Stations is { Count: > 0 })
+        {
+            stationsByNormBody = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var st in snapshot.Stations)
+            {
+                if (string.IsNullOrWhiteSpace(st.Name) ||
+                    string.IsNullOrWhiteSpace(st.BodyName) ||
+                    !SpanshSystemDataService.IsSystemMapDisplayableStationType(st.Type, st.Name))
+                {
+                    continue;
+                }
+                string normBody = NormalizeExplorationBodyName(sysName, st.BodyName);
+                if (!stationsByNormBody.TryGetValue(normBody, out var list))
+                {
+                    list = new List<string>();
+                    stationsByNormBody[normBody] = list;
+                }
+                string formatted = string.IsNullOrWhiteSpace(st.Type) ? st.Name : $"{st.Name} ({st.Type})";
+                if (!list.Contains(formatted, StringComparer.OrdinalIgnoreCase))
+                    list.Add(formatted);
+            }
+        }
 
         foreach (var sb in snapshot.Bodies)
         {
@@ -787,19 +881,11 @@ internal sealed partial class TelemetryStateEngine
                         bodyStations.Add(rawSt);
                 }
             }
-            if (bodyStations.Count == 0 && snapshot.Stations is { Count: > 0 })
+            if (bodyStations.Count == 0 &&
+                stationsByNormBody is not null &&
+                stationsByNormBody.TryGetValue(NormalizeExplorationBodyName(sysName, sb.Name), out var pregrouped))
             {
-                foreach (var st in snapshot.Stations)
-                {
-                    if (!string.IsNullOrWhiteSpace(st.Name) &&
-                        SpanshSystemDataService.IsSystemMapDisplayableStationType(st.Type, st.Name) &&
-                        AreEquivalentBodyNames(sysName, st.BodyName, sb.Name))
-                    {
-                        string formatted = string.IsNullOrWhiteSpace(st.Type) ? st.Name : $"{st.Name} ({st.Type})";
-                        if (!bodyStations.Contains(formatted, StringComparer.OrdinalIgnoreCase))
-                            bodyStations.Add(formatted);
-                    }
-                }
+                bodyStations.AddRange(pregrouped);
             }
 
             ExplorationBodyItem? existing = null;
@@ -909,6 +995,20 @@ internal sealed partial class TelemetryStateEngine
         foreach (var (eventType, data) in restoredEvents)
             UpdateExplorationBodyState(eventType, data, isHistoryRestore: true);
 
+        var restoredSysBodies = GetSystemBodies(_state.CurrentSystem);
+        if (restoredSysBodies.Count > 0)
+        {
+            string lang = _configService.Current.InterfaceLanguage;
+            var cfg = _configService.Current;
+            foreach (var restoredBody in restoredSysBodies)
+            {
+                ExobiologyPredictor.UpdateBodyInsights(restoredBody, restoredSysBodies);
+                var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(restoredBody, restoredSysBodies, cfg, lang);
+                if (hits.Any(static h => h.IsHeliumRichBoxel))
+                    _state.CurrentBoxelHeliumRich = true;
+            }
+        }
+
         RebuildExplorationBodiesSnapshot();
         _state.LastUpdated = _timeProvider.GetUtcNow().UtcDateTime;
         return true;
@@ -916,47 +1016,21 @@ internal sealed partial class TelemetryStateEngine
 
     internal static (string Key, object?[] Arguments) BuildExplorationJournalSummary(string eventType, JsonElement root)
     {
-        string? ReadText(params string[] properties)
-        {
-            foreach (string property in properties)
-            {
-                if (root.TryGetProperty(property, out var value) &&
-                    value.ValueKind == JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(value.GetString()))
-                    return value.GetString();
-            }
-
-            return null;
-        }
-
-        long? ReadNumber(params string[] properties)
-        {
-            foreach (string property in properties)
-            {
-                if (root.TryGetProperty(property, out var value) &&
-                    value.ValueKind == JsonValueKind.Number &&
-                    value.TryGetInt64(out long number))
-                    return number;
-            }
-
-            return null;
-        }
-
         return eventType switch
         {
-            "FSSDiscoveryScan" => ReadNumber("BodyCount", "Bodies") is long bodies
+            "FSSDiscoveryScan" => (ReadJsonInt64(root, "BodyCount") ?? ReadJsonInt64(root, "Bodies")) is long bodies
                 ? ("fssCount", new object?[] { bodies }) : ("fssComplete", Array.Empty<object?>()),
-            "FSSAllBodiesFound" => ("allBodies", new object?[] { ReadText("SystemName") }),
-            "SAAScanComplete" => ReadNumber("ProbesUsed") is long probes
-                ? ("mappingProbes", new object?[] { ReadText("BodyName"), probes })
-                : ("mapping", new object?[] { ReadText("BodyName") }),
-            "ScanOrganic" => (ReadText("BodyName", "Body") ?? ReadNumber("Body")?.ToString(CultureInfo.InvariantCulture)) is string body
-                ? ("organicBody", new object?[] { ReadText("Species_Localised", "Species"), body })
-                : ("organic", new object?[] { ReadText("Species_Localised", "Species") }),
-            "CodexEntry" => ReadText("Region_Localised", "Region") is string region
-                ? ("codexRegion", new object?[] { ReadText("Name_Localised", "Name"), region })
-                : ("codex", new object?[] { ReadText("Name_Localised", "Name") }),
-            "SellExplorationData" or "MultiSellExplorationData" => ReadNumber("TotalEarnings") is long earnings
+            "FSSAllBodiesFound" => ("allBodies", new object?[] { GetJournalRawText(root, "SystemName") }),
+            "SAAScanComplete" => ReadJsonInt64(root, "ProbesUsed") is long probes
+                ? ("mappingProbes", new object?[] { GetJournalRawText(root, "BodyName"), probes })
+                : ("mapping", new object?[] { GetJournalRawText(root, "BodyName") }),
+            "ScanOrganic" => (GetJournalRawText(root, "BodyName", "Body") ?? ReadJsonInt64(root, "Body")?.ToString(CultureInfo.InvariantCulture)) is string body
+                ? ("organicBody", new object?[] { GetJournalRawText(root, "Species_Localised", "Species"), body })
+                : ("organic", new object?[] { GetJournalRawText(root, "Species_Localised", "Species") }),
+            "CodexEntry" => GetJournalRawText(root, "Region_Localised", "Region") is string region
+                ? ("codexRegion", new object?[] { GetJournalRawText(root, "Name_Localised", "Name"), region })
+                : ("codex", new object?[] { GetJournalRawText(root, "Name_Localised", "Name") }),
+            "SellExplorationData" or "MultiSellExplorationData" => ReadJsonInt64(root, "TotalEarnings") is long earnings
                 ? ("soldEarnings", new object?[] { earnings }) : ("sold", Array.Empty<object?>()),
             _ => ("explorationEvent", new object?[] { eventType })
         };

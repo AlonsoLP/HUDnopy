@@ -1,0 +1,288 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/TelemetrySoundboardService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Subtle non-verbal cockpit acoustic telemetry soundboard (fuel full,
+//              critical hull <=30%, high-value scan, FSD cooldown ready, docking)
+//              synthesized cleanly via NAudio without blocking voice TTS.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Text.Json;
+using System.Threading;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Emits short, clean commercial/sci-fi instrument cues for discrete cockpit state transitions.
+/// </summary>
+public sealed class TelemetrySoundboardService : IDisposable
+{
+    private readonly ConfigService _configService;
+    private readonly EliteFileWatcherService _watcher;
+    private readonly IGameEventSource _eventHub;
+    private readonly AlertSoundService? _alertSounds;
+    private readonly object _sync = new();
+
+    private bool _hasBaselineState;
+    private bool _lastReplayMode;
+    private bool _wasFuelFull;
+    private bool _hullCriticalArmed = true;
+    private bool _prevFsdCooldown;
+    private DateTimeOffset _lastFuelCueUtc = DateTimeOffset.MinValue;
+    private string _lastCuePlayed = "";
+    private SoundboardSnapshot _currentSnapshot = SoundboardSnapshot.Empty;
+    private int _disposed;
+
+    /// <summary>Raised outside locks whenever a soundboard cue triggers (even in headless tests).</summary>
+    public event Action<string>? CuePlayed;
+
+    /// <summary>Raised outside locks when soundboard settings or last-played cue changes.</summary>
+    public event Action<SoundboardSnapshot>? SnapshotUpdated;
+
+    /// <summary>Latest immutable soundboard snapshot.</summary>
+    public SoundboardSnapshot CurrentSnapshot => Volatile.Read(ref _currentSnapshot);
+
+    /// <summary>
+    /// Initializes the telemetry soundboard and subscribes to state/journal feeds.
+    /// </summary>
+    public TelemetrySoundboardService(
+        ConfigService configService,
+        EliteFileWatcherService watcher,
+        IGameEventSource eventHub,
+        AlertSoundService? alertSounds)
+    {
+        _configService = configService ?? throw new ArgumentNullException(nameof(configService));
+        _watcher = watcher ?? throw new ArgumentNullException(nameof(watcher));
+        _eventHub = eventHub ?? throw new ArgumentNullException(nameof(eventHub));
+        _alertSounds = alertSounds;
+
+        lock (_sync)
+            _currentSnapshot = BuildSnapshotLocked();
+
+        _watcher.StateUpdated += OnStateUpdated;
+        _eventHub.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    /// <summary>Enables or disables the cockpit acoustic soundboard cleanly.</summary>
+    public void SetEnabled(bool enabled)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableCockpitSoundboard = enabled;
+        _configService.Save();
+
+        SoundboardSnapshot snap;
+        lock (_sync)
+        {
+            snap = BuildSnapshotLocked();
+            Volatile.Write(ref _currentSnapshot, snap);
+        }
+        PublishSnapshot(snap);
+    }
+
+    /// <summary>Plays a specific soundboard cue immediately for user auditioning or testing.</summary>
+    public bool PreviewCue(string? cueId)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(cueId))
+            return false;
+
+        string clean = cueId.Trim().ToLowerInvariant();
+        if (!IsKnownCue(clean))
+            return false;
+
+        DispatchCueAudioAndNotify(clean);
+        return true;
+    }
+
+    private void OnStateUpdated(ShipState state)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || state is null)
+            return;
+
+        string? cueToTrigger = null;
+        lock (_sync)
+        {
+            bool enabled = _configService.Current.EnableCockpitSoundboard;
+            bool inReplay = _watcher.IsReplayMode;
+            bool inShipWithFuel = state.HasStatusTelemetry && state.InMainShip && state.FuelMax > 0;
+            bool fuelFull = inShipWithFuel && (state.FuelMain / state.FuelMax) >= 0.99;
+            bool hullLow = state.HasStatusTelemetry && state.HasHullTelemetry && state.HullHealth > 0 && state.HullHealth <= 30.0;
+            bool cooldown = state.HasStatusTelemetry && state.FsdCooldown;
+
+            if (!state.HasStatusTelemetry)
+                return;
+
+            if (!_hasBaselineState || inReplay != _lastReplayMode)
+            {
+                _hasBaselineState = true;
+                _lastReplayMode = inReplay;
+                _wasFuelFull = fuelFull;
+                _hullCriticalArmed = !hullLow;
+                _prevFsdCooldown = cooldown;
+                return;
+            }
+
+            if (hullLow && _hullCriticalArmed)
+            {
+                if (enabled)
+                {
+                    _hullCriticalArmed = false;
+                    cueToTrigger = "hull_critical_30";
+                }
+            }
+            else if (state.HullHealth > 35.0)
+            {
+                _hullCriticalArmed = true;
+            }
+
+            if (_prevFsdCooldown && !cooldown && enabled)
+                cueToTrigger ??= "fsd_ready";
+            _prevFsdCooldown = cooldown;
+
+            if (inShipWithFuel)
+            {
+                if (fuelFull && !_wasFuelFull && enabled && cueToTrigger is null &&
+                    (DateTimeOffset.UtcNow - _lastFuelCueUtc).TotalSeconds >= 15.0)
+                {
+                    _lastFuelCueUtc = DateTimeOffset.UtcNow;
+                    cueToTrigger = "fuel_scoop_full";
+                }
+                _wasFuelFull = fuelFull;
+            }
+        }
+
+        if (cueToTrigger is not null)
+            DispatchCueAudioAndNotify(cueToTrigger);
+    }
+
+    private void OnJournalEventReceived(GameJournalEvent gameEvent)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (!_configService.Current.EnableCockpitSoundboard)
+            return;
+
+        bool isLiveOrReplay = !gameEvent.IsHistorical || gameEvent.IsReplay;
+        if (!isLiveOrReplay)
+            return;
+
+        string? cue = null;
+        switch (gameEvent.EventType)
+        {
+            case "Scan":
+            {
+                string planetClass = GetString(gameEvent.Data, "PlanetClass");
+                string terraform = GetString(gameEvent.Data, "TerraformState");
+                if (planetClass.Contains("Earthlike", StringComparison.OrdinalIgnoreCase) ||
+                    planetClass.Contains("Water world", StringComparison.OrdinalIgnoreCase) ||
+                    planetClass.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(terraform, "Terraformable", StringComparison.OrdinalIgnoreCase))
+                {
+                    cue = "high_value_scan";
+                }
+                break;
+            }
+
+            case "ScanOrganic":
+            {
+                string scanType = GetString(gameEvent.Data, "ScanType");
+                if (string.Equals(scanType, "Analyse", StringComparison.OrdinalIgnoreCase))
+                    cue = "high_value_scan";
+                break;
+            }
+
+            case "DockingGranted":
+                cue = "docking_granted";
+                break;
+        }
+
+        if (cue is not null)
+            DispatchCueAudioAndNotify(cue);
+    }
+
+    private void DispatchCueAudioAndNotify(string cueId)
+    {
+        double gain = Math.Clamp(_configService.Current.CockpitSoundboardGainPercent, 0, 100) / 100.0;
+        if (gain > 0.01 && _alertSounds is not null)
+        {
+            switch (cueId)
+            {
+                case "fuel_scoop_full":
+                    _alertSounds.PlayInstrumentSequence("fuel_scoop_full", [(880.0, 75), (1174.66, 110)], gapMs: 18, gainScale: gain);
+                    break;
+                case "hull_critical_30":
+                    _alertSounds.PlayInstrumentSequence("hull_critical_30", [(311.13, 110), (261.63, 145)], gapMs: 18, gainScale: gain);
+                    break;
+                case "high_value_scan":
+                    _alertSounds.PlayInstrumentSequence("high_value_scan", [(739.99, 75), (987.77, 110)], gapMs: 18, gainScale: gain);
+                    break;
+                case "fsd_ready":
+                    _alertSounds.PlayInstrumentTone(659.25, 80, gain);
+                    break;
+                case "docking_granted":
+                    _alertSounds.PlayInstrumentSequence("docking_granted", [(587.33, 80), (880.0, 105)], gapMs: 18, gainScale: gain);
+                    break;
+            }
+        }
+
+        SoundboardSnapshot snap;
+        lock (_sync)
+        {
+            _lastCuePlayed = cueId;
+            snap = BuildSnapshotLocked();
+            Volatile.Write(ref _currentSnapshot, snap);
+        }
+
+        foreach (var h in Delegate.EnumerateInvocationList(CuePlayed))
+        {
+            try { h(cueId); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("TelemetrySoundboard", "Cue subscriber failed.", ex); }
+        }
+
+        PublishSnapshot(snap);
+    }
+
+    private SoundboardSnapshot BuildSnapshotLocked() => new(
+        Enabled: _configService.Current.EnableCockpitSoundboard,
+        GainPercent: _configService.Current.CockpitSoundboardGainPercent,
+        LastCuePlayed: _lastCuePlayed,
+        Cues: SoundboardSnapshot.DefaultCues);
+
+    private static bool IsKnownCue(string cueId) =>
+        cueId is "fuel_scoop_full" or "hull_critical_30" or "high_value_scan" or "fsd_ready" or "docking_granted";
+
+    private static string GetString(JsonElement data, string propName)
+    {
+        if (data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(propName, out var el) &&
+            el.ValueKind == JsonValueKind.String)
+            return el.GetString() ?? "";
+        return "";
+    }
+
+    private void PublishSnapshot(SoundboardSnapshot snap)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { h(snap); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("TelemetrySoundboard", "Snapshot subscriber failed.", ex); }
+        }
+    }
+
+    /// <summary>Unsubscribes cleanly from telemetry feeds; safe against double-dispose.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _watcher.StateUpdated -= OnStateUpdated;
+        _eventHub.JournalEventReceived -= OnJournalEventReceived;
+    }
+}

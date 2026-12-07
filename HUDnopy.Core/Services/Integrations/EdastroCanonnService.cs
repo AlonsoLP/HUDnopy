@@ -12,7 +12,6 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -81,7 +80,7 @@ public sealed class EdastroCanonnService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
         if (!_configService.Current.EnableCanonnUpload)
@@ -169,10 +168,10 @@ public sealed class EdastroCanonnService : IDisposable
             return (false, new List<DssaCarrierItem>(), LastStatus);
         }
 
+        string? fetchError = null;
         try
         {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
-            await EnsureDssaDirectoryLoadedAsync(linkedCts.Token);
+            fetchError = await EnsureDssaDirectoryLoadedAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -190,6 +189,14 @@ public sealed class EdastroCanonnService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<DssaCarrierItem>(), "Service disposed");
 
+        var snapshot = Volatile.Read(ref _cachedDssa);
+        if (snapshot.Count == 0 && !string.IsNullOrWhiteSpace(fetchError))
+        {
+            LastStatus = fetchError;
+            RaiseStatusChanged();
+            return (false, new List<DssaCarrierItem>(), fetchError);
+        }
+
         double[] rawPos = starPos is { Length: 3 }
             ? starPos
             : (_fileWatcher.State.StarPos is { Length: 3 } sp ? sp : [0.0, 0.0, 0.0]);
@@ -197,27 +204,26 @@ public sealed class EdastroCanonnService : IDisposable
         double ry = double.IsFinite(rawPos[1]) ? rawPos[1] : 0.0;
         double rz = double.IsFinite(rawPos[2]) ? rawPos[2] : 0.0;
 
-        var snapshot = Volatile.Read(ref _cachedDssa);
         var sorted = SortByDistance(snapshot, rx, ry, rz, Math.Clamp(limit, 1, 50));
         _fileWatcher.ApplyCapiEnrichment(state => state.NearestDssaCarriers = sorted);
         LastStatus = $"DSSA: {sorted.Count} nearest carriers";
-        if (Volatile.Read(ref _disposed) == 0)
-            StatusChanged?.Invoke();
+        RaiseStatusChanged();
         return (sorted.Count > 0, sorted, LastStatus);
     }
 
-    private async Task EnsureDssaDirectoryLoadedAsync(CancellationToken ct)
+    private async Task<string?> EnsureDssaDirectoryLoadedAsync(CancellationToken ct)
     {
         if (Volatile.Read(ref _disposed) != 0)
-            return;
+            return "Service disposed";
 
         long nowPreTicks = DateTimeOffset.UtcNow.UtcTicks;
         var cachedPre = Volatile.Read(ref _cachedDssa);
         long fetchedPreTicks = Interlocked.Read(ref _dssaFetchedAtUtcTicks);
         long retryPreTicks = Interlocked.Read(ref _dssaRetryAfterUtcTicks);
-        if ((cachedPre.Count > 0 && fetchedPreTicks > 0 && nowPreTicks - fetchedPreTicks < DssaCacheTtl.Ticks) ||
-            nowPreTicks < retryPreTicks)
-            return;
+        if (cachedPre.Count > 0 && fetchedPreTicks > 0 && nowPreTicks - fetchedPreTicks < DssaCacheTtl.Ticks)
+            return null;
+        if (nowPreTicks < retryPreTicks)
+            return cachedPre.Count > 0 ? null : "DSSA directory temporarily unavailable (retry cooldown active).";
 
         CancellationTokenSource? linkedCts = null;
         bool acquired = false;
@@ -232,16 +238,18 @@ public sealed class EdastroCanonnService : IDisposable
             var cached = Volatile.Read(ref _cachedDssa);
             long fetchedTicks = Interlocked.Read(ref _dssaFetchedAtUtcTicks);
             long retryTicks = Interlocked.Read(ref _dssaRetryAfterUtcTicks);
-            if (Volatile.Read(ref _disposed) != 0 ||
-                (cached.Count > 0 && fetchedTicks > 0 && nowTicks - fetchedTicks < DssaCacheTtl.Ticks) ||
-                nowTicks < retryTicks)
-                return;
+            if (Volatile.Read(ref _disposed) != 0)
+                return "Service disposed";
+            if (cached.Count > 0 && fetchedTicks > 0 && nowTicks - fetchedTicks < DssaCacheTtl.Ticks)
+                return null;
+            if (nowTicks < retryTicks)
+                return cached.Count > 0 ? null : "DSSA directory temporarily unavailable (retry cooldown active).";
 
             using var resp = await _httpClient.GetAsync(EdastroDssaUrl, HttpCompletionOption.ResponseHeadersRead, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 Interlocked.Exchange(ref _dssaRetryAfterUtcTicks, DateTimeOffset.UtcNow.UtcTicks + DssaFailureCooldown.Ticks);
-                return;
+                return $"DSSA fetch failed: HTTP {(int)resp.StatusCode}";
             }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 10 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
@@ -251,10 +259,12 @@ public sealed class EdastroCanonnService : IDisposable
                 Volatile.Write(ref _cachedDssa, parsed);
                 Interlocked.Exchange(ref _dssaFetchedAtUtcTicks, DateTimeOffset.UtcNow.UtcTicks);
                 Interlocked.Exchange(ref _dssaRetryAfterUtcTicks, 0L);
+                return null;
             }
             else
             {
                 Interlocked.Exchange(ref _dssaRetryAfterUtcTicks, DateTimeOffset.UtcNow.UtcTicks + DssaFailureCooldown.Ticks);
+                return "DSSA fetch returned no carrier entries.";
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -263,14 +273,18 @@ public sealed class EdastroCanonnService : IDisposable
         }
         catch (OperationCanceledException)
         {
+            return "DSSA fetch cancelled.";
         }
         catch (ObjectDisposedException)
         {
+            return "Service disposed";
         }
         catch (Exception ex)
         {
             Interlocked.Exchange(ref _dssaRetryAfterUtcTicks, DateTimeOffset.UtcNow.UtcTicks + DssaFailureCooldown.Ticks);
-            AppDiagnosticsLogger.Warn("EDAstro", $"DSSA directory fetch failed: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+            string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
+            AppDiagnosticsLogger.Warn("EDAstro", $"DSSA directory fetch failed: {safeErr}");
+            return $"DSSA fetch error: {safeErr}";
         }
         finally
         {
@@ -292,21 +306,28 @@ public sealed class EdastroCanonnService : IDisposable
         if (!double.IsFinite(refX) || !double.IsFinite(refY) || !double.IsFinite(refZ) || limit <= 0)
             return new List<DssaCarrierItem>();
 
-        return carriers
-            .Where(static c => double.IsFinite(c.X) && double.IsFinite(c.Y) && double.IsFinite(c.Z))
-            .Select(c =>
-            {
-                double dx = c.X - refX;
-                double dy = c.Y - refY;
-                double dz = c.Z - refZ;
-                double rawDist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                double dist = double.IsFinite(rawDist) ? Math.Round(rawDist, 1) : double.MaxValue;
-                return c with { DistanceLy = dist };
-            })
-            .Where(static c => double.IsFinite(c.DistanceLy) && c.DistanceLy < double.MaxValue)
-            .OrderBy(static c => c.DistanceLy)
-            .Take(limit)
-            .ToList();
+        var scored = new List<(DssaCarrierItem Carrier, double DistSq)>();
+        foreach (var c in carriers)
+        {
+            if (!double.IsFinite(c.X) || !double.IsFinite(c.Y) || !double.IsFinite(c.Z))
+                continue;
+            double dx = c.X - refX;
+            double dy = c.Y - refY;
+            double dz = c.Z - refZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (double.IsFinite(distSq))
+                scored.Add((c, distSq));
+        }
+
+        scored.Sort(static (a, b) => a.DistSq.CompareTo(b.DistSq));
+        int take = Math.Min(limit, scored.Count);
+        var result = new List<DssaCarrierItem>(take);
+        for (int i = 0; i < take; i++)
+        {
+            double dist = Math.Round(Math.Sqrt(scored[i].DistSq), 1);
+            result.Add(scored[i].Carrier with { DistanceLy = dist });
+        }
+        return result;
     }
 
     internal static List<DssaCarrierItem> ParseDssaJson(string json)
@@ -378,21 +399,19 @@ public sealed class EdastroCanonnService : IDisposable
     private async Task UploadCanonnEventAsync(GameJournalEvent gameEvent, ShipState state)
     {
         bool gateAcquired = false;
+        bool notifyStatus = false;
         try
         {
             await _canonnGate.WaitAsync(_lifetimeToken).ConfigureAwait(false);
             gateAcquired = true;
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableCanonnUpload)
                 return;
 
             if (Interlocked.Read(ref _canonnCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
                 return;
 
             string cmdr = HttpClientHeaderDefaults.CleanCommanderName(state.CommanderName);
-            if (!HttpClientHeaderDefaults.IsValidCommanderName(cmdr) ||
-                !HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem) ||
-                state.StarPos is not { Length: 3 } sp ||
-                !sp.All(double.IsFinite))
+            if (state.StarPos is not { Length: 3 } sp)
                 return;
 
             var sanitizedEvent = CommunitySyncHelpers.SanitizeElementToDictionary(gameEvent.Data);
@@ -426,8 +445,7 @@ public sealed class EdastroCanonnService : IDisposable
             {
                 int count = Interlocked.Increment(ref _canonnUploadedCount);
                 LastStatus = $"Canonn: uploaded {gameEvent.EventType} (#{count})";
-                if (Volatile.Read(ref _disposed) == 0)
-                    StatusChanged?.Invoke();
+                notifyStatus = true;
             }
         }
         catch (OperationCanceledException)
@@ -439,7 +457,7 @@ public sealed class EdastroCanonnService : IDisposable
         catch (Exception ex)
         {
             // Ignore transient Canonn API failures.
-            AppDiagnosticsLogger.Warn("Canonn", $"Canonn event upload failed ({gameEvent.EventType}): {ex.Message}");
+            AppDiagnosticsLogger.Warn("Canonn", $"Canonn event upload failed ({gameEvent.EventType}): {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
         }
         finally
         {
@@ -448,6 +466,26 @@ public sealed class EdastroCanonnService : IDisposable
                 try { _canonnGate.Release(); } catch (ObjectDisposedException) { }
             }
             Interlocked.Decrement(ref _canonnPendingCount);
+            if (notifyStatus)
+                RaiseStatusChanged();
+        }
+    }
+
+    private void RaiseStatusChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        foreach (var handler in Delegate.EnumerateInvocationList(StatusChanged))
+        {
+            try
+            {
+                handler.Invoke();
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("EDAstro", $"StatusChanged handler failed: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+            }
         }
     }
 
@@ -457,8 +495,6 @@ public sealed class EdastroCanonnService : IDisposable
             return;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
-        try { _dssaLock.Dispose(); } catch { }
-        try { _canonnGate.Dispose(); } catch { }
         try { _disposeCts.Dispose(); } catch { }
         _httpClient.Dispose();
     }

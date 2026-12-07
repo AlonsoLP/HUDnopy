@@ -30,48 +30,19 @@ internal static partial class Program
 {
     private static async Task TestWebServerLoopbackHttpAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_web_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-
-        int port;
-        using (var tcp = new TcpListener(IPAddress.Loopback, 0))
-        {
-            tcp.Start();
-            port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-        }
-
-        var cfgSvc = CreateIsolatedConfig(tempDir);
-        cfgSvc.Current.WebAccessMode = "local";
-        cfgSvc.Current.WebServerPort = port;
+        using var tempScope = new TempTestDir("web");
+        var cfgSvc = CreateIsolatedConfig(tempScope.Path);
         cfgSvc.Current.EnableSpanshSystemData = false;
         cfgSvc.Current.EnableEdsmSync = false;
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        var bindings = new BindingsService(cfgSvc);
-        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
-        var hub = new GameEventHub();
-        using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        using var alerts = new AlertService(cfgSvc, watcher, hub);
-        using var piper = new PiperTtsService();
-        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
-        using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
-        using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
-        using var galnet = new GalnetService();
-        using var galaxy = new GalaxyStatusService();
-        using var copilot = new AiCopilotService(cfgSvc, watcher, bindings, inputSim, spansh, commSync, galnet, galaxy, speech, hub);
-        using var webServer = new WebServerService(cfgSvc, watcher, bindings, inputSim, alerts, spansh, copilot, galaxy, galnet);
-
-        try
+        using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
+        var webServer = webScope.Server;
+        var http = webScope.Http;
+        Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebServerLoopbackHttpAsync.");
+        string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? webScope.BaseUrl;
         {
-            await webServer.StartAsync();
-            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebServerLoopbackHttpAsync.");
-            string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? $"https://127.0.0.1:{port}";
-            using var handler = new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-            };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
 
             // 1. HTML + CSS + JS assets return 200 OK (and Brotli pre-compression when Accept-Encoding: br is sent)
             using var rHtml = await http.GetAsync($"{baseUrl}/");
@@ -166,51 +137,25 @@ internal static partial class Program
 
             await webServer.StopAsync();
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestWebSocketIntegrationAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_ws_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-
-        int port;
-        using (var tcp = new TcpListener(IPAddress.Loopback, 0))
-        {
-            tcp.Start();
-            port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-        }
+        using var tempScope = new TempTestDir("ws");
+        string tempDir = tempScope.Path;
 
         var cfgSvc = CreateIsolatedConfig(tempDir);
-        cfgSvc.Current.WebAccessMode = "local";
-        cfgSvc.Current.WebServerPort = port;
         cfgSvc.Current.EnableSpanshSystemData = false;
         cfgSvc.Current.EnableEdsmSync = false;
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        var bindings = new BindingsService(cfgSvc);
-        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
-        var hub = new GameEventHub();
-        using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        using var alerts = new AlertService(cfgSvc, watcher, hub);
-        using var piper = new PiperTtsService();
-        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
-        using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
-        using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
-        using var galnet = new GalnetService();
-        using var galaxy = new GalaxyStatusService();
-        using var copilot = new AiCopilotService(cfgSvc, watcher, bindings, inputSim, spansh, commSync, galnet, galaxy, speech, hub);
-        using var webServer = new WebServerService(cfgSvc, watcher, bindings, inputSim, alerts, spansh, copilot, galaxy, galnet);
-
-        try
+        using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
+        var webServer = webScope.Server;
+        var watcher = webScope.Stack.Watcher;
+        Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebSocketIntegrationAsync.");
+        string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? webScope.BaseUrl;
         {
-            await webServer.StartAsync();
-            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebSocketIntegrationAsync.");
-            string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? $"https://127.0.0.1:{port}";
             var wsUri = new UriBuilder(baseUrl)
             {
                 Scheme = baseUrl.StartsWith("https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws",
@@ -260,10 +205,6 @@ internal static partial class Program
             await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", cts.Token);
             await webServer.StopAsync();
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestConcurrencyAndThreadSafetyAsync()
@@ -291,42 +232,21 @@ internal static partial class Program
         Assert(receivedCount == 320, $"Expected 320 concurrent GameEventHub deliveries, got {receivedCount}.");
 
         // 2. Concurrent multi-client WebSocket broadcast stress test (5 simultaneous clients)
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_conc_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-
-        int port;
-        using (var tcp = new TcpListener(IPAddress.Loopback, 0))
-        {
-            tcp.Start();
-            port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-        }
+        using var tempScope = new TempTestDir("conc");
+        string tempDir = tempScope.Path;
 
         var cfgSvc = CreateIsolatedConfig(tempDir);
-        cfgSvc.Current.WebAccessMode = "local";
-        cfgSvc.Current.WebServerPort = port;
         cfgSvc.Current.EnableSpanshSystemData = false;
         cfgSvc.Current.EnableEdsmSync = false;
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        var bindings = new BindingsService(cfgSvc);
-        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
-        using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        using var alerts = new AlertService(cfgSvc, watcher, hub);
-        using var piper = new PiperTtsService();
-        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
-        using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
-        using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
-        using var galnet = new GalnetService();
-        using var galaxy = new GalaxyStatusService();
-        using var copilot = new AiCopilotService(cfgSvc, watcher, bindings, inputSim, spansh, commSync, galnet, galaxy, speech, hub);
-        using var webServer = new WebServerService(cfgSvc, watcher, bindings, inputSim, alerts, spansh, copilot, galaxy, galnet);
-
-        try
+        using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
+        var webServer = webScope.Server;
+        var watcher = webScope.Stack.Watcher;
+        Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestConcurrencyAndThreadSafetyAsync.");
+        string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? webScope.BaseUrl;
         {
-            await webServer.StartAsync();
-            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestConcurrencyAndThreadSafetyAsync.");
-            string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? $"https://127.0.0.1:{port}";
             var wsUri = new UriBuilder(baseUrl) { Scheme = "wss", Path = "/ws" }.Uri;
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -384,53 +304,25 @@ internal static partial class Program
 
             await webServer.StopAsync();
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestWebLanSecurityAndAuthAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_lan_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-
-        int port;
-        using (var tcp = new TcpListener(IPAddress.Loopback, 0))
-        {
-            tcp.Start();
-            port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-        }
-
-        var cfgSvc = CreateIsolatedConfig(tempDir);
-        cfgSvc.Current.WebAccessMode = "code";
-        cfgSvc.Current.WebServerPort = port;
+        using var tempScope = new TempTestDir("lan");
+        var cfgSvc = CreateIsolatedConfig(tempScope.Path);
         cfgSvc.Current.EnableSpanshSystemData = false;
         cfgSvc.Current.EnableEdsmSync = false;
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        var bindings = new BindingsService(cfgSvc);
-        using var inputSim = new InputSimulatorService(bindings, cfgSvc);
-        var hub = new GameEventHub();
-        using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-        using var alerts = new AlertService(cfgSvc, watcher, hub);
-        using var piper = new PiperTtsService();
-        using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
-        using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
-        using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
-        using var galnet = new GalnetService();
-        using var galaxy = new GalaxyStatusService();
-        using var copilot = new AiCopilotService(cfgSvc, watcher, bindings, inputSim, spansh, commSync, galnet, galaxy, speech, hub);
-        using var webServer = new WebServerService(cfgSvc, watcher, bindings, inputSim, alerts, spansh, copilot, galaxy, galnet);
-
-        try
+        using var webScope = await TestWebServerScope.StartAsync(cfgSvc, accessMode: "code");
+        var webServer = webScope.Server;
+        int port = webScope.Port;
+        string baseUrl = webScope.BaseUrl;
+        Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebLanSecurityAndAuthAsync.");
+        string? sessionCode = webServer.SessionCode;
+        Assert(!string.IsNullOrWhiteSpace(sessionCode), "Expected LAN mode to generate a non-empty SessionCode.");
         {
-            await webServer.StartAsync();
-            Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebLanSecurityAndAuthAsync.");
-            string? sessionCode = webServer.SessionCode;
-            Assert(!string.IsNullOrWhiteSpace(sessionCode), "Expected LAN mode to generate a non-empty SessionCode.");
-            string baseUrl = $"https://127.0.0.1:{port}";
 
             var cookieContainer = new CookieContainer();
             using var handler = new HttpClientHandler
@@ -524,10 +416,6 @@ internal static partial class Program
 
             await webServer.StopAsync();
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static void TestCrashSanitizationAndWpfLayoutSmoke()
@@ -545,8 +433,8 @@ internal static partial class Program
         Assert(issueUrl.StartsWith("https://github.com/AlonsoLP/HUDnopy/issues/new?", StringComparison.Ordinal), "Invalid GitHub Issue URL.");
         Assert(!issueUrl.Contains("SUPERSECRET123", StringComparison.Ordinal), "Secret leaked in GitHub Issue URL.");
 
-        string tempZip = Path.Combine(Path.GetTempPath(), $"hudnopy_crash_test_{Guid.NewGuid():N}.zip");
-        try
+        using var zipScope = new TempTestDir("crash");
+        string tempZip = zipScope.Combine("support.zip");
         {
             AppDiagnosticsLogger.ExportSupportBundle(cfg, tempZip, crashReportText: report);
             Assert(File.Exists(tempZip), "Support ZIP was not created.");
@@ -580,14 +468,10 @@ internal static partial class Program
             Assert(!HUDnopy.App.IsCorruptedStateException(stormEx) && HUDnopy.App.IsCorruptedStateException(new OutOfMemoryException()),
                 "Expected App.IsCorruptedStateException to distinguish recoverable exceptions from corrupted process state.");
         }
-        finally
-        {
-            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
-        }
 
         // 2. Real WPF STA layout smoke-test: instantiate MainWindow in an isolated sandbox directory and run Measure/Arrange
-        string smokeTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_wpf_smoke_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(smokeTempDir);
+        using var smokeScope = new TempTestDir("wpf_smoke");
+        string smokeTempDir = smokeScope.Path;
         Exception? wpfError = null;
         var staThread = new Thread(() =>
         {
@@ -706,14 +590,7 @@ internal static partial class Program
         });
         staThread.SetApartmentState(ApartmentState.STA);
         staThread.Start();
-        try
-        {
-            Assert(staThread.Join(TimeSpan.FromSeconds(15)), "WPF STA smoke-test timed out.");
-        }
-        finally
-        {
-            try { Directory.Delete(smokeTempDir, recursive: true); } catch { }
-        }
+        Assert(staThread.Join(TimeSpan.FromSeconds(15)), "WPF STA smoke-test timed out.");
         if (wpfError is not null)
         {
             var inner = wpfError;
@@ -727,10 +604,9 @@ internal static partial class Program
 
     private static async Task TestSecurityAndSafetyHardeningAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_sec38_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        string cfgPath = Path.Combine(tempDir, "config.json");
-        try
+        using var tempScope = new TempTestDir("sec38");
+        string tempDir = tempScope.Path;
+        string cfgPath = tempScope.Combine("config.json");
         {
             // 1. ConfigService DPAPI encryption at rest + transparent reload + corrupt secret recovery
             var cfg = new ConfigService(cfgPath);
@@ -776,7 +652,7 @@ internal static partial class Program
                 new() { Id = "Loop", Name = "Recursive Loop", Steps = "Seq:Macro:Loop" }
             };
             var bindings = new BindingsService(cfg);
-            var inputSim = new InputSimulatorService(bindings, cfg)
+            using var inputSim = new InputSimulatorService(bindings, cfg)
             {
                 IsGameDetected = static () => true
             };
@@ -807,18 +683,13 @@ internal static partial class Program
             Assert(unblockedOk && !stillBlocked && !string.IsNullOrEmpty(newToken),
                 "RegenerateCode() must clear prior IP lockouts and accept the regenerated code.");
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestBlockFControlsInputSecurityConfigAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-blockf-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
+        using var tempScope = new TempTestDir("blockf");
+        string tempDir = tempScope.Path;
 
-        try
         {
             // 1. QrCodeGenerator: ISO/IEC 18004 Copy 1 & Copy 2 format bits across all 8 valid EC-L masks
             bool[,]? qr = QrCodeGenerator.BuildMatrix("https://192.168.1.10:5050/");
@@ -915,7 +786,7 @@ internal static partial class Program
             Assert(!primaryOk && failTok == "ISO_UNMAPPED_KEY" && secondaryOk,
                 "InputSimulatorService must allow clean fallback from unsimulatable Primary Keyboard bind to Secondary.");
 
-            var sim = new InputSimulatorService(bindingsSvc, cfgService) { IsGameDetected = static () => true };
+            using var sim = new InputSimulatorService(bindingsSvc, cfgService) { IsGameDetected = static () => true };
             var (seqOk, _) = await sim.ExecuteActionAsync("Seq:DELAY:20,Macro:CombatPosture,DELAY:20");
             Assert(!seqOk, "ExecuteActionAsync must return failure when zero executable steps run.");
 
@@ -998,7 +869,7 @@ internal static partial class Program
                 "SetWebSettings must permit ports 1024 and 65535 matching AppConfig normalization.");
 
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfgService, sim, hub);
+            using var watcher = new EliteFileWatcherService(cfgService, sim, hub, autoStart: false);
             int alertsChangedCount = 0;
             using (var alertSvc = new AlertService(cfgService, watcher, hub))
             {
@@ -1035,11 +906,6 @@ internal static partial class Program
             Assert(staEx is null, $"SurfaceHsiCompassControl.Update threw on non-finite angles: {staEx}");
 
             TestBlock5ControlsConfigAndCoreHardening(tempDir);
-        }
-        finally
-        {
-            WebHttpsCertificate.DisposeCachedCertificate();
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 
@@ -1195,10 +1061,9 @@ internal static partial class Program
 
     private static async Task TestBlockGWebServerAndPwaHardeningAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_blockg_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
+        using var tempScope = new TempTestDir("blockg");
+        string tempDir = tempScope.Path;
 
-        try
         {
             // 1. WebAccessControl.RevokeTokensForIp: IPv4 / ::ffff: IPv6 isolation & non-matching preservation
             var acl = new WebAccessControl();
@@ -1214,41 +1079,17 @@ internal static partial class Program
             Assert(acl.GetExpiry(tokClientB) is not null, "Unrelated client B token must remain valid.");
 
             // 2. Live WebServerService: headers, q=0 Accept-Encoding, non-object JSON 400, oversized /login 413 & lifecycle idempotency
-            int port;
-            using (var tcp = new TcpListener(IPAddress.Loopback, 0))
-            {
-                tcp.Start();
-                port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-            }
-
-            var cfgSvc = new ConfigService(Path.Combine(tempDir, "config.json"));
-            cfgSvc.Current.JournalFolderPath = tempDir;
-            cfgSvc.Current.CaptureUnhandledEvents = false;
-            cfgSvc.Current.WebAccessMode = "code";
-            cfgSvc.Current.WebServerPort = port;
+            var cfgSvc = CreateIsolatedConfig(tempDir);
             cfgSvc.Current.EnableSpanshSystemData = false;
             cfgSvc.Current.EnableEdsmSync = false;
             cfgSvc.Current.EnableInaraSync = false;
             cfgSvc.Current.EnableEddnUpload = false;
 
-            var bindings = new BindingsService(cfgSvc);
-            var inputSim = new InputSimulatorService(bindings, cfgSvc);
-            var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
-            var alerts = new AlertService(cfgSvc, watcher, hub);
-            using var piper = new PiperTtsService();
-            var speech = new AlertSpeechService(alerts, cfgSvc, piper);
-            using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
-            using var commSync = new CommunitySyncService(cfgSvc, watcher, hub);
-            using var galnet = new GalnetService();
-            using var galaxy = new GalaxyStatusService();
-            using var copilot = new AiCopilotService(cfgSvc, watcher, bindings, inputSim, spansh, commSync, galnet, galaxy, speech, hub);
-            using var webServer = new WebServerService(cfgSvc, watcher, bindings, inputSim, alerts, spansh, copilot, galaxy, galnet);
-
-            await webServer.StartAsync();
+            using var webScope = await TestWebServerScope.StartAsync(cfgSvc, accessMode: "code");
+            var webServer = webScope.Server;
             string? sessionCode = webServer.SessionCode;
             Assert(!string.IsNullOrWhiteSpace(sessionCode), "Expected active SessionCode after StartAsync.");
-            string baseUrl = $"https://127.0.0.1:{port}";
+            string baseUrl = webScope.BaseUrl;
 
             var cookieContainer = new CookieContainer();
             using var handler = new HttpClientHandler
@@ -1352,21 +1193,14 @@ internal static partial class Program
                    allWebJs.Contains("function safeCsvCell(", StringComparison.Ordinal),
                 "Web HUD JS modules must define hardened safeStorage*, markWebWsBlocked, safeHttpsUrl, and safeCsvCell helpers.");
         }
-        finally
-        {
-            WebHttpsCertificate.DisposeCachedCertificate();
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static void TestBlock8MainWindowAndPartialsHardening()
     {
         // 1. CockpitRadioService.SelectStation selects station without starting playback when stopped
-        string radioTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b8_radio_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(radioTempDir);
-        try
+        using var radioScope = new TempTestDir("b8_radio");
         {
-            var radioCfg = new ConfigService(Path.Combine(radioTempDir, "radio-cfg.json"));
+            var radioCfg = new ConfigService(radioScope.Combine("radio-cfg.json"));
             using var radioSvc = new CockpitRadioService(radioCfg);
             bool selected = radioSvc.SelectStation("lave");
             var snap = radioSvc.GetStatus();
@@ -1376,10 +1210,6 @@ internal static partial class Program
                 $"SelectStation must not initiate playback while stopped (IsPlaying={snap.IsPlaying}, SignalState={snap.SignalState}).");
             Assert(!radioSvc.SelectStation(null) && !radioSvc.SelectStation("nonexistent_station_xyz"),
                 "SelectStation must return false for null or unknown station IDs.");
-        }
-        finally
-        {
-            try { Directory.Delete(radioTempDir, recursive: true); } catch { }
         }
 
         // 2. MainWindow.ResolveNextNavWaypoint returns next stop, null at destination (no wrap), and first non-current off-route
@@ -1446,7 +1276,7 @@ internal static partial class Program
 
         // 6. SettingsView.xaml Block 8 zoom tick & Deck preview width contracts
         string repoRoot = FindRepoRoot();
-        string settingsXaml = File.ReadAllText(Path.Combine(repoRoot, "UI", "Views", "SettingsView.xaml"));
+        string settingsXaml = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "Views", "SettingsView.xaml"));
         Assert(settingsXaml.Contains("x:Name=\"SldDesktopFontScale\"", StringComparison.Ordinal) &&
                settingsXaml.Contains("TickFrequency=\"5\"", StringComparison.Ordinal),
             "SettingsView.xaml SldDesktopFontScale must use TickFrequency=\"5\" to match Ctrl+Wheel zoom.");

@@ -158,7 +158,11 @@ internal sealed class AiPromptBuilder
             sb.AppendLine();
             sb.AppendLine("=== MEMORIA DEL COMANDANTE ===");
             foreach (string mem in memorySnapshot)
-                sb.AppendLine($"- {mem}");
+            {
+                string safeMem = AiTextUtilities.StripInternalTags(mem);
+                if (!string.IsNullOrWhiteSpace(safeMem))
+                    sb.AppendLine($"- {safeMem}");
+            }
         }
 
         sb.AppendLine();
@@ -403,7 +407,10 @@ internal sealed class AiPromptBuilder
         if (s.LimpetCount > 0) root["limpets"] = s.LimpetCount;
         if (!string.IsNullOrWhiteSpace(s.SecurityLevel)) root["sec"] = s.SecurityLevel;
         if (!string.IsNullOrWhiteSpace(s.Economy)) root["eco"] = s.Economy;
-        if (!string.IsNullOrWhiteSpace(s.CurrentSystemNote)) root["note"] = s.CurrentSystemNote;
+        string cleanNote = string.IsNullOrWhiteSpace(s.CurrentSystemNote)
+            ? ""
+            : AiTextUtilities.StripInternalTags(s.CurrentSystemNote);
+        if (!string.IsNullOrWhiteSpace(cleanNote)) root["note"] = cleanNote;
 
         if (s.NavRoute.Count > 0)
         {
@@ -424,9 +431,9 @@ internal sealed class AiPromptBuilder
 
         if (s.CurrentTarget is { } t && (!string.IsNullOrWhiteSpace(t.Ship) || !string.IsNullOrWhiteSpace(t.PilotName)))
         {
-            string shd = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value:0}%" : "?";
-            string hull = t.HullHealth.HasValue ? $"{t.HullHealth.Value:0}%" : "?";
-            root["target"] = $"{(string.IsNullOrWhiteSpace(t.Ship) ? "?" : t.Ship)} ({(string.IsNullOrWhiteSpace(t.PilotName) ? "?" : t.PilotName)},{t.LegalStatus},{t.Bounty:N0}CR,S:{shd} H:{hull})";
+            string shd = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value.ToString("0", CultureInfo.InvariantCulture)}%" : "?";
+            string hull = t.HullHealth.HasValue ? $"{t.HullHealth.Value.ToString("0", CultureInfo.InvariantCulture)}%" : "?";
+            root["target"] = $"{(string.IsNullOrWhiteSpace(t.Ship) ? "?" : t.Ship)} ({(string.IsNullOrWhiteSpace(t.PilotName) ? "?" : t.PilotName)},{t.LegalStatus},{t.Bounty.ToString("N0", CultureInfo.InvariantCulture)}CR,S:{shd} H:{hull})";
         }
 
         if (wantMarketCargo)
@@ -518,15 +525,17 @@ internal sealed class AiPromptBuilder
         {
             if (s.Carrier is { } fc)
             {
-                root["carrier"] = new Dictionary<string, object?>
+                var carrierDict = new Dictionary<string, object?>
                 {
                     ["name"] = $"{fc.Name} [{fc.Callsign}]",
                     ["sys"] = fc.System,
                     ["fuel"] = fc.Fuel,
                     ["freeSpace"] = fc.FreeSpace,
-                    ["balance"] = fc.Balance,
-                    ["dest"] = string.IsNullOrWhiteSpace(fc.Destination) ? null : fc.Destination
-                }.Where(static kv => kv.Value is not null).ToDictionary(static kv => kv.Key, static kv => kv.Value);
+                    ["balance"] = fc.Balance
+                };
+                if (!string.IsNullOrWhiteSpace(fc.Destination))
+                    carrierDict["dest"] = fc.Destination;
+                root["carrier"] = carrierDict;
             }
             else
             {
@@ -564,7 +573,7 @@ internal sealed class AiPromptBuilder
 
         if (wantSession)
         {
-            root["session"] = $"net:{s.SessionStats.NetCredits:+#,0;-#,0;0}CR, sys:{s.SessionStats.SystemsVisited}({s.SessionStats.TotalDistanceLy:0.0}LY), scans:{s.SessionStats.BodiesScanned}, exo:{s.SessionStats.OrganicsAnalysed}";
+            root["session"] = $"net:{s.SessionStats.NetCredits.ToString("+#,0;-#,0;0", CultureInfo.InvariantCulture)}CR, sys:{s.SessionStats.SystemsVisited}({s.SessionStats.TotalDistanceLy.ToString("0.0", CultureInfo.InvariantCulture)}LY), scans:{s.SessionStats.BodiesScanned}, exo:{s.SessionStats.OrganicsAnalysed}";
         }
 
         return JsonSerializer.Serialize(root, CompactTelemetryJsonOptions);
@@ -656,12 +665,28 @@ internal sealed class AiPromptBuilder
             chunks.Add(_queryExecutor.QueryExplorationReport("factions", s));
             if (cfg?.EnableSpanshFactionsDump == true)
             {
-                string? mentionedFaction = s.SystemFactions
-                    .FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Name) &&
-                        p.Contains(AiTextUtilities.NormalizeVoiceMatchText(f.Name, null), StringComparison.OrdinalIgnoreCase))?.Name
-                    ?? s.WatchedBgsFactions
-                    .FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.FactionName) &&
-                        p.Contains(AiTextUtilities.NormalizeVoiceMatchText(f.FactionName, null), StringComparison.OrdinalIgnoreCase))?.FactionName;
+                static string? FindMention(string promptText, string? name)
+                {
+                    if (string.IsNullOrWhiteSpace(name))
+                        return null;
+                    string norm = AiTextUtilities.NormalizeVoiceMatchText(name, null);
+                    return norm.Length >= 3 && promptText.Contains(norm, StringComparison.OrdinalIgnoreCase) ? name : null;
+                }
+
+                string? mentionedFaction = null;
+                foreach (var f in s.SystemFactions)
+                {
+                    mentionedFaction = FindMention(p, f.Name);
+                    if (mentionedFaction is not null) break;
+                }
+                if (mentionedFaction is null)
+                {
+                    foreach (var bf in s.WatchedBgsFactions)
+                    {
+                        mentionedFaction = FindMention(p, bf.FactionName);
+                        if (mentionedFaction is not null) break;
+                    }
+                }
                 if (!string.IsNullOrWhiteSpace(mentionedFaction))
                     chunks.Add(_queryExecutor.QuerySpanshFactionReport(mentionedFaction));
             }
@@ -697,23 +722,17 @@ internal sealed class AiPromptBuilder
         {
             chunks.Add(_queryExecutor.QueryFleetReport($"ships:{matchedStoredShip.ShipName}", s));
         }
-        else if (!string.IsNullOrWhiteSpace(s.ShipName))
+        else
         {
-            string normActiveShip = AiTextUtilities.NormalizeVoiceMatchText(s.ShipName, null);
+            string normActiveShip = string.IsNullOrWhiteSpace(s.ShipName)
+                ? ""
+                : AiTextUtilities.NormalizeVoiceMatchText(s.ShipName, null);
             if (normActiveShip.Length >= 3 && p.Contains(normActiveShip, StringComparison.OrdinalIgnoreCase))
                 chunks.Add(_queryExecutor.QueryFleetReport($"ships:{s.ShipName}", s));
             else if (FindMentionedStoredShipFilter(s, p) is { } shipFilter)
                 chunks.Add(_queryExecutor.QueryFleetReport($"ships:{shipFilter}", s));
             else if (AiTextUtilities.ContainsAny(p, "flota", "fleet", "flotte", "флот", "almacenad", "aparcad", "donde tengo", "cuantas naves", "stored", "stocke", "gelagert", "хранил", "armazen", "garaje", "hangar"))
                 chunks.Add(_queryExecutor.QueryFleetReport("ships", s));
-        }
-        else if (FindMentionedStoredShipFilter(s, p) is { } shipFilter)
-        {
-            chunks.Add(_queryExecutor.QueryFleetReport($"ships:{shipFilter}", s));
-        }
-        else if (AiTextUtilities.ContainsAny(p, "flota", "fleet", "flotte", "флот", "almacenad", "aparcad", "donde tengo", "cuantas naves", "stored", "stocke", "gelagert", "хранил", "armazen", "garaje", "hangar"))
-        {
-            chunks.Add(_queryExecutor.QueryFleetReport("ships", s));
         }
         string normCarrierName = string.IsNullOrWhiteSpace(s.Carrier?.Name) ? "" : AiTextUtilities.NormalizeVoiceMatchText(s.Carrier.Name, null);
         bool mentionsCarrier = AiTextUtilities.ContainsAny(p, "portanaves", "carrier", "porte-vaisseau", "flottentrager", "авианосец", "флотоносец", "porta-naves") ||
@@ -805,31 +824,24 @@ internal sealed class AiPromptBuilder
 
         if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
 
-        if (AiTextUtilities.ContainsAny(p,
-            // Config / settings (ES, EN, FR, DE, RU, PT)
-            "ajust", "config", "setting", "param", "reglag", "einstell", "настрой", "параметр",
-            // Factions / BGS watchlist
-            "faccion", "faction", "fraktion", "facao", "фракц", "watchlist", "vigil", "seguimiento", "suivi", "uberwach", "acompanh", "bgs",
-            // Alerts & thresholds
-            "alerta", "alerte", "warnung", "оповещ", "тревог", "umbral", "threshold", "seuil", "schwellenwert", "порог", "limite",
-            "gravedad alta", "high gravity", "gravite", "schwerkraft", "гравитац", "gravidade",
-            "combustible", "fuel", "carburant", "treibstoff", "топлив", "combustivel",
-            "casco critico", "critical hull", "coque", "hulle", "корпус",
-            // Audio, voice, volume, mute, speech rate, radio, DSP, roger beep
-            "whisper", "micro", "voz", "voice", "voix", "stimme", "голос",
-            "volumen", "volume", "lautst", "громк", "sonido", "sound", "son ", "ton ", "som ", "звук", "audio",
-            "silenci", "mute", "muet", "stumm", "mudo", "тиш", "выключ",
-            "velocidad", "rate", "vitesse", "geschwindigkeit", "скорост", "velocidade",
-            "radio", "радио", "maestro", "master", "principal", "haupt", "главн", "мастер",
-            "roger", "pitido", "beep", "bip", "piep", "bipe", "сигнал", "dsp",
-            "hablar", "speak", "parler", "sprechen", "говори", "falar",
-            // UI scale & language
-            "escala", "echelle", "skalier", "масштаб", "fuente", "font", "schrift", "шрифт", "fonte",
-            "idioma", "language", "langue", "sprache", "язык",
-            // Integrations & wake word / hands-free / PTT
-            "integrac", "edsm", "spansh", "ardent", "galpedia", "dssa", "canonn", "discord",
+        bool hasConfigIntent = AiTextUtilities.ContainsAny(p,
+            "ajust", "config", "configur", "setting", "param", "reglag", "einstell", "настрой", "параметр",
+            "umbral", "threshold", "seuil", "schwellenwert", "порог",
+            "whisper", "micro", "volumen", "volume", "lautst", "громк",
+            "silenci", "mute", "muet", "stumm", "mudo", "τιш", "тиш",
+            "dsp", "roger", "pitido", "escala", "echelle", "skalier", "масштаб",
             "palabra clave", "wake word", "mot cle", "aktivierungswort", "ключев", "palavra chave",
-            "push to talk", "ptt", "manos libres", "hands free", "mains libres", "freisprech", "свободные руки", "maos livres"))
+            "push to talk", "ptt", "manos libres", "hands free", "mains libres", "freisprech", "свободные руки", "maos livres");
+        bool hasChangeVerbWithDomain = AiTextUtilities.ContainsAny(p,
+            "cambi", "change", "set ", "activar", "activ", "desactiv", "enable", "disable", "toggle",
+            "subir", "bajar", "propon", "auditar", "audit", "habilit", "deshabilit", "выключ", "включ") &&
+            AiTextUtilities.ContainsAny(p,
+                "alerta", "alerte", "warnung", "оповещ", "тревог",
+                "combustible", "fuel", "carburant", "treibstoff", "топлив", "combustivel",
+                "casco", "hull", "gravedad", "gravity", "radio", "радио", "voz", "voice", "velocidad", "rate",
+                "hablar", "speak", "fuente", "font", "idioma", "language",
+                "integrac", "edsm", "spansh", "ardent", "galpedia", "dssa", "canonn", "discord", "bgs", "eddn", "inara", "capi");
+        if (hasConfigIntent || hasChangeVerbWithDomain)
             chunks.Insert(0, _proposalManager.QueryAppConfigAudit());
 
         if (chunks.Count >= 5) return string.Join("\n", chunks.Take(5));
@@ -844,10 +856,15 @@ internal sealed class AiPromptBuilder
         return string.Join("\n", chunks.Take(5));
     }
 
+    private static readonly List<string> EmptyStringList = new();
+    private static readonly List<(string NormFull, string[] NormTokens)> EmptyEngineerList = new();
+    private static readonly List<(string NormType, string NormDest)> EmptyPassengerList = new();
+    private static readonly List<NormalizedStoredShipEntry> EmptyShipList = new();
+
     private static List<string> GetNormalizedFactions(IReadOnlyList<SystemFactionItem> factions)
     {
         if (factions.Count == 0)
-            return new List<string>(0);
+            return EmptyStringList;
         return FactionsNormCache.GetValue(factions, static list =>
         {
             var res = new List<string>(list.Count);
@@ -866,7 +883,7 @@ internal sealed class AiPromptBuilder
     private static List<(string NormFull, string[] NormTokens)> GetNormalizedEngineers(IReadOnlyList<EngineerProgressItem> engineers)
     {
         if (engineers.Count == 0)
-            return new List<(string, string[])>(0);
+            return EmptyEngineerList;
         return EngineersNormCache.GetValue(engineers, static list =>
         {
             var res = new List<(string, string[])>(list.Count);
@@ -888,7 +905,7 @@ internal sealed class AiPromptBuilder
     private static List<(string NormType, string NormDest)> GetNormalizedPassengers(IReadOnlyList<PassengerItem> passengers)
     {
         if (passengers.Count == 0)
-            return new List<(string, string)>(0);
+            return EmptyPassengerList;
         return PassengersNormCache.GetValue(passengers, static list =>
         {
             var res = new List<(string, string)>(list.Count);
@@ -905,7 +922,7 @@ internal sealed class AiPromptBuilder
     private static List<NormalizedStoredShipEntry> GetNormalizedStoredShips(IReadOnlyList<StoredShipItem> storedShips)
     {
         if (storedShips.Count == 0)
-            return new List<NormalizedStoredShipEntry>(0);
+            return EmptyShipList;
         return StoredShipsNormCache.GetValue(storedShips, static list =>
         {
             var res = new List<NormalizedStoredShipEntry>(list.Count);

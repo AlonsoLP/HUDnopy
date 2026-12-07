@@ -1,0 +1,359 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/SystemHealthMonitorService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Opt-in lightweight monitor for Elite Dangerous process CPU/RAM
+//              and Frontier server latency shown in a discrete HUD mini-strip.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Samples local Elite Dangerous process resource usage (CPU % and memory) and optional
+/// Frontier server latency without blocking UI or telemetry loops.
+/// </summary>
+public sealed class SystemHealthMonitorService : IDisposable
+{
+    private const string FrontierStatusProbeUrl = "https://ed-server-status.orerve.net/health";
+    private static readonly TimeSpan SampleInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MinNetworkProbeInterval = TimeSpan.FromSeconds(15);
+
+    private readonly ConfigService _configService;
+    private readonly Func<CancellationToken, Task<int?>>? _latencyProbeOverride;
+    private readonly HttpClient _http;
+    private readonly object _sync = new();
+
+    private Timer? _timer;
+    private int _disposed;
+    private int _sampling;
+
+    private int _lastPid;
+    private TimeSpan _lastCpuTime;
+    private DateTimeOffset _lastCpuSampleUtc;
+
+    private DateTimeOffset _lastNetworkProbeUtc;
+    private int? _lastLatencyMs;
+
+    private volatile ProcessNetworkHealthSnapshot _current = ProcessNetworkHealthSnapshot.Empty;
+
+    public ProcessNetworkHealthSnapshot Current => _current;
+
+    public event Action<ProcessNetworkHealthSnapshot>? HealthUpdated;
+
+    public SystemHealthMonitorService(
+        ConfigService configService,
+        Func<CancellationToken, Task<int?>>? latencyProbeOverride = null)
+    {
+        _configService = configService;
+        _latencyProbeOverride = latencyProbeOverride;
+        _http = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(4), allowAutoRedirect: false);
+        RefreshConfig();
+    }
+
+    /// <summary>
+    /// Starts or stops the periodic sampler strictly according to AppConfig toggles.
+    /// </summary>
+    public void RefreshConfig()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        bool enabled;
+        bool probeEnabled;
+        lock (ConfigService.StateSyncRoot)
+        {
+            enabled = _configService.Current.EnableHealthMiniStrip;
+            probeEnabled = _configService.Current.EnableFrontierLatencyProbe;
+        }
+
+        ProcessNetworkHealthSnapshot? resetSnap = null;
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            if (!enabled)
+            {
+                _timer?.Dispose();
+                _timer = null;
+                _lastPid = 0;
+                _lastCpuTime = TimeSpan.Zero;
+                _lastCpuSampleUtc = default;
+                _lastLatencyMs = null;
+                _lastNetworkProbeUtc = default;
+                _current = ProcessNetworkHealthSnapshot.Empty;
+                resetSnap = ProcessNetworkHealthSnapshot.Empty;
+            }
+            else
+            {
+                if (!probeEnabled)
+                {
+                    _lastLatencyMs = null;
+                    _lastNetworkProbeUtc = default;
+                }
+                _timer ??= new Timer(OnTimerTick, null, TimeSpan.FromMilliseconds(250), SampleInterval);
+            }
+        }
+
+        if (resetSnap is not null)
+            HealthUpdated?.Invoke(resetSnap);
+    }
+
+    /// <summary>
+    /// Samples Elite Dangerous process metrics and optional Frontier server latency now.
+    /// </summary>
+    public async Task<ProcessNetworkHealthSnapshot> SampleNowAsync(
+        bool forceNetworkProbe = false,
+        CancellationToken ct = default)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return ProcessNetworkHealthSnapshot.Empty;
+
+        bool stripEnabled;
+        bool probeEnabled;
+        lock (ConfigService.StateSyncRoot)
+        {
+            stripEnabled = _configService.Current.EnableHealthMiniStrip;
+            probeEnabled = _configService.Current.EnableFrontierLatencyProbe;
+        }
+
+        if (!stripEnabled && !forceNetworkProbe)
+        {
+            _current = ProcessNetworkHealthSnapshot.Empty;
+            HealthUpdated?.Invoke(ProcessNetworkHealthSnapshot.Empty);
+            return ProcessNetworkHealthSnapshot.Empty;
+        }
+
+        if (Interlocked.Exchange(ref _sampling, 1) != 0)
+            return _current;
+
+        try
+        {
+            var (running, procName, pid, cpuPct, workingSetMb, privateMb) = SampleEliteProcess();
+
+            int? latencyMs = probeEnabled ? _lastLatencyMs : null;
+            if (probeEnabled)
+            {
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                if (forceNetworkProbe || _lastNetworkProbeUtc == default || (now - _lastNetworkProbeUtc) >= MinNetworkProbeInterval)
+                {
+                    latencyMs = await ProbeFrontierLatencyAsync(ct).ConfigureAwait(false);
+                    _lastLatencyMs = latencyMs;
+                    _lastNetworkProbeUtc = now;
+                }
+            }
+
+            string netStatus = ClassifyNetworkStatus(probeEnabled, latencyMs);
+            string summary = FormatSummaryText(running, cpuPct, workingSetMb, probeEnabled, latencyMs);
+            string sampledAt = DateTimeOffset.UtcNow.ToString("HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+
+            var snap = new ProcessNetworkHealthSnapshot(
+                stripEnabled || forceNetworkProbe,
+                probeEnabled,
+                running,
+                procName,
+                pid,
+                Math.Round(cpuPct, 1),
+                Math.Round(workingSetMb, 0),
+                Math.Round(privateMb, 0),
+                latencyMs,
+                probeEnabled ? FrontierStatusProbeUrl : "",
+                netStatus,
+                summary,
+                sampledAt);
+
+            _current = snap;
+            if (Volatile.Read(ref _disposed) == 0)
+                HealthUpdated?.Invoke(snap);
+            return snap;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _sampling, 0);
+        }
+    }
+
+    internal static double ComputeCpuPercent(
+        TimeSpan previousCpu,
+        TimeSpan currentCpu,
+        TimeSpan elapsedWall,
+        int processorCount)
+    {
+        if (processorCount <= 0 || elapsedWall <= TimeSpan.Zero)
+            return 0.0;
+
+        double deltaCpuMs = (currentCpu - previousCpu).TotalMilliseconds;
+        if (!double.IsFinite(deltaCpuMs) || deltaCpuMs <= 0)
+            return 0.0;
+
+        double pct = (deltaCpuMs / (elapsedWall.TotalMilliseconds * processorCount)) * 100.0;
+        return double.IsFinite(pct) ? Math.Clamp(pct, 0.0, 100.0) : 0.0;
+    }
+
+    internal static string ClassifyNetworkStatus(bool probeEnabled, int? latencyMs)
+    {
+        if (!probeEnabled)
+            return "off";
+        if (latencyMs is null)
+            return "offline";
+        if (latencyMs.Value < 120)
+            return "ok";
+        if (latencyMs.Value < 250)
+            return "warn";
+        return "degraded";
+    }
+
+    private (bool Running, string Name, int Pid, double CpuPct, double WorkingSetMb, double PrivateMb) SampleEliteProcess()
+    {
+        Process? matched = null;
+        try
+        {
+            var candidates = Process.GetProcessesByName("EliteDangerous64");
+            if (candidates.Length == 0)
+                candidates = Process.GetProcessesByName("EliteDangerous32");
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (i == 0)
+                    matched = candidates[i];
+                else
+                    candidates[i].Dispose();
+            }
+
+            if (matched is null)
+            {
+                lock (_sync)
+                {
+                    _lastPid = 0;
+                    _lastCpuTime = TimeSpan.Zero;
+                    _lastCpuSampleUtc = default;
+                }
+                return (false, "", 0, 0, 0, 0);
+            }
+
+            matched.Refresh();
+            int pid = matched.Id;
+            string name = matched.ProcessName;
+            TimeSpan cpuTime = matched.TotalProcessorTime;
+            double workingSetMb = matched.WorkingSet64 / (1024.0 * 1024.0);
+            double privateMb = matched.PrivateMemorySize64 / (1024.0 * 1024.0);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+
+            double cpuPct = 0.0;
+            lock (_sync)
+            {
+                if (_lastPid == pid && _lastCpuSampleUtc != default)
+                    cpuPct = ComputeCpuPercent(_lastCpuTime, cpuTime, now - _lastCpuSampleUtc, Environment.ProcessorCount);
+
+                _lastPid = pid;
+                _lastCpuTime = cpuTime;
+                _lastCpuSampleUtc = now;
+            }
+
+            return (true, name, pid, cpuPct, workingSetMb, privateMb);
+        }
+        catch
+        {
+            return (false, "", 0, 0, 0, 0);
+        }
+        finally
+        {
+            matched?.Dispose();
+        }
+    }
+
+    private async Task<int?> ProbeFrontierLatencyAsync(CancellationToken ct)
+    {
+        if (_latencyProbeOverride is not null)
+        {
+            try
+            {
+                return await _latencyProbeOverride(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            using var req = new HttpRequestMessage(HttpMethod.Head, FrontierStatusProbeUrl);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            sw.Stop();
+            return (int)Math.Clamp(sw.ElapsedMilliseconds, 1, 60_000);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.ExternalFailure("SystemHealth", "Frontier latency probe failed", ex);
+            return null;
+        }
+    }
+
+    private static string FormatSummaryText(
+        bool running,
+        double cpuPct,
+        double workingSetMb,
+        bool probeEnabled,
+        int? latencyMs)
+    {
+        string procPart = running
+            ? $"ED {cpuPct.ToString("F1", CultureInfo.InvariantCulture)}% · {(workingSetMb / 1024.0).ToString("F1", CultureInfo.InvariantCulture)} GB"
+            : "ED Offline";
+
+        string netPart = !probeEnabled
+            ? "Ping OFF"
+            : latencyMs.HasValue
+                ? $"{latencyMs.Value} ms"
+                : "Net Down";
+
+        return $"{procPart} · {netPart}";
+    }
+
+    private void OnTimerTick(object? _)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SampleNowAsync(forceNetworkProbe: false).ConfigureAwait(false);
+            }
+            catch { }
+        });
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        lock (_sync)
+        {
+            _timer?.Dispose();
+            _timer = null;
+        }
+        _http.Dispose();
+    }
+}

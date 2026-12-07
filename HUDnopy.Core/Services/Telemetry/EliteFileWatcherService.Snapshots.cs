@@ -12,6 +12,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 
@@ -125,11 +126,13 @@ public partial class EliteFileWatcherService
 
     private void QueueSnapshotPublish(string snapshotName, JsonElement root)
     {
-        SyncPublishedStateSnapshot();
         if (_activeBatch is { } batch)
             (batch.SnapshotUpdates ??= new List<(string, JsonElement)>()).Add((snapshotName, root));
         else
+        {
+            SyncPublishedStateSnapshot();
             InvokeSnapshotFileUpdated(snapshotName, root);
+        }
     }
 
     /// <summary>
@@ -164,16 +167,17 @@ public partial class EliteFileWatcherService
         if (string.Equals(_lastEdsmShipyardLookupKey, key, StringComparison.OrdinalIgnoreCase))
             return;
         _lastEdsmShipyardLookupKey = key;
+        CancellationToken ct = _pollLifetimeToken;
 
         _ = Task.Run(async () =>
         {
             try
             {
-                if (Volatile.Read(ref _disposed) != 0)
+                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
                     return;
 
-                var (snapshot, transientFailure) = await FetchEdsmShipyardInternalAsync(system, station);
-                if (Volatile.Read(ref _disposed) != 0)
+                var (snapshot, transientFailure) = await FetchEdsmShipyardInternalAsync(system, station, ct);
+                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
                     return;
 
                 if (snapshot is null)
@@ -192,8 +196,13 @@ public partial class EliteFileWatcherService
                 PendingDispatchBatch? batch = null;
                 lock (_refreshLock)
                 {
-                    if (Volatile.Read(ref _disposed) != 0)
+                    if (ct.IsCancellationRequested ||
+                        Volatile.Read(ref _disposed) != 0 ||
+                        Volatile.Read(ref _isReplayMode) != 0 ||
+                        !_configService.Current.EnableEdsmSync)
+                    {
                         return;
+                    }
                     if (_engine.TryApplyEdsmShipyardFallback(system, station, snapshot))
                     {
                         batch = new PendingDispatchBatch();
@@ -202,6 +211,10 @@ public partial class EliteFileWatcherService
                 }
                 if (batch is not null)
                     DispatchPendingEvents(batch);
+            }
+            catch (OperationCanceledException)
+            {
+                // Clean shutdown
             }
             catch (Exception ex)
             {
@@ -218,10 +231,13 @@ public partial class EliteFileWatcherService
     /// <summary>
     /// Fetches a station's shipyard catalog from EDSM's public API (shared by Watcher fallback and COVAS AI).
     /// </summary>
-    internal static async Task<ShipyardSnapshot?> FetchEdsmShipyardAsync(string system, string station) =>
-        (await FetchEdsmShipyardInternalAsync(system, station)).Snapshot;
+    internal static async Task<ShipyardSnapshot?> FetchEdsmShipyardAsync(string system, string station, CancellationToken ct = default) =>
+        (await FetchEdsmShipyardInternalAsync(system, station, ct)).Snapshot;
 
-    private static async Task<(ShipyardSnapshot? Snapshot, bool TransientFailure)> FetchEdsmShipyardInternalAsync(string system, string station)
+    private static async Task<(ShipyardSnapshot? Snapshot, bool TransientFailure)> FetchEdsmShipyardInternalAsync(
+        string system,
+        string station,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(system) || string.IsNullOrWhiteSpace(station))
             return (null, false);
@@ -229,11 +245,11 @@ public partial class EliteFileWatcherService
         try
         {
             string url = $"https://www.edsm.net/api-system-v1/stations/shipyard?systemName={Uri.EscapeDataString(system.Trim())}&stationName={Uri.EscapeDataString(station.Trim())}";
-            using var resp = await EdsmShipyardHttp.GetAsync(url);
+            using var resp = await EdsmShipyardHttp.GetAsync(url, ct);
             if (!resp.IsSuccessStatusCode)
                 return (null, (int)resp.StatusCode is >= 500 or 408 or 429);
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, default);
+            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, ct);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
                 !root.TryGetProperty("ships", out var shipsProp) ||

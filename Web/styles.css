@@ -1035,6 +1035,40 @@
     color: var(--hud-muted);
     font-weight: 600;
   }
+  .process-health-strip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 38px;
+    padding: 4px 10px;
+    background: var(--hud-panel-alt);
+    border: 1px solid var(--hud-border);
+    color: var(--hud-secondary);
+    border-radius: 4px;
+    font-family: Consolas, monospace;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .process-health-strip[hidden] {
+    display: none;
+  }
+  .process-health-strip.status-ok {
+    border-color: var(--hud-ok);
+    color: var(--hud-ok);
+  }
+  .process-health-strip.status-warn {
+    border-color: var(--hud-secondary);
+    color: var(--hud-secondary);
+  }
+  .process-health-strip.status-error {
+    border-color: var(--hud-danger);
+    color: var(--hud-danger);
+  }
+  .process-health-strip.status-off {
+    color: var(--hud-muted);
+  }
   .status-issues-pill {
     display: inline-flex;
     align-items: center;
@@ -1588,6 +1622,46 @@
   gap: 6px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.vision-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 700;
+  border: 1px solid var(--hud-border);
+  background: var(--hud-panel-alt);
+  color: var(--hud-text);
+}
+
+.vision-badge-ok {
+  border-color: var(--hud-ok);
+  color: var(--hud-ok);
+}
+
+.vision-badge-warn {
+  border-color: var(--hud-danger);
+  color: var(--hud-danger);
+}
+
+.vision-badge-bgs {
+  border-color: var(--hud-secondary);
+  color: var(--hud-secondary);
+}
+
+[data-a11y-mode="high-contrast"] .hud-card,
+[data-a11y-mode="high-contrast"] .deck-button,
+[data-a11y-mode="high-contrast"] .hud-mini-btn,
+[data-a11y-mode="high-contrast"] select,
+[data-a11y-mode="high-contrast"] input {
+  border: 2px solid var(--hud-accent) !important;
+}
+
+[data-a11y-mode="high-contrast"] :focus-visible {
+  outline: 3px solid var(--hud-secondary) !important;
+  outline-offset: 2px;
 }
 
 @media (max-width: 560px) {

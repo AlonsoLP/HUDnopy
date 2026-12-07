@@ -103,13 +103,10 @@ internal static partial class Program
 
     private static void TestV060CovasProposalsVoiceAndTriggers()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-v060-test-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("v060");
+        string tempDir = tempScope.Path;
         {
-            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
-            cfg.Current.JournalFolderPath = tempDir;
-            cfg.Current.CaptureUnhandledEvents = false;
+            var cfg = CreateIsolatedConfig(tempDir);
             cfg.Current.EnableAiCopilot = true;
             cfg.Current.AiSpeakReplies = false; // Silent in tests
             cfg.Current.AudioMasterVolumePercent = 100;
@@ -212,10 +209,6 @@ internal static partial class Program
             Assert(serverStatus.Contains("UTC", StringComparison.Ordinal),
                 $"QueryServerAndIntegrationsStatus must include UTC reference, got: {serverStatus}");
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestV060DetailPopupAlertsAndWebActionsAsync()
@@ -247,20 +240,12 @@ internal static partial class Program
         Assert(AlertChannelPreferences.NormalizeVisualStyle("toast") == "popup", "NormalizeVisualStyle('toast') must default to 'popup'.");
         Assert(AlertChannelPreferences.NormalizeVisualStyle(null) == "popup", "NormalizeVisualStyle(null) must default to 'popup'.");
 
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-v060-reg-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        int port;
-        using (var tcp = new TcpListener(IPAddress.Loopback, 0))
-        {
-            tcp.Start();
-            port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-        }
+        using var tempScope = new TempTestDir("v060-reg");
+        string tempDir = tempScope.Path;
+        int port = ReserveLoopbackPort();
 
-        try
         {
-            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
-            cfg.Current.JournalFolderPath = tempDir;
-            cfg.Current.CaptureUnhandledEvents = false;
+            var cfg = CreateIsolatedConfig(tempDir);
             cfg.Current.WebAccessMode = "local";
             cfg.Current.WebServerPort = port;
             cfg.Current.EnableSpanshSystemData = false;
@@ -276,7 +261,7 @@ internal static partial class Program
             var bindings = new BindingsService(cfg);
             using var inputSim = new InputSimulatorService(bindings, cfg);
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub);
+            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub, autoStart: false);
             using var alerts = new AlertService(cfg, watcher, hub);
             Assert(cfg.Current.AlertToastDurationSeconds == 15, $"AlertToastDurationSeconds must clamp to 15, got {cfg.Current.AlertToastDurationSeconds}.");
 
@@ -315,7 +300,7 @@ internal static partial class Program
 
             // 4. Loopback HTTP test for /api/ai/config-proposal/{dismiss,apply,apply-all}
             using var piper = new PiperTtsService();
-            var speech = new AlertSpeechService(alerts, cfg, piper);
+            using var speech = new AlertSpeechService(alerts, cfg, piper);
             using var spansh = new SpanshSystemDataService(cfg, watcher);
             using var comm = new CommunitySyncService(cfg, watcher, hub);
             using var galnet = new GalnetService();
@@ -331,8 +316,8 @@ internal static partial class Program
             var queued = ai.GetPendingConfigProposals();
             Assert(queued.Count == 3, $"Expected 3 queued proposals, got {queued.Count}.");
 
-            using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true };
-            using var http = new HttpClient(handler) { BaseAddress = new Uri($"https://localhost:{port}") };
+            using var http = CreateLoopbackHttpClient(TimeSpan.FromSeconds(5));
+            http.BaseAddress = new Uri($"https://localhost:{port}");
             http.DefaultRequestHeaders.Add("Origin", $"https://localhost:{port}");
 
             var resDismiss = await http.PostAsync("/api/ai/config-proposal/dismiss", new StringContent($"{{\"id\":\"{queued[0].Id}\"}}", Encoding.UTF8, "application/json"));
@@ -348,21 +333,14 @@ internal static partial class Program
 
             await server.StopAsync();
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestBlockCCovasHardeningAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-blockc-test-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("blockc");
+        string tempDir = tempScope.Path;
         {
-            var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
-            cfg.Current.JournalFolderPath = tempDir;
-            cfg.Current.CaptureUnhandledEvents = false;
+            var cfg = CreateIsolatedConfig(tempDir);
             cfg.Current.EnableAiCopilot = true;
             cfg.Current.AiSpeakReplies = false;
             cfg.Current.EliteBgsWatchedFactions = "Sirius Corporation, Pilot Syndicate";
@@ -467,17 +445,12 @@ internal static partial class Program
             var (postOk, _) = await ai.AskAsync("dame un resumen tactico completo");
             Assert(!postOk, "AskAsync after Dispose must return cleanly without throwing.");
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestCovasOrchestrationWithStubProviderAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-test-covas3d-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("covas3d");
+        string tempDir = tempScope.Path;
         {
             var cfg = new ConfigService(Path.Combine(tempDir, "config.json"));
             cfg.Current.EnableAiCopilot = true;
@@ -594,7 +567,8 @@ internal static partial class Program
 
             // 5. Direct SentenceStreamSpeaker unit check: decimal preservation + [[ACTION]] strip + [[QUERY]] suppression
             var dummyHub = new GameEventHub();
-            using var fwForSpeech = new EliteFileWatcherService(cfg, new InputSimulatorService(new BindingsService(cfg), cfg), dummyHub);
+            using var speechSim = new InputSimulatorService(new BindingsService(cfg), cfg);
+            using var fwForSpeech = new EliteFileWatcherService(cfg, speechSim, dummyHub, autoStart: false);
             using var alerts = new AlertService(cfg, fwForSpeech, dummyHub);
             using var piper = new PiperTtsService();
             using var speech = new AlertSpeechService(alerts, cfg, piper);
@@ -675,10 +649,6 @@ internal static partial class Program
 
             await TestAiCopilotBlock3HardeningAsync();
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private sealed class PartialCancelStreamContent : HttpContent
@@ -757,9 +727,8 @@ internal static partial class Program
             "<think>hidden chain of thought</think>Engines ready [[SILENCE]] [IGNORE]] [[CALLSIGN:Nova]] [ACTION:BIND|X] [[ACTION:BIND|unclosed");
         Assert(stripped == "Engines ready", $"Expected only 'Engines ready', got '{stripped}'.");
 
-        string dir = Path.Combine(Path.GetTempPath(), "HUDnopy_Block3_" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
-        try
+        using var tempScope = new TempTestDir("block3");
+        string dir = tempScope.Path;
         {
             var cfg = new ConfigService(Path.Combine(dir, "config.json"));
             cfg.Current.EnableAiCopilot = true;
@@ -785,7 +754,8 @@ internal static partial class Program
 
             // 3. SentenceStreamSpeaker <think> + Reset() + unclosed tag suppression
             var dummyHub = new GameEventHub();
-            using var fw = new EliteFileWatcherService(cfg, new InputSimulatorService(new BindingsService(cfg), cfg), dummyHub);
+            using var dummySim = new InputSimulatorService(new BindingsService(cfg), cfg);
+            using var fw = new EliteFileWatcherService(cfg, dummySim, dummyHub, autoStart: false);
             using var alerts = new AlertService(cfg, fw, dummyHub);
             using var piper = new PiperTtsService();
             using var speech = new AlertSpeechService(alerts, cfg, piper);
@@ -923,10 +893,158 @@ internal static partial class Program
                 partialCfg, "System", new List<(string, string)> { ("user", "Status") }, thinkingBudget: 0);
             Assert(pOk && pReply == "Partial Gemini stream preserved.",
                 $"Gemini SSE idle timeout must preserve already-received chunk, got ok={pOk}, reply='{pReply}'.");
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
+
+            // 10. [[ACTION:LOGBOOK_GENERATE]] must not self-deadlock on _askLock
+            string logJournalDir = Path.Combine(dir, "logbook-journals");
+            Directory.CreateDirectory(logJournalDir);
+            string todayIso = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+            await File.WriteAllTextAsync(
+                Path.Combine(logJournalDir, "Journal.2026-12-01T120000.01.log"),
+                $$"""
+                {"timestamp":"{{todayIso}}","event":"Fileheader","part":1,"language":"English/UK","Odyssey":true,"gameversion":"4.0","build":"r1"}
+                {"timestamp":"{{todayIso}}","event":"LoadGame","FID":"F12345","Commander":"Jameson","Ship":"Anaconda"}
+                {"timestamp":"{{todayIso}}","event":"FSDJump","StarSystem":"Shinrarta Dezhra","JumpDist":24.5}
+                """);
+            cfg.Current.JournalFolderPath = logJournalDir;
+            var logbookSvc = new CommanderLogbookService(cfg, fx.Watcher, aiCopilot: fx.Ai, screenshotManager: null, storageDirectoryOverride: Path.Combine(dir, "logbook"));
+            fx.Ai.Logbook = logbookSvc;
+            int logCallIdx = 0;
+            stub.OnText = (_, _, _, _, speaker) =>
+            {
+                logCallIdx++;
+                if (logCallIdx == 1)
+                    return (true, "Compiling logbook. [[ACTION:LOGBOOK_GENERATE|session]]");
+                speaker?.Append("Arrived cleanly in Shinrarta Dezhra.");
+                return (true, "Arrived cleanly in Shinrarta Dezhra.");
+            };
+            var (lbOk, lbReply) = await fx.Ai.AskAsync("create session logbook").WaitAsync(TimeSpan.FromSeconds(5));
+            var lbEntries = logbookSvc.GetEntries();
+            Assert(lbOk && logCallIdx == 2 && lbEntries.Count == 1 && !string.IsNullOrWhiteSpace(lbReply),
+                $"[[ACTION:LOGBOOK_GENERATE]] must complete without _askLock self-deadlock, ok={lbOk}, calls={logCallIdx}, entries={lbEntries.Count}.");
+
+            // 11. SentenceStreamSpeaker edge cases: leading control tags, split [[ACTION:...]] chunk, CALLSIGN, <thinking>, Reset() & symbol-only chunk
+            var edgeOut = new List<string>();
+            var edgeSpeaker = new SentenceStreamSpeaker(speech, "en-GB", speakEnabled: false, s => edgeOut.Add(s));
+            edgeSpeaker.Append("[[IGNORE]]");
+            edgeSpeaker.FlushRemaining();
+            Assert(edgeOut.Count == 0 && !edgeSpeaker.SpokeAnySentence, "Leading [[IGNORE]] must suppress output.");
+
+            edgeSpeaker.Reset();
+            edgeSpeaker.Append("[[SILENCE]] Keep quiet.");
+            edgeSpeaker.FlushRemaining();
+            Assert(edgeOut.Count == 0 && !edgeSpeaker.SpokeAnySentence, "Leading [[SILENCE]] must suppress trailing text.");
+
+            edgeSpeaker.Reset();
+            edgeSpeaker.Append("<thinking>internal</thinking> [[CALLSIGN:Nov-1]] All clear. [[ACTION:BIND|Gear");
+            edgeSpeaker.Append("]] Done.");
+            edgeSpeaker.FlushRemaining();
+            string edgeJoined = string.Concat(edgeOut);
+            Assert(!edgeJoined.Contains("internal", StringComparison.Ordinal) &&
+                   !edgeJoined.Contains("CALLSIGN", StringComparison.Ordinal) &&
+                   !edgeJoined.Contains("ACTION", StringComparison.Ordinal) &&
+                   !edgeJoined.Contains("Gear", StringComparison.Ordinal) &&
+                   edgeJoined.Contains("All clear.", StringComparison.Ordinal) &&
+                   edgeJoined.Contains("Done.", StringComparison.Ordinal),
+                $"SentenceStreamSpeaker failed split/tag/<thinking> sanitization: '{edgeJoined}'.");
+
+            edgeOut.Clear();
+            edgeSpeaker.Reset();
+            edgeSpeaker.Append("...");
+            edgeSpeaker.FlushRemaining();
+            Assert(!edgeSpeaker.SpokeAnySentence, "Symbol-only chunk must not mark SpokeAnySentence=true.");
+
+            // 12. NormalizeTextForSpeech European dot thousands in es-ES without breaking decimal commas
+            string euroEs = AiTextUtilities.NormalizeTextForSpeech("Precio: 1.250.000 CR a 12,5 km", "es-ES");
+            Assert(euroEs.Contains("1250000", StringComparison.Ordinal) && euroEs.Contains("12,5", StringComparison.Ordinal),
+                $"European thousands must normalize cleanly while preserving comma decimals, got '{euroEs}'.");
+
+            // 13. Field notes >8 words with wake word, TOGGLE_INTEGRATION invalid bool, replay event skip, and allowActions:false proposal block
+            var fieldNotesSvc = new FieldNotesService(cfg, fx.Watcher, Path.Combine(dir, "field-notes"));
+            fx.Ai.FieldNotes = fieldNotesSvc;
+            cfg.Current.AiWakeWord = "COVAS";
+            int callsBeforeNote = stub.TextCalls.Count;
+            var (noteOk, noteReply) = await fx.Ai.AskAsync("COVAS, save note: huge canyon and bio signals near crater ridge");
+            var savedNotes = fieldNotesSvc.CurrentSnapshot.Notes;
+            Assert(noteOk && stub.TextCalls.Count == callsBeforeNote &&
+                   savedNotes.Count == 1 &&
+                   savedNotes[0].NoteText.Contains("huge canyon and bio signals near crater ridge", StringComparison.Ordinal),
+                $"Wake-word field note with >8 words/connectors must execute zero-LLM, ok={noteOk}, reply='{noteReply}'.");
+
+            while (fx.Ai.GetPendingConfigProposals().Count > 0)
+                fx.Ai.DismissAllConfigProposals();
+            stub.OnText = (_, _, _, _, _) => (true, "Checked. [[ACTION:TOGGLE_INTEGRATION|edsm|invalid]]");
+            await fx.Ai.AskAsync("toggle edsm invalid");
+            Assert(fx.Ai.GetPendingConfigProposals().Count == 0,
+                "Invalid bool on [[ACTION:TOGGLE_INTEGRATION]] must not enqueue any config proposal.");
+
+            var msgEvents = new List<string>();
+            var dynDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            fx.Ai.CopilotMessageAdded += (src, body) =>
+            {
+                msgEvents.Add($"{src}:{body}");
+                if (src.Contains("Evento", StringComparison.OrdinalIgnoreCase))
+                    dynDone.TrySetResult(true);
+            };
+            cfg.Current.AiDynamicEvents = true;
+            cfg.Current.AiDynamicEventCooldownSeconds = 10;
+            int callsBeforeReplay = stub.TextCalls.Count;
+            fx.Hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow,
+                JsonDocument.Parse("{}").RootElement, IsHistorical: false, IsReplay: true));
+            await Task.Delay(40);
+            Assert(stub.TextCalls.Count == callsBeforeReplay && msgEvents.Count == 0,
+                "Replay journal events must be ignored by AiCopilotService.");
+
+            stub.OnText = (_, _, _, _, _) => (true, "Taking fire! [[PROPOSE_CONFIG|EnableEdsmSync|true|Enable EDSM?]]");
+            fx.Hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow,
+                JsonDocument.Parse("{}").RootElement, IsHistorical: false, IsReplay: false));
+            await dynDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(fx.Ai.GetPendingConfigProposals().Count == 0,
+                "Unsolicited dynamic event (allowActions: false) must not enqueue [[PROPOSE_CONFIG]] proposals.");
+
+            // 14. HttpAiProviderClient OpenAI SSE string error + HTTP 200 JSON error & array content parts
+            int oaiStep = 0;
+            using var oaiClient = new HttpClient(new FakeHttpMessageHandler(_ =>
+            {
+                oaiStep++;
+                if (oaiStep == 1)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("data: {\"error\":\"rate limited\"}\n\n", Encoding.UTF8, "text/event-stream")
+                    };
+                }
+                if (oaiStep == 2)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"error\":{\"message\":\"quota exceeded\"}}", Encoding.UTF8, "application/json")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Part one. \"},{\"type\":\"text\",\"text\":\"Part two.\"}]}}]}",
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }));
+            using var oaiProvider = new HttpAiProviderClient(oaiClient, ownsHttpClient: false);
+            var oaiCfg = new AppConfig
+            {
+                AiActiveProvider = "openai",
+                AiOpenAiApiKey = "sk-test",
+                AiOpenAiModel = "gpt-4o-mini",
+                AiOpenAiEndpoint = "https://api.openai.com/v1"
+            };
+            var oaiMsgs = new List<(string, string)> { ("user", "Status") };
+            var oaiSpeaker = new SentenceStreamSpeaker(speech, "en-GB", speakEnabled: false);
+            var (oaiErr1, oaiMsg1) = await oaiProvider.SendTextRequestAsync(oaiCfg, "Sys", oaiMsgs, 0, oaiSpeaker);
+            var (oaiErr2, oaiMsg2) = await oaiProvider.SendTextRequestAsync(oaiCfg, "Sys", oaiMsgs, 0);
+            var (oaiOk3, oaiMsg3) = await oaiProvider.SendTextRequestAsync(oaiCfg, "Sys", oaiMsgs, 0);
+            Assert(!oaiErr1 && oaiMsg1.Contains("rate limited", StringComparison.OrdinalIgnoreCase) &&
+                   !oaiErr2 && oaiMsg2.Contains("quota exceeded", StringComparison.OrdinalIgnoreCase) &&
+                   oaiOk3 && oaiMsg3 == "Part one. Part two.",
+                $"OpenAI SSE string error / HTTP 200 error / array content failed: 1=({oaiErr1},'{oaiMsg1}'), 2=({oaiErr2},'{oaiMsg2}'), 3=({oaiOk3},'{oaiMsg3}').");
         }
     }
 }

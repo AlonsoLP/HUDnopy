@@ -10,7 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\HUDnopy.Core\HUDnopy.Core.csproj" />
-    <ProjectReference Include="..\HUDnopy.csproj" />
+    <ProjectReference Include="..\HUDnopy.Desktop\HUDnopy.Desktop.csproj" />
   </ItemGroup>
 
 </Project>

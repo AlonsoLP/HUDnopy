@@ -1,0 +1,1106 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        UI/MainWindow/MainWindow.DiagnosticsAndAbout.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Theme presets, fullscreen/hotkeys, unhandled events, diagnostics, support bundles, and About view.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using System.Windows.Documents;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using HUDnopy.Models;
+using HUDnopy.Services;
+using HUDnopy.UI.Controls;
+using WpfBinding = System.Windows.Data.Binding;
+using WpfControl = System.Windows.Controls.Control;
+using HUDnopy.Localization;
+
+namespace HUDnopy;
+
+/// <summary>
+/// Theme presets, fullscreen/hotkeys, unhandled events, diagnostics, support bundles, and About view.
+/// </summary>
+public partial class MainWindow
+{
+    internal void CmbThemePresets_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents) return;
+        if (sv.CmbThemePresets.SelectedItem is ThemePresetOption option)
+        {
+            var preset = option.Preset;
+            _configService.Current.ThemeName = preset.Name;
+            _configService.Current.ThemeAccentHex = preset.AccentHex;
+            _configService.Current.ThemeSecondaryHex = preset.SecondaryHex;
+            bool prevSuppress = _suppressEvents;
+            _suppressEvents = true;
+            try
+            {
+                sv.TxtCustomAccentHex.Text = preset.AccentHex;
+                sv.TxtCustomSecondaryHex.Text = preset.SecondaryHex;
+            }
+            finally
+            {
+                _suppressEvents = prevSuppress;
+            }
+            TrySaveConfig("Theme Preset");
+            _fileWatcher.RefreshState();
+            RenderCockpitSystemCards(_fileWatcher.State);
+        }
+    }
+
+    internal void BtnPickCustomColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        int[] customColors = ConfigService.Presets
+            .Select(preset =>
+            {
+                var mediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(preset.AccentHex);
+                return mediaColor.R | (mediaColor.G << 8) | (mediaColor.B << 16);
+            })
+            .ToArray();
+
+        string currentHex = sv.TxtCustomAccentHex.Text.Trim();
+        if (!currentHex.StartsWith('#'))
+            currentHex = "#" + currentHex;
+
+        System.Windows.Media.Color initialMediaColor;
+        try
+        {
+            initialMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(currentHex);
+        }
+        catch
+        {
+            string fallbackHex = ConfigService.NormalizeHex6(_configService.Current.ThemeAccentHex) ?? "#FF7100";
+            try
+            {
+                initialMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(fallbackHex);
+            }
+            catch
+            {
+                initialMediaColor = System.Windows.Media.Color.FromRgb(255, 113, 0);
+            }
+        }
+
+        if (!NativeColorDialog.TryPickColor(this, initialMediaColor, customColors, out var chosenColor))
+            return;
+
+        string selectedHex = $"#{chosenColor.R:X2}{chosenColor.G:X2}{chosenColor.B:X2}";
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try { sv.TxtCustomAccentHex.Text = selectedHex; }
+        finally { _suppressEvents = prevSuppress; }
+        ApplyCustomAccentHex(selectedHex, sv.TxtCustomSecondaryHex.Text);
+    }
+
+    internal void BtnPickSecondaryColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        string currentHex = sv.TxtCustomSecondaryHex.Text.Trim();
+        if (!currentHex.StartsWith('#'))
+            currentHex = "#" + currentHex;
+        System.Windows.Media.Color initialMediaColor = System.Windows.Media.Color.FromRgb(255, 179, 0);
+        try
+        {
+            initialMediaColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(currentHex);
+        }
+        catch
+        {
+        }
+        if (!NativeColorDialog.TryPickColor(this, initialMediaColor, null, out var chosenColor))
+            return;
+
+        string selectedHex = $"#{chosenColor.R:X2}{chosenColor.G:X2}{chosenColor.B:X2}";
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try { sv.TxtCustomSecondaryHex.Text = selectedHex; }
+        finally { _suppressEvents = prevSuppress; }
+        ApplyCustomAccentHex(sv.TxtCustomAccentHex.Text, selectedHex);
+    }
+
+    internal void BtnImportGameHudTheme_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        bool ok = GameHudThemeImportService.TryImportGameTheme(out string primary, out string secondary, out string sourceLabel);
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
+        string message = ok
+            ? string.Format(st["themeImportedStatus"], primary, secondary, sourceLabel)
+            : $"⚠ {(string.IsNullOrWhiteSpace(sourceLabel) ? st["themeImportNotFound"] : sourceLabel)}";
+        SetStatusBarMessage(message);
+        if (!ok || string.IsNullOrWhiteSpace(primary))
+            return;
+
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            sv.TxtCustomAccentHex.Text = primary;
+            sv.TxtCustomSecondaryHex.Text = secondary;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
+        ApplyCustomAccentHex(primary, secondary);
+    }
+
+    internal void BtnApplyGameHudTheme_Click(object sender, RoutedEventArgs e)
+    {
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
+        if (GameHudThemeImportService.IsEdhmInstalled())
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                st["applyGameHudEdhmWarning"],
+                st["applyGameHudConfirmTitle"],
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+        }
+
+        string accent = _configService.Current.ThemeAccentHex;
+        bool ok = GameHudThemeImportService.TryApplyThemeToGameXml(accent, out string msg, out _);
+        SetStatusBarMessage(ok ? $"✓ {msg} · {st["applyGameHudRestartNotice"]}" : $"⚠ {msg}");
+    }
+
+    internal void BtnRestoreGameHudTheme_Click(object sender, RoutedEventArgs e)
+    {
+        var st = SettingsTranslations.ForLanguage(_uiLanguage);
+        bool ok = GameHudThemeImportService.TryRestoreGameXmlBackup(out string msg);
+        SetStatusBarMessage(ok ? $"✓ {msg} · {st["applyGameHudRestartNotice"]}" : $"⚠ {msg}");
+    }
+
+    internal void BtnToggleSystemMap_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.SystemMapControl is null || ViewNavigation.BtnToggleSystemMap is null)
+            return;
+        bool visible = ViewNavigation.SystemMapControl.Visibility == Visibility.Visible;
+        ViewNavigation.SystemMapControl.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        string label = FlightTranslations.ForLanguage(_uiLanguage)["systemMapBtn"];
+        ViewNavigation.BtnToggleSystemMap.Content = visible ? $"{label}  ▾" : $"{label}  ▴";
+    }
+
+    internal void BtnSystemMapMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.SystemMapControl is null || ViewNavigation.BtnSystemMapMode is null)
+            return;
+        bool nextOrrery = !ViewNavigation.SystemMapControl.IsOrreryMode;
+        ViewNavigation.SystemMapControl.SetDisplayMode(nextOrrery);
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        ViewNavigation.BtnSystemMapMode.Content = fl[nextOrrery ? "systemMapModeSchematic" : "systemMapModeOrrery"];
+    }
+
+    internal void BtnSystemMapFilter_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.SystemMapControl is null || sender is not System.Windows.Controls.Button { Tag: string filterKey })
+            return;
+        ViewNavigation.SystemMapControl.SetFilter(filterKey);
+    }
+
+    private void OnSystemMapBodySelected(ExplorationBodyItem body)
+    {
+        if (ViewNavigation.GridExplorationBodies is null)
+            return;
+        var list = ViewNavigation.GridExplorationBodies.Items.OfType<ExplorationBodyView>().ToList();
+        int idx = list.FindIndex(r =>
+            ReferenceEquals(r.Body, body) ||
+            (!string.IsNullOrEmpty(body.Id) && r.Body.Id == body.Id) ||
+            string.Equals(r.Body.BodyName, body.BodyName, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            var match = list[idx];
+            ViewNavigation.GridExplorationBodies.SelectedItem = match;
+            ShowDataGridRowDetailOverlay(ViewNavigation.GridExplorationBodies, match, idx);
+        }
+    }
+
+    internal void ChkEnableAutoUpdateCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.ChkEnableAutoUpdateCheck is null)
+            return;
+        _configService.Current.EnableAutoUpdateCheck = sv.ChkEnableAutoUpdateCheck.IsChecked == true;
+        TrySaveConfig("Auto Update Check");
+    }
+
+    internal async void BtnCheckUpdates_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Check Updates", () => CheckForUpdatesInBackgroundAsync(manualTrigger: true));
+
+    private int _checkingUpdates;
+    private int _downloadingUpdate;
+    private UpdateCheckResult? _pendingUpdateResult;
+
+    private void ApplyPendingUpdateReleaseUi(HUDnopy.UI.Views.SettingsView sv)
+    {
+        if (_pendingUpdateResult is { Success: true } result)
+        {
+            if (sv.BtnOpenLatestRelease is not null)
+            {
+                if (result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+                {
+                    sv.BtnOpenLatestRelease.Tag = result.ReleaseUrl;
+                    sv.BtnOpenLatestRelease.Content = $"⬇ {result.LatestVersion}";
+                    sv.BtnOpenLatestRelease.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    sv.BtnOpenLatestRelease.Visibility = Visibility.Collapsed;
+                }
+            }
+
+            if (sv.BtnDownloadAndInstallUpdate is not null)
+            {
+                sv.BtnDownloadAndInstallUpdate.Visibility =
+                    result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.InstallerDownloadUrl)
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
+            }
+
+            if (sv.BorderUpdateReleaseNotes is not null &&
+                sv.TxtUpdateReleaseHeader is not null &&
+                sv.TxtUpdateNotesStatus is not null &&
+                sv.TxtUpdateReleaseNotes is not null)
+            {
+                bool showNotes = result.UpdateAvailable || !string.IsNullOrWhiteSpace(result.ReleaseNotes);
+                sv.BorderUpdateReleaseNotes.Visibility = showNotes ? Visibility.Visible : Visibility.Collapsed;
+                sv.TxtUpdateReleaseHeader.Text = $"{result.ReleaseName} ({result.PublishedAtUtc})";
+                sv.TxtUpdateNotesStatus.Text = string.IsNullOrWhiteSpace(result.InstallerAssetName)
+                    ? result.Message
+                    : $"{result.Message} · {result.InstallerAssetName} ({result.InstallerSizeBytes / (1024.0 * 1024.0):F1} MB)";
+                sv.TxtUpdateReleaseNotes.Text = string.IsNullOrWhiteSpace(result.ReleaseNotes)
+                    ? result.Message
+                    : result.ReleaseNotes;
+            }
+        }
+        else
+        {
+            if (sv.BtnOpenLatestRelease is not null)
+                sv.BtnOpenLatestRelease.Visibility = Visibility.Collapsed;
+            if (sv.BtnDownloadAndInstallUpdate is not null)
+                sv.BtnDownloadAndInstallUpdate.Visibility = Visibility.Collapsed;
+            if (sv.BorderUpdateReleaseNotes is not null)
+                sv.BorderUpdateReleaseNotes.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    public async Task CheckForUpdatesInBackgroundAsync(bool manualTrigger = false)
+    {
+        if (Interlocked.Exchange(ref _checkingUpdates, 1) != 0)
+            return;
+        if (_settingsView?.BtnCheckUpdates is { } checkBtnPre && manualTrigger)
+            checkBtnPre.IsEnabled = false;
+        if (manualTrigger)
+            SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["checkingUpdatesStatus"]);
+
+        try
+        {
+            var result = await UpdateCheckService.CheckLatestReleaseAsync();
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            _pendingUpdateResult = result.Success ? result : null;
+            if (_settingsView is { } sv)
+                ApplyPendingUpdateReleaseUi(sv);
+
+            if (result.UpdateAvailable && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+            {
+                SetStatusBarMessage($"⬆ {result.Message}");
+            }
+            else if (manualTrigger)
+            {
+                SetStatusBarMessage(result.Success ? $"✓ {result.Message}" : $"⚠ {result.Message}");
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _checkingUpdates, 0);
+            if (_settingsView?.BtnCheckUpdates is { } checkBtnPost && manualTrigger)
+                checkBtnPost.IsEnabled = true;
+        }
+    }
+
+    internal async void BtnDownloadAndInstallUpdate_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Download & Install Update", async () =>
+        {
+            if (_pendingUpdateResult is not { UpdateAvailable: true } release ||
+                string.IsNullOrWhiteSpace(release.InstallerDownloadUrl))
+            {
+                SetStatusBarMessage("⚠ No verified installer asset available for this release.");
+                return;
+            }
+
+            if (Interlocked.Exchange(ref _downloadingUpdate, 1) != 0)
+                return;
+
+            var sv = _settingsView;
+            if (sv?.BtnDownloadAndInstallUpdate is { } btn) btn.IsEnabled = false;
+            if (sv?.PbUpdateDownload is { } pb)
+            {
+                pb.Value = 0;
+                pb.Visibility = Visibility.Visible;
+            }
+            if (sv?.TxtUpdateNotesStatus is { } statusTxt)
+                statusTxt.Text = $"Downloading {release.InstallerAssetName}...";
+
+            try
+            {
+                string updatesDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "HUDnopy",
+                    "Updates");
+                var progress = new Progress<double>(pct =>
+                {
+                    if (sv?.PbUpdateDownload is { } bar)
+                        bar.Value = Math.Clamp(pct * 100.0, 0.0, 100.0);
+                });
+
+                var dl = await UpdateCheckService.DownloadInstallerAsync(release, updatesDir, progress);
+                if (!dl.Success)
+                {
+                    SetStatusBarMessage($"⚠ {dl.Message}");
+                    if (sv?.TxtUpdateNotesStatus is { } stErr)
+                        stErr.Text = dl.Message;
+                    return;
+                }
+
+                if (sv?.TxtUpdateNotesStatus is { } stOk)
+                    stOk.Text = $"{dl.Message} · SHA-256: {dl.Sha256[..16]}…";
+                SetStatusBarMessage($"✓ {dl.Message}");
+
+                var answer = MessageBox.Show(
+                    this,
+                    $"Installer verified and ready:\n{Path.GetFileName(dl.LocalFilePath)}\nSHA-256: {dl.Sha256}\n\nLaunch installer now and close HUDnopy?",
+                    "HUDnopy Auto-Updater",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+
+                if (answer == MessageBoxResult.Yes)
+                {
+                    var (launched, launchMsg) = UpdateCheckService.LaunchDownloadedInstaller(dl.LocalFilePath, updatesDir);
+                    if (!launched)
+                    {
+                        SetStatusBarMessage($"⚠ {launchMsg}");
+                        return;
+                    }
+
+                    _isExplicitExit = true;
+                    Close();
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _downloadingUpdate, 0);
+                if (sv?.BtnDownloadAndInstallUpdate is { } btnPost) btnPost.IsEnabled = true;
+            }
+        });
+
+    internal void BtnRunFirstRunWizard_Click(object sender, RoutedEventArgs e) =>
+        RunUi("First-Run Wizard", () =>
+        {
+            var wizard = new HUDnopy.UI.FirstRunWizardWindow(_configService, this, _webServer);
+            if (wizard.ShowDialog() == true)
+                RefreshAfterWizard();
+        }, showModalOnError: true);
+
+    public void RefreshAfterWizard()
+    {
+        _configService.ApplyThemeToApplication();
+        _uiLanguage = _configService.Current.InterfaceLanguage;
+        LoadConfigToUi();
+        ApplyAllLocalizedLabels();
+        _bindingsService.ReloadBindings();
+        _fileWatcher.RefreshState();
+        ObserveBackgroundTask("Wizard Web HUD Sync", SyncWebServerAfterWizardAsync());
+    }
+
+    private async Task SyncWebServerAfterWizardAsync()
+    {
+        try
+        {
+            if (_configService.Current.AutoStartWebServer && !_webServer.IsRunning)
+                await _webServer.StartAsync();
+            else if (!_configService.Current.AutoStartWebServer && _webServer.IsRunning)
+                await _webServer.StopAsync();
+            else if (_webServer.IsRunning)
+                await _webServer.BroadcastStateAsync();
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Wizard.WebHUD", $"Failed to sync Web HUD state after wizard: {ex.Message}");
+        }
+        finally
+        {
+            RefreshWebServerUi();
+        }
+    }
+
+    internal void TxtCustomThemeColor_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || _configService is null || sv.TxtCustomAccentHex is null || sv.TxtCustomSecondaryHex is null)
+            return;
+
+        string? primary = NormalizeCompleteHex(sv.TxtCustomAccentHex.Text);
+        if (primary is null)
+            return;
+
+        string rawSec = sv.TxtCustomSecondaryHex.Text.Trim();
+        string? secondary = string.IsNullOrEmpty(rawSec) ? null : NormalizeCompleteHex(rawSec);
+        if (!string.IsNullOrEmpty(rawSec) && secondary is null)
+            return;
+
+        if (string.Equals(_configService.Current.ThemeAccentHex, primary, StringComparison.OrdinalIgnoreCase) &&
+            (secondary is null || string.Equals(_configService.Current.ThemeSecondaryHex, secondary, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        ApplyCustomAccentHex(primary, secondary);
+    }
+
+    private static string? NormalizeCompleteHex(string raw) => ConfigService.NormalizeHex6(raw);
+
+    internal void BtnOpenExternalUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: string rawUrl })
+            return;
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+            return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("UI.ExternalUrl", $"Failed to open external URL '{uri.AbsoluteUri}': {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+    }
+
+    private void ApplyCustomAccentHex(string rawHex, string? rawSecondaryHex = null)
+    {
+        if (_settingsView is not { } sv) return;
+        string hex = rawHex.Trim();
+        if (!hex.StartsWith("#", StringComparison.Ordinal))
+            hex = "#" + hex;
+        try
+        {
+            var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
+            hex = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+            var matchedPreset = ConfigService.Presets.FirstOrDefault(p =>
+                string.Equals(p.AccentHex, hex, StringComparison.OrdinalIgnoreCase));
+
+            string secondaryHex = matchedPreset?.SecondaryHex ?? hex;
+            if (!string.IsNullOrWhiteSpace(rawSecondaryHex))
+            {
+                string sec = rawSecondaryHex.Trim();
+                if (!sec.StartsWith("#", StringComparison.Ordinal))
+                    sec = "#" + sec;
+                var secColor = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(sec);
+                secondaryHex = $"#{secColor.R:X2}{secColor.G:X2}{secColor.B:X2}";
+            }
+
+            bool prevSuppress = _suppressEvents;
+            _suppressEvents = true;
+            try
+            {
+                if (!string.Equals(sv.TxtCustomAccentHex.Text, hex, StringComparison.Ordinal))
+                    sv.TxtCustomAccentHex.Text = hex;
+                if (!string.Equals(sv.TxtCustomSecondaryHex.Text, secondaryHex, StringComparison.Ordinal))
+                    sv.TxtCustomSecondaryHex.Text = secondaryHex;
+            }
+            finally
+            {
+                _suppressEvents = prevSuppress;
+            }
+
+            bool exactPreset = matchedPreset is not null &&
+                string.Equals(matchedPreset.SecondaryHex, secondaryHex, StringComparison.OrdinalIgnoreCase);
+            _configService.Current.ThemeName = exactPreset ? matchedPreset!.Name : "Personalizado";
+            _configService.Current.ThemeAccentHex = hex;
+            _configService.Current.ThemeSecondaryHex = secondaryHex;
+            UpdateThemePresetOptions();
+            TrySaveConfig("Custom Theme Color");
+            _fileWatcher.RefreshState();
+            RenderCockpitSystemCards(_fileWatcher.State);
+            SetStatusBarMessage(string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["colorChanged"], hex));
+        }
+        catch (Exception ex)
+        {
+            var text = SettingsTranslations.ForLanguage(_uiLanguage);
+            AppDiagnosticsLogger.Warn("Theme", $"Invalid custom theme color '{rawHex}': {ex.Message}");
+            SetStatusBarMessage($"⚠ {text["invalidColor"]}: {text["invalidColorMessage"]}");
+        }
+    }
+
+    private void BtnToggleFullscreen_Click(object sender, RoutedEventArgs e)
+    {
+        ToggleFullscreen();
+    }
+
+    private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (RowDetailOverlay?.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Key.Escape)
+            {
+                CloseRowDetailOverlay();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key is Key.Left or Key.Up)
+            {
+                StepRowDetail(-1);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key is Key.Right or Key.Down)
+            {
+                StepRowDetail(1);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (e.Key != Key.F11)
+            return;
+
+        e.Handled = true;
+        ToggleFullscreen();
+    }
+
+    private void ToggleFullscreen()
+    {
+        if (!_isFullscreen)
+        {
+            _windowedBounds = WindowState == WindowState.Normal
+                ? new Rect(Left, Top, Width, Height)
+                : RestoreBounds;
+            _windowedState = WindowState;
+            _windowedStyle = WindowStyle;
+            _windowedResizeMode = ResizeMode;
+
+            WindowState = WindowState.Normal;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            WindowState = WindowState.Maximized;
+            _isFullscreen = true;
+            BtnToggleFullscreen.SetResourceReference(BackgroundProperty, "HudAccentBrush");
+            BtnToggleFullscreen.SetResourceReference(ForegroundProperty, "HudBgBrush");
+            BtnToggleFullscreen.ToolTip = SettingsTranslations.ForLanguage(_uiLanguage)["windowed"];
+            return;
+        }
+
+        WindowState = WindowState.Normal;
+        WindowStyle = _windowedStyle;
+        ResizeMode = _windowedResizeMode;
+        Left = _windowedBounds.Left;
+        Top = _windowedBounds.Top;
+        Width = _windowedBounds.Width;
+        Height = _windowedBounds.Height;
+        WindowState = _windowedState;
+        _isFullscreen = false;
+        BtnToggleFullscreen.SetResourceReference(BackgroundProperty, "HudPanelAltBrush");
+        BtnToggleFullscreen.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        BtnToggleFullscreen.ToolTip = SettingsTranslations.ForLanguage(_uiLanguage)["fullscreen"];
+    }
+
+    private void RefreshUnhandledMessagesUi()
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.GridUnhandledEvents is null || sv.TxtUnhandledStatus is null)
+            return;
+
+        bool grouped = sv.ChkGroupUnhandledEvents?.IsChecked != false;
+        var (items, distinctCount, totalCount) = _fileWatcher.GetUnhandledMessagesSnapshot(grouped);
+        string query = sv.TxtUnhandledSearch?.Text.Trim() ?? "";
+        IReadOnlyList<UnhandledGameMessageItem> filtered = string.IsNullOrEmpty(query)
+            ? items
+            : items.Where(item =>
+                item.EventType.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                item.Source.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                item.RawJson.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToList();
+
+        sv.GridUnhandledEvents.ItemsSource = filtered;
+        var text = SettingsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+        sv.TxtUnhandledStatus.Text = distinctCount == 0
+            ? text["unhandledEmpty"]
+            : string.Format(culture, text["unhandledStatus"], distinctCount, totalCount, filtered.Count);
+        if (sv.LblExpDiagUnhandled is not null)
+            sv.LblExpDiagUnhandled.Text = $"{text["diagnosticsTitle"]} ({distinctCount})";
+    }
+
+    internal async void ChkCaptureUnhandledEvents_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Capture Unhandled Events", async () =>
+        {
+            if (_settingsView is not { } sv) return;
+            if (_suppressEvents)
+                return;
+
+            bool enabled = sv.ChkCaptureUnhandledEvents.IsChecked == true;
+            _configService.Current.CaptureUnhandledEvents = enabled;
+            TrySaveConfig("Capture Unhandled Events");
+            if (enabled)
+            {
+                await Task.Run(() => _fileWatcher.ScanCurrentFolderForUnhandledMessages(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+            }
+            RefreshUnhandledMessagesUi();
+        });
+
+    internal void ChkWriteUnhandledEventsFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents)
+            return;
+
+        bool enabled = sv.ChkWriteUnhandledEventsFile.IsChecked == true;
+        _configService.Current.WriteUnhandledEventsToFile = enabled;
+        TrySaveConfig("Write Unhandled Events File");
+        if (enabled)
+            _fileWatcher.SaveUnhandledEventsToFile();
+    }
+
+    internal void ChkGroupUnhandledEvents_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents)
+            return;
+
+        _configService.Current.GroupUnhandledEvents = sv.ChkGroupUnhandledEvents.IsChecked == true;
+        TrySaveConfig("Group Unhandled Events");
+        RefreshUnhandledMessagesUi();
+    }
+
+    internal void TxtUnhandledSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.BtnClearUnhandledSearch is not null)
+            sv.BtnClearUnhandledSearch.Visibility = string.IsNullOrEmpty(sv.TxtUnhandledSearch?.Text) ? Visibility.Collapsed : Visibility.Visible;
+        DebounceSearch(RefreshUnhandledMessagesUi);
+    }
+
+    internal void BtnClearUnhandledSearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtUnhandledSearch is null)
+            return;
+        sv.TxtUnhandledSearch.Text = string.Empty;
+        sv.TxtUnhandledSearch.Focus();
+    }
+
+    internal async void BtnScanUnhandledFiles_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Scan Unhandled Events", async () =>
+        {
+            var scanBtn = (_settingsView?.BtnScanUnhandledFiles) ?? sender as System.Windows.Controls.Button;
+            if (scanBtn is not null)
+                scanBtn.IsEnabled = false;
+            try
+            {
+                int count = await Task.Run(() => _fileWatcher.ScanCurrentFolderForUnhandledMessages(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                RefreshUnhandledMessagesUi();
+                SetStatusBarMessage(string.Format(
+                    UiCulture,
+                    SettingsTranslations.ForLanguage(_uiLanguage)["unhandledScanned"],
+                    count));
+            }
+            finally
+            {
+                if (scanBtn is not null)
+                    scanBtn.IsEnabled = true;
+            }
+        });
+
+    internal void BtnCopyUnhandledJson_Click(object sender, RoutedEventArgs e)
+    {
+        CopySelectedOrAllUnhandledJson();
+    }
+
+    internal void GridUnhandledEvents_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.GridUnhandledEvents.SelectedItem is UnhandledGameMessageItem)
+            CopySelectedOrAllUnhandledJson();
+    }
+
+    private void CopySelectedOrAllUnhandledJson()
+    {
+        if (_settingsView is not { } sv) return;
+        var text = SettingsTranslations.ForLanguage(_uiLanguage);
+        string payload;
+        if (sv.GridUnhandledEvents.SelectedItem is UnhandledGameMessageItem selected)
+        {
+            payload = selected.RawJson;
+        }
+        else if (sv.GridUnhandledEvents.ItemsSource is IEnumerable<UnhandledGameMessageItem> visible)
+        {
+            payload = string.Join(Environment.NewLine, visible.Select(static item => item.RawJson));
+        }
+        else
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(payload))
+            return;
+
+        if (TrySetClipboardText(payload))
+            SetStatusBarMessage(text["unhandledCopied"]);
+        else
+            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], "Clipboard busy")}");
+    }
+
+    internal void BtnOpenUnhandledFile_Click(object sender, RoutedEventArgs e)
+    {
+        _fileWatcher.SaveUnhandledEventsToFile();
+        string path = _fileWatcher.UnhandledEventsFilePath;
+        if (!File.Exists(path))
+            return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = path,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("UnhandledEvents", $"Failed to open unhandled events file: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+    }
+
+    internal void BtnOpenLogsFolder_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Open Logs Folder", () =>
+        {
+            string dir = AppDiagnosticsLogger.LogsDirectory;
+            Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = dir,
+                UseShellExecute = true
+            });
+        });
+
+    internal async void BtnExportSupportBundle_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Export Support Bundle", async () =>
+        {
+            var exportBtn = (_settingsView?.BtnExportSupportBundle) ?? sender as System.Windows.Controls.Button;
+            if (exportBtn is not null)
+                exportBtn.IsEnabled = false;
+            try
+            {
+                string zipPath = await Task.Run(() => AppDiagnosticsLogger.ExportSupportBundle(_configService.Current), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{zipPath}\"",
+                    UseShellExecute = true
+                });
+                SetStatusBarMessage($"✓ 📦 {Path.GetFileName(zipPath)}");
+            }
+            finally
+            {
+                if (exportBtn is not null)
+                    exportBtn.IsEnabled = true;
+            }
+        });
+
+    internal void BtnClearUnhandledEvents_Click(object sender, RoutedEventArgs e)
+    {
+        _fileWatcher.ClearUnhandledMessages();
+        RefreshUnhandledMessagesUi();
+        SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["unhandledCleared"]);
+    }
+
+    private void RefreshDiagnosticIssuesUi()
+    {
+        var issues = AppDiagnosticsLogger.GetRecentIssuesSnapshot();
+        int totalOccurrences = issues.Sum(static i => Math.Max(1, i.Occurrences));
+
+        if (BtnStatusBarIssuesPill is not null)
+        {
+            if (issues.Count == 0)
+            {
+                BtnStatusBarIssuesPill.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                bool hasError = issues.Any(static i => string.Equals(i.Level, "ERROR", StringComparison.OrdinalIgnoreCase));
+                string brushKey = hasError ? "HudDangerBrush" : "HudSecondaryBrush";
+                BtnStatusBarIssuesPill.SetResourceReference(BorderBrushProperty, brushKey);
+                BtnStatusBarIssuesPill.SetResourceReference(ForegroundProperty, brushKey);
+                BtnStatusBarIssuesPill.Content = totalOccurrences > issues.Count
+                    ? $"🐛 {issues.Count} ({totalOccurrences})"
+                    : $"🐛 {issues.Count}";
+                BtnStatusBarIssuesPill.ToolTip = $"{issues[0].Level} [{issues[0].Category}]: {issues[0].Message}";
+                BtnStatusBarIssuesPill.Visibility = Visibility.Visible;
+            }
+        }
+
+        if (_settingsView is not { } sv)
+            return;
+
+        sv.GridDiagnosticIssues.ItemsSource = issues;
+        var diagText = SettingsTranslations.ForLanguage(_uiLanguage);
+        sv.LblExpDiagIssues.Text = $"{diagText["diagIssuesTitle"]} ({issues.Count})";
+        sv.TxtDiagnosticIssuesStatus.Text = issues.Count == 0
+            ? "✓ 0 incidencias registradas en esta sesión."
+            : $"⚠ {issues.Count} incidencia(s) única(s) ({totalOccurrences} total) en esta sesión (doble clic para copiar).";
+        RefreshDiagSystemSummary();
+    }
+
+    internal void BtnCopyDiagnosticIssue_Click(object sender, RoutedEventArgs e) =>
+        CopySelectedOrLastDiagnosticIssue();
+
+    internal void GridDiagnosticIssues_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.GridDiagnosticIssues?.SelectedItem is DiagnosticIssueEntry)
+            CopySelectedOrLastDiagnosticIssue();
+    }
+
+    private void CopySelectedOrLastDiagnosticIssue()
+    {
+        if (_settingsView is not { } sv) return;
+        var entry = sv.GridDiagnosticIssues?.SelectedItem as DiagnosticIssueEntry
+                    ?? AppDiagnosticsLogger.GetRecentIssuesSnapshot().FirstOrDefault();
+        if (entry is null)
+            return;
+
+        string payload = $"[{entry.TimestampUtc}] [{entry.Level}] {entry.Category}: {entry.Message}";
+        if (!string.IsNullOrWhiteSpace(entry.Details))
+            payload += Environment.NewLine + entry.Details;
+
+        try
+        {
+            System.Windows.Clipboard.SetText(payload);
+            SetStatusBarMessage("✓ Incidencia copiada al portapapeles.");
+        }
+        catch (System.Runtime.InteropServices.ExternalException ex)
+        {
+            var text = SettingsTranslations.ForLanguage(_uiLanguage);
+            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
+        }
+    }
+
+    private string BuildDiagnosticEnvironmentSummary()
+    {
+        var cfg = _configService.Current;
+        var state = _fileWatcher.State;
+        return string.Join(Environment.NewLine,
+            $"HUDnopy {HttpClientHeaderDefaults.ProductVersion} · .NET {Environment.Version} · {Environment.OSVersion}",
+            $"Lang: {_uiLanguage} · Scale: {Math.Round(_desktopFontScale * 100):0}% · GameDetected: {state.IsGameDetected}",
+            $"WebHUD: {(_webServer.IsRunning ? "ON" : "OFF")} ({cfg.WebAccessMode}:{cfg.WebServerPort}) · AI: {(cfg.EnableAiCopilot ? cfg.AiActiveProvider : "OFF")}",
+            $"Logs: {AppDiagnosticsLogger.SanitizeText(AppDiagnosticsLogger.LogsDirectory)}");
+    }
+
+    private void RefreshDiagSystemSummary()
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtDiagSystemSummary is not null)
+            sv.TxtDiagSystemSummary.Text = BuildDiagnosticEnvironmentSummary();
+    }
+
+    internal void BtnCopyDiagEnvSummary_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText(BuildDiagnosticEnvironmentSummary());
+            SetStatusBarMessage("✓ Resumen del entorno copiado al portapapeles.");
+        }
+        catch (System.Runtime.InteropServices.ExternalException ex)
+        {
+            var text = SettingsTranslations.ForLanguage(_uiLanguage);
+            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
+        }
+    }
+
+    internal void BtnReportLastError_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView?.GridDiagnosticIssues.SelectedItem is DiagnosticIssueEntry selected)
+        {
+            var ex = selected.ExceptionObject ?? new InvalidOperationException($"[{selected.Level}] {selected.Category}: {selected.Message}\n\n{selected.Details}");
+            App.ShowExceptionDialog(ex, selected.Category, _configService.Current, isFatal: false);
+            return;
+        }
+
+        var (lastEx, source) = AppDiagnosticsLogger.GetLastReportableException();
+        App.ShowExceptionDialog(lastEx, source, _configService.Current, isFatal: false);
+    }
+
+    internal void BtnClearDiagnosticIssues_Click(object sender, RoutedEventArgs e)
+    {
+        AppDiagnosticsLogger.ClearRecentIssues();
+        RefreshDiagnosticIssuesUi();
+        SetStatusBarMessage("✓ Registro de incidencias recientes limpiado.");
+    }
+
+    // =========================================================================
+    // Settings -> About (Holographic Hero, Low-CPU 24 FPS Animations & Accordions)
+    // =========================================================================
+
+    private System.Windows.Media.Animation.Storyboard? _aboutOrbitalStoryboard;
+    private bool _aboutOrbitalRunning;
+
+    private void RefreshAboutRuntimeInfo()
+    {
+        if (_settingsView is not { } sv) return;
+        if (sv.TxtAboutRuntime is not null)
+            sv.TxtAboutRuntime.Text = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+        if (sv.TxtAboutOs is not null)
+            sv.TxtAboutOs.Text = $"{System.Runtime.InteropServices.RuntimeInformation.OSDescription} ({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})";
+        if (sv.TxtAboutFontScale is not null)
+            sv.TxtAboutFontScale.Text = $"{_configService.Current.DesktopFontScalePercent}%";
+        if (sv.TxtAboutConfigPath is not null)
+            sv.TxtAboutConfigPath.Text = AppDiagnosticsLogger.SanitizeText(Path.Combine(AppContext.BaseDirectory, "config.json"));
+    }
+
+    internal void ConfigAboutSection_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        bool visible = sv.ConfigAboutSection?.IsVisible == true;
+        if (visible)
+        {
+            RefreshAboutRuntimeInfo();
+            UpdateAboutVisualEffectsState(playEntrance: true);
+        }
+        else
+        {
+            StopAboutOrbitalAnimation();
+        }
+    }
+
+    internal void ChkAboutVisualEffects_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv) return;
+        if (_suppressEvents || sv.ChkAboutVisualEffects is null)
+            return;
+        _configService.Current.EnableUiVisualEffects = sv.ChkAboutVisualEffects.IsChecked == true;
+        TrySaveConfig("Visual Effects Toggle");
+        UpdateAboutVisualEffectsState(playEntrance: false);
+    }
+
+    private void UpdateAboutVisualEffectsState(bool playEntrance)
+    {
+        if (_settingsView is not { } sv) return;
+        bool enabled = _configService.Current.EnableUiVisualEffects && sv.ConfigAboutSection?.IsVisible == true;
+        if (!enabled)
+        {
+            StopAboutOrbitalAnimation();
+            return;
+        }
+
+        if (_aboutOrbitalStoryboard is null &&
+            sv.AboutOuterRingRotate is not null &&
+            sv.AboutInnerRingRotate is not null &&
+            sv.AboutPulseHalo is not null)
+        {
+            var sb = new System.Windows.Media.Animation.Storyboard
+            {
+                RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever
+            };
+            System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(sb, 24);
+
+            var outerAnim = new System.Windows.Media.Animation.DoubleAnimation(0, 360, TimeSpan.FromSeconds(28));
+            System.Windows.Media.Animation.Storyboard.SetTarget(outerAnim, sv.AboutOuterRing);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(outerAnim,
+                new PropertyPath("(UIElement.RenderTransform).(RotateTransform.Angle)"));
+            sb.Children.Add(outerAnim);
+
+            var innerAnim = new System.Windows.Media.Animation.DoubleAnimation(360, 0, TimeSpan.FromSeconds(42));
+            System.Windows.Media.Animation.Storyboard.SetTarget(innerAnim, sv.AboutInnerRing);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(innerAnim,
+                new PropertyPath("(UIElement.RenderTransform).(RotateTransform.Angle)"));
+            sb.Children.Add(innerAnim);
+
+            var haloAnim = new System.Windows.Media.Animation.DoubleAnimation(0.28, 0.58, TimeSpan.FromSeconds(3.6))
+            {
+                AutoReverse = true,
+                EasingFunction = new System.Windows.Media.Animation.SineEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut }
+            };
+            System.Windows.Media.Animation.Storyboard.SetTarget(haloAnim, sv.AboutPulseHalo);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(haloAnim, new PropertyPath(UIElement.OpacityProperty));
+            sb.Children.Add(haloAnim);
+
+            _aboutOrbitalStoryboard = sb;
+        }
+
+        if (_aboutOrbitalStoryboard is not null && !_aboutOrbitalRunning)
+        {
+            _aboutOrbitalStoryboard.Begin(this, isControllable: true);
+            _aboutOrbitalRunning = true;
+        }
+
+        if (playEntrance && sv.ConfigAboutSection is not null && sv.AboutEntranceTransform is not null)
+        {
+            var fade = new System.Windows.Media.Animation.DoubleAnimation(0.75, 1.0, TimeSpan.FromMilliseconds(180));
+            System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(fade, 30);
+            sv.ConfigAboutSection.BeginAnimation(UIElement.OpacityProperty, fade);
+
+            var slide = new System.Windows.Media.Animation.DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(180))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(slide, 30);
+            sv.AboutEntranceTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+        }
+    }
+
+    private void StopAboutOrbitalAnimation()
+    {
+        if (_settingsView is not { } sv) return;
+        if (_aboutOrbitalStoryboard is not null && _aboutOrbitalRunning)
+        {
+            _aboutOrbitalStoryboard.Stop(this);
+            _aboutOrbitalRunning = false;
+        }
+        if (sv.AboutOuterRingRotate is not null) sv.AboutOuterRingRotate.Angle = 0;
+        if (sv.AboutInnerRingRotate is not null) sv.AboutInnerRingRotate.Angle = 0;
+        if (sv.AboutPulseHalo is not null) sv.AboutPulseHalo.Opacity = 0.45;
+    }
+
+    internal void BtnAboutCopyEnv_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string info =
+                $"HUDnopy v{HttpClientHeaderDefaults.ProductVersion} ({HttpClientHeaderDefaults.License})\n" +
+                $"Runtime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}\n" +
+                $"OS: {System.Runtime.InteropServices.RuntimeInformation.OSDescription} ({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})\n" +
+                $"Language: {_uiLanguage} | UI Scale: {_configService.Current.DesktopFontScalePercent}%";
+            System.Windows.Clipboard.SetText(info);
+            SetStatusBarMessage("✓ System info copied to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("About", $"Failed to copy environment info: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+    }
+
+}

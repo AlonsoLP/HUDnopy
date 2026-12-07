@@ -46,7 +46,7 @@ jobs:
             Write-Host "Checking ES module syntax: $($_.FullName)"
             Get-Content -Raw $_.FullName | node --input-type=module --check
           }
-          foreach ($classicJs in @('Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
+          foreach ($classicJs in @('Web/obs-overlay.js', 'Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
             Write-Host "Checking JS syntax: $classicJs"
             node --check $classicJs
           }

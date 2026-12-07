@@ -11,9 +11,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Text;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,6 +29,23 @@ internal sealed class InaraSyncClient
 {
     private const string InaraEndpoint = "https://inara.cz/inapi/v1/";
     private const int MaxQueueSize = 250;
+    private static readonly TimeSpan ManualUploadCooldown = TimeSpan.FromSeconds(35);
+    private static readonly TimeSpan ProfileFetchCooldown = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan CgFetchCooldown = TimeSpan.FromSeconds(60);
+
+    private static readonly (string Prop, string InaraName)[] InaraRankMappings =
+    [
+        ("Combat", "combat"), ("Trade", "trade"), ("Explore", "explore"),
+        ("Soldier", "soldier"), ("Exobiologist", "exobiologist"),
+        ("Empire", "empire"), ("Federation", "federation"), ("CQC", "cqc")
+    ];
+
+    private static readonly (string Prop, string MajorName)[] InaraReputationMappings =
+    [
+        ("Empire", "empire"), ("Federation", "federation"), ("Alliance", "alliance"), ("Independent", "independent")
+    ];
+
+    private static readonly string[] MaterialCategories = ["Raw", "Manufactured", "Encoded"];
 
     private sealed record QueuedInaraEntry(
         Dictionary<string, object> Event,
@@ -40,11 +57,13 @@ internal sealed class InaraSyncClient
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly Func<bool> _isDisposed;
     private readonly Func<CancellationToken> _getLifetimeToken;
-    private readonly Action<string, bool> _reportStatus;
+    private readonly Action<string> _reportStatus;
     private readonly Lock _stateLock = new();
     private readonly List<QueuedInaraEntry> _queue = new();
 
     private long _lastFlushTicks;
+    private long _lastProfileFetchTicks;
+    private long _lastCgFetchTicks;
     private long _cooldownUntilTicks;
     private string _lastMaterialsFingerprint = "";
     private string _lastLoadoutFingerprint = "";
@@ -60,7 +79,7 @@ internal sealed class InaraSyncClient
         EliteFileWatcherService fileWatcher,
         Func<bool> isDisposed,
         Func<CancellationToken> getLifetimeToken,
-        Action<string, bool> reportStatus)
+        Action<string> reportStatus)
     {
         _httpClient = httpClient;
         _configService = configService;
@@ -72,11 +91,47 @@ internal sealed class InaraSyncClient
 
     public int UploadedCount { get { lock (_stateLock) return _uploadedCount; } }
 
+    public int GetUploadCooldownRemainingSeconds() =>
+        HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
+            Interlocked.Read(ref _lastFlushTicks),
+            ManualUploadCooldown,
+            Interlocked.Read(ref _cooldownUntilTicks));
+
+    public int GetProfileCooldownRemainingSeconds() =>
+        HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
+            Interlocked.Read(ref _lastProfileFetchTicks),
+            ProfileFetchCooldown,
+            Interlocked.Read(ref _cooldownUntilTicks));
+
+    public int GetCgCooldownRemainingSeconds() =>
+        HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
+            Interlocked.Read(ref _lastCgFetchTicks),
+            CgFetchCooldown,
+            Interlocked.Read(ref _cooldownUntilTicks));
+
     public bool TryClaimStartupLoad() =>
         Interlocked.CompareExchange(ref _startupLoaded, 1, 0) == 0;
 
     public void ResetStartupLoad() =>
         Interlocked.Exchange(ref _startupLoaded, 0);
+
+    public void ResetForCommanderSwitch()
+    {
+        lock (_stateLock)
+        {
+            _queue.Clear();
+            _lastMaterialsFingerprint = "";
+            _lastLoadoutFingerprint = "";
+            _stagedMaterialsFingerprint = "";
+            _stagedLoadoutFingerprint = "";
+        }
+        Interlocked.Exchange(ref _startupLoaded, 0);
+        Interlocked.Exchange(ref _consecutiveFailures, 0);
+        Interlocked.Exchange(ref _lastFlushTicks, 0);
+        Interlocked.Exchange(ref _lastProfileFetchTicks, 0);
+        Interlocked.Exchange(ref _lastCgFetchTicks, 0);
+        Interlocked.Exchange(ref _cooldownUntilTicks, 0);
+    }
 
     public static string BuildDeepLink(string kind, string target)
     {
@@ -117,8 +172,9 @@ internal sealed class InaraSyncClient
         if (!cfg.EnableInaraSync)
             return (false, null, "Inara integration is disabled.");
 
-        if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
-            return (false, null, "Inara rate-limit cooldown active.");
+        int waitSeconds = GetProfileCooldownRemainingSeconds();
+        if (waitSeconds > 0)
+            return (false, null, $"Inara: espera {waitSeconds} s antes de consultar el perfil.");
 
         string activeCmdr = CommunitySyncHelpers.CleanCommanderName(cfg.InaraCommanderName, _fileWatcher.State.CommanderName);
         string targetCmdr = !string.IsNullOrWhiteSpace(commanderName)
@@ -152,10 +208,12 @@ internal sealed class InaraSyncClient
 
         try
         {
+            Interlocked.Exchange(ref _lastProfileFetchTicks, DateTimeOffset.UtcNow.UtcTicks);
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _getLifetimeToken());
             CancellationToken effectiveCt = linkedCts.Token;
 
-            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             using var resp = await _httpClient.PostHeadersReadAsync(InaraEndpoint, content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
@@ -171,7 +229,7 @@ internal sealed class InaraSyncClient
             if (TryReadInaraStatusFailure(doc.RootElement, out int headerStatus, out string statusErr))
             {
                 if (headerStatus == 429)
-                    Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
                 return (false, null, statusErr);
             }
 
@@ -188,7 +246,7 @@ internal sealed class InaraSyncClient
             if (ev0Status is not (200 or 202 or 204))
             {
                 if (ev0Status == 429)
-                    Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
                 return (false, null, GetStr(ev0, "eventStatusText") ?? $"Inara eventStatus {ev0Status}");
             }
 
@@ -213,8 +271,9 @@ internal sealed class InaraSyncClient
                 FetchedAtUtc = DateTimeOffset.UtcNow
             };
 
-            string currentActiveCmdr = CommunitySyncHelpers.CleanCommanderName(_fileWatcher.State.CommanderName, cfg.InaraCommanderName);
-            if (string.IsNullOrWhiteSpace(commanderName) ||
+            string currentActiveCmdr = CommunitySyncHelpers.CleanCommanderName(_configService.Current.InaraCommanderName, _fileWatcher.State.CommanderName);
+            if (!_isDisposed() &&
+                _configService.Current.EnableInaraSync &&
                 string.Equals(targetCmdr, currentActiveCmdr, StringComparison.OrdinalIgnoreCase))
             {
                 _fileWatcher.ApplyCapiEnrichment(state => state.InaraProfile = profile);
@@ -248,8 +307,9 @@ internal sealed class InaraSyncClient
         if (!cfg.EnableInaraSync)
             return (false, new List<CommunityGoalItem>(), "Inara integration is disabled.");
 
-        if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
-            return (false, new List<CommunityGoalItem>(), "Inara rate-limit cooldown active.");
+        int waitSeconds = GetCgCooldownRemainingSeconds();
+        if (waitSeconds > 0)
+            return (false, new List<CommunityGoalItem>(), $"Inara: espera {waitSeconds} s antes de consultar los CGs.");
 
         string cmdr = CommunitySyncHelpers.CleanCommanderName(cfg.InaraCommanderName, _fileWatcher.State.CommanderName);
         string apiKey = string.IsNullOrWhiteSpace(cfg.InaraApiKey) ? "anonymous" : cfg.InaraApiKey.Trim();
@@ -277,10 +337,12 @@ internal sealed class InaraSyncClient
 
         try
         {
+            Interlocked.Exchange(ref _lastCgFetchTicks, DateTimeOffset.UtcNow.UtcTicks);
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _getLifetimeToken());
             CancellationToken effectiveCt = linkedCts.Token;
 
-            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             using var resp = await _httpClient.PostHeadersReadAsync(InaraEndpoint, content, effectiveCt).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
@@ -296,7 +358,7 @@ internal sealed class InaraSyncClient
             if (TryReadInaraStatusFailure(doc.RootElement, out int headerStatus, out string statusErr))
             {
                 if (headerStatus == 429)
-                    Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
                 return (false, new List<CommunityGoalItem>(), statusErr);
             }
 
@@ -311,7 +373,7 @@ internal sealed class InaraSyncClient
                 if (ev0Status is not (200 or 202 or 204))
                 {
                     if (ev0Status == 429)
-                        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
+                        CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
                     return (false, new List<CommunityGoalItem>(), GetStr(ev0, "eventStatusText") ?? $"Inara CG eventStatus {ev0Status}");
                 }
 
@@ -343,7 +405,7 @@ internal sealed class InaraSyncClient
                 }
             }
 
-            if (goals.Count > 0)
+            if (goals.Count > 0 && !_isDisposed() && _configService.Current.EnableInaraSync)
                 _fileWatcher.MergeCommunityGoals(goals, isAuthoritative: false);
 
             return (true, goals, $"Inara CGs: {goals.Count}");
@@ -372,35 +434,52 @@ internal sealed class InaraSyncClient
         if (mapped.Count == 0)
             return;
 
+        var prepared = new List<QueuedInaraEntry>(mapped.Count);
+        foreach (var ev in mapped)
+        {
+            string name = ev["eventName"] as string ?? "";
+            if (name == "setCommanderInventoryMaterials")
+            {
+                string fp = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(ev["eventData"])));
+                prepared.Add(new QueuedInaraEntry(ev, MaterialsFingerprint: fp));
+            }
+            else if (name == "setCommanderShipLoadout")
+            {
+                string fp = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(ev["eventData"])));
+                prepared.Add(new QueuedInaraEntry(ev, LoadoutFingerprint: fp));
+            }
+            else
+            {
+                prepared.Add(new QueuedInaraEntry(ev));
+            }
+        }
+
         lock (_stateLock)
         {
             // Commit dirty-tracking fingerprints only after confirmed upload; stage here for in-queue deduplication.
             string effectiveMatsFp = !string.IsNullOrEmpty(_stagedMaterialsFingerprint) ? _stagedMaterialsFingerprint : _lastMaterialsFingerprint;
             string effectiveLoadoutFp = !string.IsNullOrEmpty(_stagedLoadoutFingerprint) ? _stagedLoadoutFingerprint : _lastLoadoutFingerprint;
 
-            var filtered = new List<QueuedInaraEntry>(mapped.Count);
-            foreach (var ev in mapped)
+            var filtered = new List<QueuedInaraEntry>(prepared.Count);
+            foreach (var entry in prepared)
             {
-                string name = ev["eventName"] as string ?? "";
-                if (name == "setCommanderInventoryMaterials")
+                if (!string.IsNullOrEmpty(entry.MaterialsFingerprint))
                 {
-                    string fp = JsonSerializer.Serialize(ev["eventData"]);
-                    if (fp == effectiveMatsFp) continue;
-                    _stagedMaterialsFingerprint = fp;
-                    effectiveMatsFp = fp;
-                    filtered.Add(new QueuedInaraEntry(ev, MaterialsFingerprint: fp));
+                    if (entry.MaterialsFingerprint == effectiveMatsFp) continue;
+                    _stagedMaterialsFingerprint = entry.MaterialsFingerprint;
+                    effectiveMatsFp = entry.MaterialsFingerprint;
+                    filtered.Add(entry);
                 }
-                else if (name == "setCommanderShipLoadout")
+                else if (!string.IsNullOrEmpty(entry.LoadoutFingerprint))
                 {
-                    string fp = JsonSerializer.Serialize(ev["eventData"]);
-                    if (fp == effectiveLoadoutFp) continue;
-                    _stagedLoadoutFingerprint = fp;
-                    effectiveLoadoutFp = fp;
-                    filtered.Add(new QueuedInaraEntry(ev, LoadoutFingerprint: fp));
+                    if (entry.LoadoutFingerprint == effectiveLoadoutFp) continue;
+                    _stagedLoadoutFingerprint = entry.LoadoutFingerprint;
+                    effectiveLoadoutFp = entry.LoadoutFingerprint;
+                    filtered.Add(entry);
                 }
                 else
                 {
-                    filtered.Add(new QueuedInaraEntry(ev));
+                    filtered.Add(entry);
                 }
             }
 
@@ -408,8 +487,7 @@ internal sealed class InaraSyncClient
                 return;
 
             _queue.AddRange(filtered);
-            if (_queue.Count > MaxQueueSize)
-                _queue.RemoveRange(0, _queue.Count - MaxQueueSize);
+            TrimQueueLocked();
         }
     }
 
@@ -442,7 +520,7 @@ internal sealed class InaraSyncClient
         }
     }
 
-    public async Task<string?> FlushQueueAsync(AppConfig cfg, ShipState state, bool force, CancellationToken ct)
+    public async Task<string?> FlushQueueAsync(AppConfig cfg, ShipState state, CancellationToken ct, bool allowDuringDispose = false)
     {
         if (!cfg.EnableInaraSync || string.IsNullOrWhiteSpace(cfg.InaraApiKey) ||
             state.IsLegacyGalaxy || CommunitySyncHelpers.IsBetaVersion(state))
@@ -452,7 +530,7 @@ internal sealed class InaraSyncClient
         if (Interlocked.Read(ref _cooldownUntilTicks) > nowTicks)
             return null;
 
-        if (!force && nowTicks - Interlocked.Read(ref _lastFlushTicks) < TimeSpan.FromSeconds(32).Ticks)
+        if (!allowDuringDispose && nowTicks - Interlocked.Read(ref _lastFlushTicks) < ManualUploadCooldown.Ticks)
             return null;
 
         string cmdr = CommunitySyncHelpers.CleanCommanderName(cfg.InaraCommanderName, state.CommanderName);
@@ -467,8 +545,6 @@ internal sealed class InaraSyncClient
             batch = new List<QueuedInaraEntry>(_queue);
             _queue.Clear();
         }
-
-        Interlocked.Exchange(ref _lastFlushTicks, nowTicks);
 
         try
         {
@@ -485,9 +561,11 @@ internal sealed class InaraSyncClient
                 events = batch.Select(static e => e.Event).ToList()
             };
 
-            string json = JsonSerializer.Serialize(payload);
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+            using var content = new ByteArrayContent(jsonBytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             using var resp = await _httpClient.PostHeadersReadAsync(InaraEndpoint, content, ct).ConfigureAwait(false);
+            Interlocked.Exchange(ref _lastFlushTicks, DateTimeOffset.UtcNow.UtcTicks);
             if (!resp.IsSuccessStatusCode)
             {
                 int code = (int)resp.StatusCode;
@@ -513,7 +591,7 @@ internal sealed class InaraSyncClient
             {
                 if (headerStatus == 429)
                 {
-                    Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
+                    CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
                     RequeueBatch(batch);
                 }
                 else if (headerStatus >= 500)
@@ -525,7 +603,7 @@ internal sealed class InaraSyncClient
                 {
                     // Sticky cooldown on auth/header errors (e.g. HTTP 200 + eventStatus 400 invalid API key)
                     if (headerStatus == 400)
-                        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddMinutes(5).UtcTicks);
+                        CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddMinutes(5).UtcTicks);
                     ResetStagedFingerprints(batch);
                 }
                 return $"Inara: {statusText}";
@@ -551,6 +629,12 @@ internal sealed class InaraSyncClient
                     }
                     else
                     {
+                        if (evStatus == 429)
+                            CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(45).UtcTicks);
+                        else if (evStatus >= 500)
+                            ApplyBackoffCooldown();
+                        string evName = batch[idx].Event.TryGetValue("eventName", out object? nObj) ? nObj as string ?? "" : "";
+                        AppDiagnosticsLogger.Warn("CommunitySync.Inara", $"Inara rejected event '{evName}' with eventStatus {evStatus}: {GetStr(evResp, "eventStatusText") ?? ""}");
                         ClearStagedFingerprintIfMatches(batch[idx]);
                     }
                     idx++;
@@ -572,11 +656,11 @@ internal sealed class InaraSyncClient
             {
                 lock (_stateLock)
                     _uploadedCount += acceptedCount;
-                _reportStatus($"Inara OK ({acceptedCount} ev · {DateTime.Now:HH:mm:ss})", true);
+                _reportStatus($"Inara OK ({acceptedCount} ev · {DateTime.Now:HH:mm:ss})");
                 return $"Inara OK ({acceptedCount} ev)";
             }
 
-            _reportStatus($"Inara rechazó {batch.Count} ev", false);
+            _reportStatus($"Inara rechazó {batch.Count} ev");
             return $"Inara: rechazados ({batch.Count} ev)";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -655,7 +739,7 @@ internal sealed class InaraSyncClient
     {
         int failures = Interlocked.Increment(ref _consecutiveFailures);
         int delaySeconds = Math.Min(180, 10 << Math.Min(failures - 1, 4));
-        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(delaySeconds).UtcTicks);
+        CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(delaySeconds).UtcTicks);
     }
 
     private void RequeueBatch(List<QueuedInaraEntry> batch)
@@ -663,12 +747,34 @@ internal sealed class InaraSyncClient
         lock (_stateLock)
         {
             _queue.InsertRange(0, batch);
-            if (_queue.Count > MaxQueueSize)
-                _queue.RemoveRange(0, _queue.Count - MaxQueueSize);
+            TrimQueueLocked();
         }
     }
 
-    private static double[]? TryReadFiniteStarPos(JsonElement data, ShipState fallbackState)
+    private void TrimQueueLocked()
+    {
+        int excess = _queue.Count - MaxQueueSize;
+        if (excess <= 0)
+            return;
+
+        for (int i = 0; i < excess; i++)
+        {
+            var evicted = _queue[i];
+            if (!string.IsNullOrEmpty(evicted.MaterialsFingerprint) &&
+                _stagedMaterialsFingerprint == evicted.MaterialsFingerprint)
+            {
+                _stagedMaterialsFingerprint = "";
+            }
+            if (!string.IsNullOrEmpty(evicted.LoadoutFingerprint) &&
+                _stagedLoadoutFingerprint == evicted.LoadoutFingerprint)
+            {
+                _stagedLoadoutFingerprint = "";
+            }
+        }
+        _queue.RemoveRange(0, excess);
+    }
+
+    private static double[]? TryReadFiniteStarPos(JsonElement data, string eventSystem, ShipState fallbackState)
     {
         if (data.ValueKind == JsonValueKind.Object &&
             data.TryGetProperty("StarPos", out var arr) &&
@@ -690,7 +796,11 @@ internal sealed class InaraSyncClient
             if (valid)
                 return coords;
         }
-        return fallbackState.StarPos is { Length: 3 } sp && sp.All(double.IsFinite) ? sp : null;
+        return string.Equals(eventSystem, fallbackState.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
+               fallbackState.StarPos is { Length: 3 } sp &&
+               sp.All(double.IsFinite)
+            ? sp
+            : null;
     }
 
     private static List<Dictionary<string, object>> MapJournalToInaraEvents(GameJournalEvent gameEvent, ShipState state)
@@ -719,7 +829,7 @@ internal sealed class InaraSyncClient
                     if (HttpClientHeaderDefaults.IsValidSystemName(sys))
                     {
                         var ev = new Dictionary<string, object> { ["starsystemName"] = sys };
-                        if (TryReadFiniteStarPos(data, state) is { } sp) ev["starsystemCoords"] = sp;
+                        if (TryReadFiniteStarPos(data, sys, state) is { } sp) ev["starsystemCoords"] = sp;
                         if (GetStr(data, "StationName") is string st && !string.IsNullOrWhiteSpace(st))
                             ev["stationName"] = st;
                         if (GetLong(data, "MarketID") is long mid) ev["marketID"] = mid;
@@ -734,7 +844,7 @@ internal sealed class InaraSyncClient
                     if (HttpClientHeaderDefaults.IsValidSystemName(sys))
                     {
                         var ev = new Dictionary<string, object> { ["starsystemName"] = sys };
-                        if (TryReadFiniteStarPos(data, state) is { } sp) ev["starsystemCoords"] = sp;
+                        if (TryReadFiniteStarPos(data, sys, state) is { } sp) ev["starsystemCoords"] = sp;
                         if (GetDouble(data, "JumpDist") is double dist) ev["jumpDistance"] = dist;
                         if (state.ShipTypeInternal.Length > 0) ev["shipType"] = state.ShipTypeInternal;
                         if (state.ShipId.HasValue) ev["shipGameID"] = state.ShipId.Value;
@@ -768,7 +878,7 @@ internal sealed class InaraSyncClient
                     if (HttpClientHeaderDefaults.IsValidSystemName(sys))
                     {
                         var ev = new Dictionary<string, object> { ["starsystemName"] = sys };
-                        if (TryReadFiniteStarPos(data, state) is { } sp) ev["starsystemCoords"] = sp;
+                        if (TryReadFiniteStarPos(data, sys, state) is { } sp) ev["starsystemCoords"] = sp;
                         if (GetStr(data, "StationName") is string st) ev["stationName"] = st;
                         if (GetLong(data, "MarketID") is long mid) ev["marketID"] = mid;
                         Add("addCommanderTravelCarrierJump", ev);
@@ -777,12 +887,7 @@ internal sealed class InaraSyncClient
                 break;
 
             case "Rank":
-                foreach (var (prop, inaraName) in new[]
-                {
-                    ("Combat", "combat"), ("Trade", "trade"), ("Explore", "explore"),
-                    ("Soldier", "soldier"), ("Exobiologist", "exobiologist"),
-                    ("Empire", "empire"), ("Federation", "federation"), ("CQC", "cqc")
-                })
+                foreach (var (prop, inaraName) in InaraRankMappings)
                 {
                     if (GetInt(data, prop) is int rankVal)
                         Add("setCommanderRankPilot", new { rankName = inaraName, rankValue = rankVal });
@@ -790,10 +895,7 @@ internal sealed class InaraSyncClient
                 break;
 
             case "Reputation":
-                foreach (var (prop, majorName) in new[]
-                {
-                    ("Empire", "empire"), ("Federation", "federation"), ("Alliance", "alliance"), ("Independent", "independent")
-                })
+                foreach (var (prop, majorName) in InaraReputationMappings)
                 {
                     if (GetDouble(data, prop) is double repVal)
                         Add("setCommanderReputationMajorFaction", new { majorfactionName = majorName, majorfactionReputation = Math.Round(repVal / 100.0, 4) });
@@ -837,7 +939,7 @@ internal sealed class InaraSyncClient
             case "Materials":
                 {
                     var mats = new List<object>();
-                    foreach (string cat in new[] { "Raw", "Manufactured", "Encoded" })
+                    foreach (string cat in MaterialCategories)
                     {
                         if (data.TryGetProperty(cat, out var arr) && arr.ValueKind == JsonValueKind.Array)
                         {
@@ -856,17 +958,22 @@ internal sealed class InaraSyncClient
                 break;
 
             case "Cargo":
-                if (data.TryGetProperty("Inventory", out var invArr) && invArr.ValueKind == JsonValueKind.Array)
                 {
-                    var cargo = new List<object>();
-                    foreach (var c in invArr.EnumerateArray())
+                    string? vessel = GetStr(data, "Vessel");
+                    if (!string.IsNullOrWhiteSpace(vessel) && !string.Equals(vessel, "Ship", StringComparison.OrdinalIgnoreCase))
+                        break;
+                    if (data.TryGetProperty("Inventory", out var invArr) && invArr.ValueKind == JsonValueKind.Array)
                     {
-                        string? name = GetStr(c, "Name");
-                        int? count = GetInt(c, "Count");
-                        if (!string.IsNullOrWhiteSpace(name) && count.HasValue)
-                            cargo.Add(new { itemName = name, itemCount = count.Value, isStolen = (GetInt(c, "Stolen") ?? 0) > 0 });
+                        var cargo = new List<object>();
+                        foreach (var c in invArr.EnumerateArray())
+                        {
+                            string? name = GetStr(c, "Name");
+                            int? count = GetInt(c, "Count");
+                            if (!string.IsNullOrWhiteSpace(name) && count.HasValue)
+                                cargo.Add(new { itemName = name, itemCount = count.Value, isStolen = (GetInt(c, "Stolen") ?? 0) > 0 });
+                        }
+                        Add("setCommanderInventoryCargo", cargo);
                     }
-                    Add("setCommanderInventoryCargo", cargo);
                 }
                 break;
 
@@ -924,7 +1031,7 @@ internal sealed class InaraSyncClient
                     };
                     if (HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
                         m["starsystemNameOrigin"] = state.CurrentSystem;
-                    if (GetString(data, "DestinationSystem") is string dst && HttpClientHeaderDefaults.IsValidSystemName(dst))
+                    if (GetStr(data, "DestinationSystem") is string dst && HttpClientHeaderDefaults.IsValidSystemName(dst))
                         m["starsystemNameTarget"] = dst;
                     if (GetStr(data, "Faction") is string fac) m["minorfactionNameOrigin"] = fac;
                     Add("addCommanderMission", m);
@@ -968,6 +1075,4 @@ internal sealed class InaraSyncClient
 
         return list;
     }
-
-    private static string? GetString(JsonElement el, string prop) => GetStr(el, prop);
 }

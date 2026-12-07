@@ -1,0 +1,589 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/WebServer/WebServerService.Endpoints.Navigation.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: HTTP routes for Spansh, Ardent, DSSA, EDSM, BGS, planetary navigation, boxel, and route feeder.
+//              
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using HUDnopy.Models;
+using HUDnopy.Localization;
+using HUDnopy.Services.Integrations;
+
+namespace HUDnopy.Services;
+
+public partial class WebServerService
+{
+    private void MapNavigationAndSpanshEndpoints(WebApplication app)
+    {
+            app.MapGet("/api/spansh/nearest", async (HttpContext context) =>
+            {
+                string serviceKey = context.Request.Query["service"].ToString();
+                var st = _fileWatcher.State;
+                var (ok, results, msg) = await _spanshSystemDataService.SearchNearestServicesAsync(serviceKey, st.CurrentSystem, st.StarPos, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
+            });
+
+            app.MapGet("/api/spansh/bodies", async (HttpContext context) =>
+            {
+                string query = context.Request.Query["query"].ToString();
+                var st = _fileWatcher.State;
+                var (ok, results, msg) = await _spanshSystemDataService.SearchBodiesAsync(query, st.CurrentSystem, st.StarPos, ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
+            });
+
+            app.MapGet("/api/spansh/carriers", async (HttpContext context) =>
+            {
+                string service = context.Request.Query["service"].ToString();
+                var st = _fileWatcher.State;
+                var (ok, results, msg) = await _spanshSystemDataService.SearchFleetCarriersAsync(service, st.CurrentSystem, st.StarPos, ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
+            });
+
+            app.MapGet("/api/spansh/factions", async (HttpContext context) =>
+            {
+                if (SpanshFactionsDump is null || !_configService.Current.EnableSpanshFactionsDump)
+                {
+                    await WriteJsonAsync(context, new
+                    {
+                        success = false,
+                        message = "Spansh factions dump is disabled in Settings.",
+                        status = SpanshFactionsDump?.GetStatus(),
+                        results = Array.Empty<object>()
+                    }, camelCase: true);
+                    return;
+                }
+                string query = context.Request.Query["q"].ToString();
+                var results = SpanshFactionsDump.SearchFactions(query, 25);
+                var status = SpanshFactionsDump.GetStatus();
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    message = $"Found {results.Count}",
+                    status,
+                    results
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/ardent/market", async (HttpContext context) =>
+            {
+                if (_ardentMarket is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Ardent Market service unavailable.", offers = Array.Empty<object>() });
+                    return;
+                }
+                string commodity = context.Request.Query["commodity"].ToString();
+                string mode = context.Request.Query["mode"].ToString();
+                var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, string.IsNullOrWhiteSpace(mode) ? "sell" : mode, ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, offers }, camelCase: true);
+            });
+
+            app.MapGet("/api/dssa/nearest", async (HttpContext context) =>
+            {
+                if (_edastroCanonn is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "EDAstro DSSA service unavailable.", carriers = Array.Empty<object>() });
+                    return;
+                }
+                var (ok, carriers, msg) = await _edastroCanonn.GetNearestDssaCarriersAsync(ct: context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, carriers }, camelCase: true);
+            });
+
+            app.MapPost("/api/bgs/refresh", async (HttpContext context) =>
+            {
+                if (_eliteBgsWatchlist is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "EliteBGS Watchlist unavailable." });
+                    return;
+                }
+                var (ok, items, msg) = await _eliteBgsWatchlist.RefreshAsync(context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, count = items.Count });
+            });
+
+            app.MapPost("/api/services/refresh", async (HttpContext context) =>
+            {
+                if (Interlocked.CompareExchange(ref _servicesRefreshBusy, 1, 0) != 0)
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, busy = true, message = "External services sync already in progress." });
+                    return;
+                }
+                try
+                {
+                    var cfg = _configService.Current;
+                    var s = _fileWatcher.State;
+                    var ct = context.RequestAborted;
+                    var tasks = new List<Task>();
+
+                    if (cfg.EnableFrontierCapi && _frontierCapi is not null && _frontierCapi.IsConnected)
+                        tasks.Add(_frontierCapi.SyncAllAsync(includeDockedEndpoints: s.Docked, ct: ct));
+
+                    if (cfg.EnableEliteBgsWatchlist && _eliteBgsWatchlist is not null)
+                        tasks.Add(_eliteBgsWatchlist.RefreshAsync(ct));
+
+                    if (cfg.EnableEdsmSync && _communitySync is not null && !string.IsNullOrWhiteSpace(s.CurrentSystem) && s.CurrentSystem != "---")
+                    {
+                        tasks.Add(_communitySync.FetchEdsmDiscoveryAndFactionsAsync(s.CurrentSystem, ct));
+                        tasks.Add(_communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem, ct));
+                    }
+
+                    if (cfg.EnableInaraSync && _communitySync is not null)
+                    {
+                        tasks.Add(_communitySync.FetchInaraCommanderProfileAsync(ct: ct));
+                        if (s.CommunityGoals.Count == 0)
+                            tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync(ct));
+                        if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
+                            tasks.Add(_communitySync.SyncCommanderAsync(ct));
+                    }
+
+                    if (cfg.EnableEdastroDssa && _edastroCanonn is not null)
+                        tasks.Add(_edastroCanonn.GetNearestDssaCarriersAsync(s.StarPos, ct: ct));
+
+                    if (cfg.EnableDiscord && _discord is not null)
+                        tasks.Add(_discord.RefreshPresenceAsync(ct));
+
+                    tasks.Add(_galnetService.RefreshAsync(cfg.InterfaceLanguage, ct));
+
+                    if (tasks.Count > 0)
+                    {
+                        try { await Task.WhenAll(tasks); } catch { }
+                    }
+
+                    int failedCount = tasks.Count(static t => t.IsFaulted);
+                    SetStatusBarMessage(
+                        failedCount == 0 ? "✓ External services synced." : $"⚠ External services synced ({failedCount} failed).",
+                        notifyDesktop: true);
+                    _ = BroadcastStateAsync();
+                    await WriteJsonAsync(context, new { success = failedCount == 0, failedCount });
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _servicesRefreshBusy, 0);
+                }
+            });
+
+            app.MapGet("/api/edsm/intel", async (HttpContext context) =>
+            {
+                if (_communitySync is null || !_configService.Current.EnableEdsmSync)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "EDSM integration is disabled." });
+                    return;
+                }
+                string sys = _fileWatcher.State.CurrentSystem;
+                var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = intel is not null, intel }, camelCase: true);
+            });
+
+            app.MapGet("/api/route/system-intel", async (HttpContext context) =>
+            {
+                string systemName = context.Request.Query["system"].ToString().Trim();
+                if (string.IsNullOrWhiteSpace(systemName))
+                {
+                    await WriteJsonAsync(context, new { success = false, fields = Array.Empty<object>(), sources = new[] { "NavRoute.json" } });
+                    return;
+                }
+
+                var (localFields, allSources) = UnifiedDataMerger.BuildRouteSystemLocalFields(
+                    systemName,
+                    _fileWatcher.State,
+                    _configService.Current);
+
+                var spanshTask = _spanshSystemDataService.LookupRouteSystemSpanshAsync(systemName, context.RequestAborted);
+                var edsmTask = _communitySync is not null
+                    ? _communitySync.LookupRouteSystemEdsmAsync(systemName, context.RequestAborted)
+                    : Task.FromResult<RouteSystemEdsmSummary?>(null);
+
+                await Task.WhenAll(spanshTask, edsmTask);
+                var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(await spanshTask, await edsmTask);
+
+                foreach (var src in remoteSources)
+                {
+                    if (!allSources.Contains(src, StringComparer.OrdinalIgnoreCase))
+                        allSources.Add(src);
+                }
+
+                var combined = localFields.Concat(remoteFields)
+                    .Select(static f => new { label = f.Label, value = f.Value })
+                    .ToArray();
+
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    system = systemName,
+                    fields = combined,
+                    sources = allSources
+                });
+            });
+
+            app.MapPost("/api/system-note", async (HttpContext context) =>
+            {
+                string note;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    note = JsonElementExtensions.GetStr(doc.RootElement, "note") ?? "";
+                }
+
+                string sys = _fileWatcher.State.CurrentSystem;
+                if (string.IsNullOrWhiteSpace(sys) || sys == "---")
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "No active star system." });
+                    return;
+                }
+                lock (ConfigService.StateSyncRoot)
+                {
+                    _configService.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    if (string.IsNullOrWhiteSpace(note))
+                        _configService.Current.SystemNotes.Remove(sys);
+                    else
+                        _configService.Current.SystemNotes[sys] = note.Trim();
+                }
+                _configService.Save();
+                _fileWatcher.SyncCurrentSystemNote();
+                if (_communitySync is not null && _configService.Current.EnableEdsmSync)
+                    _ = _communitySync.SetEdsmSystemCommentAsync(sys, note.Trim());
+                await WriteJsonAsync(context, new { success = true, system = sys });
+            });
+
+            app.MapGet("/api/spansh/route", async (HttpContext context) =>
+            {
+                string mode = context.Request.Query["mode"].ToString();
+                string toSys = context.Request.Query["to"].ToString();
+                double range = double.TryParse(context.Request.Query["range"].ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double r) ? r : 50;
+                var st = _fileWatcher.State;
+                long usedMass = st.Carrier is { Capacity: > 0, FreeSpace: >= 0 } fc ? Math.Max(0, fc.Capacity.Value - fc.FreeSpace.Value) : 0;
+                var (ok, waypoints, msg) = await _spanshSystemDataService.PlotSpanshRouteAsync(string.IsNullOrWhiteSpace(mode) ? "neutron" : mode, st.CurrentSystem, toSys, range, usedMass, context.RequestAborted);
+                if (ok && waypoints.Count > 0)
+                    SetActiveSpanshRoute(waypoints);
+                await WriteJsonAsync(context, new { success = ok, message = msg, waypoints }, camelCase: true);
+            });
+
+            app.MapGet("/api/spansh/item", async (HttpContext context) =>
+            {
+                string query = context.Request.Query["query"].ToString();
+                bool isShip = string.Equals(context.Request.Query["isShip"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
+                bool lyr = string.Equals(context.Request.Query["lyr"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
+                var st = _fileWatcher.State;
+                var (ok, results, msg) = await _spanshSystemDataService.SearchShipOrModuleAsync(query, isShip, lyr, st.CurrentSystem, st.StarPos, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
+            });
+
+            app.MapGet("/api/spansh/trade", async (HttpContext context) =>
+            {
+                var st = _fileWatcher.State;
+                var (ok, hops, msg) = await _spanshSystemDataService.PlotTradeRouteAsync(st.CurrentSystem, st.StationName, st.CargoCapacity, st.Credits, 30, st.CargoCapacity >= 200, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, hops }, camelCase: true);
+            });
+
+            app.MapGet("/api/spansh/mining", async (HttpContext context) =>
+            {
+                string mineral = context.Request.Query["mineral"].ToString();
+                var st = _fileWatcher.State;
+                var (ok, results, msg) = await _spanshSystemDataService.SearchMiningRingsAsync(string.IsNullOrWhiteSpace(mineral) ? "Platinum" : mineral, st.CurrentSystem, st.StarPos, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, message = msg, results }, camelCase: true);
+            });
+
+            app.MapGet("/api/spansh/colonisation", async (HttpContext context) =>
+            {
+                string commodity = context.Request.Query["commodity"].ToString();
+                var st = _fileWatcher.State;
+                long minSupply = 100;
+                if (string.IsNullOrWhiteSpace(commodity))
+                {
+                    var nextRes = st.Colonisation.Resources.FirstOrDefault(static x => x.RequiredAmount > x.ProvidedAmount);
+                    if (nextRes is not null)
+                    {
+                        commodity = nextRes.DisplayName;
+                        minSupply = Math.Min(Math.Max(1, nextRes.RequiredAmount - nextRes.ProvidedAmount), 500);
+                    }
+                }
+                var (ok, results, msg) = await _spanshSystemDataService.SearchCommoditySupplierAsync(commodity, minSupply, true, st.CurrentSystem, st.StarPos, context.RequestAborted);
+                await WriteJsonAsync(context, new { success = ok, commodity, message = msg, results }, camelCase: true);
+            });
+
+            app.MapPost("/api/surface/bookmarks", async (HttpContext context) =>
+            {
+                string action;
+                string label;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    action = JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "add";
+                    label = (JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "").Trim();
+                }
+
+                if (label.Length > 120)
+                    label = label[..120];
+
+                var st = _fileWatcher.State;
+                List<SurfaceBookmarkItem> bookmarksSnapshot;
+                if (action.Equals("delete", StringComparison.OrdinalIgnoreCase))
+                {
+                    lock (ConfigService.StateSyncRoot)
+                    {
+                        _configService.Current.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
+                        _configService.Current.SurfaceBookmarks.RemoveAll(b => string.Equals(b.Label, label, StringComparison.OrdinalIgnoreCase));
+                        bookmarksSnapshot = _configService.Current.SurfaceBookmarks.ToList();
+                    }
+                    _configService.Save();
+                    await WriteJsonAsync(context, new { success = true, bookmarks = bookmarksSnapshot }, camelCase: true);
+                    return;
+                }
+
+                if (!st.HasLatLong)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "No active planetary coordinates." });
+                    return;
+                }
+                string fallbackLabel = string.IsNullOrWhiteSpace(st.BodyName) ? st.CurrentSystem : st.BodyName;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    _configService.Current.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
+                    if (_configService.Current.SurfaceBookmarks.Count >= 200)
+                        _configService.Current.SurfaceBookmarks.RemoveRange(199, _configService.Current.SurfaceBookmarks.Count - 199);
+                    _configService.Current.SurfaceBookmarks.Insert(0, new SurfaceBookmarkItem
+                    {
+                        SystemName = st.CurrentSystem,
+                        BodyName = st.BodyName,
+                        Label = string.IsNullOrWhiteSpace(label) ? fallbackLabel : label,
+                        Latitude = Math.Round(st.Latitude, 4),
+                        Longitude = Math.Round(st.Longitude, 4),
+                        CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+                    });
+                    bookmarksSnapshot = _configService.Current.SurfaceBookmarks.ToList();
+                }
+                _configService.Save();
+                await WriteJsonAsync(context, new { success = true, bookmarks = bookmarksSnapshot }, camelCase: true);
+            });
+
+            app.MapGet("/api/exploration/boxel", async (HttpContext context) =>
+            {
+                var st = _fileWatcher.State;
+                var view = BuildBoxelWebView(st);
+                await WriteJsonAsync(context, new { success = view is not null, boxel = view }, camelCase: true);
+            });
+
+            app.MapPost("/api/exploration/boxel-check", async (HttpContext context) =>
+            {
+                var st = _fileWatcher.State;
+                if (!_spanshSystemDataService.IsEnabled)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Spansh is disabled.", candidates = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                if (!BoxelSurveyService.TryParseProceduralSystem(st.CurrentSystem, out var info) || info is null)
+                {
+                    await WriteJsonAsync(context, new { success = false, message = "Current system is not procedural.", candidates = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, st);
+                var (pre, _) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+                var toCheck = pre.Where(static c => !c.IsCurrent && !c.VisitedLocally).Select(static c => c.SystemName).Take(5).ToArray();
+                var extKnown = await BoxelSurveyService.CheckKnownSystemsSpanshAsync(toCheck, _spanshSystemDataService, context.RequestAborted);
+                var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12, extKnown);
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    nextCandidate = next,
+                    candidates = candidates.Select(static c => new
+                    {
+                        systemName = c.SystemName,
+                        index = c.Index,
+                        isCurrent = c.IsCurrent,
+                        visitedLocally = c.VisitedLocally,
+                        knownExternally = c.KnownExternally,
+                        statusBadge = c.StatusBadge
+                    }).ToArray()
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/surface/tactical-sites", async (HttpContext context) =>
+            {
+                await WriteJsonAsync(context, new
+                {
+                    success = true,
+                    recommendedId = SurfaceSiteTacticalCatalog.RecommendSiteId(_fileWatcher.State),
+                    sites = SurfaceSiteTacticalCatalog.All
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/surface/target", async (HttpContext context) =>
+            {
+                if (PlanetaryNav is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                    return;
+                }
+
+                bool clear = doc.RootElement.TryGetProperty("clear", out var clearProp) && clearProp.ValueKind == JsonValueKind.True;
+                if (clear)
+                {
+                    PlanetaryNav.ClearTarget();
+                    await WriteJsonAsync(context, new { ok = true, planetaryNav = PlanetaryNav.Current }, camelCase: true);
+                    return;
+                }
+
+                double? lat = JsonElementExtensions.GetDouble(doc.RootElement, "latitude");
+                double? lon = JsonElementExtensions.GetDouble(doc.RootElement, "longitude");
+                string label = JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "";
+                if (lat is null || lon is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { ok = false, message = "Missing numeric latitude/longitude." }, camelCase: true);
+                    return;
+                }
+
+                var (ok, msg) = PlanetaryNav.SetTarget(lat.Value, lon.Value, label);
+                if (!ok)
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await WriteJsonAsync(context, new { ok, message = msg, planetaryNav = PlanetaryNav.Current }, camelCase: true);
+            });
+
+            app.MapPost("/api/surface/options", async (HttpContext context) =>
+            {
+                if (PlanetaryNav is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is not null)
+                {
+                    lock (ConfigService.StateSyncRoot)
+                    {
+                        if (doc.RootElement.TryGetProperty("voiceGuidance", out var vg) && vg.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            _configService.Current.EnableSurfaceVoiceGuidance = vg.ValueKind == JsonValueKind.True;
+                        if (doc.RootElement.TryGetProperty("glideAudio", out var ga) && ga.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            _configService.Current.EnableGlideHelperAudio = ga.ValueKind == JsonValueKind.True;
+                    }
+                    _configService.Save();
+                    PlanetaryNav.RefreshConfig();
+                }
+
+                await WriteJsonAsync(context, new { ok = true, planetaryNav = PlanetaryNav.Current }, camelCase: true);
+            });
+
+            app.MapGet("/api/route-feeder/state", async (HttpContext context) =>
+            {
+                var snap = RouteFeeder?.Current ?? RouteFeederSnapshot.Empty;
+                await WriteJsonAsync(context, new { success = true, routeFeeder = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/route-feeder/import", async (HttpContext context) =>
+            {
+                if (RouteFeeder is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                string text = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "") : "";
+                string source = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "sourceName") ?? "Web Clipboard") : "Web Clipboard";
+                var (ok, msg, snap) = RouteFeeder.ImportRouteText(text, source);
+                await WriteJsonAsync(context, new { ok, message = msg, routeFeeder = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/route-feeder/action", async (HttpContext context) =>
+            {
+                if (RouteFeeder is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                string action = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "") : "";
+                string? copiedSys = null;
+                switch (action.Trim().ToLowerInvariant())
+                {
+                    case "prev":
+                        RouteFeeder.StepPrevious();
+                        copiedSys = RouteFeeder.Current.NextSystemName;
+                        break;
+                    case "next":
+                        RouteFeeder.StepNext();
+                        copiedSys = RouteFeeder.Current.NextSystemName;
+                        break;
+                    case "copy":
+                        (_, copiedSys) = RouteFeeder.RequestCopyCurrent();
+                        break;
+                    case "clear":
+                        RouteFeeder.ClearRoute();
+                        break;
+                    case "toggle-auto-copy":
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            if (doc is not null && doc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                _configService.Current.RouteFeederAutoCopy = en.ValueKind == JsonValueKind.True;
+                            else
+                                _configService.Current.RouteFeederAutoCopy = !_configService.Current.RouteFeederAutoCopy;
+                        }
+                        _configService.Save();
+                        RouteFeeder.RefreshConfig();
+                        break;
+                    case "toggle-voice":
+                        lock (ConfigService.StateSyncRoot)
+                        {
+                            if (doc is not null && doc.RootElement.TryGetProperty("enabled", out var ev) && ev.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                _configService.Current.RouteFeederVoiceAnnounce = ev.ValueKind == JsonValueKind.True;
+                            else
+                                _configService.Current.RouteFeederVoiceAnnounce = !_configService.Current.RouteFeederVoiceAnnounce;
+                        }
+                        _configService.Save();
+                        RouteFeeder.RefreshConfig();
+                        break;
+                }
+
+                await WriteJsonAsync(context, new { ok = true, copiedSystem = copiedSys ?? "", routeFeeder = RouteFeeder.Current }, camelCase: true);
+            });
+
+    }
+}

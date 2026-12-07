@@ -11,8 +11,11 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -30,6 +33,7 @@ namespace HUDnopy.Services.Integrations;
 public sealed partial class RavenColonialService : IDisposable
 {
     private const string BaseUrl = "https://ravencolonial.com";
+    private static readonly TimeSpan ForcedSyncCooldown = TimeSpan.FromSeconds(15);
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]{4,64}$", RegexOptions.CultureInvariant)]
     private static partial Regex BuildIdRegex();
@@ -38,13 +42,24 @@ public sealed partial class RavenColonialService : IDisposable
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
     private readonly HttpClient _httpClient;
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _lifetimeToken;
     private string _lastRemoteStamp = "";
     private string _lastStatus = "Raven Colonial idle (opt-in)";
+    private long _lastForcedSyncTicks;
+    private long _cooldownUntilTicks;
+    private int _contribPendingCount;
     private int _disposed;
 
     public string LastStatus => Volatile.Read(ref _lastStatus);
     public event Action? StatusChanged;
+
+    public int GetSyncCooldownSeconds() =>
+        HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
+            Interlocked.Read(ref _lastForcedSyncTicks),
+            ForcedSyncCooldown,
+            Interlocked.Read(ref _cooldownUntilTicks));
 
     public RavenColonialService(
         ConfigService configService,
@@ -55,6 +70,7 @@ public sealed partial class RavenColonialService : IDisposable
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
+        _lifetimeToken = _disposeCts.Token;
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
     }
 
@@ -74,83 +90,152 @@ public sealed partial class RavenColonialService : IDisposable
         if (!IsValidBuildId(buildId))
             return SetStatus(false, "Invalid Raven Colonial Build ID.");
 
+        if (force)
+        {
+            int waitSeconds = GetSyncCooldownSeconds();
+            if (waitSeconds > 0)
+                return SetStatus(false, $"Raven Colonial: espera {waitSeconds} s antes de volver a sincronizar.");
+        }
+        else if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+        {
+            return SetStatus(false, "Raven Colonial rate-limited (cooldown active).");
+        }
+
+        CancellationTokenSource? linked = null;
+        bool gateAcquired = false;
+        (bool Success, string Message) outcome;
         try
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
-            if (!force)
+            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
+            await _syncGate.WaitAsync(linked.Token).ConfigureAwait(false);
+            gateAcquired = true;
+
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Raven Colonial service disposed.");
+
+            cfg = _configService.Current;
+            if (!cfg.EnableRavenColonial)
             {
-                using var lastReq = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}/last", cfg.RavenColonialApiKey);
-                using var lastResp = await _httpClient.SendAsync(lastReq, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-                if (lastResp.IsSuccessStatusCode)
+                outcome = StoreStatus(false, "Raven Colonial is disabled.");
+            }
+            else
+            {
+                if (force)
+                    Interlocked.Exchange(ref _lastForcedSyncTicks, DateTimeOffset.UtcNow.UtcTicks);
+
+                string? pendingStamp = null;
+                bool alreadyUpToDate = false;
+                if (!force)
                 {
-                    string stamp = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(lastResp.Content, 4096, linked.Token).ConfigureAwait(false)).Trim();
-                    if (!string.IsNullOrEmpty(stamp) && string.Equals(stamp, _lastRemoteStamp, StringComparison.Ordinal))
-                        return SetStatus(true, "Raven Colonial up to date.");
-                    _lastRemoteStamp = stamp;
+                    using var lastReq = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}/last", cfg.RavenColonialApiKey);
+                    using var lastResp = await _httpClient.SendAsync(lastReq, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
+                    if (lastResp.StatusCode == HttpStatusCode.TooManyRequests ||
+                        lastResp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                    {
+                        TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(lastResp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
+                        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                        outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)lastResp.StatusCode}");
+                        goto NotifyAndReturn;
+                    }
+                    if (lastResp.IsSuccessStatusCode)
+                    {
+                        string stamp = (await HttpClientHeaderDefaults.ReadBoundedStringAsync(lastResp.Content, 4096, linked.Token).ConfigureAwait(false)).Trim();
+                        string compositeStamp = $"{buildId}|{stamp}";
+                        if (!string.IsNullOrEmpty(stamp) && string.Equals(compositeStamp, Volatile.Read(ref _lastRemoteStamp), StringComparison.Ordinal))
+                        {
+                            alreadyUpToDate = true;
+                        }
+                        else if (!string.IsNullOrEmpty(stamp))
+                        {
+                            pendingStamp = compositeStamp;
+                        }
+                    }
+                }
+
+                if (alreadyUpToDate)
+                {
+                    outcome = StoreStatus(true, "Raven Colonial up to date.");
+                }
+                else
+                {
+                    using var req = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}", cfg.RavenColonialApiKey);
+                    using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
+                    if (resp.StatusCode == HttpStatusCode.TooManyRequests || resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                    {
+                        TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
+                        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+                    }
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        outcome = StoreStatus(false, $"Raven Colonial HTTP {(int)resp.StatusCode}");
+                    }
+                    else
+                    {
+                        using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, linked.Token).ConfigureAwait(false);
+                        var snapshot = ParseProjectSnapshot(doc.RootElement, buildId);
+                        if (snapshot is null)
+                        {
+                            outcome = StoreStatus(false, "Could not parse Raven Colonial project response.");
+                        }
+                        else if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableRavenColonial)
+                        {
+                            outcome = StoreStatus(false, "Raven Colonial is disabled.");
+                        }
+                        else
+                        {
+                            _fileWatcher.ApplyExternalColonisationSnapshot(snapshot);
+                            if (pendingStamp is not null)
+                                Volatile.Write(ref _lastRemoteStamp, pendingStamp);
+                            else if (force)
+                                Volatile.Write(ref _lastRemoteStamp, "");
+                            string label = string.IsNullOrWhiteSpace(snapshot.ProjectName) ? buildId : snapshot.ProjectName;
+                            outcome = StoreStatus(true, $"Raven synced: {label} ({snapshot.Resources.Count} items)");
+                        }
+                    }
                 }
             }
-
-            using var req = CreateRequest(HttpMethod.Get, $"/api/project/{Uri.EscapeDataString(buildId)}", cfg.RavenColonialApiKey);
-            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                return SetStatus(false, $"Raven Colonial HTTP {(int)resp.StatusCode}");
-
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, linked.Token).ConfigureAwait(false);
-            var snapshot = ParseProjectSnapshot(doc.RootElement, buildId);
-            if (snapshot is null)
-                return SetStatus(false, "Could not parse Raven Colonial project response.");
-
-            _fileWatcher.ApplyExternalColonisationSnapshot(snapshot);
-            string label = string.IsNullOrWhiteSpace(snapshot.ProjectName) ? buildId : snapshot.ProjectName;
-            return SetStatus(true, $"Raven synced: {label} ({snapshot.Resources.Count} items)");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TimeoutException or TaskCanceledException or JsonException)
+        catch (OperationCanceledException)
         {
-            return SetStatus(false, $"Raven Colonial error: {ex.Message}");
-        }
-    }
-
-    public async Task<(bool Success, string Message)> LinkFleetCarrierAsync(long carrierMarketId, CancellationToken ct = default)
-    {
-        if (Volatile.Read(ref _disposed) != 0)
             return (false, "Raven Colonial service disposed.");
-        var cfg = _configService.Current;
-        if (!cfg.EnableRavenColonial)
-            return (false, "Raven Colonial is disabled.");
-        string buildId = (cfg.RavenColonialBuildId ?? "").Trim();
-        if (!IsValidBuildId(buildId) || carrierMarketId <= 0)
-            return (false, "Build ID and Carrier MarketID are required.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Raven Colonial service disposed.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TimeoutException or JsonException or InvalidDataException)
+        {
+            outcome = StoreStatus(false, $"Raven Colonial error: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                try { _syncGate.Release(); } catch (ObjectDisposedException) { }
+            }
+            linked?.Dispose();
+        }
 
-        try
-        {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
-            using var req = CreateRequest(
-                HttpMethod.Put,
-                $"/api/project/{Uri.EscapeDataString(buildId)}/fc/{carrierMarketId.ToString(CultureInfo.InvariantCulture)}",
-                cfg.RavenColonialApiKey);
-            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-            return resp.IsSuccessStatusCode
-                ? SetStatus(true, $"Fleet Carrier #{carrierMarketId} linked to Raven project.")
-                : SetStatus(false, $"Raven FC link HTTP {(int)resp.StatusCode}");
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TimeoutException or TaskCanceledException)
-        {
-            return SetStatus(false, $"Raven FC link error: {ex.Message}");
-        }
+        NotifyAndReturn:
+        RaiseStatusChanged();
+        return outcome;
     }
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical ||
+        if (Volatile.Read(ref _disposed) != 0 ||
+            gameEvent.IsHistorical ||
+            gameEvent.IsReplay ||
+            _fileWatcher.IsReplayMode ||
             gameEvent.EventType != "ColonisationContribution")
+            return;
+
+        var state = _fileWatcher.State;
+        if (state.IsLegacyGalaxy || CommunitySyncHelpers.IsBetaVersion(state))
             return;
 
         var cfg = _configService.Current;
@@ -169,21 +254,28 @@ public sealed partial class RavenColonialService : IDisposable
         foreach (var item in contribs.EnumerateArray())
         {
             string? name = JsonElementExtensions.GetStr(item, "Name");
-            long amount = JsonElementExtensions.GetInt(item, "Amount") ?? 0;
+            long amount = JsonElementExtensions.GetLong(item, "Amount") ?? 0;
             if (!string.IsNullOrWhiteSpace(name) && amount > 0)
             {
                 string normKey = EliteFileWatcherService.NormalizeCommodityKey(name);
                 if (!string.IsNullOrEmpty(normKey))
-                    dict[normKey] = dict.GetValueOrDefault(normKey) + amount;
+                    CollectionsMarshal.GetValueRefOrAddDefault(dict, normKey, out _) += amount;
             }
         }
         if (dict.Count == 0)
             return;
 
-        string cmdr = string.IsNullOrWhiteSpace(_fileWatcher.State.CommanderName) || _fileWatcher.State.CommanderName == "---"
-            ? "Unknown"
-            : _fileWatcher.State.CommanderName.Trim();
-        _ = SendContributionAsync(buildId, cmdr, dict, cfg.RavenColonialApiKey);
+        string cleanCmdr = HttpClientHeaderDefaults.CleanCommanderName(state.CommanderName);
+        if (!HttpClientHeaderDefaults.IsValidCommanderName(cleanCmdr))
+            return;
+
+        if (Interlocked.Increment(ref _contribPendingCount) > 20)
+        {
+            Interlocked.Decrement(ref _contribPendingCount);
+            return;
+        }
+
+        _ = SendContributionAsync(buildId, cleanCmdr, dict, cfg.RavenColonialApiKey);
     }
 
     private async Task SendContributionAsync(
@@ -194,22 +286,42 @@ public sealed partial class RavenColonialService : IDisposable
     {
         try
         {
+            if (Volatile.Read(ref _disposed) != 0 ||
+                !_configService.Current.EnableRavenColonial ||
+                Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+                return;
+
             using var req = CreateRequest(
                 HttpMethod.Post,
                 $"/api/project/{Uri.EscapeDataString(buildId)}/contribute/{Uri.EscapeDataString(cmdr.ToLowerInvariant())}",
                 apiKey);
-            req.Content = new StringContent(JsonSerializer.Serialize(cargo), Encoding.UTF8, "application/json");
-            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _disposeCts.Token).ConfigureAwait(false);
+            req.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(cargo));
+            req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _lifetimeToken).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.TooManyRequests || resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(resp, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(20);
+                Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+            }
             if (resp.IsSuccessStatusCode)
             {
-                _lastRemoteStamp = "";
+                Volatile.Write(ref _lastRemoteStamp, "");
                 SetStatus(true, $"Raven contribution sent ({cargo.Values.Sum():N0} t).");
+            }
+            else
+            {
+                AppDiagnosticsLogger.Warn("RavenColonial", $"Contribution upload returned HTTP {(int)resp.StatusCode}");
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) when (ex is HttpRequestException or TimeoutException)
+        catch (ObjectDisposedException) { }
+        catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("RavenColonial", $"Failed sending contribution: {ex.Message}");
+            AppDiagnosticsLogger.Warn("RavenColonial", $"Failed sending contribution: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _contribPendingCount);
         }
     }
 
@@ -246,8 +358,8 @@ public sealed partial class RavenColonialService : IDisposable
                 }
                 else if (prop.Value.ValueKind == JsonValueKind.Object)
                 {
-                    long reqAmt = JsonElementExtensions.GetInt(prop.Value, "required") ?? JsonElementExtensions.GetInt(prop.Value, "need") ?? 0;
-                    long provAmt = JsonElementExtensions.GetInt(prop.Value, "provided") ?? JsonElementExtensions.GetInt(prop.Value, "delivered") ?? 0;
+                    long reqAmt = Math.Max(0, JsonElementExtensions.GetLong(prop.Value, "required") ?? JsonElementExtensions.GetLong(prop.Value, "need") ?? 0);
+                    long provAmt = Math.Max(0, JsonElementExtensions.GetLong(prop.Value, "provided") ?? JsonElementExtensions.GetLong(prop.Value, "delivered") ?? 0);
                     if (reqAmt > 0 || provAmt > 0)
                     {
                         resources.Add(new ColonisationResourceItem
@@ -270,8 +382,8 @@ public sealed partial class RavenColonialService : IDisposable
                 string rName = JsonElementExtensions.GetStr(item, "name") ?? JsonElementExtensions.GetStr(item, "commodity") ?? "";
                 if (string.IsNullOrWhiteSpace(rName))
                     continue;
-                long reqAmt = JsonElementExtensions.GetInt(item, "requiredAmount") ?? JsonElementExtensions.GetInt(item, "required") ?? 0;
-                long provAmt = JsonElementExtensions.GetInt(item, "providedAmount") ?? JsonElementExtensions.GetInt(item, "provided") ?? 0;
+                long reqAmt = Math.Max(0, JsonElementExtensions.GetLong(item, "requiredAmount") ?? JsonElementExtensions.GetLong(item, "required") ?? 0);
+                long provAmt = Math.Max(0, JsonElementExtensions.GetLong(item, "providedAmount") ?? JsonElementExtensions.GetLong(item, "provided") ?? 0);
                 resources.Add(new ColonisationResourceItem
                 {
                     Name = rName,
@@ -306,11 +418,32 @@ public sealed partial class RavenColonialService : IDisposable
         return req;
     }
 
-    private (bool Success, string Message) SetStatus(bool ok, string message)
+    private (bool Success, string Message) StoreStatus(bool ok, string message)
     {
         Volatile.Write(ref _lastStatus, message);
-        try { StatusChanged?.Invoke(); } catch { }
         return (ok, message);
+    }
+
+    private (bool Success, string Message) SetStatus(bool ok, string message)
+    {
+        StoreStatus(ok, message);
+        RaiseStatusChanged();
+        return (ok, message);
+    }
+
+    private void RaiseStatusChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        foreach (var handler in Delegate.EnumerateInvocationList(StatusChanged))
+        {
+            try { handler.Invoke(); }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("RavenColonial", $"StatusChanged handler failed: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+            }
+        }
     }
 
     public void Dispose()

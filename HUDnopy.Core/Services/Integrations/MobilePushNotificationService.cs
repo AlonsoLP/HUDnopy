@@ -10,10 +10,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -44,10 +45,21 @@ public sealed partial class MobilePushNotificationService : IDisposable
     private readonly AiCopilotService? _aiCopilot;
     private readonly DiscordIntegrationService? _discord;
     private readonly HttpClient _httpClient;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _lifetimeToken;
+    private readonly SemaphoreSlim _sendGate = new(2, 2);
     private readonly Lock _stateSync = new();
     private bool _tritiumLowAlertArmed = true;
     private long _lastCarrierJumpStampTicks;
+    private long _lastManualTestTicks;
+    private long _ntfyCooldownUntilTicks;
+    private long _telegramCooldownUntilTicks;
     private int _disposed;
+
+    public int GetTestCooldownSeconds() =>
+        HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
+            Interlocked.Read(ref _lastManualTestTicks),
+            TimeSpan.FromSeconds(10));
 
     public MobilePushNotificationService(
         ConfigService configService,
@@ -65,6 +77,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
         _discord = discord;
 
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(12), allowAutoRedirect: false);
+        _lifetimeToken = _disposeCts.Token;
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
         _fileWatcher.StateUpdated += OnShipStateUpdated;
@@ -94,14 +107,75 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (!Uri.TryCreate(clean, UriKind.Absolute, out Uri? parsed) ||
             !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
             !string.IsNullOrEmpty(parsed.UserInfo) ||
-            string.IsNullOrWhiteSpace(parsed.AbsolutePath.Trim('/')))
+            string.IsNullOrWhiteSpace(parsed.DnsSafeHost) ||
+            !IsPublicHttpsHost(parsed) ||
+            string.IsNullOrWhiteSpace(Uri.UnescapeDataString(parsed.AbsolutePath).Trim('/')))
         {
-            error = "ntfy URL must use https:// with a non-empty topic path (e.g. https://ntfy.sh/my-topic).";
+            error = "ntfy URL must use a public https:// host with a non-empty topic path (e.g. https://ntfy.sh/my-topic).";
             return false;
         }
 
         uri = parsed;
         return true;
+    }
+
+    private static bool IsPublicHttpsHost(Uri uri)
+    {
+        string host = uri.DnsSafeHost.Trim().Trim('[', ']');
+        if (string.IsNullOrEmpty(host))
+            return false;
+
+        if (uri.IsLoopback ||
+            host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (IPAddress.TryParse(host, out var ip) && IsForbiddenIpAddress(ip))
+            return false;
+
+        return true;
+    }
+
+    private static bool IsForbiddenIpAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        if (IPAddress.IsLoopback(ip) ||
+            ip.Equals(IPAddress.Any) ||
+            ip.Equals(IPAddress.IPv6Any) ||
+            ip.IsIPv6LinkLocal ||
+            ip.IsIPv6Multicast ||
+            ip.IsIPv6SiteLocal)
+        {
+            return true;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            Span<byte> b = stackalloc byte[4];
+            if (ip.TryWriteBytes(b, out int written) && written == 4)
+            {
+                if (b[0] == 0 || b[0] == 127 || b[0] == 10 ||
+                    (b[0] == 169 && b[1] == 254) ||
+                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                    (b[0] == 192 && b[1] == 168) ||
+                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
+                    b[0] >= 224)
+                {
+                    return true;
+                }
+            }
+        }
+        else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            Span<byte> b = stackalloc byte[16];
+            if (ip.TryWriteBytes(b, out int written) && written == 16 && (b[0] & 0xFE) == 0xFC)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -130,12 +204,12 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
     private void OnShipStateUpdated(ShipState state)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
             return;
 
         var cfg = _configService.Current;
         bool wantPush = cfg.EnableMobilePush && cfg.PushOnCarrierLowTritium;
-        bool wantDiscord = cfg.EnableDiscord && cfg.DiscordWebhookOnCarrierJump && !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl);
+        bool wantDiscord = cfg.EnableDiscord && cfg.DiscordWebhookOnCarrierJump && !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl) && _discord is not null;
         if (!wantPush && !wantDiscord)
             return;
 
@@ -203,7 +277,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
         var cfg = _configService.Current;
@@ -254,17 +328,27 @@ public sealed partial class MobilePushNotificationService : IDisposable
             {
                 string species = JsonElementExtensions.GetStr(gameEvent.Data, "Species_Localised")
                     ?? JsonElementExtensions.GetStr(gameEvent.Data, "Species") ?? "Organic";
-                _ = SendPushAsync("🧬 Exobiology Completed", $"{species} on {state.BodyName} ({state.CurrentSystem})", "default");
+                string loc = !string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName : state.CurrentSystem;
+                _ = SendPushAsync("🧬 Exobiology Completed", $"{species} on {loc} ({state.CurrentSystem})", "default");
             }
         }
     }
 
     public Task<(bool Success, string Message)> TestPushAsync(CancellationToken ct = default)
     {
+        if (!_configService.Current.EnableMobilePush)
+            return Task.FromResult((false, "Mobile Push is disabled."));
+
+        int waitSeconds = GetTestCooldownSeconds();
+        if (waitSeconds > 0)
+            return Task.FromResult((false, $"Push: espera {waitSeconds} s antes de volver a probar."));
+
+        Interlocked.Exchange(ref _lastManualTestTicks, DateTimeOffset.UtcNow.UtcTicks);
         var st = _fileWatcher.State;
+        string cmdr = HttpClientHeaderDefaults.CleanCommanderName(st.CommanderName);
         return SendPushAsync(
             "🔔 HUDnopy Push Test",
-            $"CMDR {st.CommanderName} · System {st.CurrentSystem} · Notifications active.",
+            $"CMDR {cmdr} · System {st.CurrentSystem} · Notifications active.",
             priority: "default",
             ct: ct);
     }
@@ -287,43 +371,78 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (!hasNtfy && !hasTelegram)
             return (false, "No ntfy URL or Telegram bot configured.");
 
-        var results = new List<string>(2);
-        bool anySuccess = false;
-        bool anyFailure = false;
-
-        if (hasNtfy)
+        CancellationTokenSource? linkedCts = null;
+        bool gateAcquired = false;
+        try
         {
-            if (!TryValidateNtfyUrl(cfg.PushNtfyUrl, out Uri? ntfyUri, out string ntfyErr) || ntfyUri is null)
-            {
-                results.Add(ntfyErr);
-                anyFailure = true;
-            }
-            else
-            {
-                var (ok, msg) = await SendNtfyAsync(ntfyUri, cfg.PushNtfyToken, title, body, priority, ct).ConfigureAwait(false);
-                if (ok) anySuccess = true;
-                else anyFailure = true;
-                results.Add(msg);
-            }
-        }
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
+            CancellationToken effectiveCt = linkedCts.Token;
+            await _sendGate.WaitAsync(effectiveCt).ConfigureAwait(false);
+            gateAcquired = true;
 
-        if (hasTelegram)
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Mobile push service disposed.");
+            if (!_configService.Current.EnableMobilePush)
+                return (false, "Mobile push is disabled.");
+
+            var results = new List<string>(2);
+            bool anySuccess = false;
+            bool anyFailure = false;
+
+            if (hasNtfy)
+            {
+                if (!TryValidateNtfyUrl(cfg.PushNtfyUrl, out Uri? ntfyUri, out string ntfyErr) || ntfyUri is null)
+                {
+                    results.Add(ntfyErr);
+                    anyFailure = true;
+                }
+                else
+                {
+                    var (ok, msg) = await SendNtfyAsync(ntfyUri, cfg.PushNtfyToken, title, body, priority, effectiveCt).ConfigureAwait(false);
+                    if (ok) anySuccess = true;
+                    else anyFailure = true;
+                    results.Add(msg);
+                }
+            }
+
+            if (hasTelegram && Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableMobilePush)
+            {
+                if (!TryValidateTelegram(cfg.PushTelegramBotToken, cfg.PushTelegramChatId, out string tgErr))
+                {
+                    results.Add(string.IsNullOrEmpty(tgErr) ? "Telegram configuration incomplete." : tgErr);
+                    anyFailure = true;
+                }
+                else
+                {
+                    var (ok, msg) = await SendTelegramAsync(cfg.PushTelegramBotToken.Trim(), cfg.PushTelegramChatId.Trim(), title, body, effectiveCt).ConfigureAwait(false);
+                    if (ok) anySuccess = true;
+                    else anyFailure = true;
+                    results.Add(msg);
+                }
+            }
+
+            return (anySuccess && !anyFailure, string.Join(" | ", results));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            if (!TryValidateTelegram(cfg.PushTelegramBotToken, cfg.PushTelegramChatId, out string tgErr))
-            {
-                results.Add(string.IsNullOrEmpty(tgErr) ? "Telegram configuration incomplete." : tgErr);
-                anyFailure = true;
-            }
-            else
-            {
-                var (ok, msg) = await SendTelegramAsync(cfg.PushTelegramBotToken.Trim(), cfg.PushTelegramChatId.Trim(), title, body, ct).ConfigureAwait(false);
-                if (ok) anySuccess = true;
-                else anyFailure = true;
-                results.Add(msg);
-            }
+            throw;
         }
-
-        return (anySuccess && !anyFailure, string.Join(" | ", results));
+        catch (OperationCanceledException)
+        {
+            return (false, "Mobile push service disposed.");
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Mobile push service disposed.");
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                try { _sendGate.Release(); } catch (ObjectDisposedException) { }
+            }
+            linkedCts?.Dispose();
+        }
     }
 
     private async Task<(bool Success, string Message)> SendNtfyAsync(
@@ -334,6 +453,9 @@ public sealed partial class MobilePushNotificationService : IDisposable
         string priority,
         CancellationToken ct)
     {
+        if (Interlocked.Read(ref _ntfyCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return (false, "ntfy rate-limited (cooldown active)");
+
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, endpoint);
@@ -346,18 +468,40 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
             string cleanTok = (bearerToken ?? "").Replace("\r", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal).Trim();
             if (!string.IsNullOrEmpty(cleanTok))
+            {
+                if (!IsValidBearerToken(cleanTok))
+                    return (false, "ntfy error: Bearer token contains invalid whitespace or non-ASCII characters.");
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanTok);
+            }
 
             req.Content = new StringContent(body ?? "", Encoding.UTF8, "text/plain");
             using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (res.StatusCode == HttpStatusCode.TooManyRequests || res.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(res, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(15);
+                Interlocked.Exchange(ref _ntfyCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+            }
             if (!res.IsSuccessStatusCode)
                 return (false, $"ntfy HTTP {(int)res.StatusCode}");
             return (true, "ntfy OK");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
         {
-            AppDiagnosticsLogger.Warn("MobilePush", $"ntfy send failed: {ex.Message}");
-            return (false, $"ntfy error: {ex.Message}");
+            throw;
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Mobile push service disposed.");
+        }
+        catch (FormatException)
+        {
+            return (false, "ntfy error: Invalid bearer token format.");
+        }
+        catch (Exception ex)
+        {
+            string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
+            AppDiagnosticsLogger.Warn("MobilePush", $"ntfy send failed: {safeErr}");
+            return (false, $"ntfy error: {safeErr}");
         }
     }
 
@@ -368,35 +512,94 @@ public sealed partial class MobilePushNotificationService : IDisposable
         string body,
         CancellationToken ct)
     {
+        if (Interlocked.Read(ref _telegramCooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return (false, "Telegram rate-limited (cooldown active)");
+
         try
         {
             var uri = new UriBuilder(Uri.UriSchemeHttps, TelegramHost, 443, $"bot{botToken}/sendMessage").Uri;
+            string combinedText = $"{title}\n{body}";
+            if (combinedText.Length > 4096)
+                combinedText = combinedText[..4096];
+
             string payloadJson = JsonSerializer.Serialize(new
             {
                 chat_id = chatId,
-                text = $"{title}\n{body}",
+                text = combinedText,
                 disable_web_page_preview = true
             });
             using var req = new HttpRequestMessage(HttpMethod.Post, uri);
             req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
             using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (res.StatusCode == HttpStatusCode.TooManyRequests || res.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                TimeSpan retry = HttpClientHeaderDefaults.TryGetRetryAfterDelay(res, TimeSpan.FromMinutes(2)) ?? TimeSpan.FromSeconds(15);
+                Interlocked.Exchange(ref _telegramCooldownUntilTicks, DateTimeOffset.UtcNow.Add(retry).UtcTicks);
+            }
             if (!res.IsSuccessStatusCode)
                 return (false, $"Telegram HTTP {(int)res.StatusCode}");
             return (true, "Telegram OK");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
         {
-            AppDiagnosticsLogger.Warn("MobilePush", $"Telegram send failed: {ex.Message}");
-            return (false, $"Telegram error: {ex.Message}");
+            throw;
         }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Mobile push service disposed.");
+        }
+        catch (Exception ex)
+        {
+            string safeErr = AppDiagnosticsLogger.SanitizeText(ex.Message);
+            AppDiagnosticsLogger.Warn("MobilePush", $"Telegram send failed: {safeErr}");
+            return (false, $"Telegram error: {safeErr}");
+        }
+    }
+
+    private static bool IsValidBearerToken(string token)
+    {
+        foreach (char c in token)
+        {
+            if (c <= ' ' || c > '~')
+                return false;
+        }
+        return token.Length > 0;
     }
 
     private static string SanitizeHeaderValue(string? value, int maxLen)
     {
-        if (string.IsNullOrWhiteSpace(value))
+        if (string.IsNullOrWhiteSpace(value) || maxLen <= 0)
             return "";
-        string cleaned = new string(value.Where(static c => c is >= ' ' and <= '~').ToArray()).Trim();
-        return cleaned.Length > maxLen ? cleaned[..maxLen] : cleaned;
+
+        Span<char> buffer = maxLen <= 256 ? stackalloc char[maxLen] : new char[maxLen];
+        int written = 0;
+        bool lastWasSpace = true;
+
+        foreach (char c in value)
+        {
+            if (c is < ' ' or > '~')
+                continue;
+
+            if (c == ' ')
+            {
+                if (lastWasSpace)
+                    continue;
+                lastWasSpace = true;
+            }
+            else
+            {
+                lastWasSpace = false;
+            }
+
+            if (written >= maxLen)
+                break;
+            buffer[written++] = c;
+        }
+
+        while (written > 0 && buffer[written - 1] == ' ')
+            written--;
+
+        return new string(buffer[..written]);
     }
 
     public void Dispose()
@@ -410,6 +613,8 @@ public sealed partial class MobilePushNotificationService : IDisposable
             _bgsWatchlist.ConflictDetected -= OnBgsConflictDetected;
         if (_aiCopilot is not null)
             _aiCopilot.TimerCompleted -= OnCovasTimerCompleted;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+        try { _disposeCts.Dispose(); } catch { }
         _httpClient.Dispose();
     }
 }

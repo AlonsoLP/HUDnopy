@@ -1,0 +1,445 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/ScreenshotManagerService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Opt-in automatic Elite Dangerous BMP screenshot converter, renamer,
+//              metadata embedder, and optional Discord publisher driven by Journal events.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using HUDnopy.Models;
+using HUDnopy.Services.Integrations;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Watches live Journal <c>Screenshot</c> events (strictly opt-in) to convert heavy BMP captures into
+/// PNG or JPEG files named with system, body, and surface coordinates.
+/// </summary>
+public sealed class ScreenshotManagerService : IDisposable
+{
+    private const int MaxRecentItems = 20;
+    private const int MaxDiscordBytes = 8 * 1024 * 1024;
+    private static readonly char[] InvalidFileChars = Path.GetInvalidFileNameChars();
+
+    private readonly ConfigService _configService;
+    private readonly EliteFileWatcherService _fileWatcher;
+    private readonly GameEventHub _gameEvents;
+    private readonly IScreenshotImageConverter? _converter;
+    private readonly DiscordIntegrationService? _discord;
+    private readonly Lock _historyLock = new();
+    private readonly List<ProcessedScreenshotItem> _recentItems = new();
+    private readonly Channel<(JsonElement Data, DateTimeOffset Timestamp)> _queue;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly Task _workerTask;
+    private int _disposed;
+
+    public event Action<ProcessedScreenshotItem>? ScreenshotProcessed;
+
+    public ScreenshotManagerService(
+        ConfigService configService,
+        EliteFileWatcherService fileWatcher,
+        GameEventHub gameEvents,
+        IScreenshotImageConverter? converter = null,
+        DiscordIntegrationService? discord = null)
+    {
+        _configService = configService ?? throw new ArgumentNullException(nameof(configService));
+        _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
+        _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
+        _converter = converter;
+        _discord = discord;
+
+        _queue = Channel.CreateBounded<(JsonElement Data, DateTimeOffset Timestamp)>(new BoundedChannelOptions(16)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
+
+        _workerTask = Task.Run(() => RunWorkerAsync(_disposeCts.Token));
+        _gameEvents.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    public IReadOnlyList<ProcessedScreenshotItem> GetRecentScreenshots()
+    {
+        lock (_historyLock)
+            return _recentItems.ToList();
+    }
+
+    private void OnJournalEventReceived(GameJournalEvent gameEvent)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical)
+            return;
+
+        if (!string.Equals(gameEvent.EventType, "Screenshot", StringComparison.Ordinal))
+            return;
+
+        var cfg = _configService.Current;
+        if (!cfg.EnableScreenshotManager || _converter is null)
+            return;
+
+        // Clone the JsonElement so it remains valid after the upstream JsonDocument is disposed
+        JsonElement cloned = gameEvent.Data.Clone();
+        _queue.Writer.TryWrite((cloned, gameEvent.Timestamp));
+    }
+
+    private async Task RunWorkerAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (await _queue.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            {
+                while (_queue.Reader.TryRead(out var job))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await ProcessScreenshotEventAsync(job.Data, job.Timestamp, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppDiagnosticsLogger.Warn("ScreenshotManager", $"Screenshot processing failed: {ex.Message}");
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal shutdown
+        }
+    }
+
+    /// <summary>
+    /// Processes a single Journal <c>Screenshot</c> event payload and returns the result for diagnostics or tests.
+    /// </summary>
+    public async Task<(bool Processed, ProcessedScreenshotItem? Item, string Message)> ProcessScreenshotEventAsync(
+        JsonElement data,
+        DateTimeOffset timestampUtc,
+        CancellationToken ct = default)
+    {
+        var cfg = _configService.Current;
+        if (!cfg.EnableScreenshotManager)
+            return (false, null, "Screenshot manager is disabled.");
+        if (_converter is null)
+            return (false, null, "No image converter is registered.");
+
+        string rawFilename = JsonElementExtensions.GetStr(data, "Filename") ?? "";
+        string safeSourceName = ExtractSafeFileName(rawFilename);
+        if (string.IsNullOrWhiteSpace(safeSourceName))
+            return (false, null, "Invalid or empty screenshot filename.");
+
+        if (!safeSourceName.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
+            return (false, null, $"Skipped non-BMP screenshot '{safeSourceName}'.");
+
+        string sourceFolder = string.IsNullOrWhiteSpace(cfg.ScreenshotSourceFolder)
+            ? AppConfig.GetDefaultScreenshotsPath()
+            : cfg.ScreenshotSourceFolder.Trim();
+
+        if (!Directory.Exists(sourceFolder))
+            return (false, null, $"Screenshot source folder does not exist: {sourceFolder}");
+
+        string sourceRootFull = EnsureTrailingSlash(Path.GetFullPath(sourceFolder));
+        string sourcePath = Path.GetFullPath(Path.Combine(sourceRootFull, safeSourceName));
+        if (!sourcePath.StartsWith(sourceRootFull, StringComparison.OrdinalIgnoreCase))
+            return (false, null, "Rejected screenshot path outside source directory.");
+
+        if (!await WaitForFileReadyAsync(sourcePath, ct).ConfigureAwait(false))
+            return (false, null, $"Source BMP file not ready or missing: {safeSourceName}");
+
+        var state = _fileWatcher.State;
+        string systemName = (JsonElementExtensions.GetStr(data, "System") ?? state.CurrentSystem ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(systemName) || systemName == "Desconocido")
+            systemName = "Unknown_System";
+
+        string bodyName = (JsonElementExtensions.GetStr(data, "Body") ?? state.BodyName ?? "").Trim();
+        double? lat = TryGetDouble(data, "Latitude") ?? state.Latitude;
+        double? lon = TryGetDouble(data, "Longitude") ?? state.Longitude;
+        string cmdr = string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName.Trim();
+        string ship = string.IsNullOrWhiteSpace(state.ShipName) ? (state.ShipType ?? "Ship") : state.ShipName.Trim();
+
+        string format = string.Equals(cfg.ScreenshotFormat, "jpg", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(cfg.ScreenshotFormat, "jpeg", StringComparison.OrdinalIgnoreCase)
+            ? "jpg"
+            : "png";
+        string ext = format == "jpg" ? ".jpg" : ".png";
+
+        string baseOutputDir = string.IsNullOrWhiteSpace(cfg.ScreenshotOutputFolder)
+            ? sourceFolder
+            : cfg.ScreenshotOutputFolder.Trim();
+        string targetDir = cfg.ScreenshotSubfolderBySystem
+            ? Path.Combine(baseOutputDir, SanitizePathSegment(systemName, 48))
+            : baseOutputDir;
+        Directory.CreateDirectory(targetDir);
+
+        string baseName = FormatTemplateFilename(
+            cfg.ScreenshotFilenameTemplate,
+            timestampUtc,
+            systemName,
+            bodyName,
+            lat,
+            lon,
+            cmdr,
+            ship);
+        string targetPath = ResolveUniqueTargetPath(targetDir, baseName, ext);
+
+        long originalBytes = new FileInfo(sourcePath).Length;
+        var metadata = new ScreenshotMetadata(systemName, bodyName, cmdr, ship, lat, lon, timestampUtc);
+        int quality = Math.Clamp(cfg.ScreenshotJpegQuality, 50, 100);
+
+        bool converted = _converter.ConvertBmp(sourcePath, targetPath, format, quality, metadata, out string convertErr);
+        if (!converted)
+        {
+            TryDeleteSilently(targetPath);
+            string err = string.IsNullOrWhiteSpace(convertErr) ? "Image conversion failed." : convertErr;
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed to convert '{safeSourceName}': {err}");
+            return (false, null, err);
+        }
+
+        if (!File.Exists(targetPath))
+            return (false, null, "Converted file was not created.");
+
+        long convertedBytes = new FileInfo(targetPath).Length;
+        if (convertedBytes <= 0)
+        {
+            TryDeleteSilently(targetPath);
+            return (false, null, "Converted file is empty.");
+        }
+
+        bool deletedOriginal = false;
+        if (cfg.ScreenshotDeleteOriginalBmp &&
+            !string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(targetPath), StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                File.Delete(sourcePath);
+                deletedOriginal = !File.Exists(sourcePath);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("ScreenshotManager", $"Could not delete original BMP '{safeSourceName}': {ex.Message}");
+            }
+        }
+
+        int savedPct = originalBytes > 0
+            ? Math.Clamp((int)Math.Round((1.0 - (double)convertedBytes / originalBytes) * 100.0), -100, 99)
+            : 0;
+
+        var item = new ProcessedScreenshotItem(
+            TimestampUtc: timestampUtc,
+            SourceFileName: safeSourceName,
+            OutputPath: targetPath,
+            OutputFileName: Path.GetFileName(targetPath),
+            Format: format.ToUpperInvariant(),
+            SystemName: systemName,
+            BodyName: bodyName,
+            Latitude: lat,
+            Longitude: lon,
+            OriginalBytes: originalBytes,
+            ConvertedBytes: convertedBytes,
+            SavedPercent: savedPct,
+            DeletedOriginal: deletedOriginal);
+
+        lock (_historyLock)
+        {
+            _recentItems.Insert(0, item);
+            if (_recentItems.Count > MaxRecentItems)
+                _recentItems.RemoveRange(MaxRecentItems, _recentItems.Count - MaxRecentItems);
+        }
+
+        ScreenshotProcessed?.Invoke(item);
+        AppDiagnosticsLogger.Info("ScreenshotManager",
+            $"Converted '{safeSourceName}' ({originalBytes / 1024} KB) -> '{item.OutputFileName}' ({convertedBytes / 1024} KB, -{savedPct}%).");
+
+        if (cfg.ScreenshotSendToDiscord && cfg.EnableDiscord && _discord is not null)
+            _ = TrySendConvertedToDiscordAsync(item, ct);
+
+        return (true, item, $"Converted to {item.OutputFileName}");
+    }
+
+    private async Task TrySendConvertedToDiscordAsync(ProcessedScreenshotItem item, CancellationToken ct)
+    {
+        try
+        {
+            if (_discord is null || item.ConvertedBytes <= 0 || item.ConvertedBytes > MaxDiscordBytes)
+            {
+                if (item.ConvertedBytes > MaxDiscordBytes)
+                    AppDiagnosticsLogger.Warn("ScreenshotManager", $"Skipped Discord upload for '{item.OutputFileName}': file exceeds 8 MB webhook limit.");
+                return;
+            }
+
+            byte[] bytes = await File.ReadAllBytesAsync(item.OutputPath, ct).ConfigureAwait(false);
+            string bodyPart = string.IsNullOrWhiteSpace(item.BodyName) ? "" : $" · {item.BodyName}";
+            string coordsPart = item.Latitude.HasValue && item.Longitude.HasValue
+                ? $" ({item.Latitude.Value:0.00}, {item.Longitude.Value:0.00})"
+                : "";
+            string title = $"📸 {item.SystemName}{bodyPart}";
+            string desc = $"CMDR {_fileWatcher.State.CommanderName} · {item.SystemName}{bodyPart}{coordsPart}";
+            await _discord.SendWebhookWithImageAsync(title, desc, bytes, item.OutputFileName, 0xFF7100, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Discord upload failed for '{item.OutputFileName}': {ex.Message}");
+        }
+    }
+
+    private static string ExtractSafeFileName(string rawFilename)
+    {
+        if (string.IsNullOrWhiteSpace(rawFilename))
+            return "";
+        string normalized = rawFilename.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+        foreach (string segment in normalized.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trimmed = segment.Trim();
+            if (trimmed is "." or ".." || trimmed.Contains("..", StringComparison.Ordinal))
+                return "";
+        }
+        string name = Path.GetFileName(normalized).Trim();
+        if (string.IsNullOrEmpty(name) || name is "." or ".." || name.Contains("..", StringComparison.Ordinal))
+            return "";
+        return name;
+    }
+
+    private static string EnsureTrailingSlash(string path) =>
+        path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
+
+    private static async Task<bool> WaitForFileReadyAsync(string path, CancellationToken ct)
+    {
+        int[] delaysMs = [120, 250, 400, 700, 1000, 1400, 1800];
+        for (int attempt = 0; attempt <= delaysMs.Length; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > 0)
+                {
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (stream.Length > 0)
+                        return true;
+                }
+            }
+            catch (IOException)
+            {
+                // Still being written by Elite Dangerous
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Still locked
+            }
+
+            if (attempt < delaysMs.Length)
+                await Task.Delay(delaysMs[attempt], ct).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    internal static string FormatTemplateFilename(
+        string? template,
+        DateTimeOffset timestampUtc,
+        string systemName,
+        string bodyName,
+        double? lat,
+        double? lon,
+        string cmdr,
+        string ship)
+    {
+        string pattern = string.IsNullOrWhiteSpace(template) ? "{date}_{system}_{body}" : template.Trim();
+        string dateStr = timestampUtc.ToLocalTime().ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+        string sysSafe = SanitizePathSegment(systemName, 40);
+        string bodySafe = string.IsNullOrWhiteSpace(bodyName) ? "" : SanitizePathSegment(bodyName, 36);
+        string latStr = lat.HasValue ? lat.Value.ToString("0.00", CultureInfo.InvariantCulture) : "";
+        string lonStr = lon.HasValue ? lon.Value.ToString("0.00", CultureInfo.InvariantCulture) : "";
+        string cmdrSafe = SanitizePathSegment(cmdr, 24);
+        string shipSafe = SanitizePathSegment(ship, 24);
+
+        string rendered = pattern
+            .Replace("{date}", dateStr, StringComparison.OrdinalIgnoreCase)
+            .Replace("{system}", sysSafe, StringComparison.OrdinalIgnoreCase)
+            .Replace("{body}", bodySafe, StringComparison.OrdinalIgnoreCase)
+            .Replace("{lat}", latStr, StringComparison.OrdinalIgnoreCase)
+            .Replace("{lon}", lonStr, StringComparison.OrdinalIgnoreCase)
+            .Replace("{cmdr}", cmdrSafe, StringComparison.OrdinalIgnoreCase)
+            .Replace("{ship}", shipSafe, StringComparison.OrdinalIgnoreCase);
+
+        string cleaned = SanitizePathSegment(rendered, 110);
+        while (cleaned.Contains("__", StringComparison.Ordinal))
+            cleaned = cleaned.Replace("__", "_", StringComparison.Ordinal);
+        cleaned = cleaned.Trim('_', '-', '.', ' ');
+        return string.IsNullOrWhiteSpace(cleaned) ? $"ED_{dateStr}" : cleaned;
+    }
+
+    internal static string SanitizePathSegment(string? raw, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "Unknown";
+        var sb = new StringBuilder(Math.Min(raw.Length, maxLen));
+        foreach (char ch in raw.Trim())
+        {
+            if (sb.Length >= maxLen)
+                break;
+            if (Array.IndexOf(InvalidFileChars, ch) >= 0 || ch is '/' or '\\' or ':')
+                sb.Append('_');
+            else if (ch == ' ')
+                sb.Append('_');
+            else
+                sb.Append(ch);
+        }
+        string result = sb.ToString().Trim('_', '.', ' ');
+        return string.IsNullOrWhiteSpace(result) ? "Unknown" : result;
+    }
+
+    private static string ResolveUniqueTargetPath(string dir, string baseName, string ext)
+    {
+        string candidate = Path.Combine(dir, baseName + ext);
+        if (!File.Exists(candidate))
+            return candidate;
+
+        for (int i = 2; i <= 999; i++)
+        {
+            candidate = Path.Combine(dir, $"{baseName}_{i}{ext}");
+            if (!File.Exists(candidate))
+                return candidate;
+        }
+        return Path.Combine(dir, $"{baseName}_{Guid.NewGuid():N}"[..Math.Min(110, baseName.Length + 10)] + ext);
+    }
+
+    private static double? TryGetDouble(JsonElement el, string prop) =>
+        el.TryGetProperty(prop, out var val) &&
+        val.ValueKind == JsonValueKind.Number &&
+        val.TryGetDouble(out double d) &&
+        double.IsFinite(d)
+            ? d
+            : null;
+
+    private static void TryDeleteSilently(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        _queue.Writer.TryComplete();
+        try { _disposeCts.Cancel(); } catch { }
+        try { _workerTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
+        _disposeCts.Dispose();
+    }
+}

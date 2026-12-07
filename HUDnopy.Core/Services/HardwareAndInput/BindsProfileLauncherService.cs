@@ -1,0 +1,991 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/BindsProfileLauncherService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: .binds control profile manager, SHA-256 deduplicated backup vault
+//              with FileSystemWatcher auto-snapshot, and integrated Elite launcher.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Manages named Elite Dangerous .binds hardware profiles, rolling automatic/manual backups,
+/// and integrated game launching with pre-launch profile switching.
+/// </summary>
+public sealed class BindsProfileLauncherService : IDisposable
+{
+    private const string SteamEliteUri = "steam://rungameid/359320";
+    private const string EpicEliteUri = "com.epicgames.launcher://apps/9c203b6ed35846e8a4a9ff1e314f6593?action=launch&silent=true";
+
+    internal sealed class VaultManifestDto
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string Reason { get; set; } = "";
+        public string CreatedUtc { get; set; } = "";
+        public string UpdatedUtc { get; set; } = "";
+        public string ContentHash { get; set; } = "";
+        public int FileCount { get; set; }
+        public long TotalBytes { get; set; }
+        public string PrimaryPresetName { get; set; } = "";
+    }
+
+    private readonly ConfigService _configService;
+    private readonly BindingsService _bindingsService;
+    private readonly string _vaultRoot;
+    private readonly string _backupsRoot;
+    private readonly string _profilesRoot;
+    private readonly object _sync = new();
+
+    private FileSystemWatcher? _watcher;
+    private Timer? _debounceTimer;
+    private string? _watchedFolder;
+    private int _disposed;
+    private volatile BindsLauncherSnapshot _current = BindsLauncherSnapshot.Empty;
+
+    public BindsLauncherSnapshot Current => _current;
+
+    public event Action<BindsLauncherSnapshot>? SnapshotUpdated;
+
+    public BindsProfileLauncherService(
+        ConfigService configService,
+        BindingsService bindingsService,
+        string? vaultRootOverride = null)
+    {
+        _configService = configService;
+        _bindingsService = bindingsService;
+
+        if (!string.IsNullOrWhiteSpace(vaultRootOverride))
+        {
+            _vaultRoot = Path.GetFullPath(vaultRootOverride);
+        }
+        else
+        {
+            string? configDir = Path.GetDirectoryName(configService.ConfigFilePath);
+            _vaultRoot = !string.IsNullOrWhiteSpace(configDir)
+                ? Path.Combine(configDir, "BindsVault")
+                : HttpClientHeaderDefaults.GetLocalDataPath("BindsVault");
+        }
+
+        _backupsRoot = Path.Combine(_vaultRoot, "backups");
+        _profilesRoot = Path.Combine(_vaultRoot, "profiles");
+        try
+        {
+            Directory.CreateDirectory(_backupsRoot);
+            Directory.CreateDirectory(_profilesRoot);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("BindsVault", $"Unable to pre-create vault folders under '{_vaultRoot}': {ex.Message}");
+        }
+
+        RefreshConfig();
+    }
+
+    /// <summary>
+    /// Synchronizes watcher state with AppConfig and publishes a fresh vault snapshot.
+    /// </summary>
+    public void RefreshConfig()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        string bindsFolder;
+        bool autoBackup;
+        lock (ConfigService.StateSyncRoot)
+        {
+            bindsFolder = (_configService.Current.BindingsFolderPath ?? "").Trim();
+            autoBackup = _configService.Current.EnableAutoBindsBackup;
+        }
+
+        BindsLauncherSnapshot snapshot;
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            ConfigureWatcherLocked(autoBackup ? bindsFolder : null);
+            snapshot = BuildSnapshotLocked(statusMessage: null);
+            _current = snapshot;
+        }
+
+        SnapshotUpdated?.Invoke(snapshot);
+    }
+
+    /// <summary>
+    /// Creates an automatic or manual snapshot of all .binds and StartPreset*.start files if their
+    /// SHA-256 content differs from the latest snapshot (or always when <paramref name="force"/> is true).
+    /// </summary>
+    public (bool Created, string Message, BindsBackupEntry? Entry) CreateBackupIfChanged(
+        string reason = "manual",
+        bool force = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed.", null);
+
+        string folder = GetBindingsFolder();
+        var files = CollectBindsSourceFiles(folder);
+        if (files.Count == 0)
+        {
+            var emptySnap = RefreshSnapshotLockedWithStatus("No .binds files found to back up.");
+            if (emptySnap is not null)
+                SnapshotUpdated?.Invoke(emptySnap);
+            return (false, "No .binds files found to back up.", null);
+        }
+
+        var fileContents = ReadFilesWithHash(files, out string hash, out long totalBytes);
+        string activePreset = _bindingsService.ActivePresetName;
+        string cleanReason = string.IsNullOrWhiteSpace(reason) ? "manual" : reason.Trim();
+
+        BindsBackupEntry? createdEntry = null;
+        BindsLauncherSnapshot? published = null;
+        bool created = false;
+        string msg;
+
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Service disposed.", null);
+
+            var existing = LoadBackupsLocked();
+            var latest = existing.FirstOrDefault();
+            if (!force && latest is not null &&
+                string.Equals(latest.ContentHash, hash, StringComparison.OrdinalIgnoreCase))
+            {
+                msg = $"No changes since backup {latest.Id}.";
+                published = BuildSnapshotLocked(msg);
+                _current = published;
+            }
+            else
+            {
+                string id = GenerateUniqueTimestampId(_backupsRoot, "bkp");
+                string dir = Path.Combine(_backupsRoot, id);
+                Directory.CreateDirectory(dir);
+                foreach (var (fileName, bytes) in fileContents)
+                    File.WriteAllBytes(Path.Combine(dir, fileName), bytes);
+
+                string nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+                var manifest = new VaultManifestDto
+                {
+                    Id = id,
+                    Reason = cleanReason,
+                    CreatedUtc = nowUtc,
+                    ContentHash = hash,
+                    FileCount = fileContents.Count,
+                    TotalBytes = totalBytes,
+                    PrimaryPresetName = activePreset
+                };
+                File.WriteAllText(
+                    Path.Combine(dir, "manifest.json"),
+                    JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto),
+                    Encoding.UTF8);
+
+                PruneOldBackupsLocked(GetMaxBackups());
+                created = true;
+                createdEntry = new BindsBackupEntry(
+                    id, cleanReason, nowUtc, hash, fileContents.Count, totalBytes, dir, activePreset);
+                msg = $"Backup '{id}' created ({fileContents.Count} files).";
+                published = BuildSnapshotLocked(msg);
+                _current = published;
+            }
+        }
+
+        if (published is not null)
+            SnapshotUpdated?.Invoke(published);
+
+        return (created, msg, createdEntry);
+    }
+
+    /// <summary>
+    /// Saves the current .binds and StartPreset files into a named hardware/input profile.
+    /// </summary>
+    public (bool Success, string Message, BindsNamedProfileEntry? Profile) SaveCurrentAsProfile(
+        string profileName,
+        string description = "")
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed.", null);
+
+        string cleanName = (profileName ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(cleanName))
+            return (false, "Profile name cannot be empty.", null);
+
+        string folder = GetBindingsFolder();
+        var files = CollectBindsSourceFiles(folder);
+        if (files.Count == 0)
+            return (false, "No .binds files found in Bindings folder.", null);
+
+        var fileContents = ReadFilesWithHash(files, out string hash, out long totalBytes);
+        string slug = MakeSafeProfileId(cleanName);
+        string activePreset = _bindingsService.ActivePresetName;
+
+        BindsNamedProfileEntry profileEntry;
+        BindsLauncherSnapshot published;
+
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Service disposed.", null);
+
+            string dir = ResolveSafeSubdirectory(_profilesRoot, slug);
+            if (Directory.Exists(dir))
+            {
+                foreach (var oldFile in Directory.GetFiles(dir))
+                    File.Delete(oldFile);
+            }
+            else
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            foreach (var (fileName, bytes) in fileContents)
+                File.WriteAllBytes(Path.Combine(dir, fileName), bytes);
+
+            string nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+            var existingManifest = TryReadManifest(Path.Combine(dir, "profile.json"));
+            var manifest = new VaultManifestDto
+            {
+                Id = slug,
+                Name = cleanName,
+                Description = (description ?? "").Trim(),
+                CreatedUtc = existingManifest?.CreatedUtc is { Length: > 0 } c ? c : nowUtc,
+                UpdatedUtc = nowUtc,
+                ContentHash = hash,
+                FileCount = fileContents.Count,
+                TotalBytes = totalBytes,
+                PrimaryPresetName = activePreset
+            };
+            File.WriteAllText(
+                Path.Combine(dir, "profile.json"),
+                JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto),
+                Encoding.UTF8);
+
+            profileEntry = new BindsNamedProfileEntry(
+                slug, cleanName, manifest.Description, manifest.CreatedUtc, nowUtc,
+                activePreset, fileContents.Count, dir);
+
+            published = BuildSnapshotLocked($"Profile '{cleanName}' saved ({fileContents.Count} files).");
+            _current = published;
+        }
+
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.LastSelectedBindsProfileId = slug;
+        }
+        _configService.Save();
+
+        SnapshotUpdated?.Invoke(published);
+        return (true, $"Profile '{cleanName}' saved.", profileEntry);
+    }
+
+    /// <summary>
+    /// Creates a pre-switch safety backup and applies a stored named profile into the Elite Bindings folder.
+    /// </summary>
+    public (bool Success, string Message) ApplyProfile(string profileId)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed.");
+
+        string cleanId = (profileId ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(cleanId))
+            return (false, "No profile selected.");
+
+        string targetFolder = GetBindingsFolder();
+        if (string.IsNullOrWhiteSpace(targetFolder))
+            return (false, "Bindings folder path is empty.");
+
+        // Always snapshot active bindings before overwriting them.
+        CreateBackupIfChanged("pre-profile-switch", force: false);
+
+        string displayName;
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Service disposed.");
+
+            string srcDir;
+            try
+            {
+                srcDir = ResolveSafeSubdirectory(_profilesRoot, cleanId);
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message);
+            }
+
+            if (!Directory.Exists(srcDir))
+                return (false, $"Profile '{cleanId}' not found.");
+
+            var sourceFiles = CollectBindsSourceFiles(srcDir);
+            if (sourceFiles.Count == 0)
+                return (false, $"Profile '{cleanId}' contains no .binds files.");
+
+            Directory.CreateDirectory(targetFolder);
+            SuppressWatcherTemporarilyLocked(true);
+            try
+            {
+                CopyVaultFilesToTarget(sourceFiles, targetFolder);
+            }
+            finally
+            {
+                SuppressWatcherTemporarilyLocked(false);
+            }
+
+            var meta = TryReadManifest(Path.Combine(srcDir, "profile.json"));
+            displayName = string.IsNullOrWhiteSpace(meta?.Name) ? cleanId : meta!.Name;
+        }
+
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.LastSelectedBindsProfileId = cleanId;
+        }
+        _configService.Save();
+
+        _bindingsService.ReloadBindings();
+
+        BindsLauncherSnapshot published;
+        lock (_sync)
+        {
+            published = BuildSnapshotLocked($"Applied profile '{displayName}'.");
+            _current = published;
+        }
+        SnapshotUpdated?.Invoke(published);
+        return (true, $"Applied profile '{displayName}'.");
+    }
+
+    /// <summary>
+    /// Deletes a named profile from the vault.
+    /// </summary>
+    public (bool Success, string Message) DeleteProfile(string profileId)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed.");
+
+        string cleanId = (profileId ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(cleanId))
+            return (false, "No profile selected.");
+
+        BindsLauncherSnapshot published;
+        lock (_sync)
+        {
+            string dir;
+            try
+            {
+                dir = ResolveSafeSubdirectory(_profilesRoot, cleanId);
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message);
+            }
+
+            if (!Directory.Exists(dir))
+                return (false, $"Profile '{cleanId}' not found.");
+
+            Directory.Delete(dir, recursive: true);
+            published = BuildSnapshotLocked($"Deleted profile '{cleanId}'.");
+            _current = published;
+        }
+
+        lock (ConfigService.StateSyncRoot)
+        {
+            if (string.Equals(_configService.Current.LastSelectedBindsProfileId, cleanId, StringComparison.OrdinalIgnoreCase))
+                _configService.Current.LastSelectedBindsProfileId = "";
+        }
+        _configService.Save();
+
+        SnapshotUpdated?.Invoke(published);
+        return (true, $"Deleted profile '{cleanId}'.");
+    }
+
+    /// <summary>
+    /// Restores a timestamped backup snapshot into the active Elite Dangerous Bindings folder.
+    /// </summary>
+    public (bool Success, string Message) RestoreBackup(string backupId)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed.");
+
+        string cleanId = (backupId ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(cleanId))
+            return (false, "No backup selected.");
+
+        string targetFolder = GetBindingsFolder();
+        if (string.IsNullOrWhiteSpace(targetFolder))
+            return (false, "Bindings folder path is empty.");
+
+        CreateBackupIfChanged("pre-restore", force: false);
+
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Service disposed.");
+
+            string srcDir;
+            try
+            {
+                srcDir = ResolveSafeSubdirectory(_backupsRoot, cleanId);
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message);
+            }
+
+            if (!Directory.Exists(srcDir))
+                return (false, $"Backup '{cleanId}' not found.");
+
+            var sourceFiles = CollectBindsSourceFiles(srcDir);
+            if (sourceFiles.Count == 0)
+                return (false, $"Backup '{cleanId}' contains no .binds files.");
+
+            Directory.CreateDirectory(targetFolder);
+            SuppressWatcherTemporarilyLocked(true);
+            try
+            {
+                CopyVaultFilesToTarget(sourceFiles, targetFolder);
+            }
+            finally
+            {
+                SuppressWatcherTemporarilyLocked(false);
+            }
+        }
+
+        _bindingsService.ReloadBindings();
+
+        BindsLauncherSnapshot published;
+        lock (_sync)
+        {
+            published = BuildSnapshotLocked($"Restored backup '{cleanId}'.");
+            _current = published;
+        }
+        SnapshotUpdated?.Invoke(published);
+        return (true, $"Restored backup '{cleanId}'.");
+    }
+
+    /// <summary>
+    /// Resolves and validates the target URI or local executable used to launch Elite Dangerous.
+    /// </summary>
+    public GameLaunchTargetResult ResolveLaunchTarget(string? modeOverride = null, string? customPathOverride = null)
+    {
+        string mode;
+        string customPath;
+        lock (ConfigService.StateSyncRoot)
+        {
+            mode = (modeOverride ?? _configService.Current.GameLaunchMode ?? "steam").Trim().ToLowerInvariant();
+            customPath = (customPathOverride ?? _configService.Current.CustomGameLauncherPath ?? "").Trim();
+        }
+
+        return mode switch
+        {
+            "steam" => new GameLaunchTargetResult(true, "steam", SteamEliteUri, true, ""),
+            "epic" => new GameLaunchTargetResult(true, "epic", EpicEliteUri, true, ""),
+            "frontier" => ResolveFrontierLauncher(customPath),
+            "custom" => ValidateCustomExecutable(customPath, "custom"),
+            _ => new GameLaunchTargetResult(false, mode, "", false, $"Unsupported launch mode '{mode}'.")
+        };
+    }
+
+    /// <summary>
+    /// Optionally applies a selected .binds profile and launches Elite Dangerous.
+    /// </summary>
+    public GameLaunchResult LaunchGame(string? profileIdToApply = null, bool dryRun = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return new GameLaunchResult(false, "Service disposed.", "");
+
+        if (!string.IsNullOrWhiteSpace(profileIdToApply))
+        {
+            var (ok, applyMsg) = ApplyProfile(profileIdToApply);
+            if (!ok)
+                return new GameLaunchResult(false, applyMsg, "");
+        }
+
+        var target = ResolveLaunchTarget();
+        if (!target.Valid)
+            return new GameLaunchResult(false, target.ErrorMessage, "");
+
+        if (dryRun)
+            return new GameLaunchResult(true, $"Dry-run launch ready ({target.Mode}): {target.Target}", target.Target);
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = target.Target,
+                UseShellExecute = true
+            };
+            if (!target.IsUri)
+                psi.WorkingDirectory = Path.GetDirectoryName(target.Target) ?? "";
+
+            Process.Start(psi);
+            string msg = $"Launched Elite Dangerous ({target.Mode}).";
+            var snap = RefreshSnapshotLockedWithStatus(msg);
+            if (snap is not null)
+                SnapshotUpdated?.Invoke(snap);
+            return new GameLaunchResult(true, msg, target.Target);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("Launcher", $"Failed to start '{target.Target}': {ex.Message}");
+            return new GameLaunchResult(false, ex.Message, target.Target);
+        }
+    }
+
+    private static GameLaunchTargetResult ResolveFrontierLauncher(string customHint)
+    {
+        if (!string.IsNullOrWhiteSpace(customHint))
+        {
+            var customCheck = ValidateCustomExecutable(customHint, "frontier");
+            if (customCheck.Valid)
+                return customCheck;
+        }
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+
+        string[] candidates =
+        {
+            Path.Combine(localAppData, "Frontier_Developments", "Products", "elite-dangerous-odyssey-64", "EDLaunch.exe"),
+            Path.Combine(localAppData, "Frontier_Developments", "EDLaunch.exe"),
+            Path.Combine(programFilesX86, "Frontier", "EDLaunch", "EDLaunch.exe"),
+            Path.Combine(programFiles, "Frontier", "EDLaunch", "EDLaunch.exe")
+        };
+
+        foreach (string candidate in candidates)
+        {
+            if (File.Exists(candidate))
+                return new GameLaunchTargetResult(true, "frontier", Path.GetFullPath(candidate), false, "");
+        }
+
+        return new GameLaunchTargetResult(
+            false,
+            "frontier",
+            "",
+            false,
+            "EDLaunch.exe not found in default Frontier folders. Set custom launcher path.");
+    }
+
+    private static GameLaunchTargetResult ValidateCustomExecutable(string rawPath, string mode)
+    {
+        string clean = (rawPath ?? "").Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(clean))
+            return new GameLaunchTargetResult(false, mode, "", false, "Custom executable path is empty.");
+
+        if (!Path.IsPathFullyQualified(clean) || clean.StartsWith(@"\\", StringComparison.Ordinal))
+            return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must be a local absolute .exe path.");
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(clean);
+        }
+        catch (Exception ex)
+        {
+            return new GameLaunchTargetResult(false, mode, "", false, ex.Message);
+        }
+
+        if (!string.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase))
+            return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must point to an .exe executable.");
+
+        if (!File.Exists(full))
+            return new GameLaunchTargetResult(false, mode, "", false, $"Executable not found: {full}");
+
+        return new GameLaunchTargetResult(true, mode, full, false, "");
+    }
+
+    private void ConfigureWatcherLocked(string? folder)
+    {
+        string clean = (folder ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(clean) || !Directory.Exists(clean))
+        {
+            DisposeWatcherLocked();
+            return;
+        }
+
+        string fullFolder = Path.GetFullPath(clean);
+        if (_watcher is not null && string.Equals(_watchedFolder, fullFolder, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        DisposeWatcherLocked();
+        try
+        {
+            var watcher = new FileSystemWatcher(fullFolder)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+            };
+            watcher.Changed += OnWatchedFileEvent;
+            watcher.Created += OnWatchedFileEvent;
+            watcher.Renamed += OnWatchedFileEvent;
+            watcher.EnableRaisingEvents = true;
+
+            _watcher = watcher;
+            _watchedFolder = fullFolder;
+            _debounceTimer ??= new Timer(OnAutoBackupTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("BindsVault", $"Could not watch '{fullFolder}': {ex.Message}");
+            DisposeWatcherLocked();
+        }
+    }
+
+    private void DisposeWatcherLocked()
+    {
+        if (_watcher is not null)
+        {
+            _watcher.EnableRaisingEvents = false;
+            _watcher.Changed -= OnWatchedFileEvent;
+            _watcher.Created -= OnWatchedFileEvent;
+            _watcher.Renamed -= OnWatchedFileEvent;
+            _watcher.Dispose();
+            _watcher = null;
+        }
+        _watchedFolder = null;
+        _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+    }
+
+    private void SuppressWatcherTemporarilyLocked(bool suppress)
+    {
+        if (_watcher is not null)
+        {
+            try { _watcher.EnableRaisingEvents = !suppress; } catch { }
+        }
+        if (suppress)
+            _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+    }
+
+    private void OnWatchedFileEvent(object sender, FileSystemEventArgs e)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        string name = Path.GetFileName(e.FullPath);
+        if (!IsRelevantBindsFilename(name))
+            return;
+
+        lock (_sync)
+        {
+            _debounceTimer?.Change(1500, Timeout.Infinite);
+        }
+    }
+
+    private void OnAutoBackupTimerElapsed(object? _)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        bool enabled;
+        lock (ConfigService.StateSyncRoot)
+        {
+            enabled = _configService.Current.EnableAutoBindsBackup;
+        }
+        if (!enabled)
+            return;
+
+        try
+        {
+            CreateBackupIfChanged("auto-watch", force: false);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("BindsVault", $"Auto-backup failed: {ex.Message}");
+        }
+    }
+
+    private BindsLauncherSnapshot? RefreshSnapshotLockedWithStatus(string status)
+    {
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return null;
+            var snap = BuildSnapshotLocked(status);
+            _current = snap;
+            return snap;
+        }
+    }
+
+    private BindsLauncherSnapshot BuildSnapshotLocked(string? statusMessage)
+    {
+        var profiles = LoadProfilesLocked();
+        var backups = LoadBackupsLocked();
+
+        string bindsFolder;
+        bool autoBackup;
+        int maxBackups;
+        string mode;
+        string customPath;
+        lock (ConfigService.StateSyncRoot)
+        {
+            bindsFolder = _configService.Current.BindingsFolderPath;
+            autoBackup = _configService.Current.EnableAutoBindsBackup;
+            maxBackups = _configService.Current.MaxBindsBackupSnapshots;
+            mode = _configService.Current.GameLaunchMode;
+            customPath = _configService.Current.CustomGameLauncherPath;
+        }
+
+        string effectiveStatus = !string.IsNullOrWhiteSpace(statusMessage)
+            ? statusMessage
+            : (_current.LastStatusMessage is { Length: > 0 } prev && prev != "Standby" ? prev : "Ready");
+
+        return new BindsLauncherSnapshot(
+            bindsFolder,
+            _bindingsService.ActivePresetName,
+            autoBackup,
+            backups.Count,
+            maxBackups,
+            backups.FirstOrDefault()?.CreatedUtc ?? "",
+            effectiveStatus,
+            mode,
+            customPath,
+            profiles,
+            backups);
+    }
+
+    private List<BindsNamedProfileEntry> LoadProfilesLocked()
+    {
+        var list = new List<BindsNamedProfileEntry>();
+        if (!Directory.Exists(_profilesRoot))
+            return list;
+
+        foreach (string dir in Directory.GetDirectories(_profilesRoot))
+        {
+            string id = Path.GetFileName(dir);
+            var meta = TryReadManifest(Path.Combine(dir, "profile.json"));
+            int files = CollectBindsSourceFiles(dir).Count;
+            list.Add(new BindsNamedProfileEntry(
+                id,
+                string.IsNullOrWhiteSpace(meta?.Name) ? id : meta!.Name,
+                meta?.Description ?? "",
+                meta?.CreatedUtc ?? "",
+                meta?.UpdatedUtc ?? "",
+                meta?.PrimaryPresetName ?? "",
+                files,
+                dir));
+        }
+
+        list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        return list;
+    }
+
+    private List<BindsBackupEntry> LoadBackupsLocked()
+    {
+        var list = new List<BindsBackupEntry>();
+        if (!Directory.Exists(_backupsRoot))
+            return list;
+
+        foreach (string dir in Directory.GetDirectories(_backupsRoot))
+        {
+            string id = Path.GetFileName(dir);
+            var meta = TryReadManifest(Path.Combine(dir, "manifest.json"));
+            int fileCount = meta?.FileCount > 0 ? meta.FileCount : CollectBindsSourceFiles(dir).Count;
+            list.Add(new BindsBackupEntry(
+                id,
+                string.IsNullOrWhiteSpace(meta?.Reason) ? "snapshot" : meta!.Reason,
+                meta?.CreatedUtc ?? id,
+                meta?.ContentHash ?? "",
+                fileCount,
+                meta?.TotalBytes ?? 0,
+                dir,
+                meta?.PrimaryPresetName ?? ""));
+        }
+
+        list.Sort((a, b) => string.CompareOrdinal(b.Id, a.Id));
+        return list;
+    }
+
+    private void PruneOldBackupsLocked(int maxKeep)
+    {
+        var backups = LoadBackupsLocked();
+        for (int i = maxKeep; i < backups.Count; i++)
+        {
+            try
+            {
+                if (Directory.Exists(backups[i].BackupDirectory))
+                    Directory.Delete(backups[i].BackupDirectory, recursive: true);
+            }
+            catch { }
+        }
+    }
+
+    private static VaultManifestDto? TryReadManifest(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        try
+        {
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            return JsonSerializer.Deserialize(json, CoreJsonContext.Default.VaultManifestDto);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string GetBindingsFolder()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            return (_configService.Current.BindingsFolderPath ?? "").Trim();
+        }
+    }
+
+    private int GetMaxBackups()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            return _configService.Current.MaxBindsBackupSnapshots;
+        }
+    }
+
+    private static List<string> CollectBindsSourceFiles(string folder)
+    {
+        var files = new List<string>();
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+            return files;
+
+        foreach (string path in Directory.GetFiles(folder))
+        {
+            if (IsRelevantBindsFilename(Path.GetFileName(path)))
+                files.Add(path);
+        }
+
+        files.Sort(StringComparer.OrdinalIgnoreCase);
+        return files;
+    }
+
+    private static bool IsRelevantBindsFilename(string fileName)
+    {
+        return fileName.EndsWith(".binds", StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals("StartPreset.4.start", StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals("StartPreset.start", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<(string FileName, byte[] Bytes)> ReadFilesWithHash(
+        List<string> filePaths,
+        out string hexSha256,
+        out long totalBytes)
+    {
+        var result = new List<(string FileName, byte[] Bytes)>(filePaths.Count);
+        totalBytes = 0;
+
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (string path in filePaths)
+        {
+            string name = Path.GetFileName(path);
+            byte[] bytes = ReadAllBytesShared(path);
+            totalBytes += bytes.Length;
+            result.Add((name, bytes));
+
+            byte[] nameBytes = Encoding.UTF8.GetBytes(name.ToLowerInvariant());
+            sha.AppendData(nameBytes);
+            sha.AppendData(bytes);
+        }
+
+        hexSha256 = Convert.ToHexString(sha.GetHashAndReset());
+        return result;
+    }
+
+    private static byte[] ReadAllBytesShared(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var ms = new MemoryStream();
+        fs.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static void CopyVaultFilesToTarget(List<string> sourceFiles, string targetFolder)
+    {
+        foreach (string srcPath in sourceFiles)
+        {
+            string name = Path.GetFileName(srcPath);
+            string dstPath = Path.Combine(targetFolder, name);
+            string tmpPath = dstPath + ".hudnopy.tmp";
+            byte[] data = ReadAllBytesShared(srcPath);
+            File.WriteAllBytes(tmpPath, data);
+            File.Move(tmpPath, dstPath, overwrite: true);
+        }
+    }
+
+    private static string ResolveSafeSubdirectory(string root, string id)
+    {
+        if (string.IsNullOrWhiteSpace(id) ||
+            id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            id.Contains("..", StringComparison.Ordinal) ||
+            id.Contains('/') ||
+            id.Contains('\\'))
+        {
+            throw new InvalidOperationException("Invalid vault entry identifier.");
+        }
+
+        string rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string combined = Path.GetFullPath(Path.Combine(root, id));
+        if (!combined.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Vault entry path escapes root directory.");
+
+        return combined;
+    }
+
+    private static string MakeSafeProfileId(string rawName)
+    {
+        var sb = new StringBuilder(rawName.Length);
+        bool prevDash = false;
+        foreach (char c in rawName.Trim().ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                sb.Append(c);
+                prevDash = false;
+            }
+            else if (!prevDash)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+        }
+
+        string cleaned = sb.ToString().Trim('-');
+        if (string.IsNullOrEmpty(cleaned))
+            cleaned = "profile";
+        return cleaned.Length > 48 ? cleaned[..48].TrimEnd('-') : cleaned;
+    }
+
+    private static string GenerateUniqueTimestampId(string parentDir, string prefix)
+    {
+        string stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        string candidate = $"{prefix}-{stamp}";
+        int suffix = 1;
+        while (Directory.Exists(Path.Combine(parentDir, candidate)))
+            candidate = $"{prefix}-{stamp}-{suffix++}";
+        return candidate;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        lock (_sync)
+        {
+            DisposeWatcherLocked();
+            _debounceTimer?.Dispose();
+            _debounceTimer = null;
+        }
+    }
+}

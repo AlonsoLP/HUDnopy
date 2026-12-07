@@ -472,18 +472,30 @@ public partial class WebServerService
         return rows;
     }
 
-    private List<UnifiedOnFootItem> GetCachedUnifiedOnFoot(ShipState state)
+    private List<UnifiedOnFootItem> GetCachedUnifiedOnFoot(ShipState state, IReadOnlyList<string> blueprints)
     {
         var cached = Volatile.Read(ref _cachedUnifiedOnFoot);
         if (cached is not null &&
             ReferenceEquals(cached.Backpack, state.BackpackInventory) &&
-            ReferenceEquals(cached.Locker, state.ShipLockerInventory))
+            ReferenceEquals(cached.Locker, state.ShipLockerInventory) &&
+            BlueprintsEqual(cached.Blueprints, blueprints))
         {
             return cached.Rows;
         }
 
-        var rows = UnifiedDataMerger.BuildUnifiedOnFootInventory(state.BackpackInventory, state.ShipLockerInventory);
-        Volatile.Write(ref _cachedUnifiedOnFoot, new UnifiedOnFootCache(state.BackpackInventory, state.ShipLockerInventory, rows));
+        var missingWishlist = EngineeringWishlistService
+            .Evaluate(blueprints, state)
+            .Where(static r => r.Missing > 0)
+            .Select(static r => r.MaterialName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        string[] blueprintCopy = blueprints.Count == 0 ? Array.Empty<string>() : blueprints.ToArray();
+        var rows = UnifiedDataMerger.BuildUnifiedOnFootInventory(
+            state.BackpackInventory,
+            state.ShipLockerInventory,
+            "all",
+            missingWishlist);
+        Volatile.Write(ref _cachedUnifiedOnFoot, new UnifiedOnFootCache(state.BackpackInventory, state.ShipLockerInventory, blueprintCopy, rows));
         return rows;
     }
 
@@ -562,7 +574,7 @@ public partial class WebServerService
             spanshEnabled = cfg.EnableSpanshSystemData,
             unifiedFactions = GetCachedUnifiedFactions(state),
             unifiedStations = GetCachedUnifiedStations(state, spanshState.Snapshot),
-            unifiedOnFoot = GetCachedUnifiedOnFoot(state),
+            unifiedOnFoot = GetCachedUnifiedOnFoot(state, blueprints),
             unifiedCarrierInventory = GetCachedUnifiedCarrier(state),
             enabledIntegrations = new
             {
@@ -672,6 +684,34 @@ public partial class WebServerService
             sessionLedger = _sessionLedger?.GetSnapshot(),
             flightRecorder = _flightRecorder?.GetStatus(),
             powerplayTactical = _powerplayTactical?.Current,
+            shipAutonomy = _shipAutonomy?.Current,
+            rebuyAudit = _rebuyAudit?.Current,
+            emergencyRescue = EmergencyRescueService.BuildSnapshot(state, _canopyBreach?.Current),
+            canopyBreach = _canopyBreach?.Current ?? CanopyBreachSnapshot.Empty,
+            groundCz = _groundCz?.Current ?? GroundConflictZoneSnapshot.Empty,
+            flightChecklist = _flightChecklist?.Current ?? FlightChecklistSnapshot.Empty,
+            bindsVault = _bindsLauncher?.Current ?? BindsLauncherSnapshot.Empty,
+            systemHealth = _systemHealth?.Current ?? ProcessNetworkHealthSnapshot.Empty,
+            planetaryNav = _planetaryNav?.Current ?? PlanetaryNavigationSnapshot.Empty,
+            routeFeeder = _routeFeeder?.Current ?? RouteFeederSnapshot.Empty,
+            carrierUpkeep = _carrierAnalytics?.UpkeepForecast ?? CarrierUpkeepForecastSnapshot.Empty,
+            carrierMarketMonitor = _carrierAnalytics?.MarketMonitor ?? CarrierMarketMonitorSnapshot.Empty,
+            antiXeno = _antiXenoTactical?.CurrentSnapshot ?? AntiXenoTacticalSnapshot.Empty,
+            smugglingProtocol = _smugglingAndRareGoods?.CurrentSmugglingSnapshot ?? SmugglingProtocolSnapshot.Empty,
+            rareGoods = _smugglingAndRareGoods?.CurrentRareGoodsSnapshot ?? RareGoodsSnapshot.Empty,
+            commanderProfiles = _commanderProfiles?.CurrentSnapshot ?? MultiCommanderSnapshot.Empty,
+            fieldNotes = _fieldNotes?.CurrentSnapshot ?? FieldNotesSnapshot.Empty,
+            galnetPlayer = _galnetPlayer?.CurrentSnapshot ?? GalnetPlayerSnapshot.Empty,
+            cockpitSoundboard = _cockpitSoundboard?.CurrentSnapshot ?? SoundboardSnapshot.Empty,
+            outfittingCompare = _outfittingComparator?.Current,
+            colorAccessibilityPalette = _configService.ResolveActiveColorPalette(),
+            headTracking = _headTracking?.CurrentState,
+            missionBoardScan = _specializedVision?.LastMissionScan,
+            pioneerFinds = _specializedVision is null ? null : new
+            {
+                lastScan = _specializedVision.LastPioneerScan,
+                items = _specializedVision.SavedPioneerFinds
+            },
             bgsWatchlistDeltas = new
             {
                 items = state.WatchedBgsFactions,

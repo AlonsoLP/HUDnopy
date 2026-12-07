@@ -1,0 +1,339 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Web/js/ops-tactical.js
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Tactical combat, PIPs, watchlist, rescue/canopy, GCZ, checklist, AX, smuggling, and rare goods actions.
+// -----------------------------------------------------------------------------
+
+import { state } from './state.js';
+import { formatCount, postWebJson, showToast } from './utils.js';
+
+export function confirmTwoTapReset(key, promptText) {
+  const now = Date.now();
+  const until = state.webResetConfirmPending.get(key) || 0;
+  if (until > now) {
+    state.webResetConfirmPending.delete(key);
+    return true;
+  }
+  state.webResetConfirmPending.set(key, now + 2500);
+  showToast(`⚠ ${promptText || (state.deckTranslations?.tapAgainConfirm || 'Tap again to confirm')}`);
+  return false;
+}
+
+export async function resetWebCombatSession() {
+  if (!confirmTwoTapReset('combat', state.dashboardTranslations?.sessionResetConfirm)) return;
+  try {
+    const resp = await fetch('/api/combat/reset', { method: 'POST' });
+    if (resp.status === 401) { location.replace('/login'); return; }
+    if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
+    showToast(state.inputTranslations?.webCombatReset || 'Combat session reset');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function resetWebMiningSession() {
+  if (!confirmTwoTapReset('mining', state.dashboardTranslations?.sessionResetConfirm)) return;
+  try {
+    const resp = await fetch('/api/mining/reset', { method: 'POST' });
+    if (resp.status === 401) { location.replace('/login'); return; }
+    if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
+    showToast(state.inputTranslations?.webMiningReset || 'Mining session reset');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function saveWebMiningFilter() {
+  const targets = document.getElementById('webMiningTargets')?.value || '';
+  const cores = document.getElementById('webMiningTargetCores')?.value || '';
+  const parsedMin = parseInt(document.getElementById('webMiningMinPercent')?.value ?? '25', 10);
+  const minPercent = Number.isFinite(parsedMin) ? Math.max(1, Math.min(100, parsedMin)) : 25;
+  try {
+    const res = await postWebJson('/api/mining/filter', { targets, minPercent, cores });
+    if (res && res.success !== false)
+      showToast(state.inputTranslations?.webMiningFilterApplied || 'Mining filter applied');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function applyWebPipPreset(preset) {
+  if (!preset) return;
+  try {
+    const data = await postWebJson('/api/pips/preset', { preset });
+    showToast(`${data?.success ? '⚡' : '⚠'} PIP: ${preset}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function saveWebWatchlistTag() {
+  const pilotName = (document.getElementById('webWatchlistPilot')?.value || '').trim();
+  if (!pilotName) return;
+  const tag = document.getElementById('webWatchlistTag')?.value || '';
+  const notes = (document.getElementById('webWatchlistNotes')?.value || '').trim();
+  try {
+    const data = await postWebJson('/api/tactical/watchlist', { pilotName, tag, notes });
+    if (data?.success) showToast(`🏷 ${pilotName} [${tag || 'cleared'}]`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function exportWebEncountersCsv() {
+  window.open('/api/tactical/encounters/export', '_blank', 'noopener');
+}
+
+export async function archiveWebSessionLedger() {
+  try {
+    const data = await postWebJson('/api/session/ledger/archive', {});
+    showToast(data?.archived ? '💾 Session archived' : '🔄 Session reset');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function exportWebSessionLedgerCsv() {
+  window.open('/api/session/ledger/export?format=csv', '_blank', 'noopener');
+}
+
+export async function toggleWebFlightRecording() {
+  try {
+    const data = await postWebJson('/api/recorder/record/toggle', {});
+    if (data?.message) showToast(`${data.success ? '⏺' : '⚠'} ${data.message}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function controlWebFlightReplay(action, speed) {
+  try {
+    const body = speed !== undefined ? { action, speed: Number(speed) } : { action };
+    const data = await postWebJson('/api/recorder/replay/control', body);
+    if (data?.status?.statusText) showToast(data.status.statusText);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function importWebTargetBuild() {
+  const inputEl = document.getElementById('webTargetBuildInput');
+  const spec = (inputEl?.value || '').trim();
+  try {
+    const data = await postWebJson('/api/outfitting/target', { spec });
+    showToast(data?.success ? `✓ ${data.message || 'Imported'}` : `⚠ ${data?.message || 'Error'}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function clearWebTargetBuild() {
+  const inputEl = document.getElementById('webTargetBuildInput');
+  if (inputEl) inputEl.value = '';
+  try {
+    await postWebJson('/api/outfitting/target', { clear: true });
+    showToast('✕ Target build cleared.');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function copyWebRescueReport(kind) {
+  const rescue = state.lastPayload?.emergencyRescue;
+  if (!rescue) return;
+  const text = kind === 'hull'
+    ? (rescue.HullSealsText || rescue.hullSealsText || '')
+    : (rescue.FuelRatsText || rescue.fuelRatsText || '');
+  if (!text) return;
+  try {
+    await navigator.clipboard?.writeText(text);
+    showToast(kind === 'hull' ? '🦭 Hull Seals report copied' : '🐀 Fuel Rats report copied');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function findWebRepairStation() {
+  const btn = document.getElementById('btnWebFindRepair');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await postWebJson('/api/emergency/find-repair', {});
+    if (data?.ok) {
+      renderWebSurvivalAndGcz({
+        emergencyRescue: state.lastPayload?.emergencyRescue,
+        canopyBreach: data.canopy,
+        groundCz: state.lastPayload?.groundCz
+      });
+      const stn = data.canopy?.nearestRepairStation || data.canopy?.NearestRepairStation;
+      showToast(stn ? `🔧 ${stn}` : '🔧 Search complete');
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function copyWebRepairSystem() {
+  const canopy = state.lastPayload?.canopyBreach;
+  const sys = canopy?.NearestRepairSystem || canopy?.nearestRepairSystem || '';
+  if (!sys) return;
+  try {
+    await navigator.clipboard?.writeText(sys);
+    showToast(`📋 ${sys}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function sendWebGczOutcome(outcome) {
+  try {
+    const data = await postWebJson('/api/gcz/outcome', { outcome });
+    if (data?.ok) {
+      renderWebSurvivalAndGcz({ groundCz: data.gcz });
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function renderWebSurvivalAndGcz(payload) {
+  if (!payload) return;
+  const rescue = payload.emergencyRescue;
+  const canopy = payload.canopyBreach;
+  const emStatusEl = document.getElementById('webEmergencyStatus');
+  if (emStatusEl && rescue) {
+    const isDistress = rescue.IsDistress ?? rescue.isDistress;
+    const isCodeRed = rescue.IsCodeRed ?? rescue.isCodeRed;
+    const reason = rescue.DistressReason || rescue.distressReason || 'Standby';
+    const sys = rescue.StarSystem || rescue.starSystem || '---';
+    const body = rescue.NearestBody || rescue.nearestBody || '';
+    const fuelPct = Number(rescue.FuelPercent ?? rescue.fuelPercent ?? 100).toFixed(0);
+    const hullPct = Number(rescue.HullPercent ?? rescue.hullPercent ?? 100).toFixed(0);
+    emStatusEl.textContent = isDistress
+      ? `⚠ ${reason} · ${sys} (${body})`
+      : `${sys} · ${body} · Fuel ${fuelPct}% · Hull ${hullPct}%`;
+    emStatusEl.style.color = isCodeRed ? 'var(--hud-danger)' : (isDistress ? 'var(--hud-secondary)' : 'var(--hud-muted)');
+  }
+
+  const canopyEl = document.getElementById('webCanopyProtocol');
+  const copyRepairBtn = document.getElementById('btnWebCopyRepair');
+  if (canopyEl && canopy) {
+    const active = canopy.Active ?? canopy.active;
+    canopyEl.textContent = canopy.GuidanceText || canopy.guidanceText || '';
+    canopyEl.style.color = active ? 'var(--hud-danger)' : 'var(--hud-secondary)';
+    if (copyRepairBtn) {
+      const hasRepair = !!(canopy.NearestRepairSystem || canopy.nearestRepairSystem);
+      copyRepairBtn.hidden = !hasRepair;
+    }
+  }
+
+  const gcz = payload.groundCz;
+  const gczStatusEl = document.getElementById('webGczStatus');
+  const gczStatsEl = document.getElementById('webGczStats');
+  if (gcz && gczStatusEl && gczStatsEl) {
+    const active = gcz.Active ?? gcz.active;
+    const rounds = gcz.SessionRounds ?? gcz.sessionRounds ?? 0;
+    const wins = gcz.Wins ?? gcz.wins ?? 0;
+    const losses = gcz.Losses ?? gcz.losses ?? 0;
+    const kills = gcz.SessionKills ?? gcz.sessionKills ?? 0;
+    const bonds = Number(gcz.SessionBondCredits ?? gcz.sessionBondCredits ?? 0);
+    const cph = Number(gcz.CreditsPerHour ?? gcz.creditsPerHour ?? 0);
+    gczStatusEl.textContent = gcz.StatusText || gcz.statusText || 'Standby';
+    gczStatusEl.style.color = active ? 'var(--hud-accent)' : 'var(--hud-secondary)';
+    gczStatsEl.textContent = `Rounds: ${rounds} (${wins}W / ${losses}L) · Kills: ${kills} · Bonds: ${formatCount(bonds)} CR (${formatCount(cph)} CR/h)`;
+  }
+}
+
+export async function checklistWebAction(action, extra = {}) {
+  try {
+    const data = await postWebJson('/api/checklist/action', { action, ...extra });
+    if (data?.ok && data.checklist) {
+      renderWebFlightChecklist(data.checklist);
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function renderWebFlightChecklist(snap) {
+  const host = document.getElementById('webChecklistItems');
+  const sumEl = document.getElementById('webChecklistSummary');
+  const profEl = document.getElementById('webChecklistProfile');
+  if (!host || !sumEl || !snap) return;
+
+  const profileId = snap.ProfileId || snap.profileId || 'standard';
+  if (profEl && profEl.value !== profileId) profEl.value = profileId;
+
+  const warnings = Number(snap.AutoWarningCount ?? snap.autoWarningCount ?? 0);
+  const done = Number(snap.CompletedCount ?? snap.completedCount ?? 0);
+  const total = Number(snap.TotalCount ?? snap.totalCount ?? 0);
+  sumEl.textContent = snap.StatusSummary || snap.statusSummary || '';
+  sumEl.style.color = warnings > 0 ? 'var(--hud-danger)' : (total > 0 && done === total ? 'var(--hud-ok)' : 'var(--hud-secondary)');
+
+  const items = snap.Items || snap.items || [];
+  const sig = `${profileId}|${done}|${total}|` + items.map(i => `${i.Id || i.id}:${(i.IsComplete ?? i.isComplete) ? 1 : 0}:${i.StatusDetail || i.statusDetail}`).join('|');
+  if (host.dataset.sig === sig) return;
+  host.dataset.sig = sig;
+
+  host.innerHTML = '';
+  for (const item of items) {
+    const id = item.Id || item.id || '';
+    const isComplete = !!(item.IsComplete ?? item.isComplete);
+    const label = item.Label || item.label || '';
+    const detail = item.StatusDetail || item.statusDetail || '';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'deck-button';
+    btn.style.cssText = 'min-height:38px;width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;text-align:left;';
+    btn.dataset.action = 'checklist-toggle';
+    btn.dataset.itemId = id;
+
+    const left = document.createElement('span');
+    left.textContent = `${isComplete ? '☑' : '☐'} ${label}`;
+    left.style.fontWeight = '700';
+    left.style.color = isComplete ? 'var(--hud-ok)' : 'var(--hud-text)';
+
+    const right = document.createElement('span');
+    right.textContent = detail;
+    right.style.cssText = 'font-size:0.75rem;color:var(--hud-muted);';
+
+    btn.append(left, right);
+    host.appendChild(btn);
+  }
+}
+
+export async function refreshWebCarrierArbitrage() {
+  const btn = document.getElementById('btnWebCarrierArbitrage');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postWebJson('/api/carrier/arbitrage', {});
+    showToast(`${res?.ok ? '✓' : '⚠'} ${res?.message || 'Checked'}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function axWebAction(action) {
+  try {
+    const res = await postWebJson('/api/tactical/ax/action', { action });
+    if (res?.ok) showToast(action === 'reset' ? '🔄 AX reset' : '✓ Caustic cleared');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function clearWebRareGoods() {
+  try {
+    const res = await postWebJson('/api/trade/rares/clear', {});
+    if (res?.ok) showToast('✓ Rare goods cleared');
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+

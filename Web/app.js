@@ -61,18 +61,23 @@ import {
 } from './js/covas.js';
 import {
   analyzeWebExpedition,
+  checkWebBoxelSpansh,
   closeWebIssuesOverlay,
   closeWebServiceHealthOverlay,
+  copyNextWebBoxel,
   exportWebExpeditionMarkdown,
   exportWebJournal,
   fetchWebEdsmIntel,
   fetchWebNearestDssa,
   findWebWishlistTrader,
+  importWebPastedRoute,
   importWebSpanshCsv,
   initOperationsListeners,
+  loadWebShoppingTripRoute,
   lookupWebGalpedia,
   onWebJournalHistoryChange,
   onWebServiceHealthStripKeydown,
+  planWebShoppingTrip,
   plotWebSpanshRoute,
   plotWebSpanshTrade,
   refreshWebEliteBgs,
@@ -80,10 +85,8 @@ import {
   refreshWebJournalFiles,
   refreshWebServicesHealth,
   renderWebShipLockerFilter,
-  resetWebCombatSession,
-  resetWebMiningSession,
   resetWebSessionStats,
-  saveWebMiningFilter,
+  routeFeederWebAction,
   saveWebSystemNote,
   searchWebArdentMarket,
   searchWebColonisationSupplier,
@@ -94,37 +97,66 @@ import {
   searchWebSpanshMining,
   searchWebSpanshService,
   speakWebGalpedia,
+  syncWebRavenColonial,
   toggleSelectedWebMaterialWishlist,
   toggleWebAutoContextDeck,
   toggleWebIssuesOverlay,
+  toggleWebRoutePastePanel,
   toggleWebServiceHealthOverlay,
-  updateWebWishlist,
-  generateWebLogbook,
-  copyWebLogbookFormat,
-  downloadWebLogbookMarkdown,
-  deleteWebLogbookEntry,
+  updateWebWishlist
+} from './js/operations.js';
+import {
   applyWebPipPreset,
-  saveWebWatchlistTag,
-  exportWebEncountersCsv,
   archiveWebSessionLedger,
-  exportWebSessionLedgerCsv,
-  toggleWebFlightRecording,
+  axWebAction,
+  checklistWebAction,
+  clearWebRareGoods,
+  clearWebTargetBuild,
   controlWebFlightReplay,
-  onWebLogbookEntrySelected,
-  runWebTimedMacroSteps,
-  cancelWebTimedMacro,
+  copyWebRepairSystem,
+  copyWebRescueReport,
+  exportWebEncountersCsv,
+  exportWebSessionLedgerCsv,
+  findWebRepairStation,
+  importWebTargetBuild,
+  refreshWebCarrierArbitrage,
+  resetWebCombatSession,
+  resetWebMiningSession,
+  saveWebMiningFilter,
+  saveWebWatchlistTag,
+  sendWebGczOutcome,
+  toggleWebFlightRecording
+} from './js/ops-tactical.js';
+import {
+  addWebFieldNote,
   addWebMacroSelectedAction,
   addWebMacroSelectedDelay,
-  loadWebMacroPreset,
-  saveWebTimedMacro,
+  analyzeWebTrophies,
+  cancelWebTimedMacro,
+  clearWebPioneerFinds,
+  controlWebGalnetPlayer,
+  copyWebCheatsheetSystem,
+  copyWebLogbookFormat,
+  copyWebPioneerFind,
+  deleteWebFieldNote,
+  deleteWebLogbookEntry,
   deleteWebTimedMacro,
+  downloadWebLogbookMarkdown,
+  generateWebLogbook,
+  loadWebMacroPreset,
+  onWebLogbookEntrySelected,
+  previewWebSoundboardCue,
+  refreshWebMaterialCheatsheet,
   resetWebTimedMacros,
-  planWebShoppingTrip,
-  loadWebShoppingTripRoute,
-  copyNextWebBoxel,
-  checkWebBoxelSpansh,
-  syncWebRavenColonial
-} from './js/operations.js';
+  runWebTimedMacroSteps,
+  saveWebTimedMacro,
+  scanWebCommanders,
+  scanWebMissionBoard,
+  scanWebPioneerShop,
+  shareWebPioneerDiscord,
+  switchWebCommander,
+  toggleWebSoundboard
+} from './js/ops-immersion.js';
 import {
   closeWebRowDetail,
   copyWebRowDetail,
@@ -146,16 +178,21 @@ import {
   setWebSystemMapFilter,
   controlWebRouteStarMap,
   selectWebSurfaceSite,
-  resetWebSurfaceSiteChecklist
+  resetWebSurfaceSiteChecklist,
+  clearWebSurfaceTarget,
+  updateWebSurfaceOptions
 } from './js/avionics-maps.js';
 import {
   dismissActiveAlertBanner,
+  showWebProcessHealthDetail
+} from './js/render-helpers.js';
+import {
   renderCustomDeckTabs,
   renderMarket,
   renderMaterials,
-  renderProfile,
-  renderState
-} from './js/render-core.js';
+  renderProfile
+} from './js/render-panels.js';
+import { renderState } from './js/render-core.js';
 
 hooks.onWsState = renderState;
 hooks.onCovasBusyChange = refreshWebRowDetailCovasButtonState;
@@ -269,7 +306,44 @@ const CLICK_ACTIONS = {
   'export-session-ledger-csv': () => exportWebSessionLedgerCsv(),
   'recorder-toggle': () => toggleWebFlightRecording(),
   'replay-pause-toggle': () => controlWebFlightReplay(state.lastPayload?.flightRecorder?.isPaused ? 'resume' : 'pause'),
-  'replay-stop': () => controlWebFlightReplay('stop')
+  'replay-stop': () => controlWebFlightReplay('stop'),
+  'import-target-build': () => importWebTargetBuild(),
+  'clear-target-build': () => clearWebTargetBuild(),
+  'scan-mission-board': () => scanWebMissionBoard(),
+  'scan-pioneer-shop': () => scanWebPioneerShop(),
+  'copy-pioneer-find': el => copyWebPioneerFind(el),
+  'share-pioneer-discord': el => shareWebPioneerDiscord(el),
+  'clear-pioneer-finds': () => clearWebPioneerFinds(),
+  'copy-fuel-rats': () => copyWebRescueReport('fuel'),
+  'copy-hull-seals': () => copyWebRescueReport('hull'),
+  'find-repair-station': () => findWebRepairStation(),
+  'copy-repair-station': () => copyWebRepairSystem(),
+  'gcz-outcome': el => { if (el.dataset.arg) sendWebGczOutcome(el.dataset.arg); },
+  'checklist-next': () => checklistWebAction('next'),
+  'checklist-reset': () => checklistWebAction('reset'),
+  'checklist-add': () => {
+    const inp = document.getElementById('webChecklistCustomInput');
+    const label = (inp?.value || '').trim();
+    if (!label) return;
+    if (inp) inp.value = '';
+    checklistWebAction('add', { label });
+  },
+  'checklist-toggle': el => { if (el.dataset.itemId) checklistWebAction('toggle', { itemId: el.dataset.itemId }); },
+  'analyze-trophies': () => analyzeWebTrophies(),
+  'show-process-health-detail': () => showWebProcessHealthDetail(),
+  'toggle-route-paste': () => toggleWebRoutePastePanel(),
+  'import-pasted-route': () => importWebPastedRoute(),
+  'route-feeder-action': el => { if (el.dataset.arg) routeFeederWebAction(el.dataset.arg); },
+  'clear-surface-target': () => clearWebSurfaceTarget(),
+  'refresh-carrier-arbitrage': () => refreshWebCarrierArbitrage(),
+  'ax-action': el => { if (el.dataset.arg) axWebAction(el.dataset.arg); },
+  'rares-clear': () => clearWebRareGoods(),
+  'scan-commanders': () => scanWebCommanders(),
+  'add-field-note': () => addWebFieldNote(),
+  'delete-field-note': el => { if (el.dataset.arg) deleteWebFieldNote(el.dataset.arg); },
+  'galnet-player': el => { if (el.dataset.arg) controlWebGalnetPlayer(el.dataset.arg); },
+  'soundboard-preview': el => { if (el.dataset.arg) previewWebSoundboardCue(el.dataset.arg); },
+  'copy-cheatsheet-system': el => { if (el.dataset.arg) copyWebCheatsheetSystem(el.dataset.arg); }
 };
 
 const CHANGE_ACTIONS = {
@@ -288,18 +362,33 @@ const CHANGE_ACTIONS = {
   'select-logbook-entry': () => onWebLogbookEntrySelected(),
   'surface-site-change': el => selectWebSurfaceSite(el.value),
   'replay-speed-change': el => controlWebFlightReplay('speed', el.value),
-  'market-filter': () => { if (state.lastPayload) renderMarket(state.lastPayload); }
+  'market-filter': () => { if (state.lastPayload) renderMarket(state.lastPayload); },
+  'checklist-profile': el => checklistWebAction('select', { profileId: el.value }),
+  'route-feeder-auto-copy': el => routeFeederWebAction('toggle-auto-copy', { enabled: !!el.checked }),
+  'route-feeder-voice': el => routeFeederWebAction('toggle-voice', { enabled: !!el.checked }),
+  'surface-nav-options': () => updateWebSurfaceOptions(),
+  'switch-commander': el => switchWebCommander(el.value),
+  'soundboard-toggle': el => toggleWebSoundboard(!!el.checked),
+  'cheatsheet-filter': () => refreshWebMaterialCheatsheet()
 };
 
 const INPUT_ACTIONS = {
   'ship-locker-filter': () => renderWebShipLockerFilter(),
-  'preview-radio-volume': el => previewWebRadioVolume(el.value)
+  'preview-radio-volume': el => previewWebRadioVolume(el.value),
+  'cheatsheet-filter': () => refreshWebMaterialCheatsheet()
 };
 
 const ENTER_ACTIONS = {
   'lookup-galpedia': () => lookupWebGalpedia(),
   'send-ai-prompt': () => sendWebAiPrompt(),
-  'search-spansh-factions': () => searchWebSpanshFactions()
+  'search-spansh-factions': () => searchWebSpanshFactions(),
+  'checklist-add': () => {
+    const inp = document.getElementById('webChecklistCustomInput');
+    const label = (inp?.value || '').trim();
+    if (!label) return;
+    if (inp) inp.value = '';
+    checklistWebAction('add', { label });
+  }
 };
 
 const KEYDOWN_ACTIONS = {
@@ -376,6 +465,7 @@ function bootstrap() {
   initAvionicsListeners();
   initDetailPopupListeners();
   initOperationsListeners();
+  refreshWebMaterialCheatsheet();
   initMicrophoneDeviceListener();
   bindDelegatedEvents();
   bindFilterListeners();

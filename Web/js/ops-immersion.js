@@ -1,0 +1,492 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Web/js/ops-immersion.js
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Logbook, timed macros, vision scanning, trophies heatmap, multi-CMDR, field notes, GalNet player, soundboard, and cheatsheet.
+// -----------------------------------------------------------------------------
+
+import { state } from './state.js';
+import { copyWebQuickText, escapeHtml, formatCount, formatText, postWebJson, renderTableRows, safeHttpsUrl, safeReadJson, showToast } from './utils.js';
+import { renderWebGalaxyHeatmap } from './avionics-maps.js';
+
+const _opsInFlight = new Set();
+
+function getSelectedWebLogbookEntry() {
+  const entries = Array.isArray(state.lastPayload?.logbookEntries) ? state.lastPayload.logbookEntries : [];
+  if (entries.length === 0) return null;
+  const sel = document.getElementById('webLogbookEntrySelect');
+  const id = sel?.value || '';
+  return entries.find(e => (e.id ?? e.Id) === id) || entries[0];
+}
+
+export function onWebLogbookEntrySelected() {
+  const entry = getSelectedWebLogbookEntry();
+  const preview = document.getElementById('webLogbookPreview');
+  if (preview) preview.value = entry ? (entry.markdown ?? entry.Markdown ?? '') : '';
+}
+
+export async function generateWebLogbook(useAi) {
+  if (_opsInFlight.has('logbookGen')) return;
+  _opsInFlight.add('logbookGen');
+  const btn0 = document.getElementById('btnWebLogbookGenZero');
+  const btnAi = document.getElementById('btnWebLogbookGenAi');
+  const statusEl = document.getElementById('webLogbookStatus');
+  if (btn0) btn0.disabled = true;
+  if (btnAi) btnAi.disabled = true;
+  try {
+    const scope = document.getElementById('webLogbookScopeSelect')?.value || 'session';
+    const res = await postWebJson('/api/logbook/generate', { scope, useAi: !!useAi });
+    const data = await safeReadJson(res);
+    if (statusEl) {
+      statusEl.textContent = data?.message || (res.ok ? 'OK' : `HTTP ${res.status}`);
+    }
+    if (res.ok && data?.success && data.entry) {
+      showToast(`✓ ${data.entry.title || 'Logbook'}`);
+      const preview = document.getElementById('webLogbookPreview');
+      if (preview) preview.value = data.entry.markdown || '';
+    } else if (data?.message) {
+      showToast(`⚠ ${data.message}`);
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `⚠ ${err?.message || err}`;
+  } finally {
+    _opsInFlight.delete('logbookGen');
+    if (btn0) btn0.disabled = false;
+    if (btnAi) btnAi.disabled = false;
+  }
+}
+
+export async function copyWebLogbookFormat(kind) {
+  const entry = getSelectedWebLogbookEntry();
+  if (!entry) return;
+  const text = kind === 'inara' ? (entry.inaraBbCode ?? entry.InaraBbCode ?? '') : (entry.markdown ?? entry.Markdown ?? '');
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(kind === 'inara' ? '✓ Inara BBCode copied' : '✓ Markdown copied');
+  } catch {
+    showToast('⚠ Clipboard blocked');
+  }
+}
+
+export function downloadWebLogbookMarkdown() {
+  const entry = getSelectedWebLogbookEntry();
+  const md = entry ? (entry.markdown ?? entry.Markdown ?? '') : '';
+  if (!entry || !md) return;
+  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `HUDnopy_Logbook_${entry.scope ?? entry.Scope ?? 'session'}_${(entry.createdUtc ?? entry.CreatedUtc ?? '').slice(0, 10) || 'entry'}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function deleteWebLogbookEntry() {
+  const entry = getSelectedWebLogbookEntry();
+  if (!entry) return;
+  try {
+    const res = await postWebJson('/api/logbook/delete', { id: entry.id ?? entry.Id });
+    if (res.ok) showToast('🗑 Logbook entry removed');
+  } catch { /* ignore */ }
+}
+
+export async function runWebTimedMacroSteps(steps) {
+  if (!steps) return;
+  const cmd = steps.includes(',') && !steps.startsWith('Seq:') && !steps.startsWith('Macro:')
+    ? `Seq:${steps}`
+    : steps;
+  try {
+    const res = await fetch(`/api/command/${encodeURIComponent(cmd)}`, { method: 'POST', credentials: 'same-origin' });
+    const data = await safeReadJson(res);
+    showToast(data?.message ? (data.success ? `✓ ${data.message}` : `⚠ ${data.message}`) : 'OK');
+  } catch (err) {
+    showToast(`⚠ ${err?.message || err}`);
+  }
+}
+
+export async function cancelWebTimedMacro() {
+  try {
+    const res = await postWebJson('/api/macro/cancel', {});
+    if (res.ok) showToast('⏹ Macro stopped');
+  } catch { /* ignore */ }
+}
+
+export function appendWebMacroStep(token) {
+  const input = document.getElementById('webMacroStepsInput');
+  if (!input || !token) return;
+  const cur = input.value.trim();
+  input.value = cur ? `${cur}, ${token}` : token;
+}
+
+export function addWebMacroSelectedAction() {
+  const action = document.getElementById('webMacroActionSelect')?.value || '';
+  if (!action) return;
+  const repeat = document.getElementById('webMacroRepeatSelect')?.value || '1';
+  appendWebMacroStep(['2', '3', '4'].includes(repeat) ? `${action}*${repeat}` : action);
+}
+
+export function addWebMacroSelectedDelay() {
+  const ms = document.getElementById('webMacroDelaySelect')?.value || '1000';
+  appendWebMacroStep(`DELAY:${ms}`);
+}
+
+export function loadWebMacroPreset() {
+  const preset = document.getElementById('webMacroPresetSelect')?.value || 'Macro:TakeoffSequence';
+  const input = document.getElementById('webMacroStepsInput');
+  if (!input) return;
+  const map = {
+    'Macro:TakeoffSequence': 'LandingGearToggle, DELAY:2000, ResetPowerDistribution, IncreaseEnginesPower*4, UseBoostJuice',
+    'Macro:LandingPrep': 'SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle',
+    'Macro:ExplorationFss': 'SetSpeedZero, DELAY:200, PlayerHUDModeToggle, DELAY:150, ExplorationFSSEnter',
+    'Macro:CombatPosture': 'ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseWeaponsPower*2, DeployHardpointToggle',
+    'Macro:EscapePosture': 'ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseEnginesPower*2, UseBoostJuice',
+    'Macro:SilentEscape': 'ToggleButtonUpInput, DeployHeatSink, UseBoostJuice'
+  };
+  input.value = map[preset] || preset;
+}
+
+export async function saveWebTimedMacro() {
+  const triggerPhrase = (document.getElementById('webMacroTriggerInput')?.value || '').trim();
+  const steps = (document.getElementById('webMacroStepsInput')?.value || '').trim();
+  const spokenConfirmation = (document.getElementById('webMacroConfirmInput')?.value || '').trim();
+  if (!triggerPhrase || !steps) {
+    showToast('⚠ Trigger & steps required');
+    return;
+  }
+  try {
+    const res = await postWebJson('/api/voice-macros', { action: 'add', triggerPhrase, steps, spokenConfirmation });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.success) {
+      document.getElementById('webMacroTriggerInput').value = '';
+      document.getElementById('webMacroStepsInput').value = '';
+      document.getElementById('webMacroConfirmInput').value = '';
+      showToast(`✓ ${state.operationsTranslations?.webMacroSavedMsg || 'Saved'}`);
+    } else {
+      showToast(`⚠ ${data?.message || `HTTP ${res.status}`}`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${err?.message || err}`);
+  }
+}
+
+export async function deleteWebTimedMacro(index) {
+  try {
+    const res = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) });
+    const data = await safeReadJson(res);
+    showToast(res.ok ? '🗑 Macro removed' : `⚠ ${data?.message || res.status}`);
+  } catch { /* ignore */ }
+}
+
+export async function resetWebTimedMacros() {
+  try {
+    const res = await postWebJson('/api/voice-macros', { action: 'reset' });
+    if (res.ok) showToast('↺ Macros reset');
+  } catch { /* ignore */ }
+}
+
+export async function scanWebMissionBoard() {
+  const btn = document.getElementById('btnWebScanMissionBoard');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await postWebJson('/api/vision/mission-board', {});
+    if (data?.ok) {
+      renderWebVisionCards(data.result || null, state.lastPayload?.pioneerFinds || null);
+      showToast(`🎯 ${data.summary || 'Mission Board scanned'}`);
+    } else {
+      showToast(`⚠ ${data?.summary || 'Scan failed'}`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function scanWebPioneerShop() {
+  const btn = document.getElementById('btnWebScanPioneer');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await postWebJson('/api/vision/pioneer', {});
+    if (data?.ok) {
+      const latest = data.result || null;
+      const items = latest?.items || latest?.Items || state.lastPayload?.pioneerFinds?.items || [];
+      renderWebVisionCards(state.lastPayload?.missionBoardScan || null, { lastScan: latest, items });
+      showToast(`🛒 ${data.summary || 'Pioneer / Bartender scanned'}`);
+    } else {
+      showToast(`⚠ ${data?.summary || 'Scan failed'}`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function copyWebPioneerFind(el) {
+  const text = el?.dataset?.findText || '';
+  if (!text) return;
+  try {
+    await navigator.clipboard?.writeText(text);
+    showToast(`📋 ${text.slice(0, 64)}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function shareWebPioneerDiscord(el) {
+  const itemId = el?.dataset?.findId || '';
+  if (!itemId) return;
+  try {
+    const data = await postWebJson('/api/vision/pioneer-share', { itemId });
+    showToast(data?.ok ? `📣 ${data.message || 'Sent to Discord'}` : `⚠ ${data?.message || 'Discord disabled'}`);
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function clearWebPioneerFinds() {
+  try {
+    await postWebJson('/api/vision/pioneer-clear', {});
+    renderWebVisionCards(state.lastPayload?.missionBoardScan || null, { lastScan: null, items: [] });
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export function renderWebVisionCards(missionScan, pioneerFinds) {
+  const missionCard = document.getElementById('webMissionBoardScanCard');
+  const missionSummaryEl = document.getElementById('webMissionBoardSummary');
+  const missionBody = document.getElementById('webMissionBoardBody');
+  if (missionCard && missionBody && missionSummaryEl) {
+    const missions = missionScan?.Missions || missionScan?.missions || [];
+    const summary = missionScan?.Summary || missionScan?.summary || '';
+    if (!missionScan || (!summary && missions.length === 0)) {
+      missionCard.hidden = true;
+    } else {
+      missionCard.hidden = false;
+      missionSummaryEl.textContent = summary;
+      missionBody.innerHTML = '';
+      for (const m of missions) {
+        const tr = document.createElement('tr');
+        const tdBadge = document.createElement('td');
+        const span = document.createElement('span');
+        const wishlist = m.IsWishlistMaterialMatch ?? m.isWishlistMaterialMatch;
+        const validStack = m.IsValidMassacreStack ?? m.isValidMassacreStack;
+        const overlap = m.OverlapsActiveMassacre ?? m.overlapsActiveMassacre;
+        const bgs = m.IsWatchedBgsFaction ?? m.isWatchedBgsFaction;
+        span.className = overlap
+          ? 'vision-badge vision-badge-warn'
+          : (wishlist || validStack ? 'vision-badge vision-badge-ok' : (bgs ? 'vision-badge vision-badge-bgs' : 'vision-badge'));
+        const tags = [];
+        if (wishlist) tags.push('MATS');
+        if (validStack) tags.push('STACK OK');
+        if (overlap) tags.push('OVERLAP');
+        if (bgs) tags.push('BGS');
+        span.textContent = tags.length ? tags.join(' · ') : 'STD';
+        tdBadge.appendChild(span);
+
+        const tdFac = document.createElement('td');
+        tdFac.textContent = m.Faction || m.faction || '—';
+        const tdTitle = document.createElement('td');
+        tdTitle.textContent = m.Title || m.title || '—';
+        const tdMats = document.createElement('td');
+        tdMats.textContent = m.EngineeringMaterials || m.engineeringMaterials || '—';
+        const tdCr = document.createElement('td');
+        const cr = Number(m.RewardCredits ?? m.rewardCredits ?? 0);
+        tdCr.textContent = cr > 0 ? `${formatCount(cr)} CR` : '—';
+        const tdDist = document.createElement('td');
+        const dist = Number(m.DistanceLy ?? m.distanceLy ?? 0);
+        tdDist.textContent = dist > 0 ? `${dist.toFixed(1)} Ly` : '—';
+
+        tr.append(tdBadge, tdFac, tdTitle, tdMats, tdCr, tdDist);
+        missionBody.appendChild(tr);
+      }
+    }
+  }
+
+  const pioneerCard = document.getElementById('webPioneerFindsCard');
+  const pioneerSummaryEl = document.getElementById('webPioneerSummary');
+  const pioneerBody = document.getElementById('webPioneerFindsBody');
+  if (pioneerCard && pioneerBody && pioneerSummaryEl) {
+    const items = pioneerFinds?.items || pioneerFinds?.Items || [];
+    const lastScan = pioneerFinds?.lastScan || pioneerFinds?.LastScan || null;
+    if (!lastScan && items.length === 0) {
+      pioneerCard.hidden = true;
+    } else {
+      pioneerCard.hidden = false;
+      pioneerSummaryEl.textContent = lastScan?.Summary || lastScan?.summary || `${items.length} item(s)`;
+      pioneerBody.innerHTML = '';
+      for (const item of items) {
+        const tr = document.createElement('tr');
+        const id = item.Id || item.id || '';
+        const grade = Number(item.Grade ?? item.grade ?? 0);
+        const name = item.ItemName || item.itemName || '—';
+        const mods = item.Modifications || item.modifications || '';
+        const price = Number(item.PriceCredits ?? item.priceCredits ?? 0);
+        const sys = item.StarSystem || item.starSystem || '';
+        const stn = item.StationName || item.stationName || '';
+        const loc = stn ? `${sys} · ${stn}` : sys;
+        const shareText = `[${stn ? `${sys} — ${stn}` : sys}] ${grade > 0 ? `G${grade} ` : ''}${name}${mods ? ` (${mods})` : ''}${price > 0 ? ` · ${formatCount(price)} CR` : ''} · Spotted via HUDnopy`;
+
+        const tdGrade = document.createElement('td');
+        tdGrade.textContent = grade > 0 ? `G${grade}` : '—';
+        const tdName = document.createElement('td');
+        tdName.textContent = name;
+        const tdMods = document.createElement('td');
+        tdMods.textContent = mods || '—';
+        const tdPrice = document.createElement('td');
+        tdPrice.textContent = price > 0 ? `${formatCount(price)} CR` : '—';
+        const tdLoc = document.createElement('td');
+        tdLoc.textContent = loc || '—';
+
+        const tdAct = document.createElement('td');
+        tdAct.className = 'bookmark-actions-cell';
+        const btnCopy = document.createElement('button');
+        btnCopy.type = 'button';
+        btnCopy.className = 'hud-mini-btn';
+        btnCopy.style.minHeight = '38px';
+        btnCopy.dataset.action = 'copy-pioneer-find';
+        btnCopy.dataset.findText = shareText;
+        btnCopy.textContent = '📋';
+
+        const btnDiscord = document.createElement('button');
+        btnDiscord.type = 'button';
+        btnDiscord.className = 'hud-mini-btn';
+        btnDiscord.style.minHeight = '38px';
+        btnDiscord.dataset.action = 'share-pioneer-discord';
+        btnDiscord.dataset.findId = id;
+        btnDiscord.textContent = '📣';
+
+        tdAct.append(btnCopy, btnDiscord);
+        tr.append(tdGrade, tdName, tdMods, tdPrice, tdLoc, tdAct);
+        pioneerBody.appendChild(tr);
+      }
+    }
+  }
+}
+
+export async function analyzeWebTrophies() {
+  const btn = document.getElementById('btnWebAnalyzeTrophies');
+  const card = document.getElementById('webCareerTrophiesCard');
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch('/api/career/trophies');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const snap = data?.trophies;
+    if (card && snap) {
+      card.hidden = false;
+      const list = snap.trophies || snap.Trophies || [];
+      renderTableRows('webCareerTrophiesBody', list, [
+        t => t.title || t.Title || '',
+        t => t.valueDisplay || t.ValueDisplay || '',
+        t => t.locationDisplay || t.LocationDisplay || '',
+        t => t.dateDisplay || t.DateDisplay || '—'
+      ], '—');
+      renderWebGalaxyHeatmap(snap);
+      showToast(`🏆 ${list.length} records · ${(snap.heatmapCells || snap.HeatmapCells || []).length} sectors`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function scanWebCommanders() {
+  try {
+    const res = await postWebJson('/api/commanders/scan', {});
+    if (res?.ok) showToast(`👥 ${res.commanderProfiles?.SummaryText || res.commanderProfiles?.summaryText || 'Scanned'}`);
+  } catch (err) { showToast(`⚠ ${String(err)}`); }
+}
+
+export async function switchWebCommander(fid) {
+  if (!fid) return;
+  try {
+    const res = await postWebJson('/api/commanders/switch', { fid });
+    showToast(`${res?.ok ? '✓' : '⚠'} ${res?.message || fid}`);
+  } catch (err) { showToast(`⚠ ${String(err)}`); }
+}
+
+export async function addWebFieldNote() {
+  const inp = document.getElementById('webFieldNoteInput');
+  const text = (inp?.value || '').trim();
+  if (!text) return;
+  try {
+    const res = await postWebJson('/api/field-notes', { text });
+    if (res?.ok && inp) inp.value = '';
+    showToast(`${res?.ok ? '📌' : '⚠'} ${res?.message || ''}`);
+  } catch (err) { showToast(`⚠ ${String(err)}`); }
+}
+
+export async function deleteWebFieldNote(id) {
+  if (!id) return;
+  try {
+    await postWebJson('/api/field-notes/delete', { id });
+  } catch (err) { showToast(`⚠ ${String(err)}`); }
+}
+
+export async function controlWebGalnetPlayer(action) {
+  try {
+    const payload = action === 'play' ? { action, index: state.selectedGalnetIndex || 0 } : { action };
+    const res = await postWebJson('/api/galnet/player', payload);
+    if (res?.message) showToast(res.message);
+  } catch (err) { showToast(`⚠ ${String(err)}`); }
+}
+
+export async function previewWebSoundboardCue(cueId) {
+  try { await postWebJson('/api/audio/soundboard/preview', { cueId }); }
+  catch (err) { showToast(`⚠ ${String(err)}`); }
+}
+
+export async function toggleWebSoundboard(enabled) {
+  try { await postWebJson('/api/audio/soundboard/toggle', { enabled }); }
+  catch (err) { showToast(`⚠ ${String(err)}`); }
+}
+
+export async function refreshWebMaterialCheatsheet() {
+  try {
+    const q = encodeURIComponent((document.getElementById('webCheatsheetSearch')?.value || '').trim());
+    const cat = encodeURIComponent(document.getElementById('webCheatsheetCategory')?.value || 'all');
+    const resp = await fetch(`/api/materials/cheatsheet?q=${q}&category=${cat}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const body = document.getElementById('webCheatsheetBody');
+    if (!body) return;
+    body.replaceChildren();
+    for (const item of items) {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td'); tdName.textContent = item.displayName ?? item.DisplayName ?? '';
+      const tdCat = document.createElement('td'); tdCat.textContent = item.category ?? item.Category ?? '';
+      const tdMeth = document.createElement('td'); tdMeth.textContent = item.bestMethod ?? item.BestMethod ?? '';
+      const tdSys = document.createElement('td');
+      const sysName = item.referenceSystem ?? item.ReferenceSystem ?? '';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'deck-button';
+      btn.style.minHeight = '38px';
+      btn.style.padding = '4px 10px';
+      btn.dataset.action = 'copy-cheatsheet-system';
+      btn.dataset.arg = sysName;
+      btn.textContent = `📋 ${sysName}`;
+      tdSys.appendChild(btn);
+      const tdTip = document.createElement('td'); tdTip.textContent = item.proTip ?? item.ProTip ?? '';
+      tr.append(tdName, tdCat, tdMeth, tdSys, tdTip);
+      body.appendChild(tr);
+    }
+  } catch { }
+}
+
+export function copyWebCheatsheetSystem(systemName) {
+  if (!systemName) return;
+  copyWebQuickText(systemName);
+}
+
+
+

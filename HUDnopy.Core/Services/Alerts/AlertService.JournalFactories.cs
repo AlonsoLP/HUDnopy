@@ -656,7 +656,7 @@ public sealed partial class AlertService
             return;
 
         string dedupKey = $"{sysName}:{bodyName}";
-        if (!_warnedAnomalyBodies.Add(dedupKey))
+        if (!TryMarkAnomalyBodyWarned(dedupKey))
             return;
 
         string summary = string.Join(" · ", notable.Select(static h => h.DisplayText));

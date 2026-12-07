@@ -92,7 +92,7 @@ jobs:
             Write-Host "Checking ES module syntax: $($_.FullName)"
             Get-Content -Raw $_.FullName | node --input-type=module --check
           }
-          foreach ($classicJs in @('Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
+          foreach ($classicJs in @('Web/obs-overlay.js', 'Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
             Write-Host "Checking JS syntax: $classicJs"
             node --check $classicJs
           }
@@ -116,7 +116,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet publish HUDnopy.csproj `
+          dotnet publish HUDnopy.Desktop/HUDnopy.Desktop.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
@@ -204,7 +204,7 @@ jobs:
 
           __BANNER__### Highlights
           - **Two-Layer Modular Architecture & Touch-First UX (Desktop WPF + Web MFD Parity):**
-            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`UI/Views/*`, `UI/Themes/*`, `UI/Controls/*`) and ES module Web HUD (`Web/js/*.js`) with hardened `hudnopy-shell-v1` PWA caching.
+            - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`HUDnopy.Desktop/UI/Views/*`, `HUDnopy.Desktop/UI/Themes/*`, `HUDnopy.Desktop/UI/Controls/*`) and ES module Web HUD (`Web/js/*.js`) with hardened `hudnopy-shell-v1` PWA caching.
             - Universal Touch Detail Inspector across **7 Dashboard KPI cards**, **14 Header Telemetry Modules**, all **DataGrid/table rows**, the bottom status bar, and External Services Health cards, plus 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
           - **COVAS AI Copilot Level 3, Voice Ergonomics & Audio/Radio Suite:**
             - Secret-free `QueryAppConfigAudit()` + whitelisted Level 3 Config Proposals (`1/N` FIFO queue, 6-language Hands-Free voice confirm/dismiss), 18-band mic equalizer, WhatsApp-style bubbles, Screen Vision, hot-plug mic handling, fuzzy Wake Word, Resident Offline Whisper STT, warm Piper Neural TTS daemon (11 voices), and 21-station Cockpit Radio with 4-channel WASAPI mixer.

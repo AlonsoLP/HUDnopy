@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>HUDnopy</RootNamespace>
+    <AssemblyName>HUDnopy</AssemblyName>
+    <Description>Elite Dangerous telemetry HUD, Web MFD, Fleet Carrier manager, and AI copilot.</Description>
+    <ApplicationIcon>..\HUDnopy.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishReadyToRun>true</PublishReadyToRun>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HUDnopy.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HUDnopy.Core\HUDnopy.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="..\HUDnopy.ico" Link="HUDnopy.ico" />
+    <Resource Include="..\HUDnopy.png" Link="HUDnopy.png" />
+  </ItemGroup>
+
+</Project>

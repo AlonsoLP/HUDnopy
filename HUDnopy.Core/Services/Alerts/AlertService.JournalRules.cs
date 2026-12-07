@@ -24,9 +24,12 @@ public sealed partial class AlertService
 
     private void OnJournalEvent(GameJournalEvent gameEvent)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         try
         {
-            RunSynchronizedEvaluation(gameEvent, ev => OnJournalEventCore(ev));
+            RunSynchronizedEvaluation(gameEvent, static (self, ev) => self.OnJournalEventCore(ev));
         }
         catch (Exception ex)
         {
@@ -36,15 +39,22 @@ public sealed partial class AlertService
 
     private void OnJournalEventCore(GameJournalEvent gameEvent)
     {
+        if (gameEvent.Data.ValueKind != JsonValueKind.Object)
+            return;
+
         if (gameEvent.IsHistorical && !gameEvent.IsReplay)
         {
             // Keep Powerplay pledge tracking in sync during startup history replay without emitting toast/speech alerts.
             if (gameEvent.EventType is "Powerplay" or "PowerplayJoin")
                 _pledgedPower = GetJournalRawText(gameEvent.Data, "Power") ?? _pledgedPower;
+            else if (gameEvent.EventType == "PowerplayDefect")
+                _pledgedPower = GetJournalRawText(gameEvent.Data, "ToPower") ?? _pledgedPower;
             else if (gameEvent.EventType == "PowerplayLeave")
                 _pledgedPower = "";
             return;
         }
+
+        DateTimeOffset nowUtc = gameEvent.IsReplay ? gameEvent.Timestamp.ToUniversalTime() : DateTimeOffset.UtcNow;
 
         if (gameEvent.EventType == "LoadGame")
         {
@@ -94,9 +104,9 @@ public sealed partial class AlertService
         switch (gameEvent.EventType)
         {
             case "HeatWarning":
-                if ((DateTimeOffset.UtcNow - _lastHeatWarningAlertUtc).TotalSeconds >= 20)
+                if ((nowUtc - _lastHeatWarningAlertUtc).TotalSeconds >= 20)
                 {
-                    _lastHeatWarningAlertUtc = DateTimeOffset.UtcNow;
+                    _lastHeatWarningAlertUtc = nowUtc;
                     NotifyActivity(
                         "emergency-drop",
                         "Aviso térmico / emergencia",
@@ -111,9 +121,9 @@ public sealed partial class AlertService
 
             case "SupercruiseExit":
                 if (string.Equals(GetJournalText(gameEvent.Data, "BodyType"), "Star", StringComparison.OrdinalIgnoreCase) &&
-                    (DateTimeOffset.UtcNow - _lastEmergencyDropAlertUtc).TotalSeconds >= 20)
+                    (nowUtc - _lastEmergencyDropAlertUtc).TotalSeconds >= 20)
                 {
-                    _lastEmergencyDropAlertUtc = DateTimeOffset.UtcNow;
+                    _lastEmergencyDropAlertUtc = nowUtc;
                     string body = GetJournalText(gameEvent.Data, "Body") ?? "Star";
                     NotifyActivity(
                         "emergency-drop",
@@ -183,21 +193,24 @@ public sealed partial class AlertService
                 break;
 
             case "ShipyardSwap":
-                _warnedDamagedModuleLevel.Clear();
-                _wasFsdWearActive = false;
-                _wasCargoFullActive = false;
-                _wasFuelScoopFullActive = false;
-                _wasScoopingFuel = false;
-                _wasLimpetsReminderActive = false;
-                _wasShieldsDownInMainShip = false;
-                _wasSilentRunningActive = false;
-                _wasFlightAssistOffActive = false;
-                _wasCombatGearActive = false;
+            case "ShipyardNew":
+                ResetShipScopedTracking(clearCanopyAndCombat: false);
+                ClearConditionIfActive("cockpit-breach");
+                ClearConditionIfActive("shields-down");
+                break;
+
+            case "Died":
+                ResetShipScopedTracking(clearCanopyAndCombat: true);
+                ClearCombatAndHazardConditions();
                 break;
 
             case "Powerplay":
             case "PowerplayJoin":
                 _pledgedPower = GetJournalRawText(gameEvent.Data, "Power") ?? "";
+                break;
+
+            case "PowerplayDefect":
+                _pledgedPower = GetJournalRawText(gameEvent.Data, "ToPower") ?? "";
                 break;
 
             case "PowerplayLeave":
@@ -226,9 +239,9 @@ public sealed partial class AlertService
                     if (track is not null &&
                         (track.Contains("Thargoid", StringComparison.OrdinalIgnoreCase) ||
                          track.Contains("Unknown", StringComparison.OrdinalIgnoreCase)) &&
-                        (DateTimeOffset.UtcNow - _lastThargoidAlertUtc).TotalSeconds >= 30)
+                        (nowUtc - _lastThargoidAlertUtc).TotalSeconds >= 30)
                     {
-                        _lastThargoidAlertUtc = DateTimeOffset.UtcNow;
+                        _lastThargoidAlertUtc = nowUtc;
                         NotifyActivity(
                             "thargoid-contact",
                             "Contacto Thargoid detectado",
@@ -280,34 +293,42 @@ public sealed partial class AlertService
                 break;
 
             case "HeatDamage":
-                _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
-                SetCondition(
-                    "heat-damage",
-                    true,
-                    "Daño por calor",
-                    "La nave está sufriendo daño térmico en los módulos.",
-                    AlertSeverity.Critical,
-                    "heat-damage",
-                    notify: true,
-                    new ActivityAlertLocalization("heatDamageTitle", Array.Empty<object>(), "heatDamage"),
-                    forceRenotify: true);
+                _lastHeatDamageAlertUtc = nowUtc;
+                if ((nowUtc - _lastHeatDamageNotificationUtc).TotalSeconds >= 10)
+                {
+                    _lastHeatDamageNotificationUtc = nowUtc;
+                    SetCondition(
+                        "heat-damage",
+                        true,
+                        "Daño por calor",
+                        "La nave está sufriendo daño térmico en los módulos.",
+                        AlertSeverity.Critical,
+                        "heat-damage",
+                        notify: true,
+                        new ActivityAlertLocalization("heatDamageTitle", Array.Empty<object>(), "heatDamage"),
+                        forceRenotify: true);
+                }
                 break;
 
             case "ModuleMalfunction":
             case "JetConeDamage":
                 {
-                    _lastHeatDamageAlertUtc = DateTimeOffset.UtcNow;
-                    string modName = GetJournalText(gameEvent.Data, "Module_Localised", "Module") ?? "Módulo";
-                    SetCondition(
-                        "heat-damage",
-                        true,
-                        "Fallo de módulo",
-                        $"Mal funcionamiento detectado en {modName}.",
-                        AlertSeverity.Critical,
-                        "heat-damage",
-                        notify: true,
-                        new ActivityAlertLocalization("moduleMalfunctionTitle", Array.Empty<object>(), "moduleMalfunction", modName),
-                        forceRenotify: true);
+                    _lastHeatDamageAlertUtc = nowUtc;
+                    if ((nowUtc - _lastHeatDamageNotificationUtc).TotalSeconds >= 10)
+                    {
+                        _lastHeatDamageNotificationUtc = nowUtc;
+                        string modName = GetJournalText(gameEvent.Data, "Module_Localised", "Module") ?? "Módulo";
+                        SetCondition(
+                            "heat-damage",
+                            true,
+                            "Fallo de módulo",
+                            $"Mal funcionamiento detectado en {modName}.",
+                            AlertSeverity.Critical,
+                            "heat-damage",
+                            notify: true,
+                            new ActivityAlertLocalization("moduleMalfunctionTitle", Array.Empty<object>(), "moduleMalfunction", modName),
+                            forceRenotify: true);
+                    }
                 }
                 break;
 
@@ -432,19 +453,22 @@ public sealed partial class AlertService
                             "Escudos caídos",
                             "Los escudos de la nave están desactivados.",
                             AlertSeverity.Warning,
-                            new AlertLocalization("shieldsDown"));
+                            ShieldsDownLoc);
                     }
                 }
                 break;
 
             case "CockpitBreached":
-                SetCondition(
-                    "cockpit-breach",
-                    true,
-                    "Cabina comprometida",
-                    "La cabina ha perdido integridad. Comprueba el soporte vital.",
-                    AlertSeverity.Critical,
-                    new AlertLocalization("cockpitBreach"));
+                if (!IsCanopyProtocolBannerActive())
+                {
+                    SetCondition(
+                        "cockpit-breach",
+                        true,
+                        "Cabina comprometida",
+                        "La cabina ha perdido integridad. Comprueba el soporte vital.",
+                        AlertSeverity.Critical,
+                        CockpitBreachLoc);
+                }
                 break;
 
             case "ShipTargeted":
@@ -456,10 +480,10 @@ public sealed partial class AlertService
                 break;
 
             case "UnderAttack":
-                _lastUnderAttackUtc = DateTimeOffset.UtcNow;
-                if ((DateTimeOffset.UtcNow - _lastUnderAttackAlertUtc).TotalSeconds >= 15)
+                _lastUnderAttackUtc = nowUtc;
+                if ((nowUtc - _lastUnderAttackAlertUtc).TotalSeconds >= 15)
                 {
-                    _lastUnderAttackAlertUtc = DateTimeOffset.UtcNow;
+                    _lastUnderAttackAlertUtc = nowUtc;
                     SetCondition(
                         "under-attack",
                         true,
@@ -489,8 +513,12 @@ public sealed partial class AlertService
                 break;
 
             case "RepairAll":
-            case "Resurrect":
                 SetCondition("cockpit-breach", false, "", "", AlertSeverity.Critical);
+                break;
+
+            case "Resurrect":
+                ResetShipScopedTracking(clearCanopyAndCombat: true);
+                ClearCombatAndHazardConditions();
                 break;
 
             case "Repair":
@@ -498,6 +526,49 @@ public sealed partial class AlertService
                     SetCondition("cockpit-breach", false, "", "", AlertSeverity.Critical);
                 break;
         }
+    }
+
+    private void ResetShipScopedTracking(bool clearCanopyAndCombat)
+    {
+        _warnedDamagedModuleLevel.Clear();
+        _wasFsdWearActive = false;
+        _wasCargoFullActive = false;
+        _wasFuelScoopFullActive = false;
+        _wasScoopingFuel = false;
+        _wasLimpetsReminderActive = false;
+        _wasShieldsDownInMainShip = false;
+        _wasSilentRunningActive = false;
+        _wasFlightAssistOffActive = false;
+        _wasCombatGearActive = false;
+        _lastFuelPctRounded = null;
+        _lastHullPctRounded = null;
+        if (clearCanopyAndCombat)
+        {
+            _inCombatNow = false;
+            _lastUnderAttackUtc = DateTimeOffset.MinValue;
+            _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
+            _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
+            _lastHeatDamageNotificationUtc = DateTimeOffset.MinValue;
+            _lastTargetHadShields = false;
+            _lastTargetKey = "";
+            _lastWantedTargetKey = "";
+            _lastMassacreTargetKey = "";
+            _lastKnownPilotTargetKey = "";
+            lock (_alertsLock)
+                _canopyProtocolBannerActive = false;
+        }
+    }
+
+    private void ClearCombatAndHazardConditions()
+    {
+        ClearConditionIfActive("cockpit-breach");
+        ClearConditionIfActive("under-attack");
+        ClearConditionIfActive("heat-damage");
+        ClearConditionIfActive("shields-down");
+        ClearConditionIfActive("interdiction");
+        ClearConditionIfActive("danger");
+        ClearConditionIfActive("overheating");
+        ClearConditionIfActive("silent-running");
     }
 
     private void RefreshWarnedFullMaterials()
@@ -578,6 +649,7 @@ public sealed partial class AlertService
             return;
         }
         string ship = GetJournalText(data, "Ship_Localised", "Ship") ?? "Objetivo";
+        string? rawPilot = GetJournalRawText(data, "PilotName") ?? GetJournalRawText(data, "PilotName_Localised");
         string pilot = GetJournalText(data, "PilotName_Localised", "PilotName") ?? "";
         string targetKey = string.IsNullOrWhiteSpace(pilot) ? ship : $"{pilot}|{ship}";
         if (!string.Equals(targetKey, _lastTargetKey, StringComparison.OrdinalIgnoreCase))
@@ -614,7 +686,7 @@ public sealed partial class AlertService
 
         if (!string.IsNullOrWhiteSpace(pilot) &&
             !string.Equals(_lastKnownPilotTargetKey, targetKey, StringComparison.OrdinalIgnoreCase) &&
-            TacticalEncounters?.Lookup(pilot) is { } encounter &&
+            TacticalEncounters?.Lookup(rawPilot ?? pilot) is { } encounter &&
             (!string.IsNullOrWhiteSpace(encounter.WatchlistTag) || encounter.InterdictionsByPilot > 0))
         {
             _lastKnownPilotTargetKey = targetKey;
@@ -920,14 +992,13 @@ public sealed partial class AlertService
             ? (GetJournalText(data, "ShipType_Localised", "ShipType") ?? "Ship")
             : (GetJournalText(data, "StoredItem_Localised", "StoredItem", "RetrievedItem_Localised", "RetrievedItem") ?? "Module");
         string station = string.IsNullOrWhiteSpace(_fileWatcher.State.StationName) ? "Station" : _fileWatcher.State.StationName;
-        var arrivalUtc = gameEvent.Timestamp.ToUniversalTime().AddSeconds(seconds);
-        if (arrivalUtc <= DateTimeOffset.UtcNow)
+        var eventUtc = gameEvent.Timestamp.ToUniversalTime();
+        var arrivalUtc = eventUtc.AddSeconds(seconds);
+        var nowRef = gameEvent.IsReplay ? eventUtc : DateTimeOffset.UtcNow;
+        if (arrivalUtc <= nowRef)
             return;
 
-        lock (_pendingTransfers)
-        {
-            _pendingTransfers.Add((item, station, arrivalUtc));
-        }
+        _pendingTransfers.Add((item, station, arrivalUtc));
     }
 
     private void EvaluateScannedAlert(GameJournalEvent gameEvent)

@@ -1,0 +1,91 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/EmergencyRescueService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Builds ready-to-paste Fuel Rats and Hull Seals distress reports
+//              from live telemetry, including Code Red O2 safety warnings.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Globalization;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Evaluates live ship fuel, hull, and canopy state to generate standardized Fuel Rats
+/// and Hull Seals rescue request payloads for one-click clipboard copy.
+/// </summary>
+public static class EmergencyRescueService
+{
+    public const string FuelRatsUrl = "https://fuelrats.com/i-need-fuel";
+    public const string HullSealsUrl = "https://hullseals.space/repair-requests/";
+
+    public static EmergencyRescueSnapshot BuildSnapshot(
+        ShipState state,
+        CanopyBreachSnapshot? canopy = null)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+
+        string cmdr = string.IsNullOrWhiteSpace(state.CommanderName) ? "Unknown CMDR" : state.CommanderName.Trim();
+        string system = string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---"
+            ? "Unknown System"
+            : state.CurrentSystem.Trim();
+        string body = string.IsNullOrWhiteSpace(state.BodyName)
+            ? (string.IsNullOrWhiteSpace(state.ApproachBodyName) ? "Deep Space / Main Star" : state.ApproachBodyName.Trim())
+            : state.BodyName.Trim();
+        string gameMode = state.IsOdyssey ? "PC Live (Odyssey 4.0)" : "PC Live (Horizons 4.0)";
+
+        double fuelPct = state.FuelMax > 0
+            ? Math.Round(Math.Clamp(state.FuelMain / state.FuelMax * 100.0, 0.0, 100.0), 1)
+            : 100.0;
+        double hullPct = state.HasHullTelemetry
+            ? Math.Round(Math.Clamp(state.HullHealth, 0.0, 100.0), 1)
+            : 100.0;
+
+        bool fuelEmpty = state.FuelMax > 0 && state.FuelMain <= 0.01 && state.FuelReservoir <= 0.05;
+        bool fuelLow = state.FuelMax > 0 && fuelPct <= 5.0;
+        bool hullCrit = state.HasHullTelemetry && hullPct < 20.0;
+        bool isCodeRed = state.CockpitBreached || fuelEmpty;
+        bool isDistress = isCodeRed || fuelLow || hullCrit;
+
+        string reason = isCodeRed
+            ? (state.CockpitBreached ? "CODE RED · CANOPY BREACH" : "CODE RED · NO FUEL / EMERGENCY O2")
+            : (hullCrit ? $"CRITICAL HULL ({hullPct:0.#}%)" : (fuelLow ? $"CRITICAL FUEL ({fuelPct:0.#}%)" : "Standby"));
+
+        string o2Display = state.CockpitBreached
+            ? (canopy is { Active: true }
+                ? $"{canopy.RemainingDisplay} (Grade {canopy.LifeSupportGrade}, Synth x{canopy.SynthesisChargesAvailable})"
+                : "EMERGENCY O2 ACTIVE")
+            : "Normal (Canopy Intact)";
+
+        string codeRedNotice = isCodeRed
+            ? "⚠ CODE RED — LOG TO MAIN MENU IMMEDIATELY TO PAUSE O2! | "
+            : "";
+
+        string fuelRatsText = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{codeRedNotice}CMDR: {cmdr} | System: {system} | Body: {body} | Mode: {gameMode} | Fuel: {state.FuelMain:0.0}/{state.FuelMax:0.0}t ({fuelPct:0.#}%) | Canopy: {o2Display}");
+
+        string hullSealsText = string.Create(
+            CultureInfo.InvariantCulture,
+            $"CMDR: {cmdr} | System: {system} | Nearest Body: {body} | Mode: {gameMode} | Hull: {hullPct:0.#}% | Canopy Breached: {(state.CockpitBreached ? "YES" : "NO")} | Life Support / O2: {o2Display}");
+
+        return new EmergencyRescueSnapshot(
+            IsDistress: isDistress,
+            DistressReason: reason,
+            IsCodeRed: isCodeRed,
+            CommanderName: cmdr,
+            StarSystem: system,
+            NearestBody: body,
+            GameMode: gameMode,
+            HullPercent: hullPct,
+            FuelPercent: fuelPct,
+            CanopyBreached: state.CockpitBreached,
+            OxygenRemainingDisplay: o2Display,
+            FuelRatsText: fuelRatsText,
+            HullSealsText: hullSealsText);
+    }
+}

@@ -41,6 +41,7 @@ internal sealed partial class TelemetryStateEngine
     private readonly Dictionary<string, MissionItem> _activeMissions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ExplorationBodyItem> _explorationBodies = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<ExplorationBodyNameKey, string> _explorationBodiesByNormName = new();
+    private readonly Dictionary<string, HashSet<string>> _bodyKeysBySystem = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _explorationBodyOrder = new();
     private readonly HashSet<string> _explorationHistoryResolvedSystems = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<string>> _pendingStationsByBodyKey = new(StringComparer.OrdinalIgnoreCase);
@@ -92,7 +93,23 @@ internal sealed partial class TelemetryStateEngine
     private string _lastModuleLocalizationLang = "";
     private MarketSnapshot? _lastSyncedMarketRef;
     private ColonisationSnapshot? _lastSyncedColonisationRef;
+    private IReadOnlyList<CarrierCargoItem>? _lastSyncedCarrierCargoRef;
+    private DateTimeOffset _lastSessionStatsTickUtc;
+    private double _lastExoProjLat = double.NaN;
+    private double _lastExoProjLon = double.NaN;
+    private double _lastExoProjHeading = double.NaN;
+    private double _lastExoProjRadius = double.NaN;
+    private int _lastExoProjCount = -1;
     private bool _stateDirty = true;
+
+    private void ResetExoProjectionCache()
+    {
+        _lastExoProjLat = double.NaN;
+        _lastExoProjLon = double.NaN;
+        _lastExoProjHeading = double.NaN;
+        _lastExoProjRadius = double.NaN;
+        _lastExoProjCount = -1;
+    }
 
     public TelemetryStateEngine(
         ConfigService configService,
@@ -152,9 +169,49 @@ internal sealed partial class TelemetryStateEngine
         _journalSessionActive = null;
         _inSrvJournal = false;
         _currentSystemAddress = null;
+        _currentBoxelPrefix = "";
+        _materialsInventory.Clear();
+        _activeMissions.Clear();
+        ClearExplorationBodyTracking();
+        _activeExoSampleCoords.Clear();
+        ResetExoProjectionCache();
+        _unsoldCartographyByBody.Clear();
+        _unsoldExobiologyByKey.Clear();
+        _shipModulesBySlot.Clear();
+        _engineersByName.Clear();
+        _miningRefinedByMineral.Clear();
+        _combatByFaction.Clear();
+        _sessionVisitedSystems.Clear();
+        _hasMaterialSnapshot = false;
+        _miningSessionStartedUtc = null;
+        _asteroidsProspected = 0;
+        _combatSessionStartedUtc = null;
+        _sessionStartedUtc = null;
+        _sessionStartCredits = null;
+        _sessionDistanceLy = 0;
+        _sessionBodiesScanned = 0;
+        _sessionOrganicsAnalysed = 0;
+        _sessionMissionsCompleted = 0;
+        _materialsChanged = false;
+        _missionsChanged = false;
+        _explorationBodiesChanged = false;
+        _miningChanged = false;
+        _combatChanged = false;
+        _sessionStatsChanged = false;
         _systemNoteDirty = true;
+        _lastSyncedNoteSystem = "";
         _deferredStartupLoadGame = null;
         _deferredStartupSystemEvent = null;
+        _lastSyncedMarketRef = null;
+        _lastSyncedColonisationRef = null;
+        _lastSyncedCarrierCargoRef = null;
+        _lastSessionStatsTickUtc = default;
+        _state = new ShipState
+        {
+            ThemeAccentHex = _state.ThemeAccentHex,
+            ThemeSecondaryHex = _state.ThemeSecondaryHex
+        };
+        _stateDirty = true;
         CarrierJournal.Reset();
     }
 
@@ -432,6 +489,21 @@ internal sealed partial class TelemetryStateEngine
             _sessionStartCredits = _state.Credits;
 
         long net = _sessionStartCredits.HasValue ? _state.Credits - _sessionStartCredits.Value : 0;
+        if (!_sessionStatsChanged &&
+            _state.SessionStats is { } existingStats &&
+            existingStats.StartedAtUtc == _sessionStartedUtc &&
+            existingStats.StartCredits == _sessionStartCredits &&
+            existingStats.NetCredits == net &&
+            existingStats.BodiesScanned == _sessionBodiesScanned &&
+            existingStats.OrganicsAnalysed == _sessionOrganicsAnalysed &&
+            existingStats.MissionsCompleted == _sessionMissionsCompleted &&
+            (utcNow - _lastSessionStatsTickUtc).TotalSeconds < 15)
+        {
+            return;
+        }
+        _lastSessionStatsTickUtc = utcNow;
+        _sessionStatsChanged = false;
+
         long crPerHour = 0;
         if (_sessionStartedUtc.HasValue && net != 0)
         {
@@ -532,23 +604,23 @@ internal sealed partial class TelemetryStateEngine
                     StationName = !string.IsNullOrWhiteSpace(g.StationName) ? g.StationName : (prev?.StationName ?? ""),
                     ExpiryDisplay = !string.IsNullOrWhiteSpace(g.ExpiryDisplay) ? g.ExpiryDisplay : (prev?.ExpiryDisplay ?? ""),
                     CurrentTotal = g.CurrentTotal > 0 ? g.CurrentTotal : (prev?.CurrentTotal ?? 0),
-                    PlayerContribution = g.PlayerContribution > 0 ? g.PlayerContribution : (prev?.PlayerContribution ?? 0)
+                    PlayerContribution = g.PlayerContribution > 0 ? g.PlayerContribution : (prev?.PlayerContribution ?? 0),
+                    TierReached = !string.IsNullOrWhiteSpace(g.TierReached) ? g.TierReached : (prev?.TierReached ?? ""),
+                    TopTierName = !string.IsNullOrWhiteSpace(g.TopTierName) ? g.TopTierName : (prev?.TopTierName ?? ""),
+                    TopTierBonus = !string.IsNullOrWhiteSpace(g.TopTierBonus) ? g.TopTierBonus : (prev?.TopTierBonus ?? ""),
+                    NumContributors = g.NumContributors > 0 ? g.NumContributors : (prev?.NumContributors ?? 0),
+                    PlayerPercentileBand = g.PlayerPercentileBand > 0 ? g.PlayerPercentileBand : (prev?.PlayerPercentileBand ?? 0),
+                    PlayerInTopRank = g.PlayerInTopRank || (prev?.PlayerInTopRank ?? false),
+                    IsComplete = g.IsComplete || (prev?.IsComplete ?? false),
+                    ExpiryUtc = g.ExpiryUtc ?? prev?.ExpiryUtc,
+                    ShipCargoCapacityHint = _state.CargoCapacity
                 });
             }
             _state.CommunityGoals = merged;
         }
         else if (incoming.Count > 0)
         {
-            var merged = existing.Select(static g => new CommunityGoalItem
-            {
-                Id = g.Id,
-                Title = g.Title,
-                StarSystem = g.StarSystem,
-                StationName = g.StationName,
-                ExpiryDisplay = g.ExpiryDisplay,
-                CurrentTotal = g.CurrentTotal,
-                PlayerContribution = g.PlayerContribution
-            }).ToList();
+            var merged = existing.Select(static g => g.Snapshot()).ToList();
 
             foreach (var g in incoming)
             {
@@ -560,10 +632,18 @@ internal sealed partial class TelemetryStateEngine
                     if (string.IsNullOrWhiteSpace(match.StationName)) match.StationName = g.StationName;
                     if (string.IsNullOrWhiteSpace(match.ExpiryDisplay)) match.ExpiryDisplay = g.ExpiryDisplay;
                     if (match.CurrentTotal == 0 && g.CurrentTotal > 0) match.CurrentTotal = g.CurrentTotal;
+                    if (string.IsNullOrWhiteSpace(match.TierReached)) match.TierReached = g.TierReached;
+                    if (string.IsNullOrWhiteSpace(match.TopTierName)) match.TopTierName = g.TopTierName;
+                    if (match.NumContributors == 0 && g.NumContributors > 0) match.NumContributors = g.NumContributors;
+                    if (match.PlayerPercentileBand == 0 && g.PlayerPercentileBand > 0) match.PlayerPercentileBand = g.PlayerPercentileBand;
+                    if (!match.ExpiryUtc.HasValue && g.ExpiryUtc.HasValue) match.ExpiryUtc = g.ExpiryUtc;
+                    match.ShipCargoCapacityHint = _state.CargoCapacity;
                 }
                 else
                 {
-                    merged.Add(g);
+                    var clone = g.Snapshot();
+                    clone.ShipCargoCapacityHint = _state.CargoCapacity;
+                    merged.Add(clone);
                 }
             }
             _state.CommunityGoals = merged;

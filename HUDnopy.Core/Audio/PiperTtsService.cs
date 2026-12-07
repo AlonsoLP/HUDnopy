@@ -1,0 +1,1043 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/PiperTtsService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Portable Piper neural TTS engine manager, voice downloader, and ONNX WAV synthesizer.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Portable Piper neural TTS engine manager, voice downloader, and ONNX WAV synthesizer.
+/// </summary>
+public sealed record PiperVoiceInfo(
+    string Id,
+    string Language,
+    string DisplayName,
+    string HuggingFaceRelativePath,
+    bool IsPrimaryForLanguage);
+
+public sealed class PiperTtsService : IDisposable
+{
+    private const string PiperReleaseZipUrl =
+        "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
+    private const string HuggingFaceVoicesBaseUrl =
+        "https://huggingface.co/rhasspy/piper-voices/resolve/main/";
+
+    public static readonly IReadOnlyList<PiperVoiceInfo> Catalog = new[]
+    {
+        new PiperVoiceInfo("es_ES-davefx-medium", "es-ES", "Español (España) — DaveFX (Natural)", "es/es_ES/davefx/medium/es_ES-davefx-medium.onnx", true),
+        new PiperVoiceInfo("es_ES-sharvard-medium", "es-ES", "Español (España) — Sharvard", "es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx", false),
+        new PiperVoiceInfo("es_MX-claude-high", "es-ES", "Español (México) — Claude (Alta calidad)", "es/es_MX/claude/high/es_MX-claude-high.onnx", false),
+        new PiperVoiceInfo("en_GB-alba-medium", "en-GB", "English (UK) — Alba (COVAS style)", "en/en_GB/alba/medium/en_GB-alba-medium.onnx", true),
+        new PiperVoiceInfo("en_GB-northern_english_male-medium", "en-GB", "English (UK) — Northern Male", "en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium.onnx", false),
+        new PiperVoiceInfo("en_US-lessac-medium", "en-GB", "English (US) — Lessac", "en/en_US/lessac/medium/en_US-lessac-medium.onnx", false),
+        new PiperVoiceInfo("fr_FR-siwis-medium", "fr-FR", "Français — Siwis", "fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx", true),
+        new PiperVoiceInfo("fr_FR-tom-medium", "fr-FR", "Français — Tom (Male)", "fr/fr_FR/tom/medium/fr_FR-tom-medium.onnx", false),
+        new PiperVoiceInfo("de_DE-thorsten-medium", "de-DE", "Deutsch — Thorsten", "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx", true),
+        new PiperVoiceInfo("de_DE-kerstin-low", "de-DE", "Deutsch — Kerstin (Female)", "de/de_DE/kerstin/low/de_DE-kerstin-low.onnx", false),
+        new PiperVoiceInfo("ru_RU-dmitri-medium", "ru-RU", "Русский — Dmitri", "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx", true),
+        new PiperVoiceInfo("ru_RU-irina-medium", "ru-RU", "Русский — Irina", "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx", false),
+        new PiperVoiceInfo("pt_BR-faber-medium", "pt-BR", "Português (BR) — Faber", "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx", true),
+        new PiperVoiceInfo("pt_BR-edresson-low", "pt-BR", "Português (BR) — Edresson", "pt/pt_BR/edresson/low/pt_BR-edresson-low.onnx", false)
+    };
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly JsonSerializerOptions IndentedUnsafeJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    private const int MaxZipEntries = 512;
+    private const long MaxZipUncompressedBytes = 250L * 1024 * 1024;
+    private const long MaxZipDownloadBytes = 150L * 1024 * 1024;
+    private const long MaxOnnxDownloadBytes = 250L * 1024 * 1024;
+    private const long MaxJsonDownloadBytes = 5L * 1024 * 1024;
+
+    private readonly HttpClient _httpClient;
+    private readonly SemaphoreSlim _downloadLock = new(1, 1);
+    private readonly SemaphoreSlim _synthLock = new(1, 1);
+    private readonly Lock _daemonProcLock = new();
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly ConcurrentDictionary<string, byte> _sanitizedConfigs = new(StringComparer.OrdinalIgnoreCase);
+    private Process? _daemonProcess;
+    private string _daemonKey = "";
+    private volatile string? _cachedExePath;
+    private volatile string _lastError = "";
+    private long _lastMissingExeCheckTick;
+
+    public string BaseDirectory { get; }
+    public string VoicesDirectory { get; }
+    public string LastError { get => _lastError; private set => _lastError = value; }
+
+    public PiperTtsService()
+    {
+        BaseDirectory = HttpClientHeaderDefaults.GetLocalDataPath("Piper");
+        VoicesDirectory = Path.Combine(BaseDirectory, "voices");
+        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromMinutes(5), allowAutoRedirect: false);
+    }
+
+    private static bool IsValidPiperBinary(string exePath)
+    {
+        if (!File.Exists(exePath))
+            return false;
+        string? dir = Path.GetDirectoryName(exePath);
+        if (string.IsNullOrEmpty(dir))
+            return false;
+        // Official Windows Piper bundle includes espeak-ng-data and onnxruntime.dll alongside piper.exe
+        return Directory.Exists(Path.Combine(dir, "espeak-ng-data")) &&
+               File.Exists(Path.Combine(dir, "onnxruntime.dll"));
+    }
+
+    public string? FindPiperExecutable()
+    {
+        if (!string.IsNullOrEmpty(_cachedExePath) && IsValidPiperBinary(_cachedExePath))
+            return _cachedExePath;
+
+        long missingTick = Volatile.Read(ref _lastMissingExeCheckTick);
+        if (missingTick != 0 && Environment.TickCount64 - missingTick < 5000)
+            return null;
+
+        string[] localCandidates =
+        {
+            Path.Combine(BaseDirectory, "piper", "piper.exe"),
+            Path.Combine(BaseDirectory, "piper.exe")
+        };
+        foreach (string candidate in localCandidates)
+        {
+            if (IsValidPiperBinary(candidate))
+            {
+                Volatile.Write(ref _lastMissingExeCheckTick, 0);
+                return _cachedExePath = candidate;
+            }
+        }
+
+        if (Directory.Exists(BaseDirectory))
+        {
+            try
+            {
+                string? found = Directory.EnumerateFiles(BaseDirectory, "piper.exe", SearchOption.AllDirectories)
+                    .FirstOrDefault(IsValidPiperBinary);
+                if (found is not null)
+                {
+                    Volatile.Write(ref _lastMissingExeCheckTick, 0);
+                    return _cachedExePath = found;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // Check whether a complete Piper installation already exists on PATH
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                try
+                {
+                    string candidate = Path.Combine(dir, "piper.exe");
+                    if (IsValidPiperBinary(candidate))
+                    {
+                        Volatile.Write(ref _lastMissingExeCheckTick, 0);
+                        return _cachedExePath = candidate;
+                    }
+                }
+                catch
+                {
+                    // Ignore invalid paths in PATH
+                }
+            }
+        }
+
+        Volatile.Write(ref _lastMissingExeCheckTick, Environment.TickCount64);
+        return null;
+    }
+
+    public bool IsEngineInstalled() => FindPiperExecutable() is not null;
+
+    public string GetVoiceModelPath(string voiceId)
+    {
+        if (string.IsNullOrWhiteSpace(voiceId) ||
+            voiceId.Contains('/') ||
+            voiceId.Contains('\\') ||
+            voiceId.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Invalid Piper voice identifier.", nameof(voiceId));
+        }
+
+        string rootFull = Path.GetFullPath(VoicesDirectory);
+        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
+            rootFull += Path.DirectorySeparatorChar;
+        string combined = Path.GetFullPath(Path.Combine(rootFull, $"{voiceId}.onnx"));
+        if (!combined.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Piper voice path escapes voices directory.", nameof(voiceId));
+
+        return combined;
+    }
+
+    public bool IsVoiceInstalled(string voiceId)
+    {
+        try
+        {
+            string onnx = GetVoiceModelPath(voiceId);
+            string json = onnx + ".json";
+            return File.Exists(onnx) && new FileInfo(onnx).Length > 1_000_000 &&
+                   File.Exists(json) && new FileInfo(json).Length > 100;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public PiperVoiceInfo? ResolveVoice(string configuredVoiceId, string interfaceLanguage)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredVoiceId) &&
+            !configuredVoiceId.Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return Catalog.FirstOrDefault(v => string.Equals(v.Id, configuredVoiceId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return Catalog.FirstOrDefault(v =>
+                   v.IsPrimaryForLanguage &&
+                   string.Equals(v.Language, interfaceLanguage, StringComparison.OrdinalIgnoreCase))
+               ?? Catalog[0];
+    }
+
+    public async Task<(bool Success, string Message)> EnsureEngineInstalledAsync(
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (_disposed)
+            return (false, "Piper TTS service is disposed.");
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var opCt = linkedCts.Token;
+
+        bool lockAcquired = false;
+        try
+        {
+            await _downloadLock.WaitAsync(opCt).ConfigureAwait(false);
+            lockAcquired = true;
+            return await EnsureEngineInstalledLockedAsync(progress, opCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        {
+            return (false, "Piper TTS service is disposed.");
+        }
+        finally
+        {
+            if (lockAcquired)
+                try { _downloadLock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private async Task<(bool Success, string Message)> EnsureEngineInstalledLockedAsync(
+        IProgress<string>? progress,
+        CancellationToken ct)
+    {
+        if (IsEngineInstalled())
+            return (true, "Piper OK");
+
+        Directory.CreateDirectory(BaseDirectory);
+        string tempZip = Path.Combine(BaseDirectory, "piper_windows_amd64.zip.part");
+        string finalZip = Path.Combine(BaseDirectory, "piper_windows_amd64.zip");
+        string stagingDir = Path.Combine(BaseDirectory, $".staging_{Guid.NewGuid():N}");
+
+        try
+        {
+            progress?.Report("Descargando motor Piper TTS (~20 MB)...");
+            var (ok, err) = await DownloadFileAtomicallyAsync(PiperReleaseZipUrl, tempZip, finalZip, minBytes: 2_000_000, MaxZipDownloadBytes, ct).ConfigureAwait(false);
+            if (!ok)
+                return (false, err);
+
+            StopDaemonProc();
+            progress?.Report("Extrayendo motor Piper TTS...");
+            await Task.Run(() =>
+            {
+                Directory.CreateDirectory(stagingDir);
+                ExtractZipSafely(finalZip, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
+                MergeDirectoryContents(stagingDir, BaseDirectory);
+            }, ct).ConfigureAwait(false);
+            try { File.Delete(finalZip); } catch { }
+
+            _cachedExePath = null;
+            Volatile.Write(ref _lastMissingExeCheckTick, 0);
+
+            if (!IsEngineInstalled())
+                return (false, "No se encontró piper.exe tras extraer el paquete descargado.");
+
+            return (true, "Motor Piper TTS instalado.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            try { if (File.Exists(finalZip)) File.Delete(finalZip); } catch { }
+            throw;
+        }
+        catch (Exception ex)
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            try { if (File.Exists(finalZip)) File.Delete(finalZip); } catch { }
+            AppDiagnosticsLogger.Warn("PiperTTS", $"Engine installation failed: {ex.Message}");
+            return (false, $"Error instalando Piper TTS: {ex.Message}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void MergeDirectoryContents(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
+        {
+            string targetSubDir = Path.Combine(destDir, Path.GetFileName(subDir));
+            MergeDirectoryContents(subDir, targetSubDir);
+        }
+        foreach (string file in Directory.EnumerateFiles(sourceDir))
+        {
+            string destFile = Path.Combine(destDir, Path.GetFileName(file));
+            File.Move(file, destFile, overwrite: true);
+        }
+    }
+
+    public async Task<(bool Success, string Message)> DownloadVoiceAsync(
+        string voiceId,
+        string interfaceLanguage,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (_disposed)
+            return (false, "Piper TTS service is disposed.");
+
+        var voice = ResolveVoice(voiceId, interfaceLanguage);
+        if (voice is null)
+            return (false, "Voz no encontrada en el catálogo.");
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var opCt = linkedCts.Token;
+
+        bool lockAcquired = false;
+        try
+        {
+            await _downloadLock.WaitAsync(opCt).ConfigureAwait(false);
+            lockAcquired = true;
+            var (engOk, engMsg) = await EnsureEngineInstalledLockedAsync(progress, opCt).ConfigureAwait(false);
+            if (!engOk)
+                return (false, engMsg);
+
+            if (IsVoiceInstalled(voice.Id))
+                return (true, $"Voz ya instalada: {voice.DisplayName}");
+
+            return await DownloadVoiceCoreAsync(voice, progress, opCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        {
+            return (false, "Piper TTS service is disposed.");
+        }
+        finally
+        {
+            if (lockAcquired)
+                try { _downloadLock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    public async Task<(bool Success, string Message)> DownloadAllSixLanguagesPackAsync(
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (_disposed)
+            return (false, "Piper TTS service is disposed.");
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var opCt = linkedCts.Token;
+
+        bool lockAcquired = false;
+        try
+        {
+            await _downloadLock.WaitAsync(opCt).ConfigureAwait(false);
+            lockAcquired = true;
+            var (engOk, engMsg) = await EnsureEngineInstalledLockedAsync(progress, opCt).ConfigureAwait(false);
+            if (!engOk)
+                return (false, engMsg);
+
+            var primaryVoices = Catalog.Where(static v => v.IsPrimaryForLanguage).ToList();
+            int downloaded = 0;
+            var errors = new List<string>();
+
+            for (int i = 0; i < primaryVoices.Count; i++)
+            {
+                opCt.ThrowIfCancellationRequested();
+                var voice = primaryVoices[i];
+                if (IsVoiceInstalled(voice.Id))
+                {
+                    downloaded++;
+                    continue;
+                }
+
+                progress?.Report($"({i + 1}/{primaryVoices.Count}) {voice.DisplayName}...");
+                var (ok, msg) = await DownloadVoiceCoreAsync(voice, null, opCt).ConfigureAwait(false);
+                if (ok)
+                    downloaded++;
+                else
+                    errors.Add($"{voice.Language}: {msg}");
+            }
+
+            if (errors.Count == 0)
+                return (true, $"Pack completado ({downloaded}/{primaryVoices.Count} idiomas listos).");
+
+            return (downloaded > 0, $"Descargadas {downloaded}/{primaryVoices.Count}. Errores: {string.Join(" | ", errors)}");
+        }
+        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        {
+            return (false, "Piper TTS service is disposed.");
+        }
+        finally
+        {
+            if (lockAcquired)
+                try { _downloadLock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private async Task<(bool Success, string Message)> DownloadVoiceCoreAsync(
+        PiperVoiceInfo voice,
+        IProgress<string>? progress,
+        CancellationToken ct)
+    {
+        Directory.CreateDirectory(VoicesDirectory);
+        string onnxPath = GetVoiceModelPath(voice.Id);
+        string jsonPath = onnxPath + ".json";
+        string jsonTempPath = jsonPath + ".part";
+        string onnxUrl = HuggingFaceVoicesBaseUrl + voice.HuggingFaceRelativePath;
+        string jsonUrl = onnxUrl + ".json";
+
+        progress?.Report($"Descargando {voice.DisplayName} (~60 MB)...");
+        var (okOnnx, errOnnx) = await DownloadFileAtomicallyAsync(onnxUrl, onnxPath + ".part", onnxPath, minBytes: 1_000_000, MaxOnnxDownloadBytes, ct).ConfigureAwait(false);
+        if (!okOnnx)
+            return (false, errOnnx);
+
+        var (okJson, errJson) = await DownloadFileAtomicallyAsync(jsonUrl, jsonTempPath, jsonTempPath, minBytes: 100, MaxJsonDownloadBytes, ct).ConfigureAwait(false);
+        if (!okJson)
+            return (false, errJson);
+
+        if (!ValidateAndSanitizeVoiceConfigJson(jsonTempPath))
+        {
+            try { File.Delete(jsonTempPath); } catch { }
+            return (false, "La configuración JSON de la voz descargada no es válida.");
+        }
+
+        File.Move(jsonTempPath, jsonPath, overwrite: true);
+        _sanitizedConfigs.TryAdd(jsonPath, 0);
+        return (true, $"Voz instalada: {voice.DisplayName}");
+    }
+
+    private static bool ValidateAndSanitizeVoiceConfigJson(string jsonPath)
+    {
+        try
+        {
+            if (!File.Exists(jsonPath))
+                return false;
+
+            string raw = File.ReadAllText(jsonPath, Encoding.UTF8);
+            var root = JsonNode.Parse(raw) as JsonObject;
+            if (root is null)
+                return false;
+
+            if (root["phoneme_id_map"] is JsonObject map)
+            {
+                var invalidKeys = new List<string>();
+                foreach (var kv in map)
+                {
+                    if (kv.Key.EnumerateRunes().Count() != 1)
+                        invalidKeys.Add(kv.Key);
+                }
+
+                if (invalidKeys.Count > 0)
+                {
+                    foreach (string key in invalidKeys)
+                        map.Remove(key);
+
+                    File.WriteAllText(jsonPath, root.ToJsonString(IndentedUnsafeJsonOptions), Utf8NoBom);
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void SanitizeVoiceConfigJson(string jsonPath)
+    {
+        if (_sanitizedConfigs.ContainsKey(jsonPath))
+            return;
+
+        if (ValidateAndSanitizeVoiceConfigJson(jsonPath))
+            _sanitizedConfigs.TryAdd(jsonPath, 0);
+    }
+
+    private static bool IsAllowedDownloadUri(Uri uri)
+    {
+        if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
+            return false;
+        if (IPAddress.TryParse(uri.Host, out _))
+            return false;
+
+        string host = uri.Host;
+        return host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+               host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
+               host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+               host.Equals("huggingface.co", StringComparison.OrdinalIgnoreCase) ||
+               host.EndsWith(".hf.co", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<HttpResponseMessage> GetWithValidatedRedirectsAsync(string url, CancellationToken ct)
+    {
+        string currentUrl = url;
+        for (int redirectCount = 0; redirectCount < 6; redirectCount++)
+        {
+            if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out var uri) || !IsAllowedDownloadUri(uri))
+                throw new HttpRequestException($"Blocked untrusted Piper download URL: '{currentUrl}'.");
+
+            var resp = await _httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            int status = (int)resp.StatusCode;
+            if (status is >= 300 and < 400 && resp.Headers.Location is { } location)
+            {
+                var nextUri = location.IsAbsoluteUri ? location : new Uri(uri, location);
+                resp.Dispose();
+                if (!IsAllowedDownloadUri(nextUri))
+                    throw new HttpRequestException($"Blocked untrusted Piper redirect target: '{nextUri}'.");
+                currentUrl = nextUri.AbsoluteUri;
+                continue;
+            }
+            return resp;
+        }
+        throw new HttpRequestException("Too many redirects while downloading Piper resource.");
+    }
+
+    private static void ExtractZipSafely(string zipPath, string destinationDir, int maxEntries, long maxTotalBytes)
+    {
+        string rootFull = Path.GetFullPath(destinationDir);
+        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
+            rootFull += Path.DirectorySeparatorChar;
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        if (archive.Entries.Count > maxEntries)
+            throw new InvalidDataException($"Zip archive exceeds entry limit ({archive.Entries.Count} > {maxEntries}).");
+
+        long totalBytes = 0;
+        Span<byte> buf = stackalloc byte[8192];
+        foreach (var entry in archive.Entries)
+        {
+            // Skip Unix symlink entries (st_mode S_IFLNK == 0xA000).
+            uint unixMode = (uint)(entry.ExternalAttributes >> 16) & 0xF000u;
+            if (unixMode == 0xA000u)
+                continue;
+
+            string destPath = Path.GetFullPath(Path.Combine(rootFull, entry.FullName));
+            if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Blocked unsafe zip entry path: '{entry.FullName}'.");
+
+            if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            {
+                Directory.CreateDirectory(destPath);
+                continue;
+            }
+
+            if (entry.Length > maxTotalBytes || totalBytes + entry.Length > maxTotalBytes)
+                throw new InvalidDataException("Zip archive uncompressed size exceeds limit.");
+
+            string? parentDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            using var entryStream = entry.Open();
+            using var outFs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            int read;
+            while ((read = entryStream.Read(buf)) > 0)
+            {
+                totalBytes += read;
+                if (totalBytes > maxTotalBytes)
+                    throw new InvalidDataException("Zip archive extracted byte limit exceeded.");
+                outFs.Write(buf[..read]);
+            }
+        }
+    }
+
+    private async Task<(bool Success, string Error)> DownloadFileAtomicallyAsync(
+        string url,
+        string tempPath,
+        string finalPath,
+        long minBytes,
+        long maxBytes,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await GetWithValidatedRedirectsAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return (false, $"Servidor no disponible (HTTP {(int)resp.StatusCode})");
+
+            long? expectedLength = resp.Content.Headers.ContentLength;
+            if (expectedLength > maxBytes)
+                return (false, "El archivo remoto supera el tamaño máximo permitido.");
+
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            try
+            {
+                long totalRead = 0;
+                await using (var remote = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+                await using (var local = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                {
+                    while (true)
+                    {
+                        readCts.CancelAfter(TimeSpan.FromSeconds(30));
+                        int read = await remote.ReadAsync(buffer, readCts.Token).ConfigureAwait(false);
+                        readCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                        if (read <= 0)
+                            break;
+                        totalRead += read;
+                        if (totalRead > maxBytes)
+                            throw new IOException("Downloaded file exceeds maximum allowed size.");
+                        await local.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            long size = new FileInfo(tempPath).Length;
+            if (size < minBytes || size > maxBytes || (expectedLength is > 0 && size != expectedLength.Value))
+            {
+                try { File.Delete(tempPath); } catch { }
+                return (false, "El archivo descargado está incompleto o corrupto.");
+            }
+
+            if (!string.Equals(tempPath, finalPath, StringComparison.OrdinalIgnoreCase))
+                File.Move(tempPath, finalPath, overwrite: true);
+            return (true, "");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
+        catch (Exception ex)
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            AppDiagnosticsLogger.Warn("PiperTTS", $"File download failed for '{url}': {ex.Message}");
+            return (false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Stops any resident Piper daemon process and releases its RAM.
+    /// </summary>
+    public void StopDaemon() => StopDaemonProc();
+
+    public async Task<byte[]?> TrySynthesizeWavAsync(
+        string text,
+        string configuredVoiceId,
+        string interfaceLanguage,
+        int speechRate,
+        CancellationToken ct)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(text))
+            return null;
+
+        string? exe = FindPiperExecutable();
+        if (exe is null)
+        {
+            LastError = "Motor Piper TTS no instalado. Pulsa «Descargar voz» o «Pack 6 idiomas» en Ajustes.";
+            return null;
+        }
+
+        var voice = ResolveVoice(configuredVoiceId, interfaceLanguage);
+        if (voice is null || !IsVoiceInstalled(voice.Id))
+        {
+            LastError = $"Voz Piper no descargada ({voice?.DisplayName ?? configuredVoiceId}). Pulsa «Descargar voz» en Ajustes.";
+            return null;
+        }
+
+        string modelPath = GetVoiceModelPath(voice.Id);
+        string exeDir = Path.GetDirectoryName(exe) ?? BaseDirectory;
+        string espeakCandidate = Path.Combine(exeDir, "espeak-ng-data");
+        string? espeakDir = Directory.Exists(espeakCandidate) ? espeakCandidate : null;
+        // SpeechRate [-5..5] -> exponential length_scale [~2.00..~0.50] matching Windows SAPI -5..+5
+        int clampedRate = Math.Clamp(speechRate, -5, 5);
+        double lengthScale = Math.Clamp(Math.Pow(0.87, clampedRate), 0.50, 2.00);
+        string cleanLine = text.Replace("\r", " ").Replace("\n", " ").Trim();
+        string daemonWav = Path.Combine(Path.GetTempPath(), $"hudnopy_piper_{Guid.NewGuid():N}.wav");
+        string? oneShotWav = null;
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var synthCt = linkedCts.Token;
+
+        bool lockAcquired = false;
+        try
+        {
+            await _synthLock.WaitAsync(synthCt).ConfigureAwait(false);
+            lockAcquired = true;
+
+            LastError = "";
+            if (_disposed)
+                return null;
+
+            // Fast path: persistent warm piper.exe daemon with ONNX model kept in RAM (~100-150 ms per sentence)
+            byte[]? daemonBytes = await TrySynthesizeWithDaemonAsync(exe, exeDir, modelPath, espeakDir, lengthScale, cleanLine, daemonWav, synthCt).ConfigureAwait(false);
+            if (daemonBytes is not null)
+                return daemonBytes.Length > 44 ? daemonBytes : null;
+
+            if (_disposed)
+                return null;
+
+            // Safe fallback: one-shot piper.exe invocation with a fresh temp path so handle tear-down cannot collide
+            oneShotWav = Path.Combine(Path.GetTempPath(), $"hudnopy_piper_{Guid.NewGuid():N}.wav");
+            return await TrySynthesizeOneShotAsync(exe, exeDir, modelPath, espeakDir, lengthScale, cleanLine, oneShotWav, synthCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposed && !ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            if (lockAcquired)
+            {
+                if (_disposed)
+                    StopDaemonProc();
+                try { _synthLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            try { if (File.Exists(daemonWav)) File.Delete(daemonWav); } catch { }
+            try { if (oneShotWav is not null && File.Exists(oneShotWav)) File.Delete(oneShotWav); } catch { }
+        }
+    }
+
+    private async Task<byte[]?> TrySynthesizeWithDaemonAsync(
+        string exe,
+        string exeDir,
+        string modelPath,
+        string? espeakDir,
+        double lengthScale,
+        string cleanLine,
+        string tempWav,
+        CancellationToken ct)
+    {
+        string scaleStr = lengthScale.ToString("0.00", CultureInfo.InvariantCulture);
+        string desiredKey = $"{exe}|{modelPath}|{scaleStr}";
+
+        try
+        {
+            if (_disposed)
+                return null;
+
+            Process? procToUse;
+            bool needStart;
+            lock (_daemonProcLock)
+            {
+                needStart = _daemonProcess is null || _daemonProcess.HasExited || !string.Equals(_daemonKey, desiredKey, StringComparison.OrdinalIgnoreCase);
+                procToUse = needStart ? null : _daemonProcess;
+            }
+
+            if (needStart)
+            {
+                StopDaemonProc();
+                SanitizeVoiceConfigJson(modelPath + ".json");
+
+                var proc = Process.Start(CreatePiperStartInfo(exe, exeDir, modelPath, espeakDir, scaleStr, jsonInput: true, outputWavPath: null));
+                if (proc is null)
+                    return null;
+
+                lock (_daemonProcLock)
+                {
+                    if (_disposed)
+                    {
+                        try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                        try { proc.Dispose(); } catch { }
+                        return null;
+                    }
+                    _daemonProcess = proc;
+                    _daemonKey = desiredKey;
+                    procToUse = proc;
+                }
+
+                // Drain stderr asynchronously so the pipe buffer never stalls piper.exe
+                proc.BeginErrorReadLine();
+            }
+
+            if (procToUse is null)
+                return null;
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+
+            string jsonLine = JsonSerializer.Serialize(new { text = cleanLine, output_file = tempWav });
+            await procToUse.StandardInput.WriteLineAsync(jsonLine.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+            await procToUse.StandardInput.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
+
+            string expectedFileName = Path.GetFileName(tempWav);
+            while (true)
+            {
+                string? outLine = await procToUse.StandardOutput.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false);
+                if (outLine is null)
+                {
+                    StopDaemonProc();
+                    return null;
+                }
+                string trimmed = outLine.Trim();
+                if (trimmed.Equals(tempWav, StringComparison.OrdinalIgnoreCase) ||
+                    (Path.GetFileName(trimmed).Equals(expectedFileName, StringComparison.OrdinalIgnoreCase) && File.Exists(tempWav)))
+                    break;
+            }
+
+            if (!File.Exists(tempWav))
+                return null;
+
+            return await File.ReadAllBytesAsync(tempWav, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            StopDaemonProc();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("PiperTTS", $"Daemon synthesis failed, falling back to one-shot: {ex.Message}");
+            StopDaemonProc();
+            return null;
+        }
+    }
+
+    private async Task<byte[]?> TrySynthesizeOneShotAsync(
+        string exe,
+        string exeDir,
+        string modelPath,
+        string? espeakDir,
+        double lengthScale,
+        string cleanLine,
+        string tempWav,
+        CancellationToken ct)
+    {
+        Process? proc = null;
+        try
+        {
+            SanitizeVoiceConfigJson(modelPath + ".json");
+            string scaleStr = lengthScale.ToString("0.00", CultureInfo.InvariantCulture);
+            proc = Process.Start(CreatePiperStartInfo(exe, exeDir, modelPath, espeakDir, scaleStr, jsonInput: false, outputWavPath: tempWav));
+            if (proc is null)
+            {
+                LastError = "No se pudo iniciar piper.exe.";
+                return null;
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+
+            Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            Task<string> stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+            try
+            {
+                await proc.StandardInput.WriteAsync((cleanLine + "\n").AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+                await proc.StandardInput.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
+                proc.StandardInput.Close();
+
+                await Task.WhenAll(proc.WaitForExitAsync(timeoutCts.Token), stdoutTask, stderrTask).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Observe any faulted/canceled sibling stream tasks to prevent UnobservedTaskException
+                _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                _ = stderrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw;
+            }
+            string stderr = await stderrTask.ConfigureAwait(false);
+            _ = await stdoutTask.ConfigureAwait(false);
+
+            if (proc.ExitCode != 0 || !File.Exists(tempWav))
+            {
+                LastError = $"Piper error (código {proc.ExitCode}): {(string.IsNullOrWhiteSpace(stderr) ? "sin salida" : stderr.Trim())}";
+                return null;
+            }
+
+            byte[] bytes = await File.ReadAllBytesAsync(tempWav, ct).ConfigureAwait(false);
+            if (bytes.Length <= 44)
+            {
+                LastError = "Piper generó un archivo de audio vacío.";
+                return null;
+            }
+            return bytes;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+        catch (Exception ex)
+        {
+            try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
+            LastError = $"Piper excepción: {ex.Message}";
+            return null;
+        }
+        finally
+        {
+            if (proc is not null)
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        try { proc.Kill(entireProcessTree: true); } catch { }
+                        try { proc.WaitForExit(300); } catch { }
+                    }
+                }
+                catch { }
+                try { proc.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private static ProcessStartInfo CreatePiperStartInfo(
+        string exe,
+        string exeDir,
+        string modelPath,
+        string? espeakDir,
+        string scaleStr,
+        bool jsonInput,
+        string? outputWavPath)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = exeDir,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = Utf8NoBom,
+            StandardOutputEncoding = Utf8NoBom,
+            StandardErrorEncoding = Utf8NoBom,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.ArgumentList.Add("--model");
+        psi.ArgumentList.Add(modelPath);
+        if (!string.IsNullOrWhiteSpace(espeakDir))
+        {
+            psi.ArgumentList.Add("--espeak_data");
+            psi.ArgumentList.Add(espeakDir);
+        }
+        psi.ArgumentList.Add("--length_scale");
+        psi.ArgumentList.Add(scaleStr);
+        if (jsonInput)
+        {
+            psi.ArgumentList.Add("--json-input");
+        }
+        else if (!string.IsNullOrWhiteSpace(outputWavPath))
+        {
+            psi.ArgumentList.Add("--output_file");
+            psi.ArgumentList.Add(outputWavPath);
+        }
+        return psi;
+    }
+
+    private void StopDaemonProc()
+    {
+        Process? dead;
+        lock (_daemonProcLock)
+        {
+            dead = _daemonProcess;
+            _daemonProcess = null;
+            _daemonKey = "";
+        }
+        if (dead is null)
+            return;
+        try
+        {
+            if (!dead.HasExited)
+            {
+                try { dead.StandardInput.Close(); } catch { }
+                if (!dead.WaitForExit(300))
+                {
+                    dead.Kill(entireProcessTree: true);
+                    dead.WaitForExit(500);
+                }
+            }
+        }
+        catch { }
+        try { dead.Dispose(); } catch { }
+    }
+
+    private volatile bool _disposed;
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+        bool locked = false;
+        try { locked = _synthLock.Wait(500); } catch (ObjectDisposedException) { }
+        if (locked)
+        {
+            try
+            {
+                StopDaemonProc();
+            }
+            finally
+            {
+                try { _synthLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+        else
+        {
+            Process? dead;
+            lock (_daemonProcLock)
+            {
+                dead = _daemonProcess;
+                _daemonProcess = null;
+                _daemonKey = "";
+            }
+            if (dead is not null)
+            {
+                try
+                {
+                    if (!dead.HasExited)
+                    {
+                        dead.Kill(entireProcessTree: true);
+                        dead.WaitForExit(300);
+                    }
+                }
+                catch { }
+                try { dead.Dispose(); } catch { }
+            }
+        }
+        _httpClient.Dispose();
+    }
+}

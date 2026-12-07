@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -28,16 +29,27 @@ namespace HUDnopy.Services.Integrations;
 public sealed class ArdentMarketService : IDisposable
 {
     private const string ArdentBaseUrl = "https://api.ardent-insight.com/v2";
+    private static readonly TimeSpan OfferCacheTtl = TimeSpan.FromMinutes(2);
+    private const int MaxOfferCacheEntries = 64;
+
+    private sealed record CachedArdentOffers(List<ArdentMarketOfferItem> Offers, DateTimeOffset CachedAtUtc);
 
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly HttpClient _httpClient;
+    private readonly ConcurrentDictionary<string, CachedArdentOffers> _offerCache = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
     private long _cooldownUntilTicks;
+    private long _shipStateUpdateSeq;
     private int _disposed;
+    private volatile string _lastStatus = "";
 
-    public string LastStatus { get; private set; } = "";
+    public string LastStatus
+    {
+        get => _lastStatus;
+        private set => _lastStatus = value;
+    }
 
     public ArdentMarketService(ConfigService configService, EliteFileWatcherService fileWatcher)
     {
@@ -68,13 +80,16 @@ public sealed class ArdentMarketService : IDisposable
         string mode = "sell",
         string? referenceSystem = null,
         bool includeCarriers = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool updateShipState = true,
+        bool forceRefresh = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<ArdentMarketOfferItem>(), "Service disposed");
 
         if (!_configService.Current.EnableArdentMarketApi)
         {
+            _offerCache.Clear();
             LastStatus = "Ardent Insight Market API is disabled.";
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
@@ -89,20 +104,44 @@ public sealed class ArdentMarketService : IDisposable
         if (!HttpClientHeaderDefaults.IsValidSystemName(system) || !IsSafePathToken(system))
             system = "Sol";
 
-        if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+        bool isSellMode = !string.Equals(mode, "buy", StringComparison.OrdinalIgnoreCase);
+        string modeNorm = isSellMode ? "sell" : "buy";
+        string normalizedCommodity = cleanCommodity.ToLowerInvariant().Replace(" ", "");
+        if (!IsSafePathToken(normalizedCommodity))
+            return (false, new List<ArdentMarketOfferItem>(), "Enter a valid commodity name.");
+
+        string cacheKey = $"{normalizedCommodity}|{modeNorm}|{system.ToUpperInvariant()}|{(includeCarriers ? 1 : 0)}";
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (!forceRefresh && _offerCache.TryGetValue(cacheKey, out var cached) && now - cached.CachedAtUtc < OfferCacheTtl)
+        {
+            long cachedSeq = updateShipState ? Interlocked.Increment(ref _shipStateUpdateSeq) : 0;
+            if (updateShipState && cachedSeq > 0)
+            {
+                var copyForState = new List<ArdentMarketOfferItem>(cached.Offers);
+                _fileWatcher.ApplyCapiEnrichment(s =>
+                {
+                    if (Volatile.Read(ref _disposed) == 0 &&
+                        _configService.Current.EnableArdentMarketApi &&
+                        Interlocked.Read(ref _shipStateUpdateSeq) == cachedSeq)
+                    {
+                        s.ArdentMarketOffers = copyForState;
+                    }
+                });
+            }
+            LastStatus = $"Ardent: {cached.Offers.Count} offers ({cleanCommodity})";
+            return (true, new List<ArdentMarketOfferItem>(cached.Offers), LastStatus);
+        }
+
+        if (Interlocked.Read(ref _cooldownUntilTicks) > now.UtcTicks)
         {
             LastStatus = "Ardent API rate-limited (cooldown active)";
             return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
 
-        bool isSellMode = !string.Equals(mode, "buy", StringComparison.OrdinalIgnoreCase);
         // "imports" = stations buying from commander (commander sells); "exports" = stations selling to commander (commander buys)
         string direction = isSellMode ? "imports" : "exports";
-        string normalizedCommodity = cleanCommodity.ToLowerInvariant().Replace(" ", "");
-        if (!IsSafePathToken(normalizedCommodity))
-            return (false, new List<ArdentMarketOfferItem>(), "Enter a valid commodity name.");
-
         string url = $"{ArdentBaseUrl}/system/name/{Uri.EscapeDataString(system)}/commodity/name/{Uri.EscapeDataString(normalizedCommodity)}/{direction}?maxDistance=150&fleetCarriers={(includeCarriers ? "1" : "0")}";
+        long requestSeq = updateShipState ? Interlocked.Increment(ref _shipStateUpdateSeq) : 0;
 
         try
         {
@@ -139,7 +178,7 @@ public sealed class ArdentMarketService : IDisposable
                     return (false, new List<ArdentMarketOfferItem>(), LastStatus);
                 }
                 using var retryDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(retryResp.Content, 2 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
-                return FinalizeOffers(cleanCommodity, isSellMode ? "sell" : "buy", retryDoc.RootElement);
+                return FinalizeOffers(cacheKey, cleanCommodity, modeNorm, retryDoc.RootElement, updateShipState, requestSeq);
             }
 
             if (!resp.IsSuccessStatusCode)
@@ -149,11 +188,17 @@ public sealed class ArdentMarketService : IDisposable
             }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
-            return FinalizeOffers(cleanCommodity, isSellMode ? "sell" : "buy", doc.RootElement);
+            return FinalizeOffers(cacheKey, cleanCommodity, modeNorm, doc.RootElement, updateShipState, requestSeq);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException) when (!_lifetimeToken.IsCancellationRequested)
+        {
+            LastStatus = "Ardent API timed out.";
+            AppDiagnosticsLogger.Warn("Ardent", LastStatus);
+            return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
         catch (OperationCanceledException)
         {
@@ -171,17 +216,44 @@ public sealed class ArdentMarketService : IDisposable
         }
     }
 
-    private (bool Success, List<ArdentMarketOfferItem> Offers, string Message) FinalizeOffers(string commodity, string mode, JsonElement root)
+    private (bool Success, List<ArdentMarketOfferItem> Offers, string Message) FinalizeOffers(
+        string cacheKey,
+        string commodity,
+        string mode,
+        JsonElement root,
+        bool updateShipState,
+        long requestSeq)
     {
         if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableArdentMarketApi)
-            return (false, _fileWatcher.State.ArdentMarketOffers.ToList(), "Ardent Insight Market API is disabled.");
+        {
+            _offerCache.Clear();
+            LastStatus = "Ardent Insight Market API is disabled.";
+            return (false, new List<ArdentMarketOfferItem>(), LastStatus);
+        }
 
         if (!TryParseOffers(commodity, mode, root, out var offers))
         {
             LastStatus = $"Ardent API invalid response ({commodity})";
-            return (false, _fileWatcher.State.ArdentMarketOffers.ToList(), LastStatus);
+            return (false, new List<ArdentMarketOfferItem>(), LastStatus);
         }
-        _fileWatcher.ApplyCapiEnrichment(state => state.ArdentMarketOffers = offers);
+
+        if (_offerCache.Count >= MaxOfferCacheEntries)
+            _offerCache.Clear();
+        _offerCache[cacheKey] = new CachedArdentOffers(new List<ArdentMarketOfferItem>(offers), DateTimeOffset.UtcNow);
+
+        if (updateShipState && requestSeq > 0)
+        {
+            var copyForState = new List<ArdentMarketOfferItem>(offers);
+            _fileWatcher.ApplyCapiEnrichment(state =>
+            {
+                if (Volatile.Read(ref _disposed) == 0 &&
+                    _configService.Current.EnableArdentMarketApi &&
+                    Interlocked.Read(ref _shipStateUpdateSeq) == requestSeq)
+                {
+                    state.ArdentMarketOffers = copyForState;
+                }
+            });
+        }
         LastStatus = $"Ardent: {offers.Count} offers ({commodity})";
         return (true, offers, LastStatus);
     }
@@ -255,9 +327,20 @@ public sealed class ArdentMarketService : IDisposable
                     updatedDisp));
             }
 
-            offers = isSell
-                ? list.OrderByDescending(static o => o.Price).ThenBy(static o => o.DistanceLy).Take(25).ToList()
-                : list.OrderBy(static o => o.Price).ThenBy(static o => o.DistanceLy).Take(25).ToList();
+            list.Sort(isSell
+                ? static (a, b) =>
+                {
+                    int priceCmp = b.Price.CompareTo(a.Price);
+                    return priceCmp != 0 ? priceCmp : a.DistanceLy.CompareTo(b.DistanceLy);
+                }
+                : static (a, b) =>
+                {
+                    int priceCmp = a.Price.CompareTo(b.Price);
+                    return priceCmp != 0 ? priceCmp : a.DistanceLy.CompareTo(b.DistanceLy);
+                });
+            if (list.Count > 25)
+                list.RemoveRange(25, list.Count - 25);
+            offers = list;
             return true;
         }
         catch
@@ -271,6 +354,7 @@ public sealed class ArdentMarketService : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
+        _offerCache.Clear();
         try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
         try { _disposeCts.Dispose(); } catch { }
         _httpClient.Dispose();

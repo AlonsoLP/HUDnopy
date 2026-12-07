@@ -1,0 +1,1500 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/WebServerService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Embedded Kestrel HTTPS/WebSocket server powering the local Web HUD and remote controls.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using HUDnopy.Models;
+using HUDnopy.Localization;
+using HUDnopy.Services.Integrations;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Embedded Kestrel HTTPS/WebSocket server powering the local Web HUD and remote controls.
+/// </summary>
+public sealed record WebNetworkInterfaceOption(string Id, string DisplayName, IPAddress[] Addresses);
+
+public partial class WebServerService : IDisposable
+{
+    private static readonly JsonSerializerOptions CamelCaseJsonOptions = HttpClientHeaderDefaults.CamelCaseJsonOptions;
+    private static readonly object[] StaticEngineeringCatalog = EngineeringWishlistService.Catalog
+        .Select(static b => (object)new { b.Id, b.DisplayName })
+        .ToArray();
+    private readonly ConfigService _configService;
+    private readonly EliteFileWatcherService _fileWatcher;
+    private readonly BindingsService _bindingsService;
+    private readonly InputSimulatorService _inputSimulator;
+    private readonly AlertService _alertService;
+    private readonly SpanshSystemDataService _spanshSystemDataService;
+    private readonly AiCopilotService _aiCopilot;
+    private readonly GalaxyStatusService _galaxyStatus;
+    private GalnetArticlesCache? _cachedGalnetArticles;
+    private readonly GalnetService _galnetService;
+    private readonly EliteBgsWatchlistService? _eliteBgsWatchlist;
+    private readonly ArdentMarketService? _ardentMarket;
+    private readonly EdastroCanonnService? _edastroCanonn;
+    private readonly CommunitySyncService? _communitySync;
+    private readonly AlertSpeechService? _alertSpeech;
+    private readonly FrontierCapiService? _frontierCapi;
+    private readonly DiscordIntegrationService? _discord;
+    private CockpitRadioService? _cockpitRadio;
+
+    public CockpitRadioService? CockpitRadio
+    {
+        get => _cockpitRadio;
+        set
+        {
+            lock (_radioEventLock)
+            {
+                if (ReferenceEquals(_cockpitRadio, value))
+                    return;
+                if (_cockpitRadio is not null && _radioSubscribed)
+                    _cockpitRadio.StatusChanged -= OnRadioStatusChanged;
+                _cockpitRadio = value;
+                if (_cockpitRadio is not null && _radioSubscribed && Volatile.Read(ref _disposed) == 0)
+                    _cockpitRadio.StatusChanged += OnRadioStatusChanged;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Tracks whether the desktop COVAS hands-free microphone mode is currently active so the Web HUD can synchronize touch UI hints.
+    /// </summary>
+    public bool IsDesktopAiHandsFreeActive { get; set; }
+    public event Action? VoiceMacrosUpdated;
+
+    /// <summary>
+    /// Snapshot of a currently connected Web HUD WebSocket client for management in Settings.
+    /// </summary>
+    public sealed record WebClientInfo(Guid Id, string RemoteAddress, string DeviceLabel, DateTimeOffset ConnectedAtUtc);
+
+    private sealed class WebSocketClient(WebSocket socket, string remoteAddress, string deviceLabel, string? sessionToken)
+    {
+        private byte[]? _pendingState;
+        private byte[]? _pendingSpectrum;
+        private int _wakeSignaled;
+        private int _outboundCompleted;
+        private readonly SemaphoreSlim _outboundSignal = new(0);
+
+        public WebSocket Socket { get; } = socket;
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
+        public string RemoteAddress { get; } = remoteAddress;
+        public string DeviceLabel { get; } = deviceLabel;
+        public string? SessionToken { get; } = sessionToken;
+        public DateTimeOffset ConnectedAtUtc { get; } = DateTimeOffset.UtcNow;
+
+        public void EnqueueState(byte[] bytes)
+        {
+            if (Volatile.Read(ref _outboundCompleted) != 0)
+                return;
+            Interlocked.Exchange(ref _pendingState, bytes);
+            SignalWake();
+        }
+
+        public void EnqueueSpectrum(byte[] bytes)
+        {
+            if (Volatile.Read(ref _outboundCompleted) != 0)
+                return;
+            Interlocked.Exchange(ref _pendingSpectrum, bytes);
+            SignalWake();
+        }
+
+        public byte[]? TakeNextOutbound() =>
+            Interlocked.Exchange(ref _pendingState, null)
+            ?? Interlocked.Exchange(ref _pendingSpectrum, null);
+
+        public bool IsOutboundCompleted => Volatile.Read(ref _outboundCompleted) != 0;
+
+        public bool PrepareToWait()
+        {
+            Interlocked.Exchange(ref _wakeSignaled, 0);
+            return false;
+        }
+
+        public Task WaitForOutboundAsync(CancellationToken ct) => _outboundSignal.WaitAsync(ct);
+
+        public void CompleteOutbound()
+        {
+            if (Interlocked.Exchange(ref _outboundCompleted, 1) == 0)
+            {
+                Interlocked.Exchange(ref _pendingState, null);
+                Interlocked.Exchange(ref _pendingSpectrum, null);
+                if (Interlocked.Exchange(ref _wakeSignaled, 1) == 0)
+                {
+                    try { _outboundSignal.Release(); } catch { }
+                }
+            }
+        }
+
+        private void SignalWake()
+        {
+            if (Volatile.Read(ref _outboundCompleted) != 0)
+                return;
+            if (Interlocked.CompareExchange(ref _wakeSignaled, 1, 0) == 0)
+            {
+                try { _outboundSignal.Release(); } catch { }
+            }
+        }
+    }
+
+    private static string NormalizeRemoteIp(IPAddress? address)
+    {
+        if (address is null)
+            return "unknown";
+        return address.IsIPv4MappedToIPv6 ? address.MapToIPv4().ToString() : address.ToString();
+    }
+
+    public static bool IsLoopbackIp(string? ip) =>
+        !string.IsNullOrWhiteSpace(ip) &&
+        IPAddress.TryParse(ip.Trim(), out var parsed) &&
+        IPAddress.IsLoopback(parsed.IsIPv4MappedToIPv6 ? parsed.MapToIPv4() : parsed);
+
+    private static string ParseFriendlyDeviceLabel(string? userAgent)
+    {
+        if (string.IsNullOrWhiteSpace(userAgent))
+            return "Web HUD";
+
+        string os = userAgent.Contains("Android", StringComparison.OrdinalIgnoreCase) ? "Android"
+            : userAgent.Contains("iPad", StringComparison.OrdinalIgnoreCase) ? "iPadOS"
+            : userAgent.Contains("iPhone", StringComparison.OrdinalIgnoreCase) ? "iOS"
+            : userAgent.Contains("Windows", StringComparison.OrdinalIgnoreCase) ? "Windows"
+            : userAgent.Contains("Macintosh", StringComparison.OrdinalIgnoreCase) || userAgent.Contains("Mac OS", StringComparison.OrdinalIgnoreCase) ? "macOS"
+            : userAgent.Contains("Linux", StringComparison.OrdinalIgnoreCase) ? "Linux"
+            : "Device";
+
+        string browser = userAgent.Contains("Edg/", StringComparison.OrdinalIgnoreCase) ? "Edge"
+            : userAgent.Contains("OPR/", StringComparison.OrdinalIgnoreCase) ? "Opera"
+            : userAgent.Contains("Firefox/", StringComparison.OrdinalIgnoreCase) ? "Firefox"
+            : userAgent.Contains("Chrome/", StringComparison.OrdinalIgnoreCase) ? "Chrome"
+            : userAgent.Contains("Safari/", StringComparison.OrdinalIgnoreCase) ? "Safari"
+            : "Browser";
+
+        return $"{os} · {browser}";
+    }
+
+    private sealed class PrecompressedAsset
+    {
+        public byte[] Raw { get; }
+        private readonly Lazy<byte[]> _brotli;
+        private readonly Lazy<byte[]> _gzip;
+        public byte[] Brotli => _brotli.Value;
+        public byte[] Gzip => _gzip.Value;
+        public string ContentType { get; }
+
+        public PrecompressedAsset(string text, string contentType)
+        {
+            ContentType = contentType;
+            Raw = Encoding.UTF8.GetBytes(text);
+            _brotli = new Lazy<byte[]>(() => Compress(Raw, static s => new BrotliStream(s, CompressionLevel.Optimal, leaveOpen: true)));
+            _gzip = new Lazy<byte[]>(() => Compress(Raw, static s => new GZipStream(s, CompressionLevel.Optimal, leaveOpen: true)));
+        }
+
+        private static byte[] Compress(byte[] input, Func<Stream, Stream> factory)
+        {
+            using var ms = new MemoryStream();
+            using (var cs = factory(ms))
+                cs.Write(input, 0, input.Length);
+            return ms.ToArray();
+        }
+
+        public Task WriteAsync(HttpContext context)
+        {
+            context.Response.ContentType = ContentType;
+            context.Response.Headers.Vary = "Accept-Encoding";
+            string accept = context.Request.Headers.AcceptEncoding.ToString();
+            byte[] payload;
+            if (AcceptsEncoding(accept, "br"))
+            {
+                context.Response.Headers.ContentEncoding = "br";
+                payload = Brotli;
+            }
+            else if (AcceptsEncoding(accept, "gzip"))
+            {
+                context.Response.Headers.ContentEncoding = "gzip";
+                payload = Gzip;
+            }
+            else
+            {
+                payload = Raw;
+            }
+            context.Response.ContentLength = payload.Length;
+            return context.Response.Body.WriteAsync(payload, context.RequestAborted).AsTask();
+        }
+    }
+
+    private static bool AcceptsEncoding(string? acceptHeader, string encoding)
+    {
+        if (string.IsNullOrWhiteSpace(acceptHeader))
+            return false;
+        foreach (string segment in acceptHeader.Split(','))
+        {
+            string trimmed = segment.Trim();
+            if (trimmed.Length == 0)
+                continue;
+            int semi = trimmed.IndexOf(';');
+            string name = (semi >= 0 ? trimmed[..semi] : trimmed).Trim();
+            if (!string.Equals(name, encoding, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (semi < 0)
+                return true;
+            bool rejected = false;
+            foreach (string param in trimmed[(semi + 1)..].Split(';'))
+            {
+                int eq = param.IndexOf('=');
+                if (eq <= 0)
+                    continue;
+                string key = param[..eq].Trim();
+                string val = param[(eq + 1)..].Trim();
+                if (string.Equals(key, "q", StringComparison.OrdinalIgnoreCase) &&
+                    double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double q) &&
+                    q <= 0.0)
+                {
+                    rejected = true;
+                    break;
+                }
+            }
+            if (!rejected)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Ordered allowlist of modular ES module files served under <c>/js/</c>.</summary>
+    internal static readonly string[] JsModuleFiles =
+    [
+        "state.js",
+        "utils.js",
+        "audio-radio.js",
+        "ws.js",
+        "covas.js",
+        "ops-tactical.js",
+        "operations.js",
+        "detail-popup.js",
+        "avionics-maps.js",
+        "ops-immersion.js",
+        "render-helpers.js",
+        "render-panels.js",
+        "render-core.js"
+    ];
+
+    private sealed record StaticAssetBundle(
+        PrecompressedAsset Html,
+        PrecompressedAsset Css,
+        PrecompressedAsset Js,
+        FrozenDictionary<string, PrecompressedAsset> JsModules,
+        PrecompressedAsset? SwJs,
+        PrecompressedAsset? IconSvg,
+        PrecompressedAsset? ObsHtml,
+        PrecompressedAsset? ObsJs);
+    private sealed record GalnetArticlesCache(IReadOnlyList<GalnetArticle>? Source, object[] Views);
+    private sealed record SpanshViewCache(SpanshSystemDataState? Source, string Language, SpanshSystemDisplay View);
+    private sealed record CarrierViewCache(CarrierState? Source, string Language, CarrierDisplay View);
+    private sealed record MarketFlagsCache(IReadOnlyList<MarketCommodityItem>? Source, string Language, string[] Flags);
+    private sealed record ExplorationBodiesCache(IReadOnlyList<ExplorationBodyItem>? Source, string Language, ExplorationBodyView[] Views);
+    private sealed record ProfileCache(IReadOnlyList<ProfileValueItem>? Source, string Language, ProfileValueView[] Views);
+    private sealed record JournalEventsCache(IReadOnlyList<JournalEntryItem>? Source, string Language, JournalEntryView[] Views);
+    private sealed record SystemMapCache(IReadOnlyList<ExplorationBodyItem>? Source, string System, object? View);
+    private sealed record LoadoutLinksCache(string? LoadoutJson, object? Links);
+    private sealed record WishlistCache(IReadOnlyList<MaterialItem>? Mats, IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string[] Blueprints, IReadOnlyList<WishlistMaterialRow> Rows);
+    private sealed record CargoStatesCache(IReadOnlyList<CargoItem>? Source, string Language, string[] States);
+    private sealed record MissionsViewCache(IReadOnlyList<MissionItem>? Source, string Language, long MinuteEpoch, object[] Views);
+    private sealed record PassengersViewCache(IReadOnlyList<PassengerItem>? Source, string Language, string[] Expiries, string[] Types);
+    private sealed record BackpackTypesCache(IReadOnlyList<BackpackItem>? Source, string Language, string[] Types);
+    private sealed record SnapshotStatusesCache(MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, ColonisationSnapshot? Colonisation, string Language, string MarketStatus, string OutfittingStatus, string ShipyardStatus, string ConstructionStatus, string ConstructionProgress);
+    private sealed record UnifiedFactionsCache(IReadOnlyList<SystemFactionItem>? Source, IReadOnlyList<EliteBgsFactionWatchItem>? Watchlist, string CurrentSystem, List<UnifiedFactionRow> Rows);
+    private sealed record UnifiedStationsCache(SpanshSystemSnapshot? Spansh, string CurrentSystem, string StationName, bool Docked, string AssignedType, string Economy, string BodyName, MarketSnapshot? Market, OutfittingSnapshot? Outfitting, ShipyardSnapshot? Shipyard, List<UnifiedStationRow> Rows);
+    private sealed record UnifiedOnFootCache(IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string[] Blueprints, List<UnifiedOnFootItem> Rows);
+    private sealed record UnifiedCarrierCache(IReadOnlyList<CarrierCargoItem>? Cargo, IReadOnlyList<CarrierMarketOrderItem>? Orders, List<UnifiedCarrierItem> Rows);
+    private sealed record ResolvedDeckCache(long Revision, bool UseCustom, bool HideUnassigned, string Language, int ActiveMask, int TabCount, List<ResolvedDeckTab> Tabs);
+    private sealed record LanguageBundleCache(
+        string Language,
+        IReadOnlyDictionary<string, string> DeckTranslations,
+        IReadOnlyDictionary<string, string> SectionTranslations,
+        IReadOnlyDictionary<string, NavigationText> NavigationTranslations,
+        IReadOnlyDictionary<string, string> DashboardTranslations,
+        IReadOnlyDictionary<string, string> CoreAlertTranslations,
+        IReadOnlyDictionary<string, string> TableHeaders,
+        IReadOnlyDictionary<string, string> MaterialTranslations,
+        IReadOnlyDictionary<string, string> FlightTranslations,
+        IReadOnlyDictionary<string, string> OperationsTranslations,
+        IReadOnlyDictionary<string, string> ExplorationTranslations,
+        IReadOnlyDictionary<string, string> InputTranslations,
+        object LanguageSettings,
+        object DetailPopup,
+        object UiTranslations,
+        string ReadyStatusText,
+        string DefaultProfileLabel);
+
+    private static StaticAssetBundle? _cachedStaticAssets;
+    private static string? _cachedManifestTemplate;
+
+    private static PrecompressedAsset? TryLoadOptionalWebAsset(string webDir, string fileName, string contentType)
+    {
+        string path = Path.Combine(webDir, fileName);
+        if (!File.Exists(path))
+            return null;
+        return new PrecompressedAsset(File.ReadAllText(path, Encoding.UTF8), contentType);
+    }
+
+    private static StaticAssetBundle GetOrLoadPrecompressedAssets()
+    {
+        if (Volatile.Read(ref _cachedStaticAssets) is { } existing)
+            return existing;
+        var jsModules = JsModuleFiles.ToFrozenDictionary(
+            file => file,
+            file => new PrecompressedAsset(WebUiDocument.LoadJsModule(file), "application/javascript; charset=utf-8"),
+            StringComparer.Ordinal);
+        string webDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Web");
+        var created = new StaticAssetBundle(
+            new PrecompressedAsset(WebUiDocument.Load(), "text/html; charset=utf-8"),
+            new PrecompressedAsset(WebUiDocument.LoadAsset("styles.css"), "text/css; charset=utf-8"),
+            new PrecompressedAsset(WebUiDocument.LoadAsset("app.js"), "application/javascript; charset=utf-8"),
+            jsModules,
+            TryLoadOptionalWebAsset(webDir, "sw.js", "application/javascript; charset=utf-8"),
+            TryLoadOptionalWebAsset(webDir, "icon.svg", "image/svg+xml; charset=utf-8"),
+            TryLoadOptionalWebAsset(webDir, "obs-overlay.html", "text/html; charset=utf-8"),
+            TryLoadOptionalWebAsset(webDir, "obs-overlay.js", "application/javascript; charset=utf-8"));
+        Volatile.Write(ref _cachedStaticAssets, created);
+        return created;
+    }
+
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly object _wsSlotLock = new();
+    private readonly Dictionary<string, int> _wsCountByIp = new(StringComparer.OrdinalIgnoreCase);
+    private int _wsActiveCount;
+    private int _disposed;
+    private WebApplication? _app;
+    private CancellationTokenSource? _cts;
+    private readonly ConcurrentDictionary<Guid, WebSocketClient> _sockets = new();
+    private readonly ConcurrentDictionary<Guid, WebSocketClient> _hardwareSockets = new();
+    private byte[]? _lastHardwareBroadcastBytes;
+    private readonly ConcurrentDictionary<string, byte> _blockedIps = new(StringComparer.OrdinalIgnoreCase);
+    private byte[]? _lastBroadcastBytes;
+    private int _broadcastRequested;
+    private int _broadcastRunning;
+    private long _clientErrorWindowMinute;
+    private int _clientErrorWindowCount;
+    private SpanshViewCache? _cachedSpanshView;
+    private CarrierViewCache? _cachedCarrierView;
+    private MarketFlagsCache? _cachedMarketFlags;
+    private ExplorationBodiesCache? _cachedExplorationBodies;
+    private ProfileCache? _cachedProfile;
+    private JournalEventsCache? _cachedJournalEvents;
+    private SystemMapCache? _cachedSystemMap;
+    private LoadoutLinksCache? _cachedLoadoutLinks;
+    private WishlistCache? _cachedWishlist;
+    private UnifiedFactionsCache? _cachedUnifiedFactions;
+    private UnifiedStationsCache? _cachedUnifiedStations;
+    private UnifiedOnFootCache? _cachedUnifiedOnFoot;
+    private UnifiedCarrierCache? _cachedUnifiedCarrier;
+    private ResolvedDeckCache? _cachedResolvedDeck;
+    private LanguageBundleCache? _cachedLanguageBundle;
+    private (string System, bool HeliumRich, int RecentCount, object? View)? _cachedBoxelView;
+    private long _deckConfigRevision;
+    private int _servicesRefreshBusy;
+    private int _expeditionAnalyzeBusy;
+    private GalpediaService? _galpedia;
+    private SpanshFactionsDumpService? _spanshFactionsDump;
+    private CommanderLogbookService? _commanderLogbook;
+    private ScreenshotManagerService? _screenshotManager;
+    private RavenColonialService? _ravenColonial;
+    private TacticalEncounterService? _tacticalEncounters;
+    private SessionLedgerService? _sessionLedger;
+    private FlightRecorderService? _flightRecorder;
+    private DeclarativePluginService? _declarativePlugins;
+    private PowerplayTacticalService? _powerplayTactical;
+    private WingSyncService? _wingSync;
+    private OutfittingBuildComparatorService? _outfittingComparator;
+    private ShipAutonomyService? _shipAutonomy;
+    private RebuyAuditService? _rebuyAudit;
+    private CanopyBreachProtocolService? _canopyBreach;
+    private GroundConflictZoneService? _groundCz;
+    private FlightChecklistService? _flightChecklist;
+    private HeadTrackingService? _headTracking;
+    private SpecializedVisionService? _specializedVision;
+    private BindsProfileLauncherService? _bindsLauncher;
+    private SystemHealthMonitorService? _systemHealth;
+    private PlanetaryNavigationAssistService? _planetaryNav;
+    private RouteFeederService? _routeFeeder;
+    private CarrierOperationsAnalyticsService? _carrierAnalytics;
+    private AntiXenoTacticalService? _antiXenoTactical;
+    private SmugglingAndRareGoodsService? _smugglingAndRareGoods;
+    private CommanderProfileService? _commanderProfiles;
+    private FieldNotesService? _fieldNotes;
+    private GalnetVoiceReaderService? _galnetPlayer;
+    private TelemetrySoundboardService? _cockpitSoundboard;
+    private SpanshRouteWaypoint[] _activeSpanshRoute = [];
+
+    public OutfittingBuildComparatorService? OutfittingComparator
+    {
+        get => _outfittingComparator;
+        set
+        {
+            if (ReferenceEquals(_outfittingComparator, value))
+                return;
+            if (_outfittingComparator is not null)
+                _outfittingComparator.SnapshotUpdated -= OnOutfittingComparatorUpdated;
+            _outfittingComparator = value;
+            if (_outfittingComparator is not null && Volatile.Read(ref _disposed) == 0)
+                _outfittingComparator.SnapshotUpdated += OnOutfittingComparatorUpdated;
+        }
+    }
+
+    public ShipAutonomyService? ShipAutonomy
+    {
+        get => _shipAutonomy;
+        set
+        {
+            if (ReferenceEquals(_shipAutonomy, value))
+                return;
+            if (_shipAutonomy is not null)
+                _shipAutonomy.SnapshotUpdated -= OnShipAutonomyUpdated;
+            _shipAutonomy = value;
+            if (_shipAutonomy is not null && Volatile.Read(ref _disposed) == 0)
+                _shipAutonomy.SnapshotUpdated += OnShipAutonomyUpdated;
+        }
+    }
+
+    public RebuyAuditService? RebuyAudit
+    {
+        get => _rebuyAudit;
+        set
+        {
+            if (ReferenceEquals(_rebuyAudit, value))
+                return;
+            if (_rebuyAudit is not null)
+                _rebuyAudit.SnapshotUpdated -= OnRebuyAuditUpdated;
+            _rebuyAudit = value;
+            if (_rebuyAudit is not null && Volatile.Read(ref _disposed) == 0)
+                _rebuyAudit.SnapshotUpdated += OnRebuyAuditUpdated;
+        }
+    }
+
+    public CanopyBreachProtocolService? CanopyBreach
+    {
+        get => _canopyBreach;
+        set
+        {
+            if (ReferenceEquals(_canopyBreach, value))
+                return;
+            if (_canopyBreach is not null)
+                _canopyBreach.SnapshotUpdated -= OnCanopyBreachUpdated;
+            _canopyBreach = value;
+            if (_canopyBreach is not null && Volatile.Read(ref _disposed) == 0)
+                _canopyBreach.SnapshotUpdated += OnCanopyBreachUpdated;
+        }
+    }
+
+    public GroundConflictZoneService? GroundCz
+    {
+        get => _groundCz;
+        set
+        {
+            if (ReferenceEquals(_groundCz, value))
+                return;
+            if (_groundCz is not null)
+                _groundCz.SnapshotUpdated -= OnGroundCzUpdated;
+            _groundCz = value;
+            if (_groundCz is not null && Volatile.Read(ref _disposed) == 0)
+                _groundCz.SnapshotUpdated += OnGroundCzUpdated;
+        }
+    }
+
+    public FlightChecklistService? FlightChecklist
+    {
+        get => _flightChecklist;
+        set
+        {
+            if (ReferenceEquals(_flightChecklist, value))
+                return;
+            if (_flightChecklist is not null)
+                _flightChecklist.SnapshotUpdated -= OnFlightChecklistUpdated;
+            _flightChecklist = value;
+            if (_flightChecklist is not null && Volatile.Read(ref _disposed) == 0)
+                _flightChecklist.SnapshotUpdated += OnFlightChecklistUpdated;
+        }
+    }
+
+    public HeadTrackingService? HeadTracking
+    {
+        get => _headTracking;
+        set
+        {
+            if (ReferenceEquals(_headTracking, value))
+                return;
+            if (_headTracking is not null)
+                _headTracking.StateChanged -= OnHeadTrackingStateChanged;
+            _headTracking = value;
+            if (_headTracking is not null && Volatile.Read(ref _disposed) == 0)
+                _headTracking.StateChanged += OnHeadTrackingStateChanged;
+        }
+    }
+
+    public BindsProfileLauncherService? BindsLauncher
+    {
+        get => _bindsLauncher;
+        set
+        {
+            if (ReferenceEquals(_bindsLauncher, value))
+                return;
+            if (_bindsLauncher is not null)
+                _bindsLauncher.SnapshotUpdated -= OnBindsLauncherSnapshotUpdated;
+            _bindsLauncher = value;
+            if (_bindsLauncher is not null && Volatile.Read(ref _disposed) == 0)
+                _bindsLauncher.SnapshotUpdated += OnBindsLauncherSnapshotUpdated;
+        }
+    }
+
+    public SystemHealthMonitorService? SystemHealth
+    {
+        get => _systemHealth;
+        set
+        {
+            if (ReferenceEquals(_systemHealth, value))
+                return;
+            if (_systemHealth is not null)
+                _systemHealth.HealthUpdated -= OnSystemHealthUpdated;
+            _systemHealth = value;
+            if (_systemHealth is not null && Volatile.Read(ref _disposed) == 0)
+                _systemHealth.HealthUpdated += OnSystemHealthUpdated;
+        }
+    }
+
+    public PlanetaryNavigationAssistService? PlanetaryNav
+    {
+        get => _planetaryNav;
+        set
+        {
+            if (ReferenceEquals(_planetaryNav, value))
+                return;
+            if (_planetaryNav is not null)
+                _planetaryNav.SnapshotUpdated -= OnPlanetaryNavUpdated;
+            _planetaryNav = value;
+            if (_planetaryNav is not null && Volatile.Read(ref _disposed) == 0)
+                _planetaryNav.SnapshotUpdated += OnPlanetaryNavUpdated;
+        }
+    }
+
+    public RouteFeederService? RouteFeeder
+    {
+        get => _routeFeeder;
+        set
+        {
+            if (ReferenceEquals(_routeFeeder, value))
+                return;
+            if (_routeFeeder is not null)
+                _routeFeeder.SnapshotUpdated -= OnRouteFeederUpdated;
+            _routeFeeder = value;
+            if (_routeFeeder is not null && Volatile.Read(ref _disposed) == 0)
+                _routeFeeder.SnapshotUpdated += OnRouteFeederUpdated;
+        }
+    }
+
+    public CarrierOperationsAnalyticsService? CarrierAnalytics
+    {
+        get => _carrierAnalytics;
+        set
+        {
+            if (ReferenceEquals(_carrierAnalytics, value))
+                return;
+            if (_carrierAnalytics is not null)
+                _carrierAnalytics.SnapshotUpdated -= OnBroadcastRequested;
+            _carrierAnalytics = value;
+            if (_carrierAnalytics is not null && Volatile.Read(ref _disposed) == 0)
+                _carrierAnalytics.SnapshotUpdated += OnBroadcastRequested;
+        }
+    }
+
+    public AntiXenoTacticalService? AntiXenoTactical
+    {
+        get => _antiXenoTactical;
+        set
+        {
+            if (ReferenceEquals(_antiXenoTactical, value))
+                return;
+            if (_antiXenoTactical is not null)
+                _antiXenoTactical.SnapshotUpdated -= OnAntiXenoUpdated;
+            _antiXenoTactical = value;
+            if (_antiXenoTactical is not null && Volatile.Read(ref _disposed) == 0)
+                _antiXenoTactical.SnapshotUpdated += OnAntiXenoUpdated;
+        }
+    }
+
+    public SmugglingAndRareGoodsService? SmugglingAndRareGoods
+    {
+        get => _smugglingAndRareGoods;
+        set
+        {
+            if (ReferenceEquals(_smugglingAndRareGoods, value))
+                return;
+            if (_smugglingAndRareGoods is not null)
+            {
+                _smugglingAndRareGoods.SmugglingSnapshotUpdated -= OnSmugglingUpdated;
+                _smugglingAndRareGoods.RareGoodsSnapshotUpdated -= OnRareGoodsUpdated;
+            }
+            _smugglingAndRareGoods = value;
+            if (_smugglingAndRareGoods is not null && Volatile.Read(ref _disposed) == 0)
+            {
+                _smugglingAndRareGoods.SmugglingSnapshotUpdated += OnSmugglingUpdated;
+                _smugglingAndRareGoods.RareGoodsSnapshotUpdated += OnRareGoodsUpdated;
+            }
+        }
+    }
+
+    public CommanderProfileService? CommanderProfiles
+    {
+        get => _commanderProfiles;
+        set
+        {
+            if (ReferenceEquals(_commanderProfiles, value))
+                return;
+            if (_commanderProfiles is not null)
+                _commanderProfiles.SnapshotUpdated -= OnCommanderProfilesUpdated;
+            _commanderProfiles = value;
+            if (_commanderProfiles is not null && Volatile.Read(ref _disposed) == 0)
+                _commanderProfiles.SnapshotUpdated += OnCommanderProfilesUpdated;
+        }
+    }
+
+    public FieldNotesService? FieldNotes
+    {
+        get => _fieldNotes;
+        set
+        {
+            if (ReferenceEquals(_fieldNotes, value))
+                return;
+            if (_fieldNotes is not null)
+                _fieldNotes.SnapshotUpdated -= OnFieldNotesUpdated;
+            _fieldNotes = value;
+            if (_fieldNotes is not null && Volatile.Read(ref _disposed) == 0)
+                _fieldNotes.SnapshotUpdated += OnFieldNotesUpdated;
+        }
+    }
+
+    public GalnetVoiceReaderService? GalnetPlayer
+    {
+        get => _galnetPlayer;
+        set
+        {
+            if (ReferenceEquals(_galnetPlayer, value))
+                return;
+            if (_galnetPlayer is not null)
+                _galnetPlayer.SnapshotUpdated -= OnGalnetPlayerUpdated;
+            _galnetPlayer = value;
+            if (_galnetPlayer is not null && Volatile.Read(ref _disposed) == 0)
+                _galnetPlayer.SnapshotUpdated += OnGalnetPlayerUpdated;
+        }
+    }
+
+    public TelemetrySoundboardService? CockpitSoundboard
+    {
+        get => _cockpitSoundboard;
+        set
+        {
+            if (ReferenceEquals(_cockpitSoundboard, value))
+                return;
+            if (_cockpitSoundboard is not null)
+                _cockpitSoundboard.SnapshotUpdated -= OnSoundboardUpdated;
+            _cockpitSoundboard = value;
+            if (_cockpitSoundboard is not null && Volatile.Read(ref _disposed) == 0)
+                _cockpitSoundboard.SnapshotUpdated += OnSoundboardUpdated;
+        }
+    }
+
+    public SpecializedVisionService? SpecializedVision
+    {
+        get => _specializedVision;
+        set
+        {
+            if (ReferenceEquals(_specializedVision, value))
+                return;
+            if (_specializedVision is not null)
+                _specializedVision.StateChanged -= OnBroadcastRequested;
+            _specializedVision = value;
+            if (_specializedVision is not null && Volatile.Read(ref _disposed) == 0)
+                _specializedVision.StateChanged += OnBroadcastRequested;
+        }
+    }
+
+    public PowerplayTacticalService? PowerplayTactical
+    {
+        get => _powerplayTactical;
+        set
+        {
+            if (ReferenceEquals(_powerplayTactical, value))
+                return;
+            if (_powerplayTactical is not null)
+                _powerplayTactical.SnapshotUpdated -= OnPowerplaySnapshotUpdated;
+            _powerplayTactical = value;
+            if (_powerplayTactical is not null && Volatile.Read(ref _disposed) == 0)
+                _powerplayTactical.SnapshotUpdated += OnPowerplaySnapshotUpdated;
+        }
+    }
+
+    public WingSyncService? WingSync
+    {
+        get => _wingSync;
+        set
+        {
+            if (ReferenceEquals(_wingSync, value))
+                return;
+            if (_wingSync is not null)
+                _wingSync.SnapshotUpdated -= OnWingSyncSnapshotUpdated;
+            _wingSync = value;
+            if (_wingSync is not null && Volatile.Read(ref _disposed) == 0)
+                _wingSync.SnapshotUpdated += OnWingSyncSnapshotUpdated;
+        }
+    }
+
+    public FlightRecorderService? FlightRecorder
+    {
+        get => _flightRecorder;
+        set
+        {
+            if (ReferenceEquals(_flightRecorder, value))
+                return;
+            if (_flightRecorder is not null)
+                _flightRecorder.StatusChanged -= OnBroadcastRequested;
+            _flightRecorder = value;
+            if (_flightRecorder is not null && Volatile.Read(ref _disposed) == 0)
+                _flightRecorder.StatusChanged += OnBroadcastRequested;
+        }
+    }
+
+    public DeclarativePluginService? DeclarativePlugins
+    {
+        get => _declarativePlugins;
+        set
+        {
+            if (ReferenceEquals(_declarativePlugins, value))
+                return;
+            if (_declarativePlugins is not null)
+                _declarativePlugins.PluginsChanged -= OnBroadcastRequested;
+            _declarativePlugins = value;
+            if (_declarativePlugins is not null && Volatile.Read(ref _disposed) == 0)
+                _declarativePlugins.PluginsChanged += OnBroadcastRequested;
+        }
+    }
+
+    public TacticalEncounterService? TacticalEncounters
+    {
+        get => _tacticalEncounters;
+        set
+        {
+            if (ReferenceEquals(_tacticalEncounters, value))
+                return;
+            if (_tacticalEncounters is not null)
+                _tacticalEncounters.EncountersChanged -= OnBroadcastRequested;
+            _tacticalEncounters = value;
+            if (_tacticalEncounters is not null && Volatile.Read(ref _disposed) == 0)
+                _tacticalEncounters.EncountersChanged += OnBroadcastRequested;
+        }
+    }
+
+    public SessionLedgerService? SessionLedger
+    {
+        get => _sessionLedger;
+        set
+        {
+            if (ReferenceEquals(_sessionLedger, value))
+                return;
+            if (_sessionLedger is not null)
+                _sessionLedger.LedgerUpdated -= OnBroadcastRequested;
+            _sessionLedger = value;
+            if (_sessionLedger is not null && Volatile.Read(ref _disposed) == 0)
+                _sessionLedger.LedgerUpdated += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Optional opt-in Raven Colonial colonisation sync client.
+    /// </summary>
+    public RavenColonialService? RavenColonial
+    {
+        get => _ravenColonial;
+        set
+        {
+            if (ReferenceEquals(_ravenColonial, value))
+                return;
+            if (_ravenColonial is not null)
+                _ravenColonial.StatusChanged -= OnBroadcastRequested;
+            _ravenColonial = value;
+            if (_ravenColonial is not null && Volatile.Read(ref _disposed) == 0)
+                _ravenColonial.StatusChanged += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Updates the synced Spansh route waypoints rendered by both Desktop and Web Route Projector.
+    /// </summary>
+    private void OnPowerplaySnapshotUpdated(PowerplayTacticalSnapshot _) => OnBroadcastRequested();
+    private void OnWingSyncSnapshotUpdated(WingSyncSnapshot _) => OnBroadcastRequested();
+    private void OnOutfittingComparatorUpdated(OutfittingComparatorSnapshot _) => OnBroadcastRequested();
+    private void OnShipAutonomyUpdated(FuelAutonomySnapshot _) => OnBroadcastRequested();
+    private void OnRebuyAuditUpdated(RebuyAuditSnapshot _) => OnBroadcastRequested();
+    private void OnCanopyBreachUpdated(CanopyBreachSnapshot _) => OnBroadcastRequested();
+    private void OnGroundCzUpdated(GroundConflictZoneSnapshot _) => OnBroadcastRequested();
+    private void OnFlightChecklistUpdated(FlightChecklistSnapshot _) => OnBroadcastRequested();
+    private void OnHeadTrackingStateChanged(HeadTrackingOverlayState _) => OnBroadcastRequested();
+    private void OnBindsLauncherSnapshotUpdated(BindsLauncherSnapshot _) => OnBroadcastRequested();
+    private void OnSystemHealthUpdated(ProcessNetworkHealthSnapshot _) => OnBroadcastRequested();
+    private void OnPlanetaryNavUpdated(PlanetaryNavigationSnapshot _) => OnBroadcastRequested();
+    private void OnRouteFeederUpdated(RouteFeederSnapshot _) => OnBroadcastRequested();
+    private void OnAntiXenoUpdated(AntiXenoTacticalSnapshot _) => OnBroadcastRequested();
+    private void OnSmugglingUpdated(SmugglingProtocolSnapshot _) => OnBroadcastRequested();
+    private void OnRareGoodsUpdated(RareGoodsSnapshot _) => OnBroadcastRequested();
+    private void OnCommanderProfilesUpdated(MultiCommanderSnapshot _) => OnBroadcastRequested();
+    private void OnFieldNotesUpdated(FieldNotesSnapshot _) => OnBroadcastRequested();
+    private void OnGalnetPlayerUpdated(GalnetPlayerSnapshot _) => OnBroadcastRequested();
+    private void OnSoundboardUpdated(SoundboardSnapshot _) => OnBroadcastRequested();
+
+    public void SetActiveSpanshRoute(IReadOnlyList<SpanshRouteWaypoint>? waypoints)
+    {
+        Volatile.Write(ref _activeSpanshRoute, waypoints is { Count: > 0 } ? waypoints.ToArray() : []);
+        OnBroadcastRequested();
+    }
+
+    /// <summary>
+    /// Optional Galpedia historical/lore lookup service for stations.
+    /// </summary>
+    public GalpediaService? Galpedia
+    {
+        get => _galpedia;
+        set
+        {
+            if (ReferenceEquals(_galpedia, value))
+                return;
+            if (_galpedia is not null)
+                _galpedia.EntryUpdated -= OnBroadcastRequested;
+            _galpedia = value;
+            if (_galpedia is not null && Volatile.Read(ref _disposed) == 0)
+                _galpedia.EntryUpdated += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Optional opt-in Spansh factions dump service for offline faction lookup and BGS fallback.
+    /// </summary>
+    public SpanshFactionsDumpService? SpanshFactionsDump
+    {
+        get => _spanshFactionsDump;
+        set
+        {
+            if (ReferenceEquals(_spanshFactionsDump, value))
+                return;
+            if (_spanshFactionsDump is not null)
+                _spanshFactionsDump.StatusChanged -= OnSpanshFactionsStatusChanged;
+            _spanshFactionsDump = value;
+            if (_spanshFactionsDump is not null && Volatile.Read(ref _disposed) == 0)
+                _spanshFactionsDump.StatusChanged += OnSpanshFactionsStatusChanged;
+        }
+    }
+
+    /// <summary>
+    /// Optional Commander Logbook service for live Web HUD entry synchronization.
+    /// </summary>
+    public CommanderLogbookService? CommanderLogbook
+    {
+        get => _commanderLogbook;
+        set
+        {
+            if (ReferenceEquals(_commanderLogbook, value))
+                return;
+            if (_commanderLogbook is not null)
+                _commanderLogbook.EntriesChanged -= OnBroadcastRequested;
+            _commanderLogbook = value;
+            if (_commanderLogbook is not null && Volatile.Read(ref _disposed) == 0)
+                _commanderLogbook.EntriesChanged += OnBroadcastRequested;
+        }
+    }
+
+    /// <summary>
+    /// Optional Screenshot Manager service for live Web HUD recent captures synchronization.
+    /// </summary>
+    public ScreenshotManagerService? ScreenshotManager
+    {
+        get => _screenshotManager;
+        set
+        {
+            if (ReferenceEquals(_screenshotManager, value))
+                return;
+            if (_screenshotManager is not null)
+                _screenshotManager.ScreenshotProcessed -= OnScreenshotProcessed;
+            _screenshotManager = value;
+            if (_screenshotManager is not null && Volatile.Read(ref _disposed) == 0)
+                _screenshotManager.ScreenshotProcessed += OnScreenshotProcessed;
+        }
+    }
+    private readonly object _radioEventLock = new();
+    private bool _radioSubscribed;
+    private System.Threading.Timer? _radioSpectrumTimer;
+    private int _spectrumBroadcastBusy;
+    private CargoStatesCache? _cachedCargoStates;
+    private MissionsViewCache? _cachedMissionsView;
+    private PassengersViewCache? _cachedPassengersView;
+    private BackpackTypesCache? _cachedBackpackTypes;
+    private SnapshotStatusesCache? _cachedSnapshotStatuses;
+    private volatile X509Certificate2? _certificate;
+    private volatile WebAccessControl? _accessControl;
+    private volatile string[] _activeUrls = [];
+    private volatile bool _isRunning;
+
+    public bool IsRunning
+    {
+        get => _isRunning;
+        private set => _isRunning = value;
+    }
+    public int CurrentPort { get; private set; }
+    public string StatusMessage { get; private set; } = "Detenido";
+    public int ConnectedClientsCount => _sockets.Count;
+    public string? SessionCode => _accessControl?.Code;
+    public string? CertificateFingerprint
+    {
+        get
+        {
+            var cert = _certificate;
+            if (cert is null)
+                return null;
+            try
+            {
+                return Convert.ToHexString(cert.GetCertHash(HashAlgorithmName.SHA256));
+            }
+            catch (ObjectDisposedException)
+            {
+                return null;
+            }
+        }
+    }
+    public bool IsCertificateTrusted => WebHttpsCertificate.IsTrustedInCurrentUserRoot(_certificate);
+
+
+    public event Action? ServerStatusChanged;
+    public event Action<string>? StatusBarMessageReceived;
+
+    private volatile string _statusBarMessage = "";
+
+    /// <summary>
+    /// Updates the live status bar message shared between the Desktop WPF bottom bar
+    /// and connected Web HUD clients.
+    /// </summary>
+    public void SetStatusBarMessage(string message, bool notifyDesktop = false)
+    {
+        string normalized = (message ?? "").Trim();
+        if (string.Equals(_statusBarMessage, normalized, StringComparison.Ordinal))
+            return;
+        _statusBarMessage = normalized;
+        if (notifyDesktop && !string.IsNullOrEmpty(normalized))
+            StatusBarMessageReceived?.Invoke(normalized);
+        OnBroadcastRequested();
+    }
+
+    public WebServerService(
+        ConfigService configService,
+        EliteFileWatcherService fileWatcher,
+        BindingsService bindingsService,
+        InputSimulatorService inputSimulator,
+        AlertService alertService,
+        SpanshSystemDataService spanshSystemDataService,
+        AiCopilotService aiCopilot,
+        GalaxyStatusService galaxyStatus,
+        GalnetService galnetService,
+        EliteBgsWatchlistService? eliteBgsWatchlist = null,
+        ArdentMarketService? ardentMarket = null,
+        EdastroCanonnService? edastroCanonn = null,
+        CommunitySyncService? communitySync = null,
+        AlertSpeechService? alertSpeech = null,
+        FrontierCapiService? frontierCapi = null,
+        DiscordIntegrationService? discord = null)
+    {
+        _configService = configService;
+        _fileWatcher = fileWatcher;
+        _bindingsService = bindingsService;
+        _inputSimulator = inputSimulator;
+        _alertService = alertService;
+        _spanshSystemDataService = spanshSystemDataService;
+        _aiCopilot = aiCopilot;
+        _galaxyStatus = galaxyStatus;
+        _galnetService = galnetService;
+        _eliteBgsWatchlist = eliteBgsWatchlist;
+        _ardentMarket = ardentMarket;
+        _edastroCanonn = edastroCanonn;
+        _communitySync = communitySync;
+        _alertSpeech = alertSpeech;
+        _frontierCapi = frontierCapi;
+        _discord = discord;
+
+        _fileWatcher.StateUpdated += OnShipStateUpdated;
+        _bindingsService.BindingsUpdated += OnBindingsUpdated;
+        _inputSimulator.MacroRunningChanged += OnMacroRunningChanged;
+        _aiCopilot.MetricsChanged += OnBroadcastRequested;
+        _alertService.AlertsChanged += OnBroadcastRequested;
+        _spanshSystemDataService.StateChanged += OnSpanshStateChanged;
+        _configService.ConfigChanged += OnConfigChanged;
+        _galaxyStatus.StatusUpdated += OnGalaxyStatusUpdated;
+        _galnetService.ArticlesUpdated += OnBroadcastRequested;
+        if (_eliteBgsWatchlist is not null)
+            _eliteBgsWatchlist.WatchlistUpdated += OnBgsWatchlistUpdated;
+        if (_edastroCanonn is not null)
+            _edastroCanonn.StatusChanged += OnBroadcastRequested;
+    }
+
+    private void OnBroadcastRequested() => _ = BroadcastStateAsync();
+    private void OnShipStateUpdated(ShipState state) => OnBroadcastRequested();
+    private void OnBindingsUpdated(List<GameBinding> bindings)
+    {
+        Interlocked.Increment(ref _deckConfigRevision);
+        OnBroadcastRequested();
+    }
+    private void OnSpanshStateChanged(SpanshSystemDataState state) => OnBroadcastRequested();
+    private void OnSpanshFactionsStatusChanged(SpanshFactionsDumpStatus _) => OnBroadcastRequested();
+    private void OnScreenshotProcessed(ProcessedScreenshotItem _) => OnBroadcastRequested();
+    private void OnMacroRunningChanged(bool _) => OnBroadcastRequested();
+    private void OnConfigChanged(AppConfig config)
+    {
+        Interlocked.Increment(ref _deckConfigRevision);
+        OnBroadcastRequested();
+    }
+    private void OnGalaxyStatusUpdated(GalaxyStatusSnapshot snapshot) => OnBroadcastRequested();
+    private void OnBgsWatchlistUpdated(IReadOnlyList<EliteBgsFactionWatchItem> items) => OnBroadcastRequested();
+
+
+    public async Task StartAsync()
+    {
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StartCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StartCoreAsync()
+    {
+        if (IsRunning || Volatile.Read(ref _disposed) != 0)
+            return;
+
+        int port = _configService.Current.WebServerPort;
+        CurrentPort = port;
+        var cts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _cts, cts)?.Dispose();
+
+        try
+        {
+            var assets = GetOrLoadPrecompressedAssets();
+            var webUiHtml = assets.Html;
+            var webUiCss = assets.Css;
+            var webUiJs = assets.Js;
+            string mode = _configService.Current.WebAccessMode;
+            if (mode is not ("local" or "open" or "code" or "vpn"))
+                throw new InvalidOperationException("Modo de acceso web no válido.");
+            var interfaces = GetNetworkInterfaces();
+            var selectedInterface = mode == "vpn"
+                ? interfaces.FirstOrDefault(item => item.Id == _configService.Current.WebVpnInterfaceId)
+                : null;
+            if (mode == "vpn" && selectedInterface is null)
+                throw new InvalidOperationException("La interfaz VPN seleccionada no está disponible.");
+
+            var allAddresses = interfaces.SelectMany(item => item.Addresses).Distinct().ToArray();
+            _certificate = WebHttpsCertificate.LoadOrCreate(allAddresses);
+            _accessControl = mode == "code" ? new WebAccessControl() : null;
+            var access = _accessControl;
+            var urls = new List<string> { $"https://localhost:{port}" };
+            if (mode is "open" or "code")
+                urls.AddRange(allAddresses.Select(address => $"https://{address}:{port}"));
+            else if (selectedInterface is not null)
+                urls.AddRange(selectedInterface.Addresses.Select(address => $"https://{address}:{port}"));
+            _activeUrls = urls.Distinct(StringComparer.Ordinal).ToArray();
+
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.UseKestrel(options =>
+            {
+                options.Limits.MaxRequestBodySize = 4096;
+                options.Limits.MaxConcurrentConnections = 64;
+                options.Limits.MaxConcurrentUpgradedConnections = 32;
+                if (mode is "open" or "code")
+                    options.ListenAnyIP(port, endpoint => endpoint.UseHttps(_certificate));
+                else
+                {
+                    options.ListenLocalhost(port, endpoint => endpoint.UseHttps(_certificate));
+                    if (selectedInterface is not null)
+                        foreach (var address in selectedInterface.Addresses.Distinct())
+                            options.Listen(address, port, endpoint => endpoint.UseHttps(_certificate));
+                }
+            });
+
+            var app = builder.Build();
+            _app = app;
+            app.UseWebSockets(new WebSocketOptions
+            {
+                KeepAliveInterval = TimeSpan.FromSeconds(30),
+                KeepAliveTimeout = TimeSpan.FromSeconds(15)
+            });
+            ConfigureSecurityMiddleware(app, access);
+            MapWebEndpoints(app, access, webUiHtml, webUiCss, webUiJs, assets.JsModules, assets.SwJs, assets.IconSvg, assets.ObsHtml, assets.ObsJs);
+            MapWebSocketEndpoint(app, access);
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                _app = null;
+                try { await app.DisposeAsync(); } catch { }
+                return;
+            }
+
+            await app.StartAsync(cts.Token);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                _app = null;
+                using var stopTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                try { await app.StopAsync(stopTimeout.Token); } catch { }
+                try { await app.DisposeAsync(); } catch { }
+                return;
+            }
+
+            IsRunning = true;
+            string? preferredWingBase = _activeUrls.FirstOrDefault(static u =>
+                !u.StartsWith("https://localhost:", StringComparison.OrdinalIgnoreCase) &&
+                !u.StartsWith("https://127.0.0.1:", StringComparison.OrdinalIgnoreCase)) ?? _activeUrls.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(preferredWingBase))
+            {
+                string wsUrl = preferredWingBase.Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase).TrimEnd('/') + "/ws/wing";
+                string fp = _certificate?.GetCertHashString(HashAlgorithmName.SHA256) ?? "";
+                _wingSync?.SetHostEndpointInfo(wsUrl, fp);
+            }
+            StartRadioSpectrumTimer();
+            StatusMessage = $"Activo en puerto {port}";
+            ServerStatusChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            StopRadioSpectrumTimer();
+            var appToCleanup = Interlocked.Exchange(ref _app, null);
+            if (appToCleanup is not null)
+            {
+                try
+                {
+                    using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                    await appToCleanup.StopAsync(stopCts.Token);
+                }
+                catch { }
+                try { await appToCleanup.DisposeAsync(); } catch { }
+            }
+            _certificate = null;
+            _accessControl = null;
+            _activeUrls = [];
+            try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
+            IsRunning = false;
+            StatusMessage = $"Error en puerto {port}: {ex.Message}";
+            AppDiagnosticsLogger.Error("WebServer", $"Failed to start Kestrel on port {port}.", ex);
+            ServerStatusChanged?.Invoke();
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StopCoreAsync()
+    {
+        StopRadioSpectrumTimer();
+        _wingSync?.SetHostEndpointInfo("", "");
+        IsRunning = false;
+        var appToStop = Interlocked.Exchange(ref _app, null);
+        if (appToStop is null && _sockets.IsEmpty && _hardwareSockets.IsEmpty && _cts is null)
+            return;
+
+        try
+        {
+            // Close active WebSockets cleanly before cancelling _cts so CloseOutputAsync can finish the handshake.
+            var snapshot = _sockets.ToArray();
+            var hwSnapshot = _hardwareSockets.ToArray();
+            if (snapshot.Length > 0 || hwSnapshot.Length > 0)
+            {
+                var closeTasks = new List<Task>(snapshot.Length + hwSnapshot.Length);
+                foreach (var (id, _) in snapshot)
+                {
+                    if (_sockets.TryRemove(id, out var removed))
+                        closeTasks.Add(CloseClientSafelyAsync(removed, WebSocketCloseStatus.NormalClosure, "Server stopping"));
+                }
+                foreach (var (id, _) in hwSnapshot)
+                {
+                    if (_hardwareSockets.TryRemove(id, out var removedHw))
+                        closeTasks.Add(CloseClientSafelyAsync(removedHw, WebSocketCloseStatus.NormalClosure, "Server stopping"));
+                }
+                try { await Task.WhenAll(closeTasks); } catch { }
+            }
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+            Volatile.Write(ref _lastBroadcastBytes, null);
+            Volatile.Write(ref _lastHardwareBroadcastBytes, null);
+        }
+        catch
+        {
+            // Continue into Kestrel teardown even if socket close threw
+        }
+
+        try
+        {
+            if (appToStop is not null)
+            {
+                using var stopTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
+                try { await appToStop.StopAsync(stopTimeout.Token); } catch { }
+                try { await appToStop.DisposeAsync(); } catch { }
+            }
+        }
+        finally
+        {
+            _certificate = null;
+            _accessControl = null;
+            _activeUrls = [];
+            try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
+            IsRunning = false;
+            StatusMessage = "Detenido";
+            ServerStatusChanged?.Invoke();
+        }
+    }
+
+    public async Task RestartAsync()
+    {
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+            await StartCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private SpanshSystemDisplay GetSpanshView(string language)
+    {
+        var source = _spanshSystemDataService.State;
+        var cached = Volatile.Read(ref _cachedSpanshView);
+        if (cached is not null &&
+            ReferenceEquals(cached.Source, source) &&
+            string.Equals(cached.Language, language, StringComparison.Ordinal))
+            return cached.View;
+
+        var view = SpanshTranslations.Present(source, language);
+        Volatile.Write(ref _cachedSpanshView, new SpanshViewCache(source, language, view));
+        return view;
+    }
+
+    private CarrierDisplay GetCarrierView(CarrierState? carrier, string language)
+    {
+        var cached = Volatile.Read(ref _cachedCarrierView);
+        if (cached is not null &&
+            ReferenceEquals(cached.Source, carrier) &&
+            string.Equals(cached.Language, language, StringComparison.Ordinal))
+            return cached.View;
+
+        var view = CarrierTranslations.Present(carrier, language);
+        Volatile.Write(ref _cachedCarrierView, new CarrierViewCache(carrier, language, view));
+        return view;
+    }
+
+
+    public static IReadOnlyList<WebNetworkInterfaceOption> GetNetworkInterfaces()
+    {
+        var interfaces = new List<WebNetworkInterfaceOption>();
+        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                continue;
+            var addresses = ni.GetIPProperties().UnicastAddresses.Select(item => item.Address)
+                .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
+                .Distinct().ToArray();
+            if (addresses.Length > 0)
+                interfaces.Add(new WebNetworkInterfaceOption(ni.Id, $"{ni.Name} ({string.Join(", ", addresses.Select(a => a.ToString()))})", addresses));
+        }
+        return interfaces;
+    }
+
+    public IReadOnlyList<string> GetAccessUrls() => _activeUrls;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        StopRadioSpectrumTimer();
+        _fileWatcher.StateUpdated -= OnShipStateUpdated;
+        _bindingsService.BindingsUpdated -= OnBindingsUpdated;
+        _inputSimulator.MacroRunningChanged -= OnMacroRunningChanged;
+        _aiCopilot.MetricsChanged -= OnBroadcastRequested;
+        _alertService.AlertsChanged -= OnBroadcastRequested;
+        _spanshSystemDataService.StateChanged -= OnSpanshStateChanged;
+        _configService.ConfigChanged -= OnConfigChanged;
+        _galaxyStatus.StatusUpdated -= OnGalaxyStatusUpdated;
+        _galnetService.ArticlesUpdated -= OnBroadcastRequested;
+        if (_galpedia is not null)
+            _galpedia.EntryUpdated -= OnBroadcastRequested;
+        if (_spanshFactionsDump is not null)
+            _spanshFactionsDump.StatusChanged -= OnSpanshFactionsStatusChanged;
+        if (_commanderLogbook is not null)
+            _commanderLogbook.EntriesChanged -= OnBroadcastRequested;
+        if (_screenshotManager is not null)
+            _screenshotManager.ScreenshotProcessed -= OnScreenshotProcessed;
+        if (_ravenColonial is not null)
+            _ravenColonial.StatusChanged -= OnBroadcastRequested;
+        if (_tacticalEncounters is not null)
+            _tacticalEncounters.EncountersChanged -= OnBroadcastRequested;
+        if (_sessionLedger is not null)
+            _sessionLedger.LedgerUpdated -= OnBroadcastRequested;
+        if (_flightRecorder is not null)
+            _flightRecorder.StatusChanged -= OnBroadcastRequested;
+        if (_declarativePlugins is not null)
+            _declarativePlugins.PluginsChanged -= OnBroadcastRequested;
+        if (_powerplayTactical is not null)
+            _powerplayTactical.SnapshotUpdated -= OnPowerplaySnapshotUpdated;
+        if (_wingSync is not null)
+            _wingSync.SnapshotUpdated -= OnWingSyncSnapshotUpdated;
+        if (_outfittingComparator is not null)
+            _outfittingComparator.SnapshotUpdated -= OnOutfittingComparatorUpdated;
+        if (_shipAutonomy is not null)
+            _shipAutonomy.SnapshotUpdated -= OnShipAutonomyUpdated;
+        if (_rebuyAudit is not null)
+            _rebuyAudit.SnapshotUpdated -= OnRebuyAuditUpdated;
+        if (_canopyBreach is not null)
+            _canopyBreach.SnapshotUpdated -= OnCanopyBreachUpdated;
+        if (_groundCz is not null)
+            _groundCz.SnapshotUpdated -= OnGroundCzUpdated;
+        if (_flightChecklist is not null)
+            _flightChecklist.SnapshotUpdated -= OnFlightChecklistUpdated;
+        if (_headTracking is not null)
+            _headTracking.StateChanged -= OnHeadTrackingStateChanged;
+        if (_specializedVision is not null)
+            _specializedVision.StateChanged -= OnBroadcastRequested;
+        if (_bindsLauncher is not null)
+            _bindsLauncher.SnapshotUpdated -= OnBindsLauncherSnapshotUpdated;
+        if (_systemHealth is not null)
+            _systemHealth.HealthUpdated -= OnSystemHealthUpdated;
+        if (_planetaryNav is not null)
+            _planetaryNav.SnapshotUpdated -= OnPlanetaryNavUpdated;
+        if (_routeFeeder is not null)
+            _routeFeeder.SnapshotUpdated -= OnRouteFeederUpdated;
+        if (_carrierAnalytics is not null)
+            _carrierAnalytics.SnapshotUpdated -= OnBroadcastRequested;
+        if (_antiXenoTactical is not null)
+            _antiXenoTactical.SnapshotUpdated -= OnAntiXenoUpdated;
+        if (_smugglingAndRareGoods is not null)
+        {
+            _smugglingAndRareGoods.SmugglingSnapshotUpdated -= OnSmugglingUpdated;
+            _smugglingAndRareGoods.RareGoodsSnapshotUpdated -= OnRareGoodsUpdated;
+        }
+        if (_commanderProfiles is not null)
+            _commanderProfiles.SnapshotUpdated -= OnCommanderProfilesUpdated;
+        if (_fieldNotes is not null)
+            _fieldNotes.SnapshotUpdated -= OnFieldNotesUpdated;
+        if (_galnetPlayer is not null)
+            _galnetPlayer.SnapshotUpdated -= OnGalnetPlayerUpdated;
+        if (_cockpitSoundboard is not null)
+            _cockpitSoundboard.SnapshotUpdated -= OnSoundboardUpdated;
+        _wingSync?.SetHostEndpointInfo("", "");
+        if (_eliteBgsWatchlist is not null)
+            _eliteBgsWatchlist.WatchlistUpdated -= OnBgsWatchlistUpdated;
+        if (_edastroCanonn is not null)
+            _edastroCanonn.StatusChanged -= OnBroadcastRequested;
+        lock (_radioEventLock)
+        {
+            if (_cockpitRadio is not null && _radioSubscribed)
+            {
+                _radioSubscribed = false;
+                _cockpitRadio.StatusChanged -= OnRadioStatusChanged;
+            }
+        }
+
+        IsRunning = false;
+        _accessControl = null;
+        _activeUrls = [];
+        Volatile.Write(ref _lastBroadcastBytes, null);
+
+        bool locked = false;
+        try
+        {
+            locked = _lifecycleLock.Wait(TimeSpan.FromMilliseconds(1500));
+            var ctsToCancel = _cts;
+            try { ctsToCancel?.Cancel(); } catch (ObjectDisposedException) { }
+            foreach (var (id, _) in _sockets.ToArray())
+            {
+                if (_sockets.TryRemove(id, out var removed))
+                {
+                    removed.CompleteOutbound();
+                    try { removed.Socket.Abort(); } catch { }
+                }
+            }
+            foreach (var (id, _) in _hardwareSockets.ToArray())
+            {
+                if (_hardwareSockets.TryRemove(id, out var removedHw))
+                {
+                    removedHw.CompleteOutbound();
+                    try { removedHw.Socket.Abort(); } catch { }
+                }
+            }
+            var appToDispose = Interlocked.Exchange(ref _app, null);
+            if (appToDispose is not null)
+            {
+                Task.Run(async () =>
+                {
+                    using var stopTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try { await appToDispose.StopAsync(stopTimeout.Token); } catch { }
+                    try { await appToDispose.DisposeAsync(); } catch { }
+                }).Wait(TimeSpan.FromSeconds(2));
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("WebServer", $"Dispose stop warning: {ex.Message}");
+        }
+        finally
+        {
+            _certificate = null;
+            try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
+            if (locked)
+            {
+                try { _lifecycleLock.Release(); } catch { }
+            }
+        }
+    }
+
+}

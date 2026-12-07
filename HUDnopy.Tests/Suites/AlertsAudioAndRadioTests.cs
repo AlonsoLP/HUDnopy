@@ -34,15 +34,13 @@ internal static partial class Program
         Assert(baseVal > 0 && ffVal == baseVal * 5, $"Expected 5x First Footfall multiplier, got base={baseVal}, ff={ffVal}.");
 
         // 2. AlertService fuel low -> critical escalation & DismissAllActiveAlerts
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_alert_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("alert");
         {
-            var cfgSvc = CreateIsolatedConfig(tempDir);
+            var cfgSvc = CreateIsolatedConfig(tempScope.Path);
             var bindings = new BindingsService(cfgSvc);
             using var inputSim = new InputSimulatorService(bindings, cfgSvc);
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub);
+            using var watcher = new EliteFileWatcherService(cfgSvc, inputSim, hub, autoStart: false);
             using var alerts = new AlertService(cfgSvc, watcher, hub);
 
             // Publish a live critical journal alert (UnderAttack + HullDamage) and verify alert creation & dismissal
@@ -88,10 +86,6 @@ internal static partial class Program
                     Assert(!string.IsNullOrWhiteSpace(preview), $"Empty speech preview for '{id}' in {lang}.");
                 }
             }
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 
@@ -153,9 +147,8 @@ internal static partial class Program
         Assert(importedTabs.Count == 1 && Math.Abs(importedTabs[0].Buttons[1].SizeScale - 4.0) < 0.01, "SizeScale must clamp to max 4.0x on import.");
         var fakeShip = new ShipState { RawFlags = (uint)EliteStatusFlags.LandingGearDown };
         Assert(DeckLayoutService.EvaluateLiveActiveState("LandingGearToggle", fakeShip), "Expected LandingGearToggle active when LandingGearDown.");
-        string radioTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_v050_radio_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(radioTempDir);
-        try
+        using var radioScope = new TempTestDir("v050_radio");
+        string radioTempDir = radioScope.Path;
         {
             var cfgDeck = new AppConfig { UseCustomDeckLayout = true, DeckTabs = importedTabs, InterfaceLanguage = "es-ES" };
             var bindingsSvc = new BindingsService(new ConfigService(Path.Combine(radioTempDir, "bindings-cfg.json")));
@@ -194,10 +187,6 @@ internal static partial class Program
             var deckVolRes = radioSvc.TryHandleDeckActionAsync("RadioVolumeUp").GetAwaiter().GetResult();
             Assert(deckVolRes.Handled && deckVolRes.Success, "Expected RadioVolumeUp deck action to be handled.");
         }
-        finally
-        {
-            try { Directory.Delete(radioTempDir, recursive: true); } catch { }
-        }
 
         // 5. NAudio 3.3 Master Mixer, Voice DSP normalization & Device enumeration
         var mixCfg = new AppConfig { AudioMasterVolumePercent = 50, AudioVoiceVolumePercent = 80, AlertSoundVolumePercent = 60, RadioVolumePercent = 100 };
@@ -210,10 +199,9 @@ internal static partial class Program
 
     private static async Task TestBlockBAlertsAudioAndRadioHardeningAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_blockb_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        string cfgPath = Path.Combine(tempDir, "config.json");
-        try
+        using var tempScope = new TempTestDir("blockb");
+        string tempDir = tempScope.Path;
+        string cfgPath = tempScope.Combine("config.json");
         {
             var cfg = new ConfigService(cfgPath);
             cfg.Current.JournalFolderPath = tempDir;
@@ -239,10 +227,10 @@ internal static partial class Program
                 $"{{\"timestamp\":\"2026-12-01T19:00:04Z\",\"Flags\":{mainShipShieldsFlags},\"Flags2\":0,\"Fuel\":{{\"FuelMain\":20.0,\"FuelReservoir\":0.5}},\"Balance\":1}}");
 
             var bindings = new BindingsService(cfg);
-            var inputSim = new InputSimulatorService(bindings, cfg);
+            using var inputSim = new InputSimulatorService(bindings, cfg);
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub);
-            var alerts = new AlertService(cfg, watcher, hub);
+            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub, autoStart: false);
+            using var alerts = new AlertService(cfg, watcher, hub);
             watcher.RefreshStateForTest();
 
             var raisedIds = new List<string>();
@@ -427,18 +415,13 @@ internal static partial class Program
 
             await TestBlock2RegressionsAsync();
         }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
     }
 
     private static async Task TestBlock2RegressionsAsync()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_block2_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        string cfgPath = Path.Combine(tempDir, "config.json");
-        try
+        using var tempScope = new TempTestDir("block2");
+        string tempDir = tempScope.Path;
+        string cfgPath = tempScope.Combine("config.json");
         {
             // 1. Config with null SoundProfile in AlertPreferences must not crash AlertSoundService startup
             var cfg = new ConfigService(cfgPath);
@@ -462,9 +445,9 @@ internal static partial class Program
             File.WriteAllText(statusPath, """{"timestamp":"2026-12-04T19:00:03Z","Flags":0,"Flags2":0}""");
 
             var bindings = new BindingsService(cfg);
-            var inputSim = new InputSimulatorService(bindings, cfg);
+            using var inputSim = new InputSimulatorService(bindings, cfg);
             var hub = new GameEventHub();
-            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub);
+            using var watcher = new EliteFileWatcherService(cfg, inputSim, hub, autoStart: false);
             using var alerts = new AlertService(cfg, watcher, hub);
             using var soundSvc = new AlertSoundService(alerts, cfg);
             Assert(cfg.Current.AlertPreferences["jump-arrival"].SoundProfile == "Auto",
@@ -521,11 +504,21 @@ internal static partial class Program
 
             // FetchRemoteModule must schedule transfer-complete upon arrival
             DateTimeOffset transferTs = DateTimeOffset.UtcNow;
-            using (var remoteMod = JsonDocument.Parse($"{{\"timestamp\":\"{transferTs:O}\",\"event\":\"FetchRemoteModule\",\"StoredItem\":\"int_shieldgenerator_size5_class5\",\"StoredItem_Localised\":\"5A Shield Generator\",\"TransferTime\":1}}"))
+            using (var remoteMod = JsonDocument.Parse($"{{\"timestamp\":\"{transferTs:O}\",\"event\":\"FetchRemoteModule\",\"StoredItem\":\"int_shieldgenerator_size5_class5\",\"StoredItem_Localised\":\"5A Shield Generator\",\"TransferTime\":0.05}}"))
                 hub.Publish(new GameJournalEvent("FetchRemoteModule", transferTs, remoteMod.RootElement.Clone(), IsHistorical: false));
-            await Task.Delay(1100);
-            File.WriteAllText(statusPath, $$"""{"timestamp":"2026-12-04T19:00:14Z","Flags":{{(uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.ShieldsUp)}},"Flags2":0,"Balance":777}""");
-            watcher.RefreshStateForTest();
+            int statusTick = 14;
+            var transferSw = System.Diagnostics.Stopwatch.StartNew();
+            while (transferSw.ElapsedMilliseconds < 500)
+            {
+                if (DateTimeOffset.UtcNow >= transferTs.AddMilliseconds(55))
+                {
+                    File.WriteAllText(statusPath, $$"""{"timestamp":"2026-12-04T19:00:{{statusTick++:D2}}Z","Flags":{{(uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.ShieldsUp)}},"Flags2":0,"Balance":777}""");
+                    watcher.RefreshStateForTest();
+                    if (alerts.Alerts.Any(a => a.AlertId == "transfer-complete" && a.Message.Contains("5A Shield Generator", StringComparison.Ordinal)))
+                        break;
+                }
+                await Task.Delay(15);
+            }
             Assert(alerts.Alerts.Any(a => a.AlertId == "transfer-complete" && a.Message.Contains("5A Shield Generator", StringComparison.Ordinal)),
                 "FetchRemoteModule must trigger transfer-complete once arrival timer matures.");
 
@@ -574,12 +567,80 @@ internal static partial class Program
             using (var infoScan = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:17Z","event":"FSSDiscoveryScan","BodyCount":5}"""))
                 hub.Publish(new GameJournalEvent("FSSDiscoveryScan", DateTimeOffset.UtcNow, infoScan.RootElement.Clone(), IsHistorical: false));
             speech.StopSpeaking();
-            await Task.Delay(50);
+            for (int i = 0; i < 25 && speech.IsSpeaking; i++)
+                await Task.Delay(10);
             Assert(!speech.IsSpeaking, "Speech stop must cleanly stop speaking state without deadlock.");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
+
+            // Bloque 2 Hardening regressions: radio SSRF IPv4-mapped/ULA/0.0.0.0, Piper traversal, Whisper SanitizeTranscript, and AlertService state/banner contracts
+            Assert(!CockpitRadioService.IsValidStreamUrl("https://[::ffff:127.0.0.1]/stream.mp3") &&
+                   !CockpitRadioService.IsValidStreamUrl("https://[fc00::1]/stream.mp3") &&
+                   !CockpitRadioService.IsValidStreamUrl("http://0.0.0.0/stream.mp3"),
+                "CockpitRadioService.IsValidStreamUrl must reject IPv4-mapped loopback, IPv6 ULA, and 0.0.0.0 URLs.");
+
+            bool threwOnTraversal = false;
+            try { _ = piper.GetVoiceModelPath("..\\evil"); }
+            catch (ArgumentException) { threwOnTraversal = true; }
+            bool threwOnSlash = false;
+            try { _ = piper.GetVoiceModelPath("foo/bar"); }
+            catch (ArgumentException) { threwOnSlash = true; }
+            Assert(threwOnTraversal && threwOnSlash && !piper.IsVoiceInstalled("..\\evil"),
+                "PiperTtsService must reject voice path traversal while returning false safely from IsVoiceInstalled.");
+
+            Assert(WhisperSttService.SanitizeTranscript("[BLANK_AUDIO]  Hello\n (music)   CMDR! ") == "Hello CMDR!",
+                "WhisperSttService.SanitizeTranscript must strip bracketed/parenthesized noise and collapse whitespace.");
+
+            // AlertService: exact notificationId matching, canopy breach banner preservation, malformed JSON tolerance, Died/Resurrect cleanup, and SRV cargo guard
+            cfg.Current.AlertPreferences["under-attack"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "banner", VoiceEnabled = true };
+            cfg.Current.AlertPreferences["cockpit-breach"] = new AlertChannelPreferences { VisualEnabled = true, VisualStyle = "banner", VoiceEnabled = true };
+            using (var atkBannerDoc = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:18Z","event":"UnderAttack","Target":"You"}"""))
+                hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, atkBannerDoc.RootElement.Clone(), IsHistorical: false));
+            var activeAtk = alerts.ActiveAlerts.FirstOrDefault(a => a.AlertId == "under-attack");
+            Assert(activeAtk is not null &&
+                   alerts.IsAlertStillRelevant("under-attack", activeAtk.Id) &&
+                   !alerts.IsAlertStillRelevant("under-attack", "stale-other-id") &&
+                   alerts.IsAlertStillRelevant("under-attack", null),
+                "AlertService.IsAlertStillRelevant must match exact notificationId when specified while preserving null alertId fallback.");
+
+            alerts.NotifyCanopyBreachProtocol(new CanopyBreachSnapshot(
+                Active: true,
+                LifeSupportGrade: "A",
+                MaxOxygenSeconds: 1500,
+                RemainingSeconds: 180,
+                RemainingDisplay: "03:00",
+                SynthesisChargesAvailable: 2,
+                IronCount: 4,
+                NickelCount: 2,
+                RepairSearchAttempted: true,
+                NearestRepairSystem: "Sol",
+                NearestRepairStation: "Abraham Lincoln",
+                NearestRepairDistanceLy: 0.0,
+                WithinSingleJump: true,
+                GuidanceText: "Repair"));
+            watcher.ApplyCapiEnrichment(s => s.CockpitBreached = true);
+            using (var breachJournal = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:19Z","event":"CockpitBreached"}"""))
+                hub.Publish(new GameJournalEvent("CockpitBreached", DateTimeOffset.UtcNow, breachJournal.RootElement.Clone(), IsHistorical: false));
+            var canopyBanner = alerts.ActiveAlerts.FirstOrDefault(a => a.AlertId == "cockpit-breach");
+            Assert(canopyBanner is not null && canopyBanner.Message.Contains("Abraham Lincoln", StringComparison.Ordinal),
+                "Live CockpitBreached telemetry/journal events must preserve an active NotifyCanopyBreachProtocol banner.");
+
+            // Malformed non-object Journal data must be ignored cleanly
+            using (var malformedDoc = JsonDocument.Parse("[1,2,3]"))
+                hub.Publish(new GameJournalEvent("Scan", DateTimeOffset.UtcNow, malformedDoc.RootElement.Clone(), IsHistorical: false));
+
+            using (var diedDoc = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:20Z","event":"Died"}"""))
+                hub.Publish(new GameJournalEvent("Died", DateTimeOffset.UtcNow, diedDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(!alerts.IsAlertStillRelevant("under-attack", null) && !alerts.IsAlertStillRelevant("cockpit-breach", null),
+                "Died journal event must clear active under-attack and cockpit-breach conditions.");
+
+            int errsBefore = alerts.Alerts.Count(a => a.AlertId == "external-service-error");
+            alerts.ReportExternalServiceError("INARA", "Rate limited");
+            alerts.ReportExternalServiceError("INARA", "Rate limited");
+            Assert(alerts.Alerts.Count(a => a.AlertId == "external-service-error") == errsBefore + 1,
+                "ReportExternalServiceError must deduplicate repeated identical service errors.");
+            alerts.ClearExternalServiceError("INARA");
+            alerts.ReportExternalServiceError("INARA", "Rate limited");
+            Assert(alerts.Alerts.Count(a => a.AlertId == "external-service-error") == errsBefore + 2,
+                "ClearExternalServiceError must allow re-reporting after recovery.");
         }
     }
 }

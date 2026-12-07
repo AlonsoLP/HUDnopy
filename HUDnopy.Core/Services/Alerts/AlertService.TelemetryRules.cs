@@ -28,9 +28,12 @@ public sealed partial class AlertService
 
     private void OnStateUpdated(ShipState state)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         try
         {
-            RunSynchronizedEvaluation(state, s => OnStateUpdatedCore(s));
+            RunSynchronizedEvaluation(state, static (self, s) => self.OnStateUpdatedCore(s));
         }
         catch (Exception ex)
         {
@@ -55,12 +58,17 @@ public sealed partial class AlertService
 
         if (!current.HasStatusTelemetry)
         {
+            _inCombatNow = false;
+            _lastUnderAttackUtc = DateTimeOffset.MinValue;
             ClearAllActiveAlerts();
             _missionAlertConditions.Clear();
             _initializedMissionConditions = false;
             _lastMissionExpiryEvalUtc = DateTimeOffset.MinValue;
             _lastMissionsRef = null;
             _lastMissionsCount = -1;
+            _lastFuelPctRounded = null;
+            _lastHullPctRounded = null;
+            _lastHighGravRounded = null;
             return;
         }
 
@@ -79,17 +87,24 @@ public sealed partial class AlertService
         if (current.InMainShip && state.HasFuelTelemetry && current.HasFuelCapacity && current.FuelMax > 0)
         {
             double fuelPercent = GetFuelPercent(current);
+            double fuelRounded = Math.Round(fuelPercent, 1);
             bool critical = fuelPercent <= criticalThreshold;
             bool low = !critical && fuelPercent <= lowThreshold;
+            bool sameFuelReadout = _lastFuelPctRounded == fuelRounded &&
+                _lastFuelLowThresholdUsed == lowThreshold &&
+                _lastFuelCritThresholdUsed == criticalThreshold;
             if (low)
             {
-                SetCondition(
-                    "fuel-low",
-                    true,
-                    "Combustible bajo",
-                    $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Aviso: {lowThreshold}%.",
-                    AlertSeverity.Warning,
-                    new AlertLocalization("fuelLow", current.FuelMain, current.FuelMax, fuelPercent, lowThreshold));
+                if (!sameFuelReadout || !IsConditionPresent("fuel-low"))
+                {
+                    SetCondition(
+                        "fuel-low",
+                        true,
+                        "Combustible bajo",
+                        $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Aviso: {lowThreshold}%.",
+                        AlertSeverity.Warning,
+                        new AlertLocalization("fuelLow", current.FuelMain, current.FuelMax, fuelPercent, lowThreshold));
+                }
             }
             else
             {
@@ -98,21 +113,36 @@ public sealed partial class AlertService
 
             if (critical)
             {
-                SetCondition(
-                    "fuel-critical",
-                    true,
-                    "Combustible crítico",
-                    $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Crítico: {criticalThreshold}%.",
-                    AlertSeverity.Critical,
-                    new AlertLocalization("fuelCritical", current.FuelMain, current.FuelMax, fuelPercent, criticalThreshold));
+                if (!sameFuelReadout || !IsConditionPresent("fuel-critical"))
+                {
+                    SetCondition(
+                        "fuel-critical",
+                        true,
+                        "Combustible crítico",
+                        $"Combustible principal: {current.FuelMain:0.0}/{current.FuelMax:0.0} T ({fuelPercent:0.0}%). Crítico: {criticalThreshold}%.",
+                        AlertSeverity.Critical,
+                        new AlertLocalization("fuelCritical", current.FuelMain, current.FuelMax, fuelPercent, criticalThreshold));
+                }
             }
             else
             {
                 ClearConditionIfActive("fuel-critical");
             }
+
+            if (low || critical)
+            {
+                _lastFuelPctRounded = fuelRounded;
+                _lastFuelLowThresholdUsed = lowThreshold;
+                _lastFuelCritThresholdUsed = criticalThreshold;
+            }
+            else
+            {
+                _lastFuelPctRounded = null;
+            }
         }
         else if (current.InMainShip || state.InSRV)
         {
+            _lastFuelPctRounded = null;
             if (current.LowFuel)
             {
                 SetCondition(
@@ -131,6 +161,7 @@ public sealed partial class AlertService
         }
         else
         {
+            _lastFuelPctRounded = null;
             ClearConditionIfActive("fuel-low");
             ClearConditionIfActive("fuel-critical");
         }
@@ -147,16 +178,23 @@ public sealed partial class AlertService
         int hullCriticalThreshold = Math.Clamp(config.HullCriticalThresholdPercent, 1, 99);
         if (current.InMainShip && current.HasHullTelemetry && current.HullHealth < hullCriticalThreshold)
         {
-            SetCondition(
-                "hull-critical",
-                true,
-                "Casco crítico",
-                $"Integridad del casco: {current.HullHealth:0.0}% (crítico por debajo del {hullCriticalThreshold}%).",
-                AlertSeverity.Critical,
-                new AlertLocalization("hullCritical", current.HullHealth, hullCriticalThreshold));
+            double hullRounded = Math.Round(current.HullHealth, 1);
+            if (_lastHullPctRounded != hullRounded || _lastHullThresholdUsed != hullCriticalThreshold || !IsConditionPresent("hull-critical"))
+            {
+                _lastHullPctRounded = hullRounded;
+                _lastHullThresholdUsed = hullCriticalThreshold;
+                SetCondition(
+                    "hull-critical",
+                    true,
+                    "Casco crítico",
+                    $"Integridad del casco: {current.HullHealth:0.0}% (crítico por debajo del {hullCriticalThreshold}%).",
+                    AlertSeverity.Critical,
+                    new AlertLocalization("hullCritical", current.HullHealth, hullCriticalThreshold));
+            }
         }
         else
         {
+            _lastHullPctRounded = null;
             ClearConditionIfActive("hull-critical");
         }
         bool shieldsDownPrev = previous is { } prev &&
@@ -201,17 +239,26 @@ public sealed partial class AlertService
             DangerLoc);
         if (current.CockpitBreached)
         {
-            SetCondition(
-                "cockpit-breach",
-                true,
-                "Cabina comprometida",
-                "La cabina ha perdido integridad. Comprueba el soporte vital.",
-                AlertSeverity.Critical,
-                CockpitBreachLoc);
+            if (!IsCanopyProtocolBannerActive())
+            {
+                SetCondition(
+                    "cockpit-breach",
+                    true,
+                    "Cabina comprometida",
+                    "La cabina ha perdido integridad. Comprueba el soporte vital.",
+                    AlertSeverity.Critical,
+                    CockpitBreachLoc);
+            }
         }
         else
         {
-            ClearConditionIfActive("cockpit-breach");
+            if (hasPreviousGameStatus && previous?.CockpitBreached == true)
+            {
+                lock (_alertsLock)
+                    _canopyProtocolBannerActive = false;
+            }
+            if (!IsCanopyProtocolBannerActive())
+                ClearConditionIfActive("cockpit-breach");
         }
 
         EvaluateTacticalCopilotAlerts(state);
@@ -262,6 +309,14 @@ public sealed partial class AlertService
     private void EvaluateExobiologyAndOdysseyAlerts(ShipState state)
     {
         var exoState = state.ExobiologyTracker;
+        string exoSpecies = exoState?.Species ?? "";
+        if (!string.Equals(exoSpecies, _lastExoSpecies, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastExoSpecies = exoSpecies;
+            _wasExoCanSampleNext = false;
+            _exoClearedHysteresis = false;
+            _lastExoSamplesCount = exoState?.SamplesCollected ?? 0;
+        }
         if (exoState is { SamplesCollected: > 0 and < 3 })
         {
             if (exoState.SamplesCollected != _lastExoSamplesCount)
@@ -382,8 +437,9 @@ public sealed partial class AlertService
     private void EvaluateCargoAndFuelTacticalAlerts(ShipState state)
     {
         int cargoThreshold = Math.Clamp(_configService.Current.CargoFullThresholdPercent, 50, 100);
-        double cargoPct = state.CargoCapacity > 0 ? (state.CargoUsed * 100.0 / state.CargoCapacity) : 0;
-        bool cargoFull = state.CargoCapacity > 0 && cargoPct >= cargoThreshold;
+        bool inMainShipCargo = state.InMainShip && !string.Equals(state.CargoVessel, "SRV", StringComparison.OrdinalIgnoreCase);
+        double cargoPct = inMainShipCargo && state.CargoCapacity > 0 ? (state.CargoUsed * 100.0 / state.CargoCapacity) : 0;
+        bool cargoFull = inMainShipCargo && state.CargoCapacity > 0 && cargoPct >= cargoThreshold;
         if (cargoFull && !_wasCargoFullActive)
         {
             NotifyActivity(
@@ -489,18 +545,24 @@ public sealed partial class AlertService
             (state.GlideMode || !string.IsNullOrWhiteSpace(state.ApproachBodyName));
         if (highGravity && state.ApproachBodyGravityG is double gravG)
         {
-            SetCondition(
-                "high-gravity",
-                true,
-                "Aproximación de alta gravedad",
-                $"Cuerpo con gravedad elevada ({gravG:0.0} G). Controla la velocidad de descenso.",
-                AlertSeverity.Warning,
-                "high-gravity",
-                !_wasHighGravityActive,
-                new ActivityAlertLocalization("highGravityTitle", Array.Empty<object>(), "highGravity", Math.Round(gravG, 1)));
+            double gravRounded = Math.Round(gravG, 1);
+            if (_lastHighGravRounded != gravRounded || !IsConditionPresent("high-gravity"))
+            {
+                _lastHighGravRounded = gravRounded;
+                SetCondition(
+                    "high-gravity",
+                    true,
+                    "Aproximación de alta gravedad",
+                    $"Cuerpo con gravedad elevada ({gravG:0.0} G). Controla la velocidad de descenso.",
+                    AlertSeverity.Warning,
+                    "high-gravity",
+                    !_wasHighGravityActive,
+                    new ActivityAlertLocalization("highGravityTitle", Array.Empty<object>(), "highGravity", gravRounded));
+            }
         }
         else
         {
+            _lastHighGravRounded = null;
             ClearConditionIfActive("high-gravity");
         }
         _wasHighGravityActive = highGravity;
@@ -679,7 +741,7 @@ public sealed partial class AlertService
 
         // Fleet Carrier jump countdown (5 min and 1 min warnings) + auto-clear on completion/cancel
         var utcNow = DateTimeOffset.UtcNow;
-        if (state.Carrier?.DepartureTime is DateTimeOffset depTime && depTime > utcNow)
+        if (!_fileWatcher.IsReplayMode && state.Carrier?.DepartureTime is DateTimeOffset depTime && depTime > utcNow)
         {
             var rem = depTime - utcNow;
             string dest = string.IsNullOrWhiteSpace(state.Carrier.Destination) ? "Destino" : state.Carrier.Destination;
@@ -729,6 +791,7 @@ public sealed partial class AlertService
             (state.Docked || (!state.OverHeating && (utcNow - _lastHeatDamageAlertUtc).TotalSeconds >= 15)))
         {
             _lastHeatDamageAlertUtc = DateTimeOffset.MinValue;
+            _lastHeatDamageNotificationUtc = DateTimeOffset.MinValue;
             ClearConditionIfActive("heat-damage");
         }
         else if (state.Docked)
@@ -736,9 +799,10 @@ public sealed partial class AlertService
             ClearConditionIfActive("heat-damage");
         }
 
-        if (_lastUnderAttackAlertUtc != DateTimeOffset.MinValue &&
-            (state.Docked || state.Supercruise || (!state.IsInDanger && !state.BeingInterdicted && (utcNow - _lastUnderAttackAlertUtc).TotalSeconds >= 20)))
+        if (_lastUnderAttackUtc != DateTimeOffset.MinValue &&
+            (state.Docked || state.Supercruise || (!state.IsInDanger && !state.BeingInterdicted && (utcNow - _lastUnderAttackUtc).TotalSeconds >= 20)))
         {
+            _lastUnderAttackUtc = DateTimeOffset.MinValue;
             _lastUnderAttackAlertUtc = DateTimeOffset.MinValue;
             ClearConditionIfActive("under-attack");
         }
@@ -747,44 +811,44 @@ public sealed partial class AlertService
             ClearConditionIfActive("under-attack");
         }
 
-        // Check completed ship/module transfers (snapshot matured items before invoking Notify outside lock)
-        List<(string ItemName, string StationName, DateTimeOffset ArrivalUtc)>? completedTransfers = null;
-        lock (_pendingTransfers)
+        // Check completed ship/module transfers (snapshot matured items before invoking Notify outside _evalLock)
+        if (_pendingTransfers.Count > 0)
         {
-            if (_pendingTransfers.Count > 0)
+            List<(string ItemName, string StationName, DateTimeOffset ArrivalUtc)>? completedTransfers = null;
+            for (int i = _pendingTransfers.Count - 1; i >= 0; i--)
             {
-                for (int i = _pendingTransfers.Count - 1; i >= 0; i--)
+                var tr = _pendingTransfers[i];
+                if (utcNow >= tr.ArrivalUtc)
                 {
-                    var tr = _pendingTransfers[i];
-                    if (utcNow >= tr.ArrivalUtc)
-                    {
-                        _pendingTransfers.RemoveAt(i);
-                        completedTransfers ??= new List<(string, string, DateTimeOffset)>();
-                        completedTransfers.Add(tr);
-                    }
+                    _pendingTransfers.RemoveAt(i);
+                    completedTransfers ??= new List<(string, string, DateTimeOffset)>();
+                    completedTransfers.Add(tr);
                 }
             }
-        }
-        if (completedTransfers is not null)
-        {
-            foreach (var tr in completedTransfers)
+            if (completedTransfers is not null)
             {
-                NotifyActivity(
-                    "transfer-complete",
-                    "Transferencia completada",
-                    $"{tr.ItemName} ha llegado a {tr.StationName}.",
-                    AlertSeverity.Information,
-                    DateTimeOffset.Now,
-                    "transferCompleteTitle",
-                    "transferComplete",
-                    tr.ItemName,
-                    tr.StationName);
+                foreach (var tr in completedTransfers)
+                {
+                    NotifyActivity(
+                        "transfer-complete",
+                        "Transferencia completada",
+                        $"{tr.ItemName} ha llegado a {tr.StationName}.",
+                        AlertSeverity.Information,
+                        DateTimeOffset.Now,
+                        "transferCompleteTitle",
+                        "transferComplete",
+                        tr.ItemName,
+                        tr.StationName);
+                }
             }
         }
     }
 
     private void EvaluateMissionExpiryConditions(ShipState state)
     {
+        if (_fileWatcher.IsReplayMode)
+            return;
+
         var missions = state.ActiveMissions;
         var utcNow = DateTimeOffset.UtcNow;
         if (_initializedMissionConditions &&
@@ -829,7 +893,7 @@ public sealed partial class AlertService
 
             string remainingText = remaining <= TimeSpan.Zero
                 ? "La fecha límite ha pasado."
-                : $"Tiempo restante: {mission.TimeRemaining}.";
+                : $"Tiempo restante: {FormatMissionRemainingText(remaining)}.";
             string messageKey = remaining <= TimeSpan.Zero ? "expiryPassed" : "expiryRemaining";
             object[] messageArguments = remaining <= TimeSpan.Zero
                 ? Array.Empty<object>()
@@ -882,6 +946,21 @@ public sealed partial class AlertService
         _missionAlertConditions.Clear();
         _missionAlertConditions.UnionWith(_scratchMissionConditions);
         _initializedMissionConditions = true;
+    }
+
+    private bool IsConditionPresent(string conditionKey)
+    {
+        lock (_alertsLock)
+            return _activeAlerts.ContainsKey(conditionKey);
+    }
+
+    private static string FormatMissionRemainingText(TimeSpan remaining)
+    {
+        if (remaining >= TimeSpan.FromDays(1))
+            return $"{(int)remaining.TotalDays}d {remaining.Hours}h";
+        if (remaining >= TimeSpan.FromHours(1))
+            return $"{(int)remaining.TotalHours}h {remaining.Minutes:D2}m";
+        return $"{Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes))}m";
     }
 
     private static double GetFuelPercent(StateSnapshot state) =>

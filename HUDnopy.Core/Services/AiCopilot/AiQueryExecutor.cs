@@ -243,7 +243,7 @@ internal sealed class AiQueryExecutor
                 "BGS" => await QueryEliteBgsWatchlistAsync(ct).ConfigureAwait(false),
                 "FACTION" => (false, QuerySpanshFactionReport(param)),
                 "INARA" => await QueryInaraReadAsync(param, ct).ConfigureAwait(false),
-                "LOGBOOK" => (false, SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, ct: ct).ConfigureAwait(false))),
+                "LOGBOOK" => (false, SanitizeExternalText(await ExpeditionAnalyticsService.QueryLogbookAsync(_configService.Current.JournalFolderPath, param, commanderFidFilter: stSnap.CommanderFid, ct: ct).ConfigureAwait(false))),
                 "CAPI_JOURNAL" => (false, SanitizeExternalText(await QueryCapiJournalHistoryAsync(param, ct).ConfigureAwait(false))),
                 "STATION" => (false, SanitizeExternalText(await QueryStationSnapshotAsync(param, ct).ConfigureAwait(false))),
                 "SYNTHESIS" => (false, QuerySynthesisReadiness()),
@@ -837,7 +837,8 @@ internal sealed class AiQueryExecutor
 
     private async Task<string> QueryExpeditionSummaryAsync(CancellationToken ct = default)
     {
-        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, ct: ct).ConfigureAwait(false);
+        string? fid = _fileWatcher.State.CommanderFid;
+        var exp = await ExpeditionAnalyticsService.AnalyzeFolderAsync(_configService.Current.JournalFolderPath, maxFiles: 100, commanderFidFilter: fid, ct: ct).ConfigureAwait(false);
         return $"Expedition ({exp.JournalsScanned} journals): {exp.TotalJumps:N0} jumps, {exp.TotalDistanceLy:N1} LY, {exp.UniqueSystems:N0} unique systems, {exp.EarthLikeWorlds} ELW / {exp.WaterWorlds} WW / {exp.AmmoniaWorlds} AW, {exp.OrganicsAnalysed} exobiology, {exp.MissionsCompleted} missions, {exp.TotalBountiesAndSalesCredits:N0} CR earned.";
     }
 
@@ -1555,7 +1556,7 @@ internal sealed class AiQueryExecutor
             // Live EDSM fallback if local Shipyard.json is missing or hit the Odyssey 1-ship bug (only when EDSM is enabled)
             if (_configService.Current.EnableEdsmSync && s.Docked && !string.IsNullOrWhiteSpace(s.CurrentSystem) && !string.IsNullOrWhiteSpace(s.StationName))
             {
-                var edsm = await EliteFileWatcherService.FetchEdsmShipyardAsync(s.CurrentSystem, s.StationName).ConfigureAwait(false);
+                var edsm = await EliteFileWatcherService.FetchEdsmShipyardAsync(s.CurrentSystem, s.StationName, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 if (edsm is { Items.Count: > 0 })
                 {

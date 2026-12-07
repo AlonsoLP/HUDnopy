@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
@@ -142,8 +143,10 @@ internal static partial class Program
             List<(string Role, string Content)> messages,
             int thinkingBudget = 0,
             SentenceStreamSpeaker? streamSpeaker = null,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            int? maxTokensOverride = null)
         {
+            _ = maxTokensOverride;
             TextCalls.Add((cfg, systemPrompt, new List<(string, string)>(messages), thinkingBudget));
             var res = OnText is not null
                 ? OnText(cfg, systemPrompt, messages, thinkingBudget, streamSpeaker)
@@ -157,8 +160,10 @@ internal static partial class Program
             string userPrompt,
             byte[] jpegBytes,
             SentenceStreamSpeaker? streamSpeaker,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            int? maxTokensOverride = null)
         {
+            _ = maxTokensOverride;
             VisionCalls.Add((cfg, systemPrompt, userPrompt, jpegBytes));
             var res = OnVision is not null
                 ? OnVision(cfg, systemPrompt, userPrompt, jpegBytes, streamSpeaker)
@@ -227,6 +232,8 @@ internal static partial class Program
     private sealed class TestAiQueryFixture : IDisposable
     {
         public ShipState State => _watcher.State;
+        public EliteFileWatcherService Watcher => _watcher;
+        public GameEventHub Hub => _hub;
         public AiCopilotService Ai { get; }
         private readonly EliteFileWatcherService _watcher;
         private readonly BindingsService _bindings;
@@ -246,14 +253,14 @@ internal static partial class Program
             _hub = new GameEventHub();
             _bindings = new BindingsService(cfg);
             _input = new InputSimulatorService(_bindings, cfg);
-            _watcher = new EliteFileWatcherService(cfg, _input, _hub);
+            _watcher = new EliteFileWatcherService(cfg, _input, _hub, autoStart: false);
             _alerts = new AlertService(cfg, _watcher, _hub);
             _piper = new PiperTtsService();
             _speech = new AlertSpeechService(_alerts, cfg, _piper);
             _spansh = new SpanshSystemDataService(cfg, _watcher);
             _comm = new CommunitySyncService(cfg, _watcher, _hub);
             _galnet = new GalnetService();
-            _galStatus = new GalaxyStatusService();
+            _galStatus = new GalaxyStatusService(autoStart: false);
             _radio = new CockpitRadioService(cfg);
             Ai = new AiCopilotService(
                 cfg, _watcher, _bindings, _input, _spansh, _comm, _galnet, _galStatus, _speech, _hub,
@@ -278,6 +285,316 @@ internal static partial class Program
             _piper.Dispose();
             _watcher.Dispose();
             _input.Dispose();
+        }
+    }
+
+    private sealed class TempTestDir : IDisposable
+    {
+        public string Path { get; }
+
+        public TempTestDir(string prefix = "test")
+        {
+            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hudnopy_{prefix}_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path);
+        }
+
+        public string Combine(params string[] parts)
+        {
+            string[] all = new string[parts.Length + 1];
+            all[0] = Path;
+            Array.Copy(parts, 0, all, 1, parts.Length);
+            return System.IO.Path.Combine(all);
+        }
+
+        public void Dispose()
+        {
+            try { if (Directory.Exists(Path)) Directory.Delete(Path, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class MockHttpScope : IDisposable
+    {
+        private readonly Func<HttpMessageHandler>? _prevFactory;
+        private readonly TimeProvider _prevRetryTimeProvider;
+
+        public MockHttpScope(Func<HttpRequestMessage, HttpResponseMessage> responder, bool instantRetries = true)
+            : this(() => new FakeHttpMessageHandler(responder), instantRetries)
+        {
+        }
+
+        public MockHttpScope(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> asyncResponder, bool instantRetries = true)
+            : this(() => new DelegateHttpMessageHandler(asyncResponder), instantRetries)
+        {
+        }
+
+        private MockHttpScope(Func<HttpMessageHandler> factory, bool instantRetries)
+        {
+            _prevFactory = HttpClientHeaderDefaults.TestHttpHandlerFactory;
+            _prevRetryTimeProvider = HttpClientHeaderDefaults.RetryTimeProvider;
+            HttpClientHeaderDefaults.TestHttpHandlerFactory = factory;
+            if (instantRetries)
+                HttpClientHeaderDefaults.RetryTimeProvider = new InstantTimeProvider();
+        }
+
+        public void Dispose()
+        {
+            HttpClientHeaderDefaults.TestHttpHandlerFactory = _prevFactory;
+            HttpClientHeaderDefaults.RetryTimeProvider = _prevRetryTimeProvider;
+        }
+    }
+
+    private static int ReserveLoopbackPort()
+    {
+        using var tcp = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        tcp.Start();
+        return ((System.Net.IPEndPoint)tcp.LocalEndpoint).Port;
+    }
+
+    private static HttpClient CreateLoopbackHttpClient(TimeSpan? timeout = null) =>
+        new(new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+        })
+        {
+            Timeout = timeout ?? TimeSpan.FromSeconds(10)
+        };
+
+    /// <summary>
+    /// Shared headless core service stack for tests, disposing all components in reverse-dependency order.
+    /// </summary>
+    private sealed class TestCoreStack : IDisposable
+    {
+        public ConfigService Config { get; }
+        public BindingsService Bindings { get; }
+        public InputSimulatorService InputSim { get; }
+        public GameEventHub Hub { get; }
+        public EliteFileWatcherService Watcher { get; }
+        public AlertService Alerts { get; }
+        public PiperTtsService Piper { get; }
+        public AlertSpeechService Speech { get; }
+        public SpanshSystemDataService Spansh { get; }
+        public CommunitySyncService Comm { get; }
+        public GalnetService Galnet { get; }
+        public GalaxyStatusService Galaxy { get; }
+        public AiCopilotService Ai { get; }
+
+        public TestCoreStack(
+            ConfigService cfg,
+            bool autoStartWatcher = false,
+            EliteBgsWatchlistService? eliteBgsWatchlist = null,
+            IAiProviderClient? providerClient = null)
+        {
+            Config = cfg;
+            Bindings = new BindingsService(cfg);
+            InputSim = new InputSimulatorService(Bindings, cfg);
+            Hub = new GameEventHub();
+            Watcher = new EliteFileWatcherService(cfg, InputSim, Hub, autoStart: autoStartWatcher);
+            Alerts = new AlertService(cfg, Watcher, Hub);
+            Piper = new PiperTtsService();
+            Speech = new AlertSpeechService(Alerts, cfg, Piper);
+            Spansh = new SpanshSystemDataService(cfg, Watcher);
+            Comm = new CommunitySyncService(cfg, Watcher, Hub);
+            Galnet = new GalnetService();
+            Galaxy = new GalaxyStatusService(autoStart: false);
+            Ai = new AiCopilotService(
+                cfg,
+                Watcher,
+                Bindings,
+                InputSim,
+                Spansh,
+                Comm,
+                Galnet,
+                Galaxy,
+                Speech,
+                Hub,
+                eliteBgsWatchlist: eliteBgsWatchlist,
+                ardentMarket: null,
+                edastroCanonn: null,
+                discord: null,
+                frontierCapi: null,
+                alertService: Alerts,
+                providerClient: providerClient);
+        }
+
+        public WebServerService CreateWebServer(EliteBgsWatchlistService? eliteBgsWatchlist = null) =>
+            new(Config, Watcher, Bindings, InputSim, Alerts, Spansh, Ai, Galaxy, Galnet, eliteBgsWatchlist);
+
+        public void Dispose()
+        {
+            Ai.Dispose();
+            Galaxy.Dispose();
+            Galnet.Dispose();
+            Comm.Dispose();
+            Spansh.Dispose();
+            Speech.Dispose();
+            Alerts.Dispose();
+            Piper.Dispose();
+            Watcher.Dispose();
+            InputSim.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Isolated Kestrel loopback host backed by a <see cref="TestCoreStack"/> for tests that exercise
+    /// server configuration, auth modes, WebSockets, or routes reading server-owned state.
+    /// </summary>
+    private sealed class TestWebServerScope : IDisposable
+    {
+        public TestCoreStack Stack { get; }
+        public WebServerService Server { get; }
+        public HttpClient Http { get; }
+        public int Port { get; }
+        public string BaseUrl { get; }
+
+        private TestWebServerScope(TestCoreStack stack, WebServerService server, int port, TimeSpan timeout)
+        {
+            Stack = stack;
+            Server = server;
+            Port = port;
+            BaseUrl = $"https://127.0.0.1:{port}";
+            Http = CreateLoopbackHttpClient(timeout);
+        }
+
+        public static async Task<TestWebServerScope> StartAsync(
+            ConfigService cfg,
+            string accessMode = "local",
+            Action<WebServerService>? attach = null,
+            bool autoStartWatcher = false,
+            EliteBgsWatchlistService? eliteBgsWatchlist = null,
+            IAiProviderClient? providerClient = null,
+            TimeSpan? httpTimeout = null)
+        {
+            int port = ReserveLoopbackPort();
+            cfg.Current.WebAccessMode = accessMode;
+            cfg.Current.WebServerPort = port;
+
+            var stack = new TestCoreStack(cfg, autoStartWatcher, eliteBgsWatchlist, providerClient);
+            var server = stack.CreateWebServer(eliteBgsWatchlist);
+            attach?.Invoke(server);
+            await server.StartAsync();
+            return new TestWebServerScope(stack, server, port, httpTimeout ?? TimeSpan.FromSeconds(5));
+        }
+
+        public void Dispose()
+        {
+            Http.Dispose();
+            Server.Dispose();
+            Stack.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Lazily initialized warm Kestrel loopback host shared across v0.8.0 feature REST tests whose
+    /// endpoints only read attached feature services, avoiding repeated server boot overhead.
+    /// </summary>
+    private static class SharedRestWebHost
+    {
+        private static TempTestDir? _tempDir;
+        private static TestCoreStack? _stack;
+        private static WebServerService? _server;
+        private static HttpClient? _http;
+        private static string _baseUrl = "";
+
+        public sealed class RestLease : IDisposable
+        {
+            public WebServerService Server { get; }
+            public HttpClient Http { get; }
+            public string BaseUrl { get; }
+
+            public RestLease(WebServerService server, HttpClient http, string baseUrl)
+            {
+                Server = server;
+                Http = http;
+                BaseUrl = baseUrl;
+            }
+
+            public void Dispose() => ResetAttachments(Server);
+        }
+
+        public static async Task<RestLease> LeaseAsync(Action<WebServerService>? attach = null)
+        {
+            if (_server is null || _http is null)
+            {
+                _tempDir = new TempTestDir("shared_rest_host");
+                var cfg = CreateIsolatedConfig(_tempDir.Path);
+                int port = ReserveLoopbackPort();
+                cfg.Current.WebAccessMode = "local";
+                cfg.Current.WebServerPort = port;
+                cfg.Current.EnableAiCopilot = false;
+                cfg.Current.AiSpeakReplies = false;
+
+                _stack = new TestCoreStack(cfg, autoStartWatcher: false);
+                _server = _stack.CreateWebServer();
+                await _server.StartAsync();
+                _http = CreateLoopbackHttpClient(TimeSpan.FromSeconds(5));
+                _baseUrl = $"https://127.0.0.1:{port}";
+            }
+
+            ResetAttachments(_server);
+            attach?.Invoke(_server);
+            return new RestLease(_server, _http, _baseUrl);
+        }
+
+        public static async Task ShutdownAsync()
+        {
+            var server = _server;
+            var http = _http;
+            var stack = _stack;
+            var tempDir = _tempDir;
+
+            _server = null;
+            _http = null;
+            _stack = null;
+            _tempDir = null;
+            _baseUrl = "";
+
+            if (server is not null)
+            {
+                ResetAttachments(server);
+                try { await server.StopAsync(); } catch { }
+                server.Dispose();
+            }
+            http?.Dispose();
+            stack?.Dispose();
+            tempDir?.Dispose();
+        }
+
+        private static void ResetAttachments(WebServerService server)
+        {
+            server.CockpitRadio = null;
+            server.OutfittingComparator = null;
+            server.ShipAutonomy = null;
+            server.RebuyAudit = null;
+            server.CanopyBreach = null;
+            server.GroundCz = null;
+            server.FlightChecklist = null;
+            server.HeadTracking = null;
+            server.BindsLauncher = null;
+            server.SystemHealth = null;
+            server.PlanetaryNav = null;
+            server.RouteFeeder = null;
+            server.CarrierAnalytics = null;
+            server.AntiXenoTactical = null;
+            server.SmugglingAndRareGoods = null;
+            server.CommanderProfiles = null;
+            server.FieldNotes = null;
+            server.GalnetPlayer = null;
+            server.CockpitSoundboard = null;
+            server.SpecializedVision = null;
+            server.PowerplayTactical = null;
+            server.WingSync = null;
+            server.FlightRecorder = null;
+            server.DeclarativePlugins = null;
+            server.TacticalEncounters = null;
+            server.SessionLedger = null;
+            server.RavenColonial = null;
+            server.Galpedia = null;
+            server.SpanshFactionsDump = null;
+            server.CommanderLogbook = null;
+            server.ScreenshotManager = null;
+            server.IsDesktopAiHandsFreeActive = false;
+            server.SetActiveSpanshRoute(null);
         }
     }
 }

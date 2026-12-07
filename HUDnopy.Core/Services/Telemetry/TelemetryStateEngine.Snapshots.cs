@@ -46,9 +46,6 @@ internal sealed partial class TelemetryStateEngine
         _state.SelectedWeapon = !string.IsNullOrWhiteSpace(weaponLoc)
             ? weaponLoc
             : ReadJsonString(root, "SelectedWeapon");
-        _state.HasOnFootTelemetry = _state.Oxygen.HasValue || _state.Health.HasValue ||
-            _state.TemperatureKelvin.HasValue || _state.Gravity.HasValue ||
-            !string.IsNullOrWhiteSpace(_state.SelectedWeapon);
 
         if (root.TryGetProperty("Pips", out var pipsProp) &&
             pipsProp.ValueKind == JsonValueKind.Array &&
@@ -91,7 +88,11 @@ internal sealed partial class TelemetryStateEngine
 
         if (root.TryGetProperty("Cargo", out var cargoProp) &&
             cargoProp.ValueKind == JsonValueKind.Number && cargoProp.TryGetDouble(out double cargoVal) && double.IsFinite(cargoVal))
+        {
             _state.CargoUsed = (int)Math.Round(cargoVal);
+            if (_state.CargoUsed <= 0 && !_inSrvJournal && !_state.InSRV)
+                _state.CargoValueAtRiskCredits = 0;
+        }
 
         if (root.TryGetProperty("LegalState", out var legalProp) && legalProp.ValueKind == JsonValueKind.String)
             _state.LegalState = legalProp.GetString() ?? "Clean";
@@ -159,8 +160,18 @@ internal sealed partial class TelemetryStateEngine
         if (_state.ExobiologyTracker is { SamplesCollected: > 0 and < 3 } tracker &&
             _activeExoSampleCoords.Count > 0 &&
             _state.HasLatLong &&
-            _state.PlanetRadius > 0)
+            _state.PlanetRadius > 0 &&
+            (_lastExoProjCount != _activeExoSampleCoords.Count ||
+             _lastExoProjLat != _state.Latitude ||
+             _lastExoProjLon != _state.Longitude ||
+             _lastExoProjHeading != _state.Heading ||
+             _lastExoProjRadius != _state.PlanetRadius))
         {
+            _lastExoProjCount = _activeExoSampleCoords.Count;
+            _lastExoProjLat = _state.Latitude;
+            _lastExoProjLon = _state.Longitude;
+            _lastExoProjHeading = _state.Heading;
+            _lastExoProjRadius = _state.PlanetRadius;
             var projected = ExobiologyTrackerState.ProjectSamplePoints(
                 _activeExoSampleCoords, _state.Latitude, _state.Longitude, _state.Heading, _state.PlanetRadius);
             double minDist = projected.Count > 0 ? projected[0].DistanceMeters : 0;
@@ -193,14 +204,18 @@ internal sealed partial class TelemetryStateEngine
             return false;
 
         var list = new List<RouteWaypoint>();
+        bool hasFirstValidCoords = false;
         double startX = 0, startY = 0, startZ = 0;
         double prevX = 0, prevY = 0, prevZ = 0;
         int idx = 1;
 
         foreach (var item in routeProp.EnumerateArray())
         {
-            string sys = item.TryGetProperty("StarSystem", out var s) ? (s.GetString() ?? "") : "";
-            string starClass = item.TryGetProperty("StarClass", out var sc) ? (sc.GetString() ?? "") : "";
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            string sys = ReadJsonString(item, "StarSystem");
+            string starClass = ReadJsonString(item, "StarClass");
             bool hasCoords = false;
             double x = 0, y = 0, z = 0;
             if (item.TryGetProperty("StarPos", out var pos) &&
@@ -216,18 +231,26 @@ internal sealed partial class TelemetryStateEngine
                 z = pz;
             }
 
-            if (idx == 1)
+            double distTotal = 0;
+            double distStep = 0;
+            if (hasCoords)
             {
-                startX = prevX = x;
-                startY = prevY = y;
-                startZ = prevZ = z;
+                if (!hasFirstValidCoords)
+                {
+                    hasFirstValidCoords = true;
+                    startX = prevX = x;
+                    startY = prevY = y;
+                    startZ = prevZ = z;
+                }
+                else
+                {
+                    double dxTotal = x - startX, dyTotal = y - startY, dzTotal = z - startZ;
+                    double dxStep = x - prevX, dyStep = y - prevY, dzStep = z - prevZ;
+                    distTotal = Math.Sqrt(dxTotal * dxTotal + dyTotal * dyTotal + dzTotal * dzTotal);
+                    distStep = Math.Sqrt(dxStep * dxStep + dyStep * dyStep + dzStep * dzStep);
+                    prevX = x; prevY = y; prevZ = z;
+                }
             }
-
-            double dxTotal = x - startX, dyTotal = y - startY, dzTotal = z - startZ;
-            double dxStep = x - prevX, dyStep = y - prevY, dzStep = z - prevZ;
-            double distTotal = Math.Sqrt(dxTotal * dxTotal + dyTotal * dyTotal + dzTotal * dzTotal);
-            double distStep = Math.Sqrt(dxStep * dxStep + dyStep * dyStep + dzStep * dzStep);
-            prevX = x; prevY = y; prevZ = z;
 
             list.Add(new RouteWaypoint
             {
@@ -280,9 +303,10 @@ internal sealed partial class TelemetryStateEngine
         }
 
         _state.CargoInventory = list;
+        if (list.Count == 0 && !string.Equals(vessel, "SRV", StringComparison.OrdinalIgnoreCase) && !_inSrvJournal)
+            _state.CargoValueAtRiskCredits = 0;
         _state.LimpetCount = list.Where(static item => item.Name.Equals("drones", StringComparison.OrdinalIgnoreCase)).Sum(static item => item.Count);
         _state.CargoVessel = vessel;
-        _state.CargoTimestamp = ReadJsonTimestamp(root, "timestamp") ?? _timeProvider.GetUtcNow();
         SyncMarketColonisationNeeds(force: true);
         _stateDirty = true;
         return true;
@@ -323,6 +347,7 @@ internal sealed partial class TelemetryStateEngine
         }
 
         _state.Market = snapshot;
+        SyncMarketColonisationNeeds(force: true);
         _stateDirty = true;
         if (emitUpdateEvent)
         {
@@ -580,12 +605,40 @@ internal sealed partial class TelemetryStateEngine
     {
         if (!force &&
             ReferenceEquals(_lastSyncedMarketRef, _state.Market) &&
-            ReferenceEquals(_lastSyncedColonisationRef, _state.Colonisation))
+            ReferenceEquals(_lastSyncedColonisationRef, _state.Colonisation) &&
+            ReferenceEquals(_lastSyncedCarrierCargoRef, _state.CarrierCargo))
         {
             return;
         }
         _lastSyncedMarketRef = _state.Market;
         _lastSyncedColonisationRef = _state.Colonisation;
+        _lastSyncedCarrierCargoRef = _state.CarrierCargo;
+
+        if (_state.Colonisation.Resources.Count == 0)
+        {
+            if (_state.Market.Items.Count == 0)
+                return;
+
+            bool hadStaleNeed = false;
+            foreach (var item in _state.Market.Items)
+            {
+                if (item.ColonisationNeeded != 0)
+                {
+                    hadStaleNeed = true;
+                    break;
+                }
+            }
+            if (!hadStaleNeed)
+                return;
+
+            var cleanMarket = _state.Market.Snapshot();
+            for (int i = 0; i < cleanMarket.Items.Count; i++)
+                cleanMarket.Items[i].ColonisationNeeded = 0;
+            _state.Market = cleanMarket;
+            _lastSyncedMarketRef = cleanMarket;
+            _stateDirty = true;
+            return;
+        }
 
         var shipCargoByKey = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         foreach (var c in _state.CargoInventory)
@@ -672,13 +725,34 @@ internal sealed partial class TelemetryStateEngine
         _stateDirty = true;
     }
 
-    public static string NormalizeCommodityKey(string raw) =>
-        (raw ?? "").Trim()
-            .Replace("$", "", StringComparison.Ordinal)
-            .Replace("_name;", "", StringComparison.OrdinalIgnoreCase)
-            .Replace("_", "", StringComparison.Ordinal)
-            .Replace(" ", "", StringComparison.Ordinal)
-            .ToLowerInvariant();
+    public static string NormalizeCommodityKey(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+
+        ReadOnlySpan<char> span = raw.AsSpan().Trim();
+        int nameIdx = span.IndexOf("_name;", StringComparison.OrdinalIgnoreCase);
+        if (nameIdx < 0 && span.IndexOf('$') < 0 && span.IndexOf('_') < 0 && span.IndexOf(' ') < 0)
+        {
+            return span.Length == raw.Length ? raw.ToLowerInvariant() : span.ToString().ToLowerInvariant();
+        }
+
+        Span<char> buffer = span.Length <= 128 ? stackalloc char[span.Length] : new char[span.Length];
+        int written = 0;
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (i + 6 <= span.Length && span.Slice(i, 6).Equals("_name;", StringComparison.OrdinalIgnoreCase))
+            {
+                i += 5;
+                continue;
+            }
+            char ch = span[i];
+            if (ch is '$' or '_' or ' ')
+                continue;
+            buffer[written++] = char.ToLowerInvariant(ch);
+        }
+        return written == 0 ? "" : new string(buffer[..written]);
+    }
 
     public static bool CommodityMatches(string? a1, string? a2, string? b1, string? b2 = null)
     {

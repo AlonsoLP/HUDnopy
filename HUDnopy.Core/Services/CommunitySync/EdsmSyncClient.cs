@@ -30,6 +30,7 @@ internal sealed class EdsmSyncClient
 {
     private const string EdsmJournalEndpoint = "https://www.edsm.net/api-journal-v1";
     private const string EdsmDiscardEndpoint = "https://www.edsm.net/api-journal-v1/discard";
+    private const string EdsmGetPositionEndpoint = "https://www.edsm.net/api-logs-v1/get-position";
     private const string EdsmSetCommentEndpoint = "https://www.edsm.net/api-logs-v1/set-comment";
     private const string EdsmGetCommentEndpoint = "https://www.edsm.net/api-logs-v1/get-comment";
     private const string EdsmTrafficEndpoint = "https://www.edsm.net/api-system-v1/traffic";
@@ -45,6 +46,7 @@ internal sealed class EdsmSyncClient
 
     private sealed record CachedRouteEdsm(RouteSystemEdsmSummary Summary, DateTimeOffset CachedAtUtc);
     private static readonly TimeSpan RouteCacheTtl = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan ManualSyncCooldown = TimeSpan.FromSeconds(15);
     private const int MaxQueueSize = 250;
     private const int MaxBatchChunkSize = 100;
 
@@ -53,7 +55,7 @@ internal sealed class EdsmSyncClient
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly Func<bool> _isDisposed;
     private readonly Func<CancellationToken> _getLifetimeToken;
-    private readonly Action<string, bool> _reportStatus;
+    private readonly Action<string> _reportStatus;
     private readonly Lock _queueLock = new();
     private readonly Lock _autoSystemLock = new();
     private readonly List<Dictionary<string, object?>> _queue = new();
@@ -64,6 +66,7 @@ internal sealed class EdsmSyncClient
     private int _routeCachePruneLock;
     private int _consecutiveFailures;
     private long _cooldownUntilTicks;
+    private long _lastManualSyncTicks;
     private string _lastAutoSystem = "";
 
     public event Action<EdsmSystemIntel>? SystemIntelUpdated;
@@ -75,7 +78,7 @@ internal sealed class EdsmSyncClient
         EliteFileWatcherService fileWatcher,
         Func<bool> isDisposed,
         Func<CancellationToken> getLifetimeToken,
-        Action<string, bool> reportStatus)
+        Action<string> reportStatus)
     {
         _httpClient = httpClient;
         _configService = configService;
@@ -105,6 +108,25 @@ internal sealed class EdsmSyncClient
             if (string.Equals(_lastAutoSystem, systemName, StringComparison.OrdinalIgnoreCase))
                 _lastAutoSystem = "";
         }
+    }
+
+    public int GetManualSyncCooldownRemainingSeconds() =>
+        HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
+            Interlocked.Read(ref _lastManualSyncTicks),
+            ManualSyncCooldown,
+            Interlocked.Read(ref _cooldownUntilTicks));
+
+    public void MarkManualSyncAttempt() =>
+        Interlocked.Exchange(ref _lastManualSyncTicks, DateTimeOffset.UtcNow.UtcTicks);
+
+    public void ResetForCommanderSwitch()
+    {
+        lock (_queueLock)
+            _queue.Clear();
+        lock (_autoSystemLock)
+            _lastAutoSystem = "";
+        Interlocked.Exchange(ref _consecutiveFailures, 0);
+        Interlocked.Exchange(ref _lastManualSyncTicks, 0);
     }
 
     public void EnqueueEvent(GameJournalEvent gameEvent, ShipState state)
@@ -152,13 +174,6 @@ internal sealed class EdsmSyncClient
             _queue.Clear();
         }
 
-        await EnsureDiscardListLoadedAsync(ct).ConfigureAwait(false);
-
-        var discardSet = _discardEvents;
-        batch.RemoveAll(ev => ev.TryGetValue("event", out object? evObj) && evObj is string evName && discardSet.Contains(evName));
-        if (batch.Count == 0)
-            return null;
-
         string apiKey = cfg.EdsmApiKey.Trim();
         int totalUploaded = 0;
         bool anySystemCreated = false;
@@ -166,6 +181,13 @@ internal sealed class EdsmSyncClient
 
         try
         {
+            await EnsureDiscardListLoadedAsync(ct).ConfigureAwait(false);
+
+            var discardSet = _discardEvents;
+            batch.RemoveAll(ev => ev.TryGetValue("event", out object? evObj) && evObj is string evName && discardSet.Contains(evName));
+            if (batch.Count == 0)
+                return null;
+
             foreach (var chunk in batch.Chunk(MaxBatchChunkSize))
             {
                 ct.ThrowIfCancellationRequested();
@@ -235,8 +257,7 @@ internal sealed class EdsmSyncClient
             _reportStatus(
                 anySystemCreated
                     ? $"EDSM OK ({totalUploaded} ev · ¡Nuevo sistema! · {DateTime.Now:HH:mm:ss})"
-                    : $"EDSM OK ({totalUploaded} ev · {DateTime.Now:HH:mm:ss})",
-                true);
+                    : $"EDSM OK ({totalUploaded} ev · {DateTime.Now:HH:mm:ss})");
             return anySystemCreated ? $"EDSM OK ({totalUploaded} ev · Nuevo sistema)" : $"EDSM OK ({totalUploaded} ev)";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -260,9 +281,87 @@ internal sealed class EdsmSyncClient
         }
     }
 
-    public async Task<bool> SetSystemCommentAsync(string systemName, string comment, CancellationToken ct = default)
+    public async Task<(bool Success, string Summary)> VerifyPositionOrSystemAsync(AppConfig cfg, ShipState state, CancellationToken ct)
     {
         if (_isDisposed())
+            return (false, "EDSM disposed.");
+        if (!cfg.EnableEdsmSync)
+            return (false, "EDSM desactivado.");
+        if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return (false, "EDSM: en espera por límite de peticiones.");
+
+        if (!string.IsNullOrWhiteSpace(cfg.EdsmApiKey))
+        {
+            string cmdr = CommunitySyncHelpers.CleanCommanderName(cfg.EdsmCommanderName, state.CommanderName);
+            if (string.IsNullOrWhiteSpace(cmdr))
+                return (false, "EDSM: CMDR no detectado aún en el Journal.");
+
+            MarkManualSyncAttempt();
+            try
+            {
+                using var form = new FormUrlEncodedContent(new[]
+                {
+                    new KeyValuePair<string, string>("commanderName", cmdr),
+                    new KeyValuePair<string, string>("apiKey", cfg.EdsmApiKey.Trim())
+                });
+                using var resp = await _httpClient.PostHeadersReadAsync(EdsmGetPositionEndpoint, form, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                        CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
+                    return (false, $"EDSM HTTP {(int)resp.StatusCode}");
+                }
+
+                using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 256 * 1024, ct).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                    return (false, "EDSM: respuesta inválida.");
+
+                int msgNum = GetInt(doc.RootElement, "msgnum") ?? 0;
+                if (msgNum == 100)
+                {
+                    Interlocked.Exchange(ref _consecutiveFailures, 0);
+                    string? sys = GetStr(doc.RootElement, "system");
+                    string okSummary = string.IsNullOrWhiteSpace(sys) ? "EDSM OK" : $"EDSM OK ({sys})";
+                    _reportStatus($"{okSummary} · {DateTime.Now:HH:mm:ss}");
+                    return (true, okSummary);
+                }
+
+                string errMsg = GetStr(doc.RootElement, "msg") ?? $"msgnum {msgNum}";
+                return (false, $"EDSM: {errMsg}");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                ApplyBackoffCooldown();
+                return (false, $"EDSM: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"EDSM: {ex.Message}");
+            }
+        }
+
+        if (HttpClientHeaderDefaults.IsValidSystemName(state.CurrentSystem))
+        {
+            MarkManualSyncAttempt();
+            var disc = await FetchDiscoveryAndFactionsAsync(state.CurrentSystem, ct).ConfigureAwait(false);
+            if (disc is not null)
+            {
+                string okSummary = $"EDSM OK ({state.CurrentSystem})";
+                _reportStatus($"{okSummary} · {DateTime.Now:HH:mm:ss}");
+                return (true, okSummary);
+            }
+        }
+
+        return (false, "EDSM: falta API Key (modo solo lectura).");
+    }
+
+    public async Task<bool> SetSystemCommentAsync(string systemName, string comment, CancellationToken ct = default)
+    {
+        if (_isDisposed() || Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
             return false;
 
         var cfg = _configService.Current;
@@ -295,7 +394,7 @@ internal sealed class EdsmSyncClient
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 256 * 1024, linkedCts.Token).ConfigureAwait(false);
             if (doc.RootElement.ValueKind == JsonValueKind.Object && (GetInt(doc.RootElement, "msgnum") ?? 0) == 100)
             {
-                _reportStatus($"EDSM nota sincronizada ({cleanSys})", true);
+                _reportStatus($"EDSM nota sincronizada ({cleanSys})");
                 return true;
             }
         }
@@ -362,6 +461,11 @@ internal sealed class EdsmSyncClient
                 CommunitySyncHelpers.ApplyRetryAfterCooldown(tResp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
             if (CommunitySyncHelpers.IsRetryableHttpStatus(dResp.StatusCode))
                 CommunitySyncHelpers.ApplyRetryAfterCooldown(dResp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
+            if (cResp is not null && CommunitySyncHelpers.IsRetryableHttpStatus(cResp.StatusCode))
+                CommunitySyncHelpers.ApplyRetryAfterCooldown(cResp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
+
+            if (!tResp.IsSuccessStatusCode && !dResp.IsSuccessStatusCode && cResp is not { IsSuccessStatusCode: true })
+                return null;
 
             if (tResp.IsSuccessStatusCode)
             {
@@ -393,9 +497,11 @@ internal sealed class EdsmSyncClient
                 remoteComment = GetStr(doc.RootElement, "comment") ?? "";
             }
 
-            var intel = new EdsmSystemIntel(systemName, trafficDay, trafficWeek, deathsDay, deathsWeek, remoteComment);
-            if (!_isDisposed())
-                SystemIntelUpdated?.Invoke(intel);
+            if (_isDisposed() || !_configService.Current.EnableEdsmSync)
+                return null;
+
+            var intel = new EdsmSystemIntel(cleanSys, trafficDay, trafficWeek, deathsDay, deathsWeek, remoteComment);
+            SystemIntelUpdated?.Invoke(intel);
             return intel;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -546,9 +652,12 @@ internal sealed class EdsmSyncClient
                 }
             }
 
+            if (_isDisposed() || !_configService.Current.EnableEdsmSync)
+                return null;
+
             var intel = new EdsmSystemDiscoveryIntel
             {
-                SystemName = systemName,
+                SystemName = cleanSys,
                 IsKnownInEdsm = isKnown,
                 KnownBodiesCount = knownBodies,
                 EstimatedScanValue = estValue,
@@ -559,17 +668,18 @@ internal sealed class EdsmSyncClient
 
             _fileWatcher.ApplyCapiEnrichment(state =>
             {
-                if (string.Equals(state.CurrentSystem, systemName, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(state.CurrentSystem, cleanSys, StringComparison.OrdinalIgnoreCase))
                 {
                     state.EdsmDiscoveryIntel = intel;
                     if (state.SystemFactions.Count == 0 && intel.Factions.Count > 0)
                         state.SystemFactions = intel.Factions.Select(static f => f.Snapshot()).ToList();
                 }
             });
-            if (edsmBodies.Count > 0)
-                _fileWatcher.SyncEdsmSystemBodies(systemName, _fileWatcher.State.SystemAddress, edsmBodies);
+            var currentState = _fileWatcher.State;
+            if (edsmBodies.Count > 0 && string.Equals(currentState.CurrentSystem, cleanSys, StringComparison.OrdinalIgnoreCase))
+                _fileWatcher.SyncEdsmSystemBodies(cleanSys, currentState.SystemAddress, edsmBodies);
 
-            if (!_isDisposed())
+            if (!_isDisposed() && _configService.Current.EnableEdsmSync)
                 DiscoveryUpdated?.Invoke(intel);
             return intel;
         }
@@ -731,7 +841,8 @@ internal sealed class EdsmSyncClient
                 stationCount,
                 string.Join(", ", topStations),
                 string.Join(", ", notables.Take(4)));
-            _routeCache[key] = new CachedRouteEdsm(summary, now);
+            if (sResp.IsSuccessStatusCode && bResp.IsSuccessStatusCode && stResp.IsSuccessStatusCode)
+                _routeCache[key] = new CachedRouteEdsm(summary, now);
             return summary;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -750,6 +861,8 @@ internal sealed class EdsmSyncClient
             return "CommunitySync disposed.";
         if (!_configService.Current.EnableEdsmSync)
             return "EDSM integration is disabled in Settings -> Integrations.";
+        if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return "EDSM is temporarily cooling down due to rate limits.";
 
         string sys = (string.IsNullOrWhiteSpace(systemName) ? _fileWatcher.State.CurrentSystem : systemName).Trim();
         if (!HttpClientHeaderDefaults.IsValidSystemName(sys))
@@ -816,6 +929,8 @@ internal sealed class EdsmSyncClient
             return "CommunitySync disposed.";
         if (!_configService.Current.EnableEdsmSync)
             return "EDSM integration is disabled in Settings -> Integrations.";
+        if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return "EDSM is temporarily cooling down due to rate limits.";
 
         string[] parts = (param ?? "").Split(['|', ':'], 2, StringSplitOptions.TrimEntries);
         string sys = (parts.Length >= 1 && !string.IsNullOrWhiteSpace(parts[0]) ? parts[0] : _fileWatcher.State.CurrentSystem).Trim();
@@ -930,6 +1045,8 @@ internal sealed class EdsmSyncClient
             return "CommunitySync disposed.";
         if (!_configService.Current.EnableEdsmSync)
             return "EDSM integration is disabled in Settings -> Integrations.";
+        if (Interlocked.Read(ref _cooldownUntilTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            return "EDSM is temporarily cooling down due to rate limits.";
         string cleanSys = (systemName ?? "").Trim();
         if (!HttpClientHeaderDefaults.IsValidSystemName(cleanSys))
             return "Nombre de sistema vacío.";
@@ -945,17 +1062,17 @@ internal sealed class EdsmSyncClient
             if (!resp.IsSuccessStatusCode)
                 return $"EDSM devolvió HTTP {(int)resp.StatusCode} para {cleanSys}.";
 
-            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 1024 * 1024, linkedCts.Token).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(body) || body.Trim() is "{}" or "[]")
+            using var doc = await HttpClientHeaderDefaults.TryReadBoundedJsonAsync(resp.Content, 1024 * 1024, linkedCts.Token).ConfigureAwait(false);
+            if (doc is null ||
+                doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("name", out var np) ||
+                np.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(np.GetString()))
+            {
                 return $"Sistema '{cleanSys}' no encontrado en EDSM.";
-
-            using var doc = JsonDocument.Parse(body);
+            }
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return $"Sistema '{cleanSys}' no encontrado en EDSM.";
-            string name = root.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String
-                ? np.GetString() ?? cleanSys
-                : cleanSys;
+            string name = np.GetString() ?? cleanSys;
 
             string distText = "";
             if (root.TryGetProperty("coords", out var c) && c.ValueKind == JsonValueKind.Object &&
@@ -1019,7 +1136,7 @@ internal sealed class EdsmSyncClient
     {
         int failures = Interlocked.Increment(ref _consecutiveFailures);
         int delaySeconds = Math.Min(120, 5 << Math.Min(failures - 1, 4));
-        Interlocked.Exchange(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(delaySeconds).UtcTicks);
+        CommunitySyncHelpers.ExtendCooldownUntil(ref _cooldownUntilTicks, DateTimeOffset.UtcNow.AddSeconds(delaySeconds).UtcTicks);
     }
 
     private async Task EnsureDiscardListLoadedAsync(CancellationToken ct)
@@ -1029,10 +1146,12 @@ internal sealed class EdsmSyncClient
         try
         {
             using var resp = await _httpClient.GetAsync(EdsmDiscardEndpoint, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (CommunitySyncHelpers.IsRetryableHttpStatus(resp.StatusCode))
+                CommunitySyncHelpers.ApplyRetryAfterCooldown(resp, ref _cooldownUntilTicks, TimeSpan.FromSeconds(30));
             if (!resp.IsSuccessStatusCode)
                 return;
-            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 1024 * 1024, ct).ConfigureAwait(false);
-            var list = JsonSerializer.Deserialize<List<string>>(body);
+            var list = await HttpClientHeaderDefaults.ReadBoundedDeserializeAsync<List<string>>(
+                resp.Content, 1024 * 1024, JsonSerializerOptions.Default, ct).ConfigureAwait(false);
             if (list is { Count: > 0 })
             {
                 _discardEvents = list.Where(static s => !string.IsNullOrWhiteSpace(s))

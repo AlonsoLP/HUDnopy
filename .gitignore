@@ -13,6 +13,11 @@ installer/Output/
 *.log
 *.tmp
 *.part
+*.bak
+*.trx
+*.nupkg
+*.snupkg
+coverage.cobertura.xml
 
 # Local runtime configuration, secrets, caches, and user certificates
 config.json
@@ -23,14 +28,29 @@ frontier_capi.dat
 *.pfx
 *.pem
 *.key
+*.hudnopy-profile.zip
 unhandled_events.jsonl
 galpedia_cache.json
+route-feeder.json
+rare-goods.json
+field-notes.json
+bgs-history.json
+logbook-entries.json
+pioneer-finds.json
+flight-checklists.json
 Spansh/
 logs/
 HUDnopy-Support-*.zip
 Piper/
 piper/
 whisper/
+Commanders/
+BindsVault/
+Logbook/
+FieldNotes/
+Vision/
+Replays/
+Plugins/
 
 # OS metadata
 Thumbs.db

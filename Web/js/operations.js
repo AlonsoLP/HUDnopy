@@ -4,25 +4,14 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Spansh, Ardent, EDSM, EDAstro, BGS, Galpedia, journal history/export, wishlist, and health overlays.
+// Description: Spansh, Ardent, EDSM, EDAstro, BGS, Galpedia, journal history/export, wishlist, boxel, route feeder, and overlays.
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { formatCount, formatText, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
+import { copyWebQuickText, formatCount, formatText, parseCsvRow, postWebJson, renderTableRows, runWebTableQuery, safeCsvCell, safeHttpsUrl, safeReadJson, showToast, switchTab, updateSectionTabs } from './utils.js';
+import { confirmTwoTapReset } from './ops-tactical.js';
 
 const _opsInFlight = new Set();
-
-function confirmTwoTapReset(key, promptText) {
-  const now = Date.now();
-  const until = state.webResetConfirmPending.get(key) || 0;
-  if (until > now) {
-    state.webResetConfirmPending.delete(key);
-    return true;
-  }
-  state.webResetConfirmPending.set(key, now + 2500);
-  showToast(`⚠ ${promptText || (state.deckTranslations?.tapAgainConfirm || 'Tap again to confirm')}`);
-  return false;
-}
 
 export function initOperationsListeners() {
   document.addEventListener('keydown', e => {
@@ -374,8 +363,12 @@ export function importWebSpanshCsv(input) {
     const lines = String(reader.result || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const tbody = document.getElementById('webSpanshRouteTableBody');
     const status = document.getElementById('webSpanshRouteStatus');
+    if (lines.length < 2) showToast('⚠ CSV is empty or has no data rows');
+    const rawCsv = String(reader.result || '');
+    if (rawCsv.trim()) {
+      postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' }).catch(() => { });
+    }
     if (!tbody || lines.length < 2) {
-      if (lines.length < 2) showToast('⚠ CSV is empty or has no data rows');
       return;
     }
     const rows = [];
@@ -403,6 +396,48 @@ export function importWebSpanshCsv(input) {
   };
   reader.readAsText(file);
   input.value = '';
+}
+
+export function toggleWebRoutePastePanel() {
+  const panel = document.getElementById('webRoutePastePanel');
+  if (!panel) return;
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) document.getElementById('webRoutePasteInput')?.focus();
+}
+
+export async function importWebPastedRoute() {
+  const ta = document.getElementById('webRoutePasteInput');
+  const raw = (ta?.value || '').trim();
+  if (!raw) {
+    showToast('⚠ Paste a route list or CSV first');
+    return;
+  }
+  try {
+    const res = await postWebJson('/api/route-feeder/import', { text: raw, sourceName: 'Web Paste' });
+    if (res?.ok) {
+      const panel = document.getElementById('webRoutePastePanel');
+      if (panel) panel.hidden = true;
+      showToast(`✓ ${res.message || 'Route loaded'}`);
+    } else {
+      showToast(`⚠ ${res?.message || 'No valid systems found'}`);
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
+}
+
+export async function routeFeederWebAction(action, extra = {}) {
+  try {
+    const res = await postWebJson('/api/route-feeder/action', { action, ...extra });
+    const sys = res?.copiedSystem || res?.routeFeeder?.nextSystemName || '';
+    if (action === 'copy' && sys) {
+      copyWebQuickText(sys);
+    } else if (action === 'clear') {
+      showToast('✓ Route cleared');
+    }
+  } catch (err) {
+    showToast(`⚠ ${String(err)}`);
+  }
 }
 
 export async function resetWebSessionStats() {
@@ -538,103 +573,6 @@ export async function analyzeWebExpedition() {
   }
 }
 
-export async function resetWebCombatSession() {
-  if (!confirmTwoTapReset('combat', state.dashboardTranslations?.sessionResetConfirm)) return;
-  try {
-    const resp = await fetch('/api/combat/reset', { method: 'POST' });
-    if (resp.status === 401) { location.replace('/login'); return; }
-    if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
-    showToast(state.inputTranslations?.webCombatReset || 'Combat session reset');
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
-export async function resetWebMiningSession() {
-  if (!confirmTwoTapReset('mining', state.dashboardTranslations?.sessionResetConfirm)) return;
-  try {
-    const resp = await fetch('/api/mining/reset', { method: 'POST' });
-    if (resp.status === 401) { location.replace('/login'); return; }
-    if (!resp.ok) { showToast(`⚠ HTTP ${resp.status}`); return; }
-    showToast(state.inputTranslations?.webMiningReset || 'Mining session reset');
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
-export async function saveWebMiningFilter() {
-  const targets = document.getElementById('webMiningTargets')?.value || '';
-  const cores = document.getElementById('webMiningTargetCores')?.value || '';
-  const parsedMin = parseInt(document.getElementById('webMiningMinPercent')?.value ?? '25', 10);
-  const minPercent = Number.isFinite(parsedMin) ? Math.max(1, Math.min(100, parsedMin)) : 25;
-  try {
-    const res = await postWebJson('/api/mining/filter', { targets, minPercent, cores });
-    if (res && res.success !== false)
-      showToast(state.inputTranslations?.webMiningFilterApplied || 'Mining filter applied');
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
-export async function applyWebPipPreset(preset) {
-  if (!preset) return;
-  try {
-    const data = await postWebJson('/api/pips/preset', { preset });
-    showToast(`${data?.success ? '⚡' : '⚠'} PIP: ${preset}`);
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
-export async function saveWebWatchlistTag() {
-  const pilotName = (document.getElementById('webWatchlistPilot')?.value || '').trim();
-  if (!pilotName) return;
-  const tag = document.getElementById('webWatchlistTag')?.value || '';
-  const notes = (document.getElementById('webWatchlistNotes')?.value || '').trim();
-  try {
-    const data = await postWebJson('/api/tactical/watchlist', { pilotName, tag, notes });
-    if (data?.success) showToast(`🏷 ${pilotName} [${tag || 'cleared'}]`);
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
-export function exportWebEncountersCsv() {
-  window.open('/api/tactical/encounters/export', '_blank', 'noopener');
-}
-
-export async function archiveWebSessionLedger() {
-  try {
-    const data = await postWebJson('/api/session/ledger/archive', {});
-    showToast(data?.archived ? '💾 Session archived' : '🔄 Session reset');
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
-export function exportWebSessionLedgerCsv() {
-  window.open('/api/session/ledger/export?format=csv', '_blank', 'noopener');
-}
-
-export async function toggleWebFlightRecording() {
-  try {
-    const data = await postWebJson('/api/recorder/record/toggle', {});
-    if (data?.message) showToast(`${data.success ? '⏺' : '⚠'} ${data.message}`);
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
-export async function controlWebFlightReplay(action, speed) {
-  try {
-    const body = speed !== undefined ? { action, speed: Number(speed) } : { action };
-    const data = await postWebJson('/api/recorder/replay/control', body);
-    if (data?.status?.statusText) showToast(data.status.statusText);
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  }
-}
-
 export async function updateWebWishlist(action) {
   const mySeq = ++state.webWishlistUpdateSeq;
   const bpId = document.getElementById('webEngineeringBlueprint')?.value || '';
@@ -671,14 +609,22 @@ export function renderWebShipLockerFilter() {
   const items = Array.isArray(state.lastUnifiedOnFoot) ? state.lastUnifiedOnFoot : [];
   const q = (document.getElementById('webShipLockerSearch')?.value || '').trim().toLowerCase();
   const loc = document.getElementById('webOnFootLocationFilter')?.value || 'all';
+  const bart = document.getElementById('webOnFootBartenderFilter')?.value || 'all';
   let filtered = items;
   if (loc === 'backpack') filtered = filtered.filter(i => (i.BackpackCount || 0) > 0);
   else if (loc === 'locker') filtered = filtered.filter(i => (i.ShipLockerCount || 0) > 0);
-  if (q) filtered = filtered.filter(i => `${i.DisplayName || ''} ${i.Type || ''}`.toLowerCase().includes(q));
+  if (bart !== 'all') {
+    filtered = filtered.filter(i => (i.BartenderCategory || i.bartenderCategory || 'engineering') === bart);
+  }
+  if (q) {
+    filtered = filtered.filter(i => `${i.DisplayName || ''} ${i.Type || ''} ${i.BartenderReason || ''}`.toLowerCase().includes(q));
+  }
   renderTableRows('backpackTableBody', filtered, [
     i => i.DisplayName || i.Name,
     i => i.BackpackDisplay || '—',
     i => i.ShipLockerDisplay || '—',
+    i => i.BartenderBadge || i.bartenderBadge || '⚙ ENG',
+    i => i.BartenderReason || i.bartenderReason || '—',
     i => i.Type || '—',
     i => i.TotalDisplay || '0',
     i => i.LocationSummary || '—',
@@ -750,186 +696,6 @@ export async function searchWebSpanshFactions() {
       return formatText(fl.spanshFactionSearchCount || '{0} factions found', count);
     }
   );
-}
-
-// =========================================================================
-// Commander Logbook & Timed Macros (v0.8.0)
-// =========================================================================
-
-function getSelectedWebLogbookEntry() {
-  const entries = Array.isArray(state.lastPayload?.logbookEntries) ? state.lastPayload.logbookEntries : [];
-  if (entries.length === 0) return null;
-  const sel = document.getElementById('webLogbookEntrySelect');
-  const id = sel?.value || '';
-  return entries.find(e => (e.id ?? e.Id) === id) || entries[0];
-}
-
-export function onWebLogbookEntrySelected() {
-  const entry = getSelectedWebLogbookEntry();
-  const preview = document.getElementById('webLogbookPreview');
-  if (preview) preview.value = entry ? (entry.markdown ?? entry.Markdown ?? '') : '';
-}
-
-export async function generateWebLogbook(useAi) {
-  if (_opsInFlight.has('logbookGen')) return;
-  _opsInFlight.add('logbookGen');
-  const btn0 = document.getElementById('btnWebLogbookGenZero');
-  const btnAi = document.getElementById('btnWebLogbookGenAi');
-  const statusEl = document.getElementById('webLogbookStatus');
-  if (btn0) btn0.disabled = true;
-  if (btnAi) btnAi.disabled = true;
-  try {
-    const scope = document.getElementById('webLogbookScopeSelect')?.value || 'session';
-    const res = await postWebJson('/api/logbook/generate', { scope, useAi: !!useAi });
-    const data = await safeReadJson(res);
-    if (statusEl) {
-      statusEl.textContent = data?.message || (res.ok ? 'OK' : `HTTP ${res.status}`);
-    }
-    if (res.ok && data?.success && data.entry) {
-      showToast(`✓ ${data.entry.title || 'Logbook'}`);
-      const preview = document.getElementById('webLogbookPreview');
-      if (preview) preview.value = data.entry.markdown || '';
-    } else if (data?.message) {
-      showToast(`⚠ ${data.message}`);
-    }
-  } catch (err) {
-    if (statusEl) statusEl.textContent = `⚠ ${err?.message || err}`;
-  } finally {
-    _opsInFlight.delete('logbookGen');
-    if (btn0) btn0.disabled = false;
-    if (btnAi) btnAi.disabled = false;
-  }
-}
-
-export async function copyWebLogbookFormat(kind) {
-  const entry = getSelectedWebLogbookEntry();
-  if (!entry) return;
-  const text = kind === 'inara' ? (entry.inaraBbCode ?? entry.InaraBbCode ?? '') : (entry.markdown ?? entry.Markdown ?? '');
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(kind === 'inara' ? '✓ Inara BBCode copied' : '✓ Markdown copied');
-  } catch {
-    showToast('⚠ Clipboard blocked');
-  }
-}
-
-export function downloadWebLogbookMarkdown() {
-  const entry = getSelectedWebLogbookEntry();
-  const md = entry ? (entry.markdown ?? entry.Markdown ?? '') : '';
-  if (!entry || !md) return;
-  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `HUDnopy_Logbook_${entry.scope ?? entry.Scope ?? 'session'}_${(entry.createdUtc ?? entry.CreatedUtc ?? '').slice(0, 10) || 'entry'}.md`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export async function deleteWebLogbookEntry() {
-  const entry = getSelectedWebLogbookEntry();
-  if (!entry) return;
-  try {
-    const res = await postWebJson('/api/logbook/delete', { id: entry.id ?? entry.Id });
-    if (res.ok) showToast('🗑 Logbook entry removed');
-  } catch { /* ignore */ }
-}
-
-export async function runWebTimedMacroSteps(steps) {
-  if (!steps) return;
-  const cmd = steps.includes(',') && !steps.startsWith('Seq:') && !steps.startsWith('Macro:')
-    ? `Seq:${steps}`
-    : steps;
-  try {
-    const res = await fetch(`/api/command/${encodeURIComponent(cmd)}`, { method: 'POST', credentials: 'same-origin' });
-    const data = await safeReadJson(res);
-    showToast(data?.message ? (data.success ? `✓ ${data.message}` : `⚠ ${data.message}`) : 'OK');
-  } catch (err) {
-    showToast(`⚠ ${err?.message || err}`);
-  }
-}
-
-export async function cancelWebTimedMacro() {
-  try {
-    const res = await postWebJson('/api/macro/cancel', {});
-    if (res.ok) showToast('⏹ Macro stopped');
-  } catch { /* ignore */ }
-}
-
-export function appendWebMacroStep(token) {
-  const input = document.getElementById('webMacroStepsInput');
-  if (!input || !token) return;
-  const cur = input.value.trim();
-  input.value = cur ? `${cur}, ${token}` : token;
-}
-
-export function addWebMacroSelectedAction() {
-  const action = document.getElementById('webMacroActionSelect')?.value || '';
-  if (!action) return;
-  const repeat = document.getElementById('webMacroRepeatSelect')?.value || '1';
-  appendWebMacroStep(['2', '3', '4'].includes(repeat) ? `${action}*${repeat}` : action);
-}
-
-export function addWebMacroSelectedDelay() {
-  const ms = document.getElementById('webMacroDelaySelect')?.value || '1000';
-  appendWebMacroStep(`DELAY:${ms}`);
-}
-
-export function loadWebMacroPreset() {
-  const preset = document.getElementById('webMacroPresetSelect')?.value || 'Macro:TakeoffSequence';
-  const input = document.getElementById('webMacroStepsInput');
-  if (!input) return;
-  const map = {
-    'Macro:TakeoffSequence': 'LandingGearToggle, DELAY:2000, ResetPowerDistribution, IncreaseEnginesPower*4, UseBoostJuice',
-    'Macro:LandingPrep': 'SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle',
-    'Macro:ExplorationFss': 'SetSpeedZero, DELAY:200, PlayerHUDModeToggle, DELAY:150, ExplorationFSSEnter',
-    'Macro:CombatPosture': 'ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseWeaponsPower*2, DeployHardpointToggle',
-    'Macro:EscapePosture': 'ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseEnginesPower*2, UseBoostJuice',
-    'Macro:SilentEscape': 'ToggleButtonUpInput, DeployHeatSink, UseBoostJuice'
-  };
-  input.value = map[preset] || preset;
-}
-
-export async function saveWebTimedMacro() {
-  const triggerPhrase = (document.getElementById('webMacroTriggerInput')?.value || '').trim();
-  const steps = (document.getElementById('webMacroStepsInput')?.value || '').trim();
-  const spokenConfirmation = (document.getElementById('webMacroConfirmInput')?.value || '').trim();
-  if (!triggerPhrase || !steps) {
-    showToast('⚠ Trigger & steps required');
-    return;
-  }
-  try {
-    const res = await postWebJson('/api/voice-macros', { action: 'add', triggerPhrase, steps, spokenConfirmation });
-    const data = await safeReadJson(res);
-    if (res.ok && data?.success) {
-      document.getElementById('webMacroTriggerInput').value = '';
-      document.getElementById('webMacroStepsInput').value = '';
-      document.getElementById('webMacroConfirmInput').value = '';
-      showToast(`✓ ${state.operationsTranslations?.webMacroSavedMsg || 'Saved'}`);
-    } else {
-      showToast(`⚠ ${data?.message || `HTTP ${res.status}`}`);
-    }
-  } catch (err) {
-    showToast(`⚠ ${err?.message || err}`);
-  }
-}
-
-export async function deleteWebTimedMacro(index) {
-  try {
-    const res = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) });
-    const data = await safeReadJson(res);
-    showToast(res.ok ? '🗑 Macro removed' : `⚠ ${data?.message || res.status}`);
-  } catch { /* ignore */ }
-}
-
-export async function resetWebTimedMacros() {
-  try {
-    const res = await postWebJson('/api/voice-macros', { action: 'reset' });
-    if (res.ok) showToast('↺ Macros reset');
-  } catch { /* ignore */ }
 }
 
 export async function planWebShoppingTrip(loadRoute = false) {
@@ -1034,5 +800,4 @@ export async function checkWebBoxelSpansh() {
     if (btn) btn.disabled = false;
   }
 }
-
 

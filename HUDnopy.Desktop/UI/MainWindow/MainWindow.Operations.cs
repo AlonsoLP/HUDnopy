@@ -1,0 +1,1500 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        UI/MainWindow/MainWindow.Operations.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: UI binding and operations for cargo, materials, engineers, mining, combat, surface navigation, and missions.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using System.Windows.Documents;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using HUDnopy.Models;
+using HUDnopy.Services;
+using HUDnopy.UI.Controls;
+using WpfBinding = System.Windows.Data.Binding;
+using WpfControl = System.Windows.Controls.Control;
+using HUDnopy.Localization;
+
+namespace HUDnopy;
+
+/// <summary>
+/// UI binding and operations for cargo, materials, engineers, mining, combat, surface navigation, and missions.
+/// </summary>
+public partial class MainWindow
+{
+    private void RefreshBindingsUi()
+    {
+        UpdateBindingsProfileInfo();
+        if (NavControls.IsChecked == true)
+            BuildBindingCategoryNavigation();
+        else
+            FilterBindingsDeck();
+    }
+
+    private void FilterBindingsDeck()
+    {
+        RenderResolvedDesktopDeck();
+    }
+
+    internal async void ChkHideUnassignedBindings_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Hide Unassigned Bindings", async () =>
+        {
+            if (_settingsView is not { } sv)
+                return;
+
+            _configService.Current.HideUnassignedBindings = sv.ChkHideUnassignedBindings.IsChecked == true;
+            if (NavControls.IsChecked == true)
+                BuildBindingCategoryNavigation();
+            else
+                FilterBindingsDeck();
+            TrySaveConfig("Hide Unassigned Bindings");
+            await _webServer.BroadcastStateAsync();
+        });
+
+
+    private List<BackpackItem>? _lastBackpackSource;
+    private List<BackpackItem>? _lastShipLockerSource;
+    private string _lastShipLockerQuery = "";
+    private string _lastOnFootFilter = "all";
+    private string _lastBartenderFilter = "all";
+    private int _lastBartenderWishlistCount = -1;
+    private string _lastShipLockerLang = "";
+
+    private void UpdateShipLockerUi(ShipState s)
+    {
+        if (ViewInventory.GridBackpack is null || ViewInventory.TxtShipLockerStatus is null)
+            return;
+
+        string query = ViewInventory.TxtShipLockerSearch?.Text.Trim() ?? "";
+        string locFilter = (ViewInventory.CmbOnFootLocationFilter?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "all";
+        string bartFilter = (ViewInventory.CmbOnFootBartenderFilter?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "all";
+        var missingWishlist = EngineeringWishlistService
+            .Evaluate(_configService.Current.EngineeringWishlistBlueprints, s)
+            .Where(static r => r.Missing > 0)
+            .Select(static r => r.MaterialName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (ReferenceEquals(_lastBackpackSource, s.BackpackInventory) &&
+            ReferenceEquals(_lastShipLockerSource, s.ShipLockerInventory) &&
+            string.Equals(_lastShipLockerQuery, query, StringComparison.Ordinal) &&
+            string.Equals(_lastOnFootFilter, locFilter, StringComparison.Ordinal) &&
+            string.Equals(_lastBartenderFilter, bartFilter, StringComparison.Ordinal) &&
+            _lastBartenderWishlistCount == missingWishlist.Count &&
+            string.Equals(_lastShipLockerLang, _uiLanguage, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastBackpackSource = s.BackpackInventory;
+        _lastShipLockerSource = s.ShipLockerInventory;
+        _lastShipLockerQuery = query;
+        _lastOnFootFilter = locFilter;
+        _lastBartenderFilter = bartFilter;
+        _lastBartenderWishlistCount = missingWishlist.Count;
+        _lastShipLockerLang = _uiLanguage;
+
+        var text = OperationsTranslations.ForLanguage(_uiLanguage);
+        var unified = UnifiedDataMerger.BuildUnifiedOnFootInventory(s.BackpackInventory, s.ShipLockerInventory, locFilter, missingWishlist);
+        if (!string.Equals(bartFilter, "all", StringComparison.OrdinalIgnoreCase))
+            unified = unified.Where(i => string.Equals(i.BartenderCategory, bartFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var items = string.IsNullOrEmpty(query)
+            ? unified
+            : unified.Where(item =>
+                item.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                item.Type.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                item.BartenderReason.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToList();
+
+        ViewInventory.GridBackpack.ItemsSource = items;
+        ViewInventory.TxtShipLockerStatus.Text = s.ShipLockerInventory.Count == 0
+            ? text["shipLockerWaiting"]
+            : string.Format(UiCulture, text["shipLockerCount"], s.ShipLockerInventory.Count);
+    }
+
+    internal void TxtShipLockerSearch_TextChanged(object sender, TextChangedEventArgs e) =>
+        DebounceSearch(() => UpdateShipLockerUi(_fileWatcher.State));
+
+    internal void CmbOnFootLocationFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fileWatcher is null) return;
+        UpdateShipLockerUi(_fileWatcher.State);
+    }
+
+    private IReadOnlyList<EngineerProgressItem>? _lastEngineersSource;
+    private string? _lastEngineersLang;
+
+    private void UpdateEngineersUi(ShipState s)
+    {
+        if (ViewInventory.GridEngineers is null || ViewInventory.TxtEngineersStatus is null)
+            return;
+
+        if (ReferenceEquals(_lastEngineersSource, s.Engineers) &&
+            string.Equals(_lastEngineersLang, _uiLanguage, StringComparison.Ordinal))
+            return;
+
+        _lastEngineersSource = s.Engineers;
+        _lastEngineersLang = _uiLanguage;
+
+        var text = OperationsTranslations.ForLanguage(_uiLanguage);
+        if (!ReferenceEquals(ViewInventory.GridEngineers.ItemsSource, s.Engineers))
+            ViewInventory.GridEngineers.ItemsSource = s.Engineers;
+        ViewInventory.TxtEngineersStatus.Text = s.Engineers.Count == 0
+            ? text["engineersWaiting"]
+            : string.Format(UiCulture, text["engineersCount"], s.Engineers.Count);
+    }
+
+    private void UpdateMiningUi(ShipState s)
+    {
+        if (TxtProspectorSummary is null || TxtMiningSessionStats is null || GridMiningRefined is null)
+            return;
+
+        var text = OperationsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+        TxtProspectorSummary.Text = s.LastProspectedAsteroid is { } asteroid
+            ? $"{asteroid.Timestamp} · {asteroid.SummaryDisplay} ({asteroid.Remaining.ToString("0.#", culture)}%)"
+            : text["prospectorWaiting"];
+
+        if (TxtProspectorVerdict is not null)
+        {
+            if (s.LastProspectedAsteroid is { } ast)
+            {
+                var eval = MiningProspectorEvaluator.Evaluate(ast, _configService.Current);
+                string badge = eval.VerdictCode switch
+                {
+                    "CORE" => $"★ CORE: {eval.MatchedCore}",
+                    "JACKPOT" => $"★ {string.Join(" · ", eval.MaterialMatches.Select(m => $"{m.DisplayName} {m.Proportion:0.#}% >= {m.Threshold}%"))}",
+                    "DEPLETED" => "DEPLETED",
+                    _ => "SKIP"
+                };
+                TxtProspectorVerdict.Text = badge;
+                TxtProspectorVerdict.SetResourceReference(
+                    TextBlock.ForegroundProperty,
+                    eval.IsJackpot ? "HudAccentBrush" : (eval.IsDepleted ? "HudDangerBrush" : "HudMutedBrush"));
+                TxtProspectorVerdict.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TxtProspectorVerdict.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        var session = s.MiningSession;
+        int nonLimpetCargo = Math.Max(0, s.CargoUsed - s.LimpetCount);
+        int cargoFillPct = s.CargoCapacity > 0
+            ? (int)Math.Clamp(Math.Round(nonLimpetCargo * 100.0 / s.CargoCapacity), 0, 100)
+            : 0;
+        TxtMiningSessionStats.Text = string.Format(
+            culture,
+            text["miningSessionSummary"],
+            session.TotalRefinedTons,
+            session.TonsPerHour.ToString("0.0", culture),
+            session.AsteroidsProspected,
+            cargoFillPct);
+
+        if (!ReferenceEquals(GridMiningRefined.ItemsSource, session.RefinedByMineral))
+            GridMiningRefined.ItemsSource = session.RefinedByMineral;
+    }
+
+    private void BtnSaveMiningFilter_Click(object sender, RoutedEventArgs e)
+    {
+        _configService.Current.MiningTargetMinerals = TxtMiningTargets.Text.Trim();
+        _configService.Current.MiningTargetCores = TxtMiningTargetCores?.Text.Trim() ?? "";
+        if (int.TryParse(TxtMiningMinPercent.Text.Trim(), out int pct))
+            _configService.Current.MiningMinPercent = Math.Clamp(pct, 1, 100);
+        TxtMiningMinPercent.Text = _configService.Current.MiningMinPercent.ToString();
+        TrySaveConfig("Mining Filter");
+        UpdateMiningUi(_fileWatcher.State);
+        SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["miningFilterSaved"]);
+    }
+
+    private void BtnResetMiningSession_Click(object sender, RoutedEventArgs e)
+    {
+        _fileWatcher.ResetMiningSession();
+    }
+
+    private IReadOnlyList<MassacreStackItem>? _lastMassacreStacksSource;
+    private string? _lastMassacreLang;
+
+    private void UpdateTargetAndCombatUi(ShipState s)
+    {
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+
+        if (TargetShipCard is not null && TxtTargetHeader is not null && TxtTargetStatus is not null && TxtTargetVitals is not null)
+        {
+            if (s.CurrentTarget is { } t && !string.IsNullOrWhiteSpace(t.Ship))
+            {
+                TargetShipCard.Visibility = Visibility.Visible;
+                string rankPart = string.IsNullOrWhiteSpace(t.PilotRank) ? "" : $" [{t.PilotRank}]";
+                string pilotPart = string.IsNullOrWhiteSpace(t.PilotName) ? "" : $" · {t.PilotName}{rankPart}";
+                TxtTargetHeader.Text = $"{t.Ship}{pilotPart}";
+
+                string legalBadge = t.IsWanted
+                    ? flight["targetWanted"]
+                    : string.IsNullOrWhiteSpace(t.LegalStatus) ? flight["targetClean"] : t.LegalStatus;
+                string bountyPart = t.Bounty > 0
+                    ? $" · {string.Format(culture, flight["targetBounty"], t.Bounty)}"
+                    : "";
+                string factionPart = string.IsNullOrWhiteSpace(t.Faction) ? "" : $" · {t.Faction}";
+                TxtTargetStatus.Text = $"{legalBadge}{bountyPart}{factionPart}";
+                TxtTargetStatus.SetResourceReference(
+                    TextBlock.ForegroundProperty,
+                    t.IsWanted ? "HudDangerBrush" : "HudTextBrush");
+
+                string shText = t.ShieldHealth.HasValue ? $"{t.ShieldHealth.Value.ToString("0.0", culture)}%" : "—";
+                string huText = t.HullHealth.HasValue ? $"{t.HullHealth.Value.ToString("0.0", culture)}%" : "—";
+                string vitals = string.Format(culture, flight["targetShieldHull"], shText, huText);
+                if (!string.IsNullOrWhiteSpace(t.Subsystem))
+                {
+                    string subHealth = t.SubsystemHealth.HasValue ? $"{t.SubsystemHealth.Value.ToString("0.0", culture)}%" : "—";
+                    vitals += $" · {string.Format(culture, flight["targetSubsystem"], t.Subsystem, subHealth)}";
+                }
+                TxtTargetVitals.Text = vitals;
+
+                if (TxtTargetTacticalBadge is not null)
+                {
+                    var badges = new List<string>();
+                    if (t.IsMassacreTarget)
+                        badges.Add("🎯 MASSACRE TARGET");
+                    if (!string.IsNullOrWhiteSpace(t.PilotName) && _tacticalEncounters.Lookup(t.PilotName) is { } rec)
+                    {
+                        if (!string.IsNullOrWhiteSpace(rec.WatchlistTag))
+                            badges.Add($"🏷 {rec.WatchlistTag.ToUpper(culture)}");
+                        if (rec.InterdictionsByPilot > 0)
+                            badges.Add($"⚠ INTERDICTOR ×{rec.InterdictionsByPilot}");
+                        if (rec.TimesSeen > 1)
+                            badges.Add($"👁 ×{rec.TimesSeen}");
+                    }
+                    TxtTargetTacticalBadge.Text = string.Join("  ·  ", badges);
+                    TxtTargetTacticalBadge.Visibility = badges.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+            else
+            {
+                TargetShipCard.Visibility = Visibility.Collapsed;
+                if (TxtTargetTacticalBadge is not null)
+                    TxtTargetTacticalBadge.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        if (TxtCombatSessionStats is not null && GridCombatFactions is not null)
+        {
+            var combat = s.CombatSession;
+            TxtCombatSessionStats.Text = string.Format(
+                culture,
+                ops["combatSessionSummary"],
+                combat.TotalKills,
+                combat.PendingCredits,
+                combat.CreditsPerHour);
+            if (!ReferenceEquals(GridCombatFactions.ItemsSource, combat.ByFaction))
+                GridCombatFactions.ItemsSource = combat.ByFaction;
+        }
+
+        if (TxtMassacreSummary is not null && GridMassacreStacks is not null &&
+            (!ReferenceEquals(_lastMassacreStacksSource, s.MassacreStacks) ||
+             !string.Equals(_lastMassacreLang, _uiLanguage, StringComparison.Ordinal)))
+        {
+            _lastMassacreStacksSource = s.MassacreStacks;
+            _lastMassacreLang = _uiLanguage;
+
+            if (s.MassacreStacks.Count == 0)
+            {
+                TxtMassacreSummary.Text = ops["massacreEmpty"];
+            }
+            else
+            {
+                int totalMissions = s.MassacreStacks.Sum(static m => m.MissionCount);
+                int effectiveKills = s.MassacreStacks.GroupBy(static m => m.TargetFaction, StringComparer.OrdinalIgnoreCase)
+                    .Sum(static g => g.Max(static x => x.RequiredKills));
+                long totalReward = s.MassacreStacks.Sum(static m => m.TotalReward);
+                TxtMassacreSummary.Text = string.Format(
+                    culture,
+                    ops["massacreSummary"],
+                    totalMissions,
+                    effectiveKills,
+                    totalReward);
+            }
+
+            if (!ReferenceEquals(GridMassacreStacks.ItemsSource, s.MassacreStacks))
+                GridMassacreStacks.ItemsSource = s.MassacreStacks;
+        }
+    }
+
+    private void BtnResetCombatSession_Click(object sender, RoutedEventArgs e)
+    {
+        _fileWatcher.ResetCombatSession();
+    }
+
+    private async void BtnPipPreset_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("PIP Preset", async () =>
+        {
+            if (sender is not FrameworkElement { Tag: string preset } || string.IsNullOrWhiteSpace(preset))
+                return;
+
+            string[] seq = PipAdvisorEngine.GetPresetSequence(preset);
+            foreach (string step in seq)
+            {
+                await _inputSimulator.ExecuteActionAsync(step);
+                await Task.Delay(55);
+            }
+            SetStatusBarMessage($"⚡ PIP: {preset}");
+        });
+
+    private void RefreshTacticalEncountersUi()
+    {
+        if (GridTacticalEncounters is null)
+            return;
+        GridTacticalEncounters.ItemsSource = _tacticalEncounters.GetRecent(30);
+    }
+
+    private void GridTacticalEncounters_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (GridTacticalEncounters?.SelectedItem is not TacticalEncounterRecord rec)
+            return;
+        if (TxtWatchlistPilot is not null)
+            TxtWatchlistPilot.Text = rec.PilotName;
+        if (TxtWatchlistNotes is not null)
+            TxtWatchlistNotes.Text = rec.WatchlistNotes;
+        if (CmbWatchlistTag is not null)
+        {
+            foreach (var item in CmbWatchlistTag.Items.OfType<ComboBoxItem>())
+            {
+                if (string.Equals(item.Content?.ToString() ?? "", rec.WatchlistTag ?? "", StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbWatchlistTag.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void BtnSaveWatchlistTag_Click(object sender, RoutedEventArgs e)
+    {
+        string pilot = TxtWatchlistPilot?.Text.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(pilot))
+            return;
+        string tag = (CmbWatchlistTag?.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
+        string notes = TxtWatchlistNotes?.Text.Trim() ?? "";
+        if (_tacticalEncounters.SetWatchlistTag(pilot, tag, notes))
+        {
+            RefreshTacticalEncountersUi();
+            SetStatusBarMessage($"🏷 Watchlist updated: {pilot} [{(string.IsNullOrEmpty(tag) ? "cleared" : tag)}]");
+        }
+    }
+
+    private void BtnExportEncountersCsv_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = $"hudnopy-tactical-encounters-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+            Filter = "CSV (*.csv)|*.csv"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+        File.WriteAllText(dlg.FileName, _tacticalEncounters.ExportCsv(), System.Text.Encoding.UTF8);
+        SetStatusBarMessage($"⬇ Exported CSV: {Path.GetFileName(dlg.FileName)}");
+    }
+
+    private async void ChkAutoContextDeck_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Toggle Auto-Context Deck", async () =>
+        {
+            if (_suppressEvents)
+                return;
+            _configService.Current.AutoContextDeck = ChkAutoContextDeck.IsChecked == true;
+            TrySaveConfig("Auto-Context Deck");
+            if (_configService.Current.AutoContextDeck)
+                RefreshDesktopDeckLiveStatesIfVisible(_fileWatcher.State);
+            await _webServer.BroadcastStateAsync();
+        });
+
+    private void UpdateSurfaceNavigationUi(ShipState s)
+    {
+        if (ViewNavigation.TxtSurfaceLiveCoords is null || ViewNavigation.TxtSurfaceGuidance is null || ViewNavigation.GridSurfaceEvents is null)
+            return;
+
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+        ViewNavigation.TxtSurfaceLiveCoords.Text = s.HasLatLong
+            ? $"{(string.IsNullOrWhiteSpace(s.BodyName) ? s.CurrentSystem : s.BodyName)} · LAT: {s.Latitude.ToString("0.0000", culture)}° · LON: {s.Longitude.ToString("0.0000", culture)}° · ALT: {s.Altitude.ToString("0.0", culture)} m · {flight["heading"]}: {s.Heading.ToString("0", culture)}°"
+            : flight["noSurface"];
+
+        if (!ReferenceEquals(ViewNavigation.GridSurfaceEvents.ItemsSource, s.RecentSurfaceEvents))
+            ViewNavigation.GridSurfaceEvents.ItemsSource = s.RecentSurfaceEvents;
+
+        UpdateSurfaceGuidance(s);
+    }
+
+    private bool _syncingSurfaceTargetUi;
+
+    private void UpdateSurfaceGuidance(ShipState s)
+    {
+        if (ViewNavigation.TxtSurfaceGuidance is null || ViewNavigation.TxtTargetLat is null || ViewNavigation.TxtTargetLon is null)
+            return;
+
+        if (!_syncingSurfaceTargetUi)
+        {
+            if (double.TryParse(ViewNavigation.TxtTargetLat.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double targetLat) &&
+                double.TryParse(ViewNavigation.TxtTargetLon.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double targetLon) &&
+                double.IsFinite(targetLat) && targetLat >= -90.0 && targetLat <= 90.0 &&
+                double.IsFinite(targetLon) && targetLon >= -180.0 && targetLon <= 180.0)
+            {
+                if (_planetaryNav.Current.TargetLatitude != Math.Round(targetLat, 4) ||
+                    _planetaryNav.Current.TargetLongitude != Math.Round(targetLon, 4))
+                {
+                    _planetaryNav.SetTarget(targetLat, targetLon);
+                    return;
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(ViewNavigation.TxtTargetLat.Text) &&
+                     string.IsNullOrWhiteSpace(ViewNavigation.TxtTargetLon.Text) &&
+                     _planetaryNav.Current.HasTarget)
+            {
+                _planetaryNav.ClearTarget();
+                return;
+            }
+        }
+
+        ApplyPlanetaryNavToUi(_planetaryNav.Current, s);
+    }
+
+    internal void ApplyPlanetaryNavToUi(PlanetaryNavigationSnapshot snap, ShipState? stateOverride = null)
+    {
+        if (ViewNavigation.TxtSurfaceGuidance is null || ViewNavigation.TxtTargetLat is null || ViewNavigation.TxtTargetLon is null)
+            return;
+
+        var s = stateOverride ?? _fileWatcher.State;
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+
+        if (ViewNavigation.ChkSurfaceVoiceGuidance is not null &&
+            ViewNavigation.ChkSurfaceVoiceGuidance.IsChecked != snap.VoiceGuidanceEnabled)
+        {
+            ViewNavigation.ChkSurfaceVoiceGuidance.IsChecked = snap.VoiceGuidanceEnabled;
+        }
+        if (ViewNavigation.ChkGlideHelperAudio is not null &&
+            ViewNavigation.ChkGlideHelperAudio.IsChecked != snap.GlideAudioEnabled)
+        {
+            ViewNavigation.ChkGlideHelperAudio.IsChecked = snap.GlideAudioEnabled;
+        }
+
+        if (!ViewNavigation.TxtTargetLat.IsKeyboardFocusWithin &&
+            !ViewNavigation.TxtTargetLon.IsKeyboardFocusWithin)
+        {
+            _syncingSurfaceTargetUi = true;
+            try
+            {
+                if (snap.HasTarget && snap.TargetLatitude is double tLat && snap.TargetLongitude is double tLon)
+                {
+                    string latStr = tLat.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+                    string lonStr = tLon.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+                    if (!string.Equals(ViewNavigation.TxtTargetLat.Text, latStr, StringComparison.Ordinal))
+                        ViewNavigation.TxtTargetLat.Text = latStr;
+                    if (!string.Equals(ViewNavigation.TxtTargetLon.Text, lonStr, StringComparison.Ordinal))
+                        ViewNavigation.TxtTargetLon.Text = lonStr;
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(ViewNavigation.TxtTargetLat.Text))
+                        ViewNavigation.TxtTargetLat.Text = "";
+                    if (!string.IsNullOrEmpty(ViewNavigation.TxtTargetLon.Text))
+                        ViewNavigation.TxtTargetLon.Text = "";
+                }
+            }
+            finally
+            {
+                _syncingSurfaceTargetUi = false;
+            }
+        }
+
+        if (!snap.HasTarget || snap.TargetLatitude is null || snap.TargetLongitude is null)
+        {
+            if (ViewNavigation.TxtSurfaceCompassTape is not null)
+                ViewNavigation.TxtSurfaceCompassTape.Visibility = Visibility.Collapsed;
+            ViewNavigation.SurfaceHsiCompass?.Update(s.HasLatLong ? s.Heading : null, null, "", flight);
+            ViewNavigation.TxtSurfaceGuidance.Text = flight["surfaceGuidancePrompt"];
+        }
+        else if (!s.HasLatLong)
+        {
+            if (ViewNavigation.TxtSurfaceCompassTape is not null)
+                ViewNavigation.TxtSurfaceCompassTape.Visibility = Visibility.Collapsed;
+            ViewNavigation.SurfaceHsiCompass?.Update(null, null, "", flight);
+            ViewNavigation.TxtSurfaceGuidance.Text = flight["noSurface"];
+        }
+        else if (snap.BearingDegrees is double brg)
+        {
+            if (ViewNavigation.TxtSurfaceCompassTape is not null)
+            {
+                ViewNavigation.TxtSurfaceCompassTape.Text = $"{snap.SteeringArrow}  {snap.CompassTape}";
+                ViewNavigation.TxtSurfaceCompassTape.Visibility = Visibility.Visible;
+            }
+            ViewNavigation.SurfaceHsiCompass?.Update(s.Heading, brg, snap.DistanceDisplay, flight);
+            ViewNavigation.TxtSurfaceGuidance.Text = $"{snap.SteeringArrow} " +
+                string.Format(culture, flight["surfaceGuidanceResult"], brg.ToString("0", culture), snap.DistanceDisplay);
+        }
+
+        if (ViewNavigation.TxtGlideStatusBadge is not null &&
+            ViewNavigation.TxtGlideMetrics is not null &&
+            ViewNavigation.PbGlideAngle is not null)
+        {
+            ViewNavigation.TxtGlideStatusBadge.Text = snap.GlideAdvice;
+            string glideBrush = snap.GlideStatus switch
+            {
+                "steep" or "sink-rate" => "HudDangerBrush",
+                "shallow" => "HudAccentBrush",
+                "optimal" or "glide-active" => "HudOkBrush",
+                _ => "HudSecondaryBrush"
+            };
+            ViewNavigation.TxtGlideStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, glideBrush);
+            ViewNavigation.TxtGlideMetrics.Text =
+                $"V/S {snap.VerticalSpeedMps.ToString("0", culture)} m/s · FPA {snap.FlightPathAngleDeg.ToString("0.0", culture)}°" +
+                (snap.RequiredGlideAngleDeg is double reqA ? $" · Req {reqA.ToString("0.0", culture)}°" : "");
+            ViewNavigation.PbGlideAngle.Value = Math.Clamp(snap.FlightPathAngleDeg, 0.0, 90.0);
+        }
+    }
+
+    internal void BtnTargetLastExoSample_Click(object sender, RoutedEventArgs e)
+    {
+        var tracker = _fileWatcher.State.ExobiologyTracker;
+        if (tracker?.LastSampleLatitude is double lat && tracker.LastSampleLongitude is double lon)
+        {
+            _planetaryNav.SetTarget(lat, lon, "Last Exo Sample");
+            return;
+        }
+        SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["noExoSampleCoords"]);
+    }
+
+    internal void BtnClearSurfaceTarget_Click(object sender, RoutedEventArgs e) =>
+        _planetaryNav.ClearTarget();
+
+    internal void ChkSurfaceVoiceGuidance_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        bool on = ViewNavigation.ChkSurfaceVoiceGuidance?.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableSurfaceVoiceGuidance = on;
+        TrySaveConfig("Surface Voice Guidance");
+        _planetaryNav.RefreshConfig();
+    }
+
+    internal void ChkGlideHelperAudio_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        bool on = ViewNavigation.ChkGlideHelperAudio?.IsChecked == true;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.EnableGlideHelperAudio = on;
+        TrySaveConfig("Glide Helper Audio");
+        _planetaryNav.RefreshConfig();
+    }
+
+    private IReadOnlyList<MissionItem>? _lastMissionsGroupedSource;
+    private IReadOnlyList<CargoItem>? _lastMissionsCargoSource;
+    private string? _lastMissionsGroupedLang;
+
+    /// <summary>
+    /// Displays active missions grouped by destination star system and warns about missing delivery cargo.
+    /// </summary>
+    private void UpdateMissionsGroupedSummary(ShipState s)
+    {
+        if (TxtMissionsGroupedSummary is null || TxtMissionsCargoWarning is null)
+            return;
+
+        if (ReferenceEquals(_lastMissionsGroupedSource, s.ActiveMissions) &&
+            ReferenceEquals(_lastMissionsCargoSource, s.CargoInventory) &&
+            string.Equals(_lastMissionsGroupedLang, _uiLanguage, StringComparison.Ordinal))
+            return;
+
+        _lastMissionsGroupedSource = s.ActiveMissions;
+        _lastMissionsCargoSource = s.CargoInventory;
+        _lastMissionsGroupedLang = _uiLanguage;
+
+        if (s.ActiveMissions.Count == 0)
+        {
+            TxtMissionsGroupedSummary.Visibility = Visibility.Collapsed;
+            TxtMissionsCargoWarning.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+
+        var groups = s.ActiveMissions
+            .Where(static m => !string.IsNullOrWhiteSpace(m.DestinationSystem))
+            .GroupBy(static m => m.DestinationSystem, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(static g => g.Count())
+            .ThenByDescending(static g => g.Sum(static m => m.Reward ?? 0))
+            .Take(5)
+            .Select(g =>
+            {
+                long totalCr = g.Sum(static m => m.Reward ?? 0);
+                int tons = g.Where(static m => !string.IsNullOrWhiteSpace(m.Commodity) && m.Count.HasValue).Sum(static m => m.Count!.Value);
+                string crText = totalCr >= 1_000_000 ? $"{(totalCr / 1_000_000.0).ToString("0.0", culture)}M CR" : $"{totalCr.ToString("N0", culture)} CR";
+                return tons > 0 ? $"{g.Key} ({g.Count()} · {crText} · {tons} t)" : $"{g.Key} ({g.Count()} · {crText})";
+            })
+            .ToList();
+
+        if (groups.Count > 0)
+        {
+            TxtMissionsGroupedSummary.Text = string.Format(ops["missionsBySystem"], string.Join("  |  ", groups));
+            TxtMissionsGroupedSummary.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            TxtMissionsGroupedSummary.Visibility = Visibility.Collapsed;
+        }
+
+        // Check if active commodity haulage missions require more tons than currently carried.
+        var requiredByCommodity = s.ActiveMissions
+            .Where(static m => !string.IsNullOrWhiteSpace(m.Commodity) && m.Count is > 0 && m.PassengerMission != true)
+            .GroupBy(static m => m.Commodity.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => (Name: g.Key, Required: g.Sum(static m => m.Count!.Value)))
+            .ToList();
+
+        var missing = new List<string>();
+        foreach (var req in requiredByCommodity)
+        {
+            int carried = s.CargoInventory
+                .Where(c => EliteFileWatcherService.CommodityMatches(c.Name, c.DisplayName, req.Name))
+                .Sum(static c => c.Count);
+            if (carried < req.Required)
+                missing.Add($"{req.Name} ({carried}/{req.Required} t)");
+        }
+
+        if (missing.Count > 0)
+        {
+            TxtMissionsCargoWarning.Text = string.Format(ops["missionsMissingCargo"], string.Join(", ", missing.Take(4)));
+            TxtMissionsCargoWarning.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            TxtMissionsCargoWarning.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private IReadOnlyList<CargoItem>? _lastTradeCargoSource;
+    private IReadOnlyList<MarketCommodityItem>? _lastTradeMarketSource;
+    private IReadOnlyList<ColonisationResourceItem>? _lastTradeColSource;
+    private int _lastTradeColCount = -1;
+    private string? _lastTradeLang;
+
+    /// <summary>
+    /// Cross-references carried cargo against the current station market, colonisation needs, and Fleet Carrier cargo.
+    /// </summary>
+    private void UpdateCargoTradeProfitUi(ShipState s)
+    {
+        if (ViewInventory.TxtCargoTradeProfitSummary is null)
+            return;
+
+        var marketItems = s.Market?.Items;
+        var colResources = s.Colonisation?.Resources;
+        int colCount = colResources?.Count ?? 0;
+        if (ReferenceEquals(_lastTradeCargoSource, s.CargoInventory) &&
+            ReferenceEquals(_lastTradeMarketSource, marketItems) &&
+            ReferenceEquals(_lastTradeColSource, colResources) &&
+            _lastTradeColCount == colCount &&
+            string.Equals(_lastTradeLang, _uiLanguage, StringComparison.Ordinal))
+            return;
+
+        _lastTradeCargoSource = s.CargoInventory;
+        _lastTradeMarketSource = marketItems;
+        _lastTradeColSource = colResources;
+        _lastTradeColCount = colCount;
+        _lastTradeLang = _uiLanguage;
+
+        if (s.CargoInventory.Count == 0)
+        {
+            ViewInventory.TxtCargoTradeProfitSummary.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
+        var notes = new List<string>();
+
+        if (s.Market?.Items is { Count: > 0 })
+        {
+            long totalSell = 0;
+            long totalEstProfit = 0;
+            var bestItems = new List<(string Name, long Profit)>();
+
+            foreach (var cargo in s.CargoInventory)
+            {
+                if (cargo.Count <= 0 || (string.IsNullOrWhiteSpace(cargo.Name) && string.IsNullOrWhiteSpace(cargo.DisplayName)))
+                    continue;
+                var mkt = s.Market.Items.FirstOrDefault(m =>
+                    EliteFileWatcherService.CommodityMatches(m.Name, m.DisplayName, cargo.Name, cargo.DisplayName));
+                if (mkt is null || mkt.SellPrice <= 0)
+                    continue;
+
+                string label = string.IsNullOrWhiteSpace(cargo.DisplayName) ? cargo.Name : cargo.DisplayName;
+                long sellVal = mkt.SellPrice * cargo.Count;
+                totalSell += sellVal;
+                long unitProfit = mkt.MeanPrice > 0 ? mkt.SellPrice - mkt.MeanPrice : 0;
+                if (unitProfit > 0)
+                {
+                    long p = unitProfit * cargo.Count;
+                    totalEstProfit += p;
+                    bestItems.Add((label, p));
+                }
+            }
+
+            if (totalSell > 0)
+            {
+                string bestStr = bestItems.Count > 0
+                    ? " · " + string.Join(", ", bestItems.OrderByDescending(static x => x.Profit).Take(3).Select(x => $"{x.Name} (+{x.Profit.ToString("N0", culture)} CR)"))
+                    : "";
+                notes.Add(string.Format(culture, ops["cargoMarketSummary"], totalSell.ToString("N0", culture), totalEstProfit.ToString("N0", culture), bestStr));
+            }
+        }
+
+        if (s.Colonisation?.Resources is { Count: > 0 })
+        {
+            var colMatches = s.CargoInventory
+                .Where(c => s.Colonisation.Resources.Any(r =>
+                    r.RequiredAmount > r.ProvidedAmount &&
+                    EliteFileWatcherService.CommodityMatches(r.Name, r.DisplayName, c.Name, c.DisplayName)))
+                .Select(static c => $"{(string.IsNullOrWhiteSpace(c.DisplayName) ? c.Name : c.DisplayName)} ({c.Count} t)")
+                .ToList();
+            if (colMatches.Count > 0)
+                notes.Add(string.Format(ops["cargoColonisationMatches"], string.Join(", ", colMatches)));
+        }
+
+        if (notes.Count > 0)
+        {
+            ViewInventory.TxtCargoTradeProfitSummary.Text = string.Join("  |  ", notes);
+            ViewInventory.TxtCargoTradeProfitSummary.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ViewInventory.TxtCargoTradeProfitSummary.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private string? _lastWishlistSignature;
+    private IReadOnlyList<MaterialItem>? _lastWishlistMatsSource;
+    private IReadOnlyList<BackpackItem>? _lastWishlistBackpackSource;
+    private IReadOnlyList<BackpackItem>? _lastWishlistLockerSource;
+    private string? _lastWishlistLang;
+
+    /// <summary>
+    /// Refreshes the Engineering Blueprint Wishlist grid against live ship and Odyssey material inventories.
+    /// </summary>
+    private void UpdateEngineeringWishlistUi(ShipState s)
+    {
+        if (ViewInventory.GridEngineeringWishlist is null || ViewInventory.TxtEngineeringWishlistSummary is null)
+            return;
+
+        if (_lastWishlistSignature is not null &&
+            ReferenceEquals(_lastWishlistMatsSource, s.MaterialsInventory) &&
+            ReferenceEquals(_lastWishlistBackpackSource, s.BackpackInventory) &&
+            ReferenceEquals(_lastWishlistLockerSource, s.ShipLockerInventory) &&
+            string.Equals(_lastWishlistLang, _uiLanguage, StringComparison.Ordinal))
+            return;
+
+        _lastWishlistMatsSource = s.MaterialsInventory;
+        _lastWishlistBackpackSource = s.BackpackInventory;
+        _lastWishlistLockerSource = s.ShipLockerInventory;
+        _lastWishlistLang = _uiLanguage;
+
+        List<string> selected;
+        lock (ConfigService.StateSyncRoot)
+        {
+            selected = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? new List<string>();
+        }
+        var rows = EngineeringWishlistService.Evaluate(selected, s);
+        string signature = $"{_uiLanguage}|{string.Join(",", selected)}|{string.Join(";", rows.Select(static r => $"{r.MaterialName}:{r.Owned}/{r.Required}"))}";
+        if (string.Equals(_lastWishlistSignature, signature, StringComparison.Ordinal))
+            return;
+
+        _lastWishlistSignature = signature;
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        ViewInventory.GridEngineeringWishlist.ItemsSource = rows;
+
+        if (selected.Count == 0)
+        {
+            ViewInventory.TxtEngineeringWishlistSummary.Text = ops["wishlistEmpty"];
+            return;
+        }
+
+        int ready = rows.Count(static r => r.Missing == 0);
+        int missing = rows.Count - ready;
+        ViewInventory.TxtEngineeringWishlistSummary.Text = string.Format(ops["wishlistProgress"], selected.Count, ready, rows.Count, missing);
+    }
+
+    internal void BtnAddBlueprintToWishlist_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewInventory.CmbEngineeringBlueprint?.SelectedValue is not string bpId || string.IsNullOrWhiteSpace(bpId))
+            return;
+        bool added = false;
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.EngineeringWishlistBlueprints ??= new List<string>();
+            if (!_configService.Current.EngineeringWishlistBlueprints.Contains(bpId, StringComparer.OrdinalIgnoreCase))
+            {
+                _configService.Current.EngineeringWishlistBlueprints.Add(bpId);
+                added = true;
+            }
+        }
+        if (added)
+            TrySaveConfig("Add Wishlist Blueprint");
+        _lastWishlistSignature = null;
+        UpdateEngineeringWishlistUi(_fileWatcher.State);
+        ObserveBackgroundTask("Wishlist Broadcast", _webServer.BroadcastStateAsync());
+    }
+
+    internal void BtnClearWishlist_Click(object sender, RoutedEventArgs e)
+    {
+        bool cleared;
+        lock (ConfigService.StateSyncRoot)
+        {
+            cleared = (_configService.Current.EngineeringWishlistBlueprints?.Count ?? 0) > 0;
+            _configService.Current.EngineeringWishlistBlueprints?.Clear();
+        }
+        if (cleared)
+            TrySaveConfig("Clear Wishlist");
+        _lastWishlistSignature = null;
+        UpdateEngineeringWishlistUi(_fileWatcher.State);
+        ObserveBackgroundTask("Wishlist Clear Broadcast", _webServer.BroadcastStateAsync());
+    }
+
+    internal async void BtnWishlistFindTrader_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Find Material Trader", async () =>
+        {
+            var s = _fileWatcher.State;
+            var fl = FlightTranslations.ForLanguage(_uiLanguage);
+            if (s.StarPos is not { Length: 3 })
+            {
+                SetStatusBarMessage($"⚠ {fl["spanshServicesEmpty"]}");
+                return;
+            }
+
+            ViewInventory.BtnWishlistFindTrader.IsEnabled = false;
+            try
+            {
+                var (success, results, message) = await _spanshSystemDataService.SearchNearestServicesAsync(
+                    "material_trader", s.CurrentSystem, s.StarPos, _windowLifetimeCts.Token);
+                if (success && results.Count > 0)
+                {
+                    var best = results[0];
+                    CopySystemToClipboard(best.SystemName);
+                    SetStatusBarMessage(string.Format(
+                        OperationsTranslations.ForLanguage(_uiLanguage)["wishlistTraderFound"],
+                        best.SystemName,
+                        best.StationName,
+                        best.DistanceDisplay));
+                }
+                else
+                {
+                    SetStatusBarMessage(success
+                        ? fl["spanshServicesEmpty"]
+                        : $"⚠ {(string.IsNullOrWhiteSpace(message) ? fl["spanshServicesEmpty"] : message)}");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled during shutdown
+            }
+            finally
+            {
+                ViewInventory.BtnWishlistFindTrader.IsEnabled = true;
+            }
+        });
+
+    private ShoppingTripPlan? _lastShoppingTripPlan;
+
+    internal async void BtnPlanShoppingTrip_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Plan Shopping Trip", async () =>
+        {
+            var fl = FlightTranslations.ForLanguage(_uiLanguage);
+            var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            List<string> blueprintIds;
+            lock (ConfigService.StateSyncRoot)
+                blueprintIds = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? [];
+
+            ViewInventory.BtnPlanShoppingTrip.IsEnabled = false;
+            try
+            {
+                var plan = await EngineeringShoppingPlannerService.PlanShoppingTripAsync(
+                    blueprintIds,
+                    _fileWatcher.State,
+                    _spanshSystemDataService,
+                    _windowLifetimeCts.Token);
+                _lastShoppingTripPlan = plan;
+
+                var summaryParts = new List<string> { plan.SummaryText };
+                if (!string.IsNullOrWhiteSpace(plan.OdysseyWarning))
+                    summaryParts.Add($"⚠ {plan.OdysseyWarning}");
+                if (!string.IsNullOrWhiteSpace(plan.SpanshSkippedWarning))
+                    summaryParts.Add($"ℹ {plan.SpanshSkippedWarning}");
+
+                ViewInventory.TxtShoppingTripSummary.Text = string.Join(" · ", summaryParts);
+                ViewInventory.TxtShoppingTripSummary.Visibility = Visibility.Visible;
+
+                if (plan.Success && plan.Stops.Count > 0)
+                {
+                    ViewInventory.GridShoppingTripStops.ItemsSource = plan.Stops;
+                    ViewInventory.GridShoppingTripStops.Visibility = Visibility.Visible;
+                    ViewInventory.BtnLoadShoppingTripRoute.Visibility = Visibility.Visible;
+                    SetStatusBarMessage($"✓ {plan.SummaryText}");
+                }
+                else
+                {
+                    ViewInventory.GridShoppingTripStops.ItemsSource = null;
+                    ViewInventory.GridShoppingTripStops.Visibility = Visibility.Collapsed;
+                    ViewInventory.BtnLoadShoppingTripRoute.Visibility = Visibility.Collapsed;
+                    SetStatusBarMessage($"⚠ {(string.IsNullOrWhiteSpace(plan.SummaryText) ? ops["shoppingTripEmpty"] : plan.SummaryText)}");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled during shutdown
+            }
+            finally
+            {
+                ViewInventory.BtnPlanShoppingTrip.IsEnabled = true;
+            }
+        });
+
+    internal void BtnLoadShoppingTripRoute_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastShoppingTripPlan is not { Success: true, Waypoints.Count: > 0 } plan)
+            return;
+        ApplySpanshRouteWaypoints(plan.Waypoints);
+        SwitchView(2);
+        var routeBtn = SectionNavigationItems.Children.OfType<System.Windows.Controls.Button>()
+            .FirstOrDefault(b => ReferenceEquals(b.Tag, ViewNavigation.NavigationRouteSection));
+        routeBtn?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    }
+
+    internal void SurfaceTarget_TextChanged(object sender, TextChangedEventArgs e) =>
+        UpdateSurfaceGuidance(_fileWatcher.State);
+
+    private void RefreshSurfaceBookmarksUi()
+    {
+        if (ViewNavigation.GridSurfaceBookmarks is null)
+            return;
+        List<SurfaceBookmarkItem>? snapshot;
+        lock (ConfigService.StateSyncRoot)
+        {
+            snapshot = _configService.Current.SurfaceBookmarks?.ToList();
+        }
+        ViewNavigation.GridSurfaceBookmarks.ItemsSource = snapshot;
+    }
+
+    internal void BtnSaveSurfaceBookmark_Click(object sender, RoutedEventArgs e)
+    {
+        var s = _fileWatcher.State;
+        if (!s.HasLatLong)
+            return;
+
+        string label = ViewNavigation.TxtBookmarkLabel.Text.Trim();
+        if (string.IsNullOrWhiteSpace(label))
+            label = string.IsNullOrWhiteSpace(s.BodyName) ? s.CurrentSystem : s.BodyName;
+
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
+            _configService.Current.SurfaceBookmarks.Insert(0, new SurfaceBookmarkItem
+            {
+                SystemName = s.CurrentSystem,
+                BodyName = s.BodyName,
+                Label = label,
+                Latitude = s.Latitude,
+                Longitude = s.Longitude,
+                CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+            });
+        }
+        TrySaveConfig("Save Surface Bookmark");
+        ViewNavigation.TxtBookmarkLabel.Text = "";
+        RefreshSurfaceBookmarksUi();
+    }
+
+    internal void BtnNavigateBookmark_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.GridSurfaceBookmarks.SelectedItem is not SurfaceBookmarkItem bookmark)
+            return;
+
+        _planetaryNav.SetTarget(bookmark.Latitude, bookmark.Longitude, bookmark.Label);
+    }
+
+    internal void BtnDeleteSurfaceBookmark_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewNavigation.GridSurfaceBookmarks.SelectedItem is not SurfaceBookmarkItem bookmark)
+            return;
+
+        bool removed;
+        lock (ConfigService.StateSyncRoot)
+        {
+            removed = _configService.Current.SurfaceBookmarks?.Remove(bookmark) ?? false;
+        }
+        if (removed)
+            TrySaveConfig("Delete Surface Bookmark");
+        RefreshSurfaceBookmarksUi();
+    }
+
+    private void UpdateCopilotTacticalUi(
+        ShipState s,
+        IReadOnlyDictionary<string, string> flight,
+        System.Globalization.CultureInfo culture)
+    {
+        var items = new List<string>();
+        if (!string.IsNullOrWhiteSpace(s.JumpTargetSystem))
+        {
+            string starNote = s.JumpTargetIsHazardous
+                ? flight["copilotJumpHazard"]
+                : s.JumpTargetIsScoopable
+                    ? flight["copilotJumpScoopable"]
+                    : flight["copilotJumpNonScoopable"];
+            items.Add(string.Format(culture, flight["copilotJumpTarget"], s.JumpTargetSystem, s.JumpTargetStarClass, starNote));
+        }
+
+        if (s.ApproachBodyGravityG is >= 1.5)
+            items.Add(string.Format(culture, flight["copilotHighGravity"], s.ApproachBodyGravityG.Value.ToString("0.0", culture)));
+
+        if (s.HasLimpetController)
+        {
+            items.Add(s.LimpetCount == 0
+                ? flight["copilotNoLimpets"]
+                : string.Format(culture, flight["copilotLimpets"], s.LimpetCount));
+        }
+
+        if (s.FsdHealthPercent is double fsd)
+        {
+            if (fsd < 80)
+                items.Add(string.Format(culture, flight["copilotFsdWear"], Math.Round(fsd)));
+            else if (s.IsFsdSupercharged)
+                items.Add(string.Format(culture, flight["copilotFsdSupercharged"], Math.Round(fsd)));
+        }
+
+        if (s.SupercruiseOverdriveActive)
+            items.Add(flight["copilotScoActive"]);
+
+        if (!s.Docked && !s.Landed && !s.Supercruise && s.HasStatusTelemetry)
+        {
+            var blockers = new List<string>();
+            if (s.LandingGearDown) blockers.Add(flight["gear"]);
+            if (s.CargoScoopDeployed) blockers.Add(flight["scoop"]);
+            if (s.HardpointsDeployed) blockers.Add(flight["hardpoints"]);
+            if (blockers.Count > 0)
+                items.Add(string.Format(culture, flight["copilotBlockers"], string.Join(", ", blockers)));
+        }
+
+        TxtCopilotTacticalStatus.Text = items.Count == 0
+            ? flight["copilotNominal"]
+            : string.Join("  ·  ", items);
+    }
+
+    private static readonly SolidColorBrush CockpitAlertCardBackgroundBrush = CreateFrozenBrush(System.Windows.Media.Color.FromArgb(65, 255, 46, 76));
+    private static readonly SolidColorBrush CockpitInactiveCardBorderBrush = CreateFrozenBrush(System.Windows.Media.Color.FromArgb(45, 255, 255, 255));
+
+    private static SolidColorBrush CreateFrozenBrush(System.Windows.Media.Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    private void RenderCockpitSystemCards(ShipState s)
+    {
+        var accentBrush = (System.Windows.Media.Brush)FindResource("HudAccentBrush");
+        var dimBrush = (System.Windows.Media.Brush)FindResource("HudAccentDimBrush");
+        var dangerBrush = (System.Windows.Media.Brush)FindResource("HudDangerBrush");
+        var mutedBrush = (System.Windows.Media.Brush)FindResource("HudMutedBrush");
+        var panelAltBrush = (System.Windows.Media.Brush)FindResource("HudPanelAltBrush");
+        var key = (s.RawFlags, _desktopFontScale, accentBrush, dimBrush, dangerBrush, mutedBrush, panelAltBrush);
+        if (_cockpitCardsKey == key) return;
+        _cockpitCardsKey = key;
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+
+        var items = new (string Title, string Icon, bool Active, bool IsAlert)[]
+        {
+            (flight["gear"], "🛬", s.LandingGearDown, false),
+            (flight["lights"], "💡", s.LightsOn, false),
+            (flight["nightVision"], "👁", s.NightVision, false),
+            (flight["scoop"], "📦", s.CargoScoopDeployed, false),
+            (flight["hardpoints"], "⚔", s.HardpointsDeployed, false),
+            (flight["supercruiseStatus"], "🚀", s.Supercruise, false),
+            (flight["flightAssist"], "🔄", s.FlightAssistOff, true),
+            (flight["analysisMode"], "🎛", s.AnalysisMode, false),
+            (flight["silentRunning"], "🔇", s.SilentRunning, true),
+            (flight["shieldsOnline"], "🛡", s.ShieldsUp, false),
+            (flight["massLock"], "⚓", s.FsdMassLocked, true),
+            (flight["overheating"], "🔥", s.OverHeating, true)
+        };
+
+        CockpitSystemsGrid.Children.Clear();
+
+        foreach (var item in items)
+        {
+            var card = new Border
+            {
+                Margin = new Thickness(5),
+                Padding = new Thickness(10, 12, 10, 12),
+                BorderThickness = new Thickness(1),
+                Background = item.Active
+                    ? (item.IsAlert ? CockpitAlertCardBackgroundBrush : dimBrush)
+                    : panelAltBrush,
+                BorderBrush = item.Active
+                    ? (item.IsAlert ? dangerBrush : accentBrush)
+                    : CockpitInactiveCardBorderBrush
+            };
+
+            var sp = new StackPanel { HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch };
+            var titleBlock = new TextBlock
+            {
+                Text = $"{item.Icon}  {item.Title}",
+                FontWeight = FontWeights.Bold,
+                FontSize = 12,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
+                TextAlignment = System.Windows.TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            };
+            titleBlock.SetResourceReference(TextBlock.ForegroundProperty, item.Active ? (item.IsAlert ? "HudDangerBrush" : "HudAccentBrush") : "HudTextBrush");
+            sp.Children.Add(titleBlock);
+            sp.Children.Add(new TextBlock
+            {
+                Text = item.Active ? $"● {flight["active"]}" : $"○ {flight["inactive"]}",
+                FontSize = 10.5,
+                FontWeight = FontWeights.Bold,
+                Margin = new Thickness(0, 5, 0, 4),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch,
+                TextAlignment = System.Windows.TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = item.Active ? (item.IsAlert ? dangerBrush : accentBrush) : mutedBrush
+            });
+            card.Child = sp;
+            CockpitSystemsGrid.Children.Add(card);
+        }
+
+        ApplyDesktopFontScale(_desktopFontScale, CockpitSystemsGrid);
+    }
+
+    internal async void BtnAction_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Deck Action", async () =>
+        {
+            if (sender is FrameworkElement el && el.Tag is string actionId && !string.IsNullOrEmpty(actionId))
+            {
+                AudioPlaybackHelper.PlayDeckClickSfx(_configService.Current);
+                var radioRes = await _cockpitRadio.TryHandleDeckActionAsync(actionId);
+                if (radioRes.Handled)
+                {
+                    SetStatusBarMessage(radioRes.Success ? $"✓ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}" : $"⚠ [{DateTime.Now:HH:mm:ss}] {radioRes.Message}");
+                    return;
+                }
+                var (success, message) = await _inputSimulator.ExecuteActionAsync(actionId);
+                SetStatusBarMessage(success ? $"✓ [{DateTime.Now:HH:mm:ss}] {message}" : $"⚠ [{DateTime.Now:HH:mm:ss}] {message}");
+            }
+        });
+
+    private bool _switchingView;
+
+    private void NavRadio_Checked(object sender, RoutedEventArgs e)
+    {
+        if (ViewDashboard == null || _switchingView) return;
+        if (sender is System.Windows.Controls.RadioButton rb && rb.Tag is string tagStr && int.TryParse(tagStr, out int idx))
+        {
+            SwitchView(idx);
+        }
+    }
+
+    private void SwitchView(int index)
+    {
+        if (_switchingView) return;
+        _switchingView = true;
+        try
+        {
+        ViewDashboard.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ViewCockpit.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+        ViewNavigation.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+        ViewOperations.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        ViewInventory.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        ViewActivity.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+        ViewControls.Visibility = index == 6 ? Visibility.Visible : Visibility.Collapsed;
+        if (index == 7)
+            EnsureSettingsViewLoaded();
+        ViewConfigHost.Visibility = index == 7 ? Visibility.Visible : Visibility.Collapsed;
+
+        NavDashboard.IsChecked = index == 0;
+        NavCockpit.IsChecked = index == 1;
+        NavNavigation.IsChecked = index == 2;
+        NavOperations.IsChecked = index == 3;
+        NavInventory.IsChecked = index == 4;
+        NavActivity.IsChecked = index == 5;
+        NavControls.IsChecked = index == 6;
+        NavConfig.IsChecked = index == 7;
+        BuildSectionNavigation(index);
+
+        FrameworkElement activeView = index switch
+        {
+            0 => ViewDashboard,
+            1 => ViewCockpit,
+            2 => ViewNavigation,
+            3 => ViewOperations,
+            4 => ViewInventory,
+            5 => ViewActivity,
+            6 => ViewControls,
+            7 => (FrameworkElement?)_settingsView ?? ViewConfigHost,
+            _ => ViewDashboard
+        };
+
+        Dispatcher.BeginInvoke(
+            new Action(() =>
+            {
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                ApplyDesktopFontScale(_desktopFontScale, SectionNavigationPanel);
+                ApplyDesktopFontScale(_desktopFontScale, activeView);
+            }),
+            System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+        finally
+        {
+            _switchingView = false;
+        }
+    }
+
+    private static readonly Dictionary<string, string> SectionIcons = new(StringComparer.Ordinal)
+    {
+        ["status-resources"] = "🚀",
+        ["ship-systems"] = "⚡",
+        ["ship-modules"] = "🔧",
+        ["on-foot"] = "🧑‍🚀",
+        ["combat"] = "⚔️",
+        ["current-system"] = "🌌",
+        ["route"] = "🧭",
+        ["exploration"] = "🔭",
+        ["surface-nav"] = "🪐",
+        ["carrier"] = "🛸",
+        ["spansh-services"] = "🛰️",
+        ["missions"] = "📜",
+        ["passengers"] = "👥",
+        ["mining"] = "⛏️",
+        ["colonisation"] = "🏗️",
+        ["cargo"] = "📦",
+        ["materials"] = "💎",
+        ["engineers"] = "⚙️",
+        ["backpack"] = "🎒",
+        ["market"] = "🏪",
+        ["outfitting"] = "🔩",
+        ["shipyard"] = "🚢",
+        ["ai-copilot"] = "🤖",
+        ["galnet"] = "📰",
+        ["cockpit-radio"] = "📻",
+        ["exploration-milestones"] = "🏆",
+        ["journal"] = "📖",
+        ["commander-profile"] = "🪪",
+        ["interface"] = "🎨",
+        ["paths"] = "📂",
+        ["web-server"] = "🌐",
+        ["integrations"] = "🔌",
+        ["ai-settings"] = "🤖",
+        ["voice-audio"] = "🔊",
+        ["alerts"] = "🚨",
+        ["deck-editor"] = "🎛️",
+        ["diagnostics"] = "🩺",
+        ["about"] = "ℹ️"
+    };
+
+    private void BuildSectionNavigation(int viewIndex, bool preserveSelection = false)
+    {
+        var previousSection = preserveSelection
+            ? SectionNavigationItems.Children.OfType<System.Windows.Controls.Button>()
+                .Select(button => button.Tag as FrameworkElement)
+                .FirstOrDefault(element => element?.Visibility == Visibility.Visible)
+            : null;
+        SectionNavigationItems.Children.Clear();
+        if (viewIndex == 6)
+        {
+            BuildBindingCategoryNavigation();
+            return;
+        }
+
+        if (viewIndex == 0)
+        {
+            DashboardSummarySection.Visibility = Visibility.Visible;
+            DashboardOverviewSection.Visibility = Visibility.Visible;
+            SectionNavigationPanel.Visibility = Visibility.Collapsed;
+            TxtActiveSectionTitle.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var text = SectionTranslations.ForLanguage(_uiLanguage);
+        IReadOnlyList<(string Key, FrameworkElement Element)> sections = viewIndex switch
+        {
+            1 => new[]
+            {
+                ("status-resources", (FrameworkElement)CockpitResourcesSection),
+                ("ship-systems", CockpitSystemsSection),
+                ("ship-modules", CockpitModulesSection),
+                ("on-foot", CockpitOnFootSection),
+                ("combat", OperationsCombatSection)
+            },
+            2 => ViewNavigation.GetSections(),
+            3 => new[]
+            {
+                ("missions", (FrameworkElement)OperationsMissionsSection),
+                ("passengers", OperationsPassengersSection),
+                ("mining", OperationsMiningSection),
+                ("colonisation", ActivityColonisationSection)
+            },
+            4 => ViewInventory.GetSections(),
+            5 => ViewActivity.GetSections(),
+            7 => _settingsView is { } sv ? sv.GetSections() : Array.Empty<(string, FrameworkElement)>(),
+            _ => Array.Empty<(string, FrameworkElement)>()
+        };
+
+        SectionNavigationPanel.Visibility = sections.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        TxtActiveSectionTitle.Visibility = sections.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        if (sections.Count <= 1)
+            return;
+
+        bool hasPreviousSection = sections.Any(section => ReferenceEquals(section.Element, previousSection));
+        for (int i = 0; i < sections.Count; i++)
+        {
+            var (key, element) = sections[i];
+            string title = text[key];
+            string icon = SectionIcons.TryGetValue(key, out string? mapped) ? mapped : "•";
+            bool selected = hasPreviousSection ? ReferenceEquals(element, previousSection) : i == 0;
+            element.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+            if (selected)
+                TxtActiveSectionTitle.Text = title.ToUpper(UiCulture);
+
+            var button = new System.Windows.Controls.Button
+            {
+                Content = icon,
+                ToolTip = title,
+                Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
+                FontFamily = new System.Windows.Media.FontFamily("Segoe UI Emoji, Segoe UI Symbol, Segoe UI"),
+                Tag = element,
+                Style = (Style)FindResource("HudButtonStyle"),
+                MinWidth = 42,
+                MinHeight = 40,
+                Margin = new Thickness(3, 2, 3, 2),
+                Padding = new Thickness(12, 6, 12, 6)
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, title);
+            button.SetResourceReference(BorderBrushProperty, selected ? "HudAccentBrush" : "HudBorderBrush");
+            button.SetResourceReference(ForegroundProperty, selected ? "HudAccentBrush" : "HudMutedBrush");
+            button.SetResourceReference(BackgroundProperty, selected ? "HudAccentDimBrush" : "HudPanelAltBrush");
+            button.Click += SectionNavigationButton_Click;
+            SectionNavigationItems.Children.Add(button);
+        }
+    }
+
+    private void BuildBindingCategoryNavigation()
+    {
+        SectionNavigationItems.Children.Clear();
+        TxtActiveSectionTitle.Visibility = Visibility.Collapsed;
+
+        bool hideUnassigned = _settingsView is { } sv
+            ? sv.ChkHideUnassignedBindings.IsChecked == true
+            : _configService.Current.HideUnassignedBindings;
+        var resolvedTabs = DeckLayoutService.BuildResolvedTabs(
+            _configService.Current, _bindingsService, _fileWatcher.State, _uiLanguage, hideUnassigned);
+
+        SectionNavigationPanel.Visibility = resolvedTabs.Count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        TxtActiveSectionTitle.Visibility = resolvedTabs.Count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (resolvedTabs.Count == 0)
+        {
+            _selectedBindingCategory = null;
+            FilterBindingsDeck();
+            return;
+        }
+
+        if (_selectedBindingCategory == null ||
+            !resolvedTabs.Any(t => string.Equals(t.Id, _selectedBindingCategory, StringComparison.OrdinalIgnoreCase)))
+            _selectedBindingCategory = resolvedTabs[0].Id;
+
+        int nonFavNumber = 0;
+        for (int i = 0; i < resolvedTabs.Count; i++)
+        {
+            var tab = resolvedTabs[i];
+            string categoryLabel = tab.IsFavoritesTab ? $"★ {tab.Name}" : $"{tab.Icon} {tab.Name}";
+            bool isSelected = string.Equals(
+                tab.Id, _selectedBindingCategory, StringComparison.OrdinalIgnoreCase);
+            if (isSelected)
+                TxtActiveSectionTitle.Text = categoryLabel.ToUpper(UiCulture);
+
+            string btnContent = tab.IsFavoritesTab ? "★" : (++nonFavNumber).ToString();
+            var button = new System.Windows.Controls.Button
+            {
+                Content = btnContent,
+                ToolTip = categoryLabel,
+                Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage),
+                Tag = tab.Id,
+                Style = (Style)FindResource("HudButtonStyle"),
+                MinWidth = 38,
+                MinHeight = 38,
+                Margin = new Thickness(2),
+                Padding = new Thickness(10, 5, 10, 5)
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, categoryLabel);
+            button.SetResourceReference(BorderBrushProperty, isSelected ? "HudAccentBrush" : "HudBorderBrush");
+            button.SetResourceReference(ForegroundProperty, isSelected ? "HudAccentBrush" : "HudMutedBrush");
+            button.Click += BindingCategoryButton_Click;
+            SectionNavigationItems.Children.Add(button);
+        }
+
+        FilterBindingsDeck();
+    }
+
+    private void BindingCategoryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: string category })
+            return;
+
+        _selectedBindingCategory = category;
+        BuildBindingCategoryNavigation();
+    }
+
+    private void SectionNavigationButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: FrameworkElement selectedSection })
+            return;
+
+        foreach (var button in SectionNavigationItems.Children.OfType<System.Windows.Controls.Button>())
+        {
+            bool isSelected = ReferenceEquals(button, sender);
+            ((FrameworkElement)button.Tag).Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
+            button.SetResourceReference(BorderBrushProperty, isSelected ? "HudAccentBrush" : "HudBorderBrush");
+            button.SetResourceReference(ForegroundProperty, isSelected ? "HudAccentBrush" : "HudMutedBrush");
+            button.SetResourceReference(BackgroundProperty, isSelected ? "HudAccentDimBrush" : "HudPanelAltBrush");
+            if (isSelected && button.ToolTip is string title)
+                TxtActiveSectionTitle.Text = title.ToUpper(UiCulture);
+        }
+
+        // Apply the active desktop font scale to the newly visible sub-section because
+        // EnumerateVisualElements skips collapsed subtrees during startup and zoom updates.
+        ScheduleDesktopFontScale(selectedSection);
+    }
+
+    private void TxtSearchBinds_TextChanged(object sender, TextChangedEventArgs e) =>
+        DebounceSearch(FilterBindingsDeck);
+
+    internal void BtnReloadFiles_Click(object sender, RoutedEventArgs e)
+    {
+        _bindingsService.ReloadBindings();
+        _fileWatcher.RefreshState();
+        SetStatusBarMessage($"[{DateTime.Now:HH:mm:ss}] {SettingsTranslations.ForLanguage(_uiLanguage)["reloaded"]}");
+    }
+
+}

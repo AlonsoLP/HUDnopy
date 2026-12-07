@@ -311,7 +311,7 @@ internal sealed class AiConfigProposalManager
             return;
 
         var actions = matches
-            .Select(static m => (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Trim().ToUpperInvariant())
+            .Select(static m => m.Groups[1].Value.Trim().ToUpperInvariant())
             .Where(static a => !string.IsNullOrEmpty(a))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -495,11 +495,10 @@ internal sealed class AiConfigProposalManager
         };
     }
 
-    private static bool TryNormalizeProposalValue(string key, string rawValue, string questionSummary, out string normalizedValue)
+    private static bool TryNormalizeProposalValue(string key, string rawValue, out string normalizedValue)
     {
         normalizedValue = "";
         string val = (rawValue ?? "").Trim();
-        _ = questionSummary;
 
         string lowerKey = key.Trim().ToLowerInvariant();
         switch (lowerKey)
@@ -631,7 +630,7 @@ internal sealed class AiConfigProposalManager
     {
         if (!AllowedConfigProposalKeys.Contains(key) || string.IsNullOrWhiteSpace(questionSummary))
             return;
-        if (!TryNormalizeProposalValue(key, value, questionSummary, out string normalizedValue))
+        if (!TryNormalizeProposalValue(key, value, out string normalizedValue))
             return;
 
         var proposal = new AiConfigProposal(Guid.NewGuid().ToString("N")[..10], key.Trim(), normalizedValue, questionSummary.Trim());
@@ -642,12 +641,12 @@ internal sealed class AiConfigProposalManager
         lock (_proposalLock)
         {
             PruneExpiredConfigProposalsUnsafe();
-            if (_pendingConfigProposals.Count > 30)
-                _pendingConfigProposals.Clear();
             // Deduplicate multi-faction proposals by (Key, Value), single-value settings by Key
             _pendingConfigProposals.RemoveAll(e =>
                 e.Proposal.Key.Equals(proposal.Key, StringComparison.OrdinalIgnoreCase) &&
                 (!isMultiFactionProposal || e.Proposal.Value.Equals(proposal.Value, StringComparison.OrdinalIgnoreCase)));
+            while (_pendingConfigProposals.Count >= 30)
+                _pendingConfigProposals.RemoveAt(0);
             _pendingConfigProposals.Add((proposal, Environment.TickCount64));
         }
         ConfigProposalSuggested?.Invoke(proposal);
@@ -806,7 +805,16 @@ internal sealed class AiConfigProposalManager
         string key = proposal.Key.Trim();
         string val = proposal.Value.Trim();
         bool allowMuteWords = key.EndsWith("muted", StringComparison.OrdinalIgnoreCase);
-        bool ParseBool(string s) => TryParseFlexibleBool(s, out bool b, allowMuteWords) && b;
+        bool TryRequireBool(string s, out bool parsedBool, out string? boolErr)
+        {
+            if (TryParseFlexibleBool(s, out parsedBool, allowMuteWords))
+            {
+                boolErr = null;
+                return true;
+            }
+            boolErr = $"Invalid boolean value '{s}' for '{key}'.";
+            return false;
+        }
 
         void SetBool(bool prev, Action<bool> assign, bool next)
         {
@@ -835,7 +843,8 @@ internal sealed class AiConfigProposalManager
         switch (key.ToLowerInvariant())
         {
             case "enableelitebgswatchlist":
-                SetBool(cfg.EnableEliteBgsWatchlist, v => cfg.EnableEliteBgsWatchlist = v, ParseBool(val));
+                if (!TryRequireBool(val, out bool bBgs, out errorMsg)) return false;
+                SetBool(cfg.EnableEliteBgsWatchlist, v => cfg.EnableEliteBgsWatchlist = v, bBgs);
                 sideEffects.Add("bgs");
                 return true;
             case "addbgsfaction":
@@ -868,27 +877,28 @@ internal sealed class AiConfigProposalManager
                     sideEffects.Add("bgs");
                     return true;
                 }
-            case "enableedsmsync": SetBool(cfg.EnableEdsmSync, v => cfg.EnableEdsmSync = v, ParseBool(val)); return true;
-            case "enableinarasync": SetBool(cfg.EnableInaraSync, v => cfg.EnableInaraSync = v, ParseBool(val)); return true;
-            case "enableeddnupload": SetBool(cfg.EnableEddnUpload, v => cfg.EnableEddnUpload = v, ParseBool(val)); return true;
-            case "enablefrontiercapi": SetBool(cfg.EnableFrontierCapi, v => cfg.EnableFrontierCapi = v, ParseBool(val)); return true;
-            case "enablespanshsystemdata": SetBool(cfg.EnableSpanshSystemData, v => cfg.EnableSpanshSystemData = v, ParseBool(val)); return true;
-            case "enableardentmarketapi": SetBool(cfg.EnableArdentMarketApi, v => cfg.EnableArdentMarketApi = v, ParseBool(val)); return true;
-            case "enablegalpedia": SetBool(cfg.EnableGalpedia, v => cfg.EnableGalpedia = v, ParseBool(val)); return true;
-            case "enableedastrodssa": SetBool(cfg.EnableEdastroDssa, v => cfg.EnableEdastroDssa = v, ParseBool(val)); return true;
-            case "enablecanonnupload": SetBool(cfg.EnableCanonnUpload, v => cfg.EnableCanonnUpload = v, ParseBool(val)); return true;
+            case "enableedsmsync": if (!TryRequireBool(val, out bool bEdsm, out errorMsg)) return false; SetBool(cfg.EnableEdsmSync, v => cfg.EnableEdsmSync = v, bEdsm); return true;
+            case "enableinarasync": if (!TryRequireBool(val, out bool bInara, out errorMsg)) return false; SetBool(cfg.EnableInaraSync, v => cfg.EnableInaraSync = v, bInara); return true;
+            case "enableeddnupload": if (!TryRequireBool(val, out bool bEddn, out errorMsg)) return false; SetBool(cfg.EnableEddnUpload, v => cfg.EnableEddnUpload = v, bEddn); return true;
+            case "enablefrontiercapi": if (!TryRequireBool(val, out bool bCapi, out errorMsg)) return false; SetBool(cfg.EnableFrontierCapi, v => cfg.EnableFrontierCapi = v, bCapi); return true;
+            case "enablespanshsystemdata": if (!TryRequireBool(val, out bool bSpansh, out errorMsg)) return false; SetBool(cfg.EnableSpanshSystemData, v => cfg.EnableSpanshSystemData = v, bSpansh); return true;
+            case "enableardentmarketapi": if (!TryRequireBool(val, out bool bArdent, out errorMsg)) return false; SetBool(cfg.EnableArdentMarketApi, v => cfg.EnableArdentMarketApi = v, bArdent); return true;
+            case "enablegalpedia": if (!TryRequireBool(val, out bool bGalpedia, out errorMsg)) return false; SetBool(cfg.EnableGalpedia, v => cfg.EnableGalpedia = v, bGalpedia); return true;
+            case "enableedastrodssa": if (!TryRequireBool(val, out bool bDssa, out errorMsg)) return false; SetBool(cfg.EnableEdastroDssa, v => cfg.EnableEdastroDssa = v, bDssa); return true;
+            case "enablecanonnupload": if (!TryRequireBool(val, out bool bCanonn, out errorMsg)) return false; SetBool(cfg.EnableCanonnUpload, v => cfg.EnableCanonnUpload = v, bCanonn); return true;
             case "enablediscord":
-                SetBool(cfg.EnableDiscord, v => cfg.EnableDiscord = v, ParseBool(val));
+                if (!TryRequireBool(val, out bool bDisc, out errorMsg)) return false;
+                SetBool(cfg.EnableDiscord, v => cfg.EnableDiscord = v, bDisc);
                 sideEffects.Add("discord");
                 return true;
-            case "airequirewakeword": SetBool(cfg.AiRequireWakeWord, v => cfg.AiRequireWakeWord = v, ParseBool(val)); return true;
+            case "airequirewakeword": if (!TryRequireBool(val, out bool bReqWake, out errorMsg)) return false; SetBool(cfg.AiRequireWakeWord, v => cfg.AiRequireWakeWord = v, bReqWake); return true;
             case "aiwakeword":
                 if (val.Length is < 2 or > 24) { errorMsg = "Wake word must be 2-24 chars."; return false; }
                 SetString(cfg.AiWakeWord, v => cfg.AiWakeWord = v ?? "COVAS", val);
                 return true;
             case "aiwakewordfollowupenabled":
                 {
-                    bool enabled = ParseBool(val);
+                    if (!TryRequireBool(val, out bool enabled, out errorMsg)) return false;
                     SetBool(cfg.AiWakeWordFollowUpEnabled, v => cfg.AiWakeWordFollowUpEnabled = v, enabled);
                     if (!enabled) sideEffects.Add("wake_followup_clear");
                     return true;
@@ -897,11 +907,11 @@ internal sealed class AiConfigProposalManager
                 if (!TryParseFlexibleInt(val, out int fSecs)) { errorMsg = "Invalid seconds."; return false; }
                 SetInt(cfg.AiWakeWordFollowUpSeconds, v => cfg.AiWakeWordFollowUpSeconds = v, Math.Clamp(fSecs, 5, 60));
                 return true;
-            case "aipttautostoponsilence": SetBool(cfg.AiPttAutoStopOnSilence, v => cfg.AiPttAutoStopOnSilence = v, ParseBool(val)); return true;
-            case "aiautodisablewhennomic": SetBool(cfg.AiAutoDisableWhenNoMic, v => cfg.AiAutoDisableWhenNoMic = v, ParseBool(val)); return true;
+            case "aipttautostoponsilence": if (!TryRequireBool(val, out bool bPtt, out errorMsg)) return false; SetBool(cfg.AiPttAutoStopOnSilence, v => cfg.AiPttAutoStopOnSilence = v, bPtt); return true;
+            case "aiautodisablewhennomic": if (!TryRequireBool(val, out bool bAutoMic, out errorMsg)) return false; SetBool(cfg.AiAutoDisableWhenNoMic, v => cfg.AiAutoDisableWhenNoMic = v, bAutoMic); return true;
             case "aispeakreplies":
                 {
-                    bool speak = ParseBool(val);
+                    if (!TryRequireBool(val, out bool speak, out errorMsg)) return false;
                     SetBool(cfg.AiSpeakReplies, v => cfg.AiSpeakReplies = v, speak);
                     if (!speak) sideEffects.Add("speech_stop");
                     return true;
@@ -925,7 +935,7 @@ internal sealed class AiConfigProposalManager
                 }
             case "audiomastermuted":
                 {
-                    bool muted = ParseBool(val);
+                    if (!TryRequireBool(val, out bool muted, out errorMsg)) return false;
                     SetBool(cfg.AudioMasterMuted, v => cfg.AudioMasterMuted = v, muted);
                     if (muted) sideEffects.Add("speech_stop");
                     sideEffects.Add("radio_gain");
@@ -941,7 +951,7 @@ internal sealed class AiConfigProposalManager
                 }
             case "audiovoicemuted":
                 {
-                    bool muted = ParseBool(val);
+                    if (!TryRequireBool(val, out bool muted, out errorMsg)) return false;
                     SetBool(cfg.AudioVoiceMuted, v => cfg.AudioVoiceMuted = v, muted);
                     if (muted) sideEffects.Add("speech_stop");
                     return true;
@@ -954,7 +964,7 @@ internal sealed class AiConfigProposalManager
                     if (clamped > 0) SetBool(cfg.AudioAlertsMuted, v => cfg.AudioAlertsMuted = v, false);
                     return true;
                 }
-            case "audioalertsmuted": SetBool(cfg.AudioAlertsMuted, v => cfg.AudioAlertsMuted = v, ParseBool(val)); return true;
+            case "audioalertsmuted": if (!TryRequireBool(val, out bool bAlertMute, out errorMsg)) return false; SetBool(cfg.AudioAlertsMuted, v => cfg.AudioAlertsMuted = v, bAlertMute); return true;
             case "radiovolumepercent":
                 if (!TryParseFlexibleInt(val, out int rVol)) { errorMsg = "Invalid radio volume."; return false; }
                 {
@@ -966,7 +976,8 @@ internal sealed class AiConfigProposalManager
                     return true;
                 }
             case "audioradiomuted":
-                SetBool(cfg.AudioRadioMuted, v => cfg.AudioRadioMuted = v, ParseBool(val));
+                if (!TryRequireBool(val, out bool bRadioMute, out errorMsg)) return false;
+                SetBool(cfg.AudioRadioMuted, v => cfg.AudioRadioMuted = v, bRadioMute);
                 sideEffects.Add("radio_gain");
                 return true;
             case "speechrate":
@@ -980,7 +991,7 @@ internal sealed class AiConfigProposalManager
                     SetString(cfg.AudioVoiceDspMode, v => cfg.AudioVoiceDspMode = v ?? "natural", dsp);
                     return true;
                 }
-            case "audiorogerbeepenabled": SetBool(cfg.AudioRogerBeepEnabled, v => cfg.AudioRogerBeepEnabled = v, ParseBool(val)); return true;
+            case "audiorogerbeepenabled": if (!TryRequireBool(val, out bool bRoger, out errorMsg)) return false; SetBool(cfg.AudioRogerBeepEnabled, v => cfg.AudioRogerBeepEnabled = v, bRoger); return true;
             case "fuellowthresholdpercent":
                 if (!TryParseFlexibleInt(val, out int fl)) { errorMsg = "Invalid fuel threshold."; return false; }
                 {

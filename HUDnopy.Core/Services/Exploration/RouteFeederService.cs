@@ -1,0 +1,731 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/RouteFeederService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Persistent external/clipboard route feeder (Road to Riches,
+//              Billionaire's Boulevard, Spansh CSV, and system lists) with
+//              automatic next-hop clipboard copy on FSDJump and voice callouts.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Manages persistent multi-hop exploration/trade routes (from Spansh, CSV, or pasted text lists),
+/// advancing automatically on FSDJump and emitting clipboard copy & voice announcement events.
+/// </summary>
+public sealed class RouteFeederService : IDisposable
+{
+    internal sealed class RouteFeederItemDto
+    {
+        public int Index { get; set; }
+        public string SystemName { get; set; } = "";
+        public double DistanceLy { get; set; }
+        public string Details { get; set; } = "";
+        public bool Completed { get; set; }
+        public string TargetBodies { get; set; } = "";
+    }
+
+    internal sealed class RouteFeederPersistenceDto
+    {
+        public string SourceName { get; set; } = "";
+        public string LastCopiedSystem { get; set; } = "";
+        public List<RouteFeederItemDto> Items { get; set; } = new();
+    }
+
+    private readonly ConfigService _configService;
+    private readonly EliteFileWatcherService _fileWatcher;
+    private readonly GameEventHub _gameEvents;
+    private readonly string _persistencePath;
+    private readonly object _sync = new();
+
+    private readonly List<RouteFeederItem> _items = new();
+    private string _sourceName = "";
+    private string _lastCopiedSystem = "";
+    private string _statusMessage = "No active route loaded.";
+    private int _disposed;
+    private volatile RouteFeederSnapshot _current = RouteFeederSnapshot.Empty;
+
+    public RouteFeederSnapshot Current => _current;
+
+    public event Action<RouteFeederSnapshot>? SnapshotUpdated;
+    public event Action<string>? ClipboardCopyRequested;
+    public event Action<string>? VoiceAnnouncementRequested;
+
+    public RouteFeederService(
+        ConfigService configService,
+        EliteFileWatcherService fileWatcher,
+        GameEventHub gameEvents,
+        string? persistencePathOverride = null)
+    {
+        _configService = configService;
+        _fileWatcher = fileWatcher;
+        _gameEvents = gameEvents;
+
+        if (!string.IsNullOrWhiteSpace(persistencePathOverride))
+        {
+            _persistencePath = Path.GetFullPath(persistencePathOverride);
+        }
+        else
+        {
+            string? configDir = Path.GetDirectoryName(configService.ConfigFilePath);
+            _persistencePath = !string.IsNullOrWhiteSpace(configDir)
+                ? Path.Combine(configDir, "route-feeder.json")
+                : HttpClientHeaderDefaults.GetLocalDataPath("route-feeder.json");
+        }
+
+        LoadPersistedState();
+        _gameEvents.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    /// <summary>
+    /// Parses pasted plain text, numbered/bulleted lists, or Spansh CSV exports into route waypoints.
+    /// </summary>
+    public static List<RouteFeederItem> ParseRouteText(string? rawText)
+    {
+        var items = new List<RouteFeederItem>();
+        if (string.IsNullOrWhiteSpace(rawText))
+            return items;
+
+        var lines = rawText.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length == 0)
+            return items;
+
+        var firstCols = ParseDelimitedRow(lines[0]);
+        int sysCol = FindColumnIndex(firstCols, "System Name", "System", "Star System", "StarSystem");
+
+        if (sysCol >= 0)
+        {
+            int distCol = FindColumnIndex(firstCols, "Distance", "Distance To Arrival", "Dist", "Distance (Ly)");
+            int bodyCol = FindColumnIndex(firstCols, "Body Name", "Body", "Planet");
+            int subtypeCol = FindColumnIndex(firstCols, "Body Subtype", "Subtype", "Species", "Description", "Landmark");
+            int valCol = FindColumnIndex(firstCols, "Estimated Scan Value", "Total Scan Value", "Value", "Scan Value");
+            int refuelCol = FindColumnIndex(firstCols, "Refuel", "Scoopable", "Neutron Star");
+
+            var systemIndexMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var bodiesPerSystem = new List<List<string>>();
+
+            for (int r = 1; r < lines.Length; r++)
+            {
+                var cols = ParseDelimitedRow(lines[r]);
+                if (sysCol >= cols.Count)
+                    continue;
+
+                string sysName = cols[sysCol].Trim();
+                if (string.IsNullOrWhiteSpace(sysName) || sysName.Length > 100)
+                    continue;
+
+                double dist = 0;
+                if (distCol >= 0 && distCol < cols.Count)
+                    double.TryParse(cols[distCol].Trim().Replace(",", ".", StringComparison.Ordinal), NumberStyles.Float, CultureInfo.InvariantCulture, out dist);
+
+                string body = bodyCol >= 0 && bodyCol < cols.Count ? cols[bodyCol].Trim() : "";
+                string subtype = subtypeCol >= 0 && subtypeCol < cols.Count ? cols[subtypeCol].Trim() : "";
+                string val = valCol >= 0 && valCol < cols.Count ? cols[valCol].Trim() : "";
+                string refuel = refuelCol >= 0 && refuelCol < cols.Count ? cols[refuelCol].Trim() : "";
+
+                string shortBody = !string.IsNullOrWhiteSpace(body)
+                    ? (body.StartsWith(sysName, StringComparison.OrdinalIgnoreCase) && body.Length > sysName.Length
+                        ? body[sysName.Length..].Trim()
+                        : body)
+                    : "";
+
+                string bodyNote = string.Join(" ", new[] { shortBody, subtype }.Where(static x => !string.IsNullOrWhiteSpace(x)));
+                if (string.IsNullOrWhiteSpace(bodyNote) && !string.IsNullOrWhiteSpace(val))
+                    bodyNote = val;
+
+                if (systemIndexMap.TryGetValue(sysName, out int existingIdx))
+                {
+                    if (!string.IsNullOrWhiteSpace(bodyNote) &&
+                        !bodiesPerSystem[existingIdx].Contains(bodyNote, StringComparer.OrdinalIgnoreCase))
+                    {
+                        bodiesPerSystem[existingIdx].Add(bodyNote);
+                    }
+                    continue;
+                }
+
+                var bodyList = new List<string>();
+                if (!string.IsNullOrWhiteSpace(bodyNote))
+                    bodyList.Add(bodyNote);
+                if (!string.IsNullOrWhiteSpace(refuel) &&
+                    (refuel.Equals("Yes", StringComparison.OrdinalIgnoreCase) || refuel.Equals("True", StringComparison.OrdinalIgnoreCase)))
+                {
+                    bodyList.Add("Refuel");
+                }
+
+                int idx = items.Count;
+                systemIndexMap[sysName] = idx;
+                bodiesPerSystem.Add(bodyList);
+                items.Add(new RouteFeederItem(idx + 1, sysName, double.IsFinite(dist) && dist > 0 ? dist : 0, "", false, ""));
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                string targets = string.Join(", ", bodiesPerSystem[i].Take(5));
+                items[i] = items[i] with { Details = targets, TargetBodies = targets };
+            }
+            return items;
+        }
+
+        // Plain text list: support numbered lists, markdown bullets, tabs/semicolons
+        foreach (string rawLine in lines)
+        {
+            string line = CleanPlainRouteLine(rawLine);
+            if (string.IsNullOrWhiteSpace(line) || line.Length > 100)
+                continue;
+            if (items.Any(existing => string.Equals(existing.SystemName, line, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            items.Add(new RouteFeederItem(items.Count + 1, line, 0, "", false, ""));
+        }
+
+        return items;
+    }
+
+    public (bool Success, string Message, RouteFeederSnapshot Snapshot) ImportRouteText(
+        string? rawText,
+        string sourceName = "Clipboard Route")
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Service disposed.", _current);
+
+        var parsed = ParseRouteText(rawText);
+        if (parsed.Count == 0)
+            return (false, "No valid star systems found in pasted route text.", _current);
+
+        return LoadItemsCore(parsed, string.IsNullOrWhiteSpace(sourceName) ? "Clipboard Route" : sourceName.Trim());
+    }
+
+    public RouteFeederSnapshot LoadSpanshWaypoints(
+        IReadOnlyList<SpanshRouteWaypoint>? waypoints,
+        string sourceName = "Spansh Route")
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return _current;
+
+        if (waypoints is null || waypoints.Count == 0)
+        {
+            ClearRoute();
+            return _current;
+        }
+
+        var items = new List<RouteFeederItem>(waypoints.Count);
+        foreach (var wp in waypoints)
+        {
+            if (string.IsNullOrWhiteSpace(wp.SystemName))
+                continue;
+            double dist = 0;
+            if (!string.IsNullOrWhiteSpace(wp.DistanceDisplay))
+            {
+                string cleanDist = wp.DistanceDisplay.Replace("LY", "", StringComparison.OrdinalIgnoreCase).Trim();
+                double.TryParse(cleanDist.Replace(",", ".", StringComparison.Ordinal), NumberStyles.Float, CultureInfo.InvariantCulture, out dist);
+            }
+            items.Add(new RouteFeederItem(
+                items.Count + 1,
+                wp.SystemName.Trim(),
+                double.IsFinite(dist) && dist > 0 ? dist : 0,
+                wp.Details ?? "",
+                wp.Completed,
+                wp.Details ?? ""));
+        }
+
+        var (_, _, snap) = LoadItemsCore(items, string.IsNullOrWhiteSpace(sourceName) ? "Spansh Route" : sourceName.Trim());
+        return snap;
+    }
+
+    public (bool Changed, string? CopiedSystem) AdvanceForSystem(string? currentSystem, bool allowVoice = true)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(currentSystem))
+            return (false, null);
+
+        string cleanSys = currentSystem.Trim();
+        bool autoCopy = GetAutoCopyEnabled();
+        bool voiceEnabled = allowVoice && GetVoiceAnnounceEnabled();
+
+        RouteFeederSnapshot published;
+        string? toCopy = null;
+        string? toSpeak = null;
+        bool changed = false;
+
+        lock (_sync)
+        {
+            if (_items.Count == 0)
+                return (false, null);
+
+            int matchedIdx = -1;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (string.Equals(_items[i].SystemName, cleanSys, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedIdx = i;
+                    break;
+                }
+            }
+
+            if (matchedIdx >= 0)
+            {
+                for (int i = 0; i <= matchedIdx; i++)
+                {
+                    if (!_items[i].Completed)
+                    {
+                        _items[i] = _items[i] with { Completed = true };
+                        changed = true;
+                    }
+                }
+            }
+
+            var next = _items.FirstOrDefault(static item => !item.Completed);
+            if (next is not null && autoCopy &&
+                !string.Equals(_lastCopiedSystem, next.SystemName, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastCopiedSystem = next.SystemName;
+                toCopy = next.SystemName;
+                changed = true;
+                _statusMessage = $"Next hop copied: {next.SystemName}";
+                if (voiceEnabled)
+                {
+                    toSpeak = string.IsNullOrWhiteSpace(next.TargetBodies)
+                        ? $"Next route system copied: {next.SystemName}."
+                        : $"Next route system copied: {next.SystemName}. Targets: {next.TargetBodies}.";
+                }
+            }
+            else if (next is null && changed)
+            {
+                _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                if (voiceEnabled)
+                    toSpeak = "External navigation route complete.";
+            }
+
+            if (!changed)
+                return (false, null);
+
+            published = BuildSnapshotLocked();
+            _current = published;
+            SavePersistedStateLocked();
+        }
+
+        SnapshotUpdated?.Invoke(published);
+        if (!string.IsNullOrWhiteSpace(toCopy))
+            ClipboardCopyRequested?.Invoke(toCopy);
+        if (!string.IsNullOrWhiteSpace(toSpeak))
+            VoiceAnnouncementRequested?.Invoke(toSpeak);
+
+        return (true, toCopy);
+    }
+
+    public RouteFeederSnapshot StepNext()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return _current;
+
+        bool autoCopy = GetAutoCopyEnabled();
+        RouteFeederSnapshot published;
+        string? toCopy = null;
+
+        lock (_sync)
+        {
+            if (_items.Count == 0)
+                return _current;
+
+            int idx = _items.FindIndex(static i => !i.Completed);
+            if (idx >= 0)
+                _items[idx] = _items[idx] with { Completed = true };
+
+            var next = _items.FirstOrDefault(static i => !i.Completed);
+            if (next is not null)
+            {
+                _statusMessage = $"Stepped to {next.SystemName}";
+                if (autoCopy)
+                {
+                    _lastCopiedSystem = next.SystemName;
+                    toCopy = next.SystemName;
+                }
+            }
+            else
+            {
+                _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+            }
+
+            published = BuildSnapshotLocked();
+            _current = published;
+            SavePersistedStateLocked();
+        }
+
+        SnapshotUpdated?.Invoke(published);
+        if (!string.IsNullOrWhiteSpace(toCopy))
+            ClipboardCopyRequested?.Invoke(toCopy);
+        return published;
+    }
+
+    public RouteFeederSnapshot StepPrevious()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return _current;
+
+        bool autoCopy = GetAutoCopyEnabled();
+        RouteFeederSnapshot published;
+        string? toCopy = null;
+
+        lock (_sync)
+        {
+            if (_items.Count == 0)
+                return _current;
+
+            int lastCompleted = -1;
+            for (int i = _items.Count - 1; i >= 0; i--)
+            {
+                if (_items[i].Completed)
+                {
+                    lastCompleted = i;
+                    break;
+                }
+            }
+
+            if (lastCompleted >= 0)
+                _items[lastCompleted] = _items[lastCompleted] with { Completed = false };
+
+            var next = _items.FirstOrDefault(static i => !i.Completed);
+            if (next is not null)
+            {
+                _statusMessage = $"Rewound to {next.SystemName}";
+                if (autoCopy)
+                {
+                    _lastCopiedSystem = next.SystemName;
+                    toCopy = next.SystemName;
+                }
+            }
+
+            published = BuildSnapshotLocked();
+            _current = published;
+            SavePersistedStateLocked();
+        }
+
+        SnapshotUpdated?.Invoke(published);
+        if (!string.IsNullOrWhiteSpace(toCopy))
+            ClipboardCopyRequested?.Invoke(toCopy);
+        return published;
+    }
+
+    public (bool Copied, string SystemName) RequestCopyCurrent()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "");
+
+        RouteFeederSnapshot published;
+        string? target;
+
+        lock (_sync)
+        {
+            var next = _items.FirstOrDefault(static i => !i.Completed) ?? _items.LastOrDefault();
+            target = next?.SystemName;
+            if (string.IsNullOrWhiteSpace(target))
+                return (false, "");
+
+            _lastCopiedSystem = target;
+            _statusMessage = $"Copied next system: {target}";
+            published = BuildSnapshotLocked();
+            _current = published;
+            SavePersistedStateLocked();
+        }
+
+        SnapshotUpdated?.Invoke(published);
+        ClipboardCopyRequested?.Invoke(target);
+        return (true, target);
+    }
+
+    public void ClearRoute()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        RouteFeederSnapshot published;
+        lock (_sync)
+        {
+            _items.Clear();
+            _sourceName = "";
+            _lastCopiedSystem = "";
+            _statusMessage = "No active route loaded.";
+            published = BuildSnapshotLocked();
+            _current = published;
+            SavePersistedStateLocked();
+        }
+
+        SnapshotUpdated?.Invoke(published);
+    }
+
+    public void RefreshConfig()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        RouteFeederSnapshot published;
+        lock (_sync)
+        {
+            published = BuildSnapshotLocked();
+            _current = published;
+        }
+        SnapshotUpdated?.Invoke(published);
+    }
+
+    private (bool Success, string Message, RouteFeederSnapshot Snapshot) LoadItemsCore(
+        List<RouteFeederItem> parsed,
+        string sourceName)
+    {
+        RouteFeederSnapshot published;
+        lock (_sync)
+        {
+            _items.Clear();
+            _items.AddRange(parsed);
+            _sourceName = sourceName;
+            _lastCopiedSystem = "";
+            _statusMessage = $"Loaded {_items.Count} waypoint(s) from {sourceName}.";
+            published = BuildSnapshotLocked();
+            _current = published;
+            SavePersistedStateLocked();
+        }
+
+        SnapshotUpdated?.Invoke(published);
+
+        string liveSystem = _fileWatcher.State.CurrentSystem;
+        if (!string.IsNullOrWhiteSpace(liveSystem) && liveSystem != "---")
+        {
+            AdvanceForSystem(liveSystem, allowVoice: false);
+        }
+        else if (GetAutoCopyEnabled())
+        {
+            RequestCopyCurrent();
+        }
+
+        return (true, _current.StatusMessage, _current);
+    }
+
+    private void OnJournalEventReceived(GameJournalEvent ev)
+    {
+        if (ev.IsHistorical || Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (!string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(ev.EventType, "Location", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        string? sys = JsonElementExtensions.GetStr(ev.Data, "StarSystem");
+        if (!string.IsNullOrWhiteSpace(sys))
+            AdvanceForSystem(sys, allowVoice: string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private RouteFeederSnapshot BuildSnapshotLocked()
+    {
+        int total = _items.Count;
+        int completed = _items.Count(static i => i.Completed);
+        int remaining = total - completed;
+        int nextIdx = _items.FindIndex(static i => !i.Completed);
+        var nextItem = nextIdx >= 0 ? _items[nextIdx] : null;
+
+        return new RouteFeederSnapshot(
+            _sourceName,
+            GetAutoCopyEnabled(),
+            GetVoiceAnnounceEnabled(),
+            total,
+            completed,
+            remaining,
+            nextIdx >= 0 ? nextIdx + 1 : total,
+            nextItem?.SystemName ?? "",
+            nextItem?.Details ?? "",
+            _lastCopiedSystem,
+            _statusMessage,
+            _items.ToArray());
+    }
+
+    private bool GetAutoCopyEnabled()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return _configService.Current.RouteFeederAutoCopy;
+    }
+
+    private bool GetVoiceAnnounceEnabled()
+    {
+        lock (ConfigService.StateSyncRoot)
+            return _configService.Current.RouteFeederVoiceAnnounce;
+    }
+
+    private void LoadPersistedState()
+    {
+        if (!File.Exists(_persistencePath))
+            return;
+
+        try
+        {
+            string json = File.ReadAllText(_persistencePath, Encoding.UTF8);
+            var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.RouteFeederPersistenceDto);
+            if (dto is null)
+                return;
+
+            lock (_sync)
+            {
+                _sourceName = dto.SourceName ?? "";
+                _lastCopiedSystem = dto.LastCopiedSystem ?? "";
+                _items.Clear();
+                if (dto.Items is not null)
+                {
+                    foreach (var row in dto.Items)
+                    {
+                        if (string.IsNullOrWhiteSpace(row.SystemName))
+                            continue;
+                        _items.Add(new RouteFeederItem(
+                            row.Index > 0 ? row.Index : _items.Count + 1,
+                            row.SystemName.Trim(),
+                            double.IsFinite(row.DistanceLy) && row.DistanceLy > 0 ? row.DistanceLy : 0,
+                            row.Details ?? "",
+                            row.Completed,
+                            row.TargetBodies ?? ""));
+                    }
+                }
+                _statusMessage = _items.Count > 0
+                    ? $"Restored {_items.Count} waypoint(s) ({_items.Count(static x => !x.Completed)} left)."
+                    : "No active route loaded.";
+                _current = BuildSnapshotLocked();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to load persisted route: {ex.Message}");
+        }
+    }
+
+    private void SavePersistedStateLocked()
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(_persistencePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+
+            var dto = new RouteFeederPersistenceDto
+            {
+                SourceName = _sourceName,
+                LastCopiedSystem = _lastCopiedSystem,
+                Items = _items.Select(static i => new RouteFeederItemDto
+                {
+                    Index = i.Index,
+                    SystemName = i.SystemName,
+                    DistanceLy = i.DistanceLy,
+                    Details = i.Details,
+                    Completed = i.Completed,
+                    TargetBodies = i.TargetBodies
+                }).ToList()
+            };
+
+            string json = JsonSerializer.Serialize(dto, CoreJsonContext.Default.RouteFeederPersistenceDto);
+            string tmp = _persistencePath + ".tmp";
+            File.WriteAllText(tmp, json, Encoding.UTF8);
+            File.Move(tmp, _persistencePath, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to save route state: {ex.Message}");
+        }
+    }
+
+    private static List<string> ParseDelimitedRow(string line)
+    {
+        char delimiter = line.Contains('\t', StringComparison.Ordinal) && !line.Contains(',', StringComparison.Ordinal)
+            ? '\t'
+            : (line.Contains(';', StringComparison.Ordinal) && !line.Contains(',', StringComparison.Ordinal) ? ';' : ',');
+
+        var result = new List<string>();
+        var current = new StringBuilder();
+        bool inQuotes = false;
+
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '"')
+            {
+                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                {
+                    current.Append('"');
+                    i++;
+                }
+                else
+                {
+                    inQuotes = !inQuotes;
+                }
+            }
+            else if (c == delimiter && !inQuotes)
+            {
+                result.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+
+        result.Add(current.ToString());
+        return result;
+    }
+
+    private static int FindColumnIndex(List<string> headers, params string[] candidates)
+    {
+        for (int i = 0; i < headers.Count; i++)
+        {
+            string h = headers[i].Trim().Trim('"');
+            foreach (string c in candidates)
+            {
+                if (h.Equals(c, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+        }
+        return -1;
+    }
+
+    private static string CleanPlainRouteLine(string rawLine)
+    {
+        string s = rawLine.Trim().Trim('\uFEFF', '"', '\'');
+        if (s.StartsWith("- ", StringComparison.Ordinal) ||
+            s.StartsWith("* ", StringComparison.Ordinal) ||
+            s.StartsWith("• ", StringComparison.Ordinal))
+        {
+            s = s[2..].Trim();
+        }
+
+        // Strip leading "1. ", "12) ", "12 - "
+        int pos = 0;
+        while (pos < s.Length && char.IsDigit(s[pos]))
+            pos++;
+        if (pos > 0 && pos < s.Length && (s[pos] == '.' || s[pos] == ')'))
+            s = s[(pos + 1)..].Trim();
+
+        // If tab or arrow or pipe annotated ("Colonia -> Tir"), take first segment before metadata separators
+        int arrow = s.IndexOf("->", StringComparison.Ordinal);
+        if (arrow > 0)
+            s = s[..arrow].Trim();
+        int tab = s.IndexOf('\t');
+        if (tab > 0)
+            s = s[..tab].Trim();
+
+        return s;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+    }
+}

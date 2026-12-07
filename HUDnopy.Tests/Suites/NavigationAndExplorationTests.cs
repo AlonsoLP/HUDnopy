@@ -111,9 +111,8 @@ internal static partial class Program
 
     private static void TestExpeditionAnalytics()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var tempScope = new TempTestDir("exp");
+        string tempDir = tempScope.Path;
         {
             string journalPath = Path.Combine(tempDir, "Journal.2026-11-21T120000.01.log");
             string[] lines =
@@ -137,10 +136,6 @@ internal static partial class Program
             string logbook = ExpeditionAnalyticsService.QueryLogbookAsync(tempDir, "system:Colonia").GetAwaiter().GetResult();
             Assert(logbook.Contains("Colonia", StringComparison.OrdinalIgnoreCase) && logbook.Contains("1 visita", StringComparison.OrdinalIgnoreCase),
                 $"Unexpected logbook query output: {logbook}");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 
@@ -470,9 +465,8 @@ internal static partial class Program
             $"Exobiology sample projection must match spherical distance ({expectedSphericalDist:0.0} m vs dist={projected[0].DistanceMeters:0.0} m, hypot={projectedHypot:0.0} m).");
 
         // 4. ExpeditionAnalyticsService: non-numeric JSON guards + exact system grouping in QueryLogbookAsync
-        string tempDir = Path.Combine(Path.GetTempPath(), $"HUDnopy_BlockD_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        using var blockDScope = new TempTestDir("blockd");
+        string tempDir = blockDScope.Path;
         {
             string journalPath = Path.Combine(tempDir, "Journal.2026-12-01T120000.01.log");
             await File.WriteAllLinesAsync(journalPath, new[]
@@ -497,10 +491,6 @@ internal static partial class Program
             Assert(logbookPartial.Contains("HIP 36601: 1 visita(s)", StringComparison.OrdinalIgnoreCase) &&
                    logbookPartial.Contains("HIP 366010: 1 visita(s)", StringComparison.OrdinalIgnoreCase),
                 $"Partial logbook query must list HIP 36601 and HIP 366010 as separate buckets, got '{logbookPartial}'.");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
 
         // 5. MaterialMetadataCatalog: tg_shutdowndata category correction
@@ -716,12 +706,12 @@ internal static partial class Program
             "Catalog companion star 'Gliese 412' ending in digits must remain a root star.");
 
         // 5. ExpeditionAnalyticsService: unassignedElws in partial match & CultureInfo.InvariantCulture Markdown
-        string tempDir = Path.Combine(Path.GetTempPath(), $"hudnopy-b5-nav-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
+        using var b5Scope = new TempTestDir("b5_nav");
+        string tempDir = b5Scope.Path;
         CultureInfo prevCulture = CultureInfo.CurrentCulture;
         try
         {
-            await File.WriteAllTextAsync(Path.Combine(tempDir, "Journal.2026-12-05T100000.01.log"),
+            await File.WriteAllTextAsync(b5Scope.Combine("Journal.2026-12-05T100000.01.log"),
                 """{"timestamp":"2026-12-05T10:00:00Z","event":"FSDJump","StarSystem":"PartialSys Alpha","JumpDist":12.5}""" + "\n" +
                 """{"timestamp":"2026-12-05T10:01:00Z","event":"Scan","BodyName":"PartialSys Alpha 3","PlanetClass":"Earthlike body"}""" + "\n");
             string logbookAns = await ExpeditionAnalyticsService.QueryLogbookAsync(tempDir, "PartialSys");
@@ -737,7 +727,6 @@ internal static partial class Program
         finally
         {
             CultureInfo.CurrentCulture = prevCulture;
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
 
         // 6. ShipLoadoutExportService & LandingPadLocatorService

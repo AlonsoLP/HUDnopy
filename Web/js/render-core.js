@@ -4,402 +4,19 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Core HUD telemetry state renderer, header modules, market/materials/profile tables, deck tabs, and status bar.
+// Description: Core HUD telemetry state orchestrator dispatching modular Web HUD renderers.
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, escapeHtml, filterCategoryKey, formatCount, formatText, isValidCssHexColor, marketCategoryKey, postWebJson, renderTableRows, safeHttpsUrl, statusHealthClass, updateFilterCategories, updateSectionTabs } from './utils.js';
+import { copyWebQuickText, escapeHtml, formatCount, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, updateSectionTabs } from './utils.js';
 import { sendCmd } from './ws.js';
 import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
-import { refreshWebMicButtonsState, renderWebCovasProposalPopup } from './covas.js';
-import { closeWebIssuesOverlay, closeWebServiceHealthOverlay, refreshWebJournalFiles, refreshWebServicesHealth, renderWebBoxelSurvey, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
-import { closeWebRowDetail, openWebHeaderModuleDetail, openWebStandaloneDetail, refreshWebRowDetailCovasButtonState } from './detail-popup.js';
-import { buildAvionicsArcPath, renderWebAvionicsVisuals, renderWebExoRadar, renderWebRouteStarMap, renderWebSurfaceBookmarks, renderWebSystemMap, updateWebSurfaceGuidance } from './avionics-maps.js';
-
-function renderMemoized(key, sig, fn) {
-  if (state.renderSigs.get(key) === sig) return false;
-  state.renderSigs.set(key, sig);
-  fn();
-  return true;
-}
-
-function applyNavigationMenuPosition(position) {
-  const workspace = document.getElementById('workspace');
-  if (!workspace) return;
-  const allowedPositions = ['left', 'right', 'top', 'bottom'];
-  const safePosition = allowedPositions.includes(position) ? position : 'left';
-  workspace.classList.remove(...allowedPositions.map(value => `layout-${value}`));
-  workspace.classList.add(`layout-${safePosition}`);
-}
-
-function showAlertToast(alert) {
-  state.alertToastId = alert.Id;
-  document.getElementById('alertToastTitle').textContent = alert.Title || state.inputTranslations.alertFallback;
-  document.getElementById('alertToastMessage').textContent = alert.Message || '';
-  const toast = document.getElementById('alertToast');
-  const severity = ['information', 'warning', 'critical'][alert.Severity] || 'information';
-  toast.className = `alert-${severity}`;
-  toast.classList.add('show');
-  clearTimeout(state.alertToastTimer);
-  state.alertToastTimer = setTimeout(() => { toast.classList.remove('show'); state.alertToastId = null; }, state.webAlertToastDurationMs);
-}
-
-function renderAlerts(payload) {
-  const alerts = payload.alerts || [];
-  const activeAlerts = payload.activeAlerts || [];
-  const bannerAlertIds = new Set(payload.bannerAlertIds || []);
-  const toastSec = Number(payload.alertToastDurationSeconds);
-  state.webAlertToastDurationMs = (Number.isFinite(toastSec) ? Math.min(15, Math.max(3, toastSec)) : 10) * 1000;
-
-  const activeBanner = document.getElementById('activeAlertBanner');
-  if (activeAlerts.length > 0) {
-    const current = activeAlerts[0];
-    state.activeAlertBannerTopId = current.Id || null;
-    const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
-    activeBanner.className = `alert-${severityName}`;
-    const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
-    const template = activeAlerts.length === 1 ? state.coreAlertTranslations.activeOne : state.coreAlertTranslations.activeMany;
-    document.getElementById('activeAlertBannerTitle').textContent = formatText(template, ...args);
-    document.getElementById('activeAlertBannerMessage').textContent = current.Message || '';
-    activeBanner.hidden = false;
-  } else {
-    state.activeAlertBannerTopId = null;
-    activeBanner.hidden = true;
-  }
-
-  const currentToast = alerts.find(alert => alert.Id === state.alertToastId);
-  if (currentToast && document.getElementById('alertToast').classList.contains('show')) {
-    document.getElementById('alertToastTitle').textContent = currentToast.Title || state.inputTranslations.alertFallback;
-    document.getElementById('alertToastMessage').textContent = currentToast.Message;
-  }
-
-  const listSig = `${state.sectionLanguage || ''}|${alerts.length}|` +
-    alerts.slice(0, 8).map(a => `${a.Id}:${a.Severity}:${a.Title}:${a.Message}`).join('|');
-  renderMemoized('alertList', listSig, () => {
-    const list = document.getElementById('alertList');
-    list.replaceChildren();
-    if (alerts.length === 0) {
-      list.textContent = state.dashboardTranslations.noAlerts;
-      return;
-    }
-    alerts.slice(0, 8).forEach(alert => {
-      const item = document.createElement('div');
-      const severity = ['information', 'warning', 'critical'][alert.Severity] || 'information';
-      item.className = `alert-item alert-${severity}`;
-      const heading = document.createElement('div');
-      heading.className = 'alert-item-title';
-      heading.textContent = alert.Title || state.inputTranslations.alertFallback;
-      const time = document.createElement('span');
-      time.className = 'alert-time';
-      time.textContent = new Date(alert.Timestamp).toLocaleTimeString(state.sectionLanguage || undefined);
-      heading.append(time);
-      const message = document.createElement('div');
-      message.className = 'alert-item-message';
-      message.textContent = alert.Message || '';
-      item.append(heading, message);
-      list.append(item);
-    });
-  });
-
-  alerts.slice(0, 8).forEach(alert => {
-    if (!state.seenAlertIds.has(alert.Id)) {
-      state.seenAlertIds.add(alert.Id);
-      if (state.hasAlertSnapshot && alerts[0].Id === alert.Id && !bannerAlertIds.has(alert.AlertId))
-        showAlertToast(alert);
-    }
-  });
-  state.hasAlertSnapshot = true;
-}
-
-function renderCarrierTritium(s) {
-  const routeLyEl = document.getElementById('webCarrierRouteLy');
-  const tritEl = document.getElementById('webCarrierTritiumResult');
-  if (!tritEl || !state.flightTranslations) return;
-  const routeLy = parseFloat(routeLyEl?.value);
-  if (Number.isFinite(routeLy) && routeLy > 0) {
-    const clampedRouteLy = Math.min(routeLy, 100000);
-    const cap = s?.Carrier?.Capacity || 0, free = s?.Carrier?.FreeSpace || 0;
-    const usedCapacity = cap > 0 ? Math.max(0, cap - free) : (s?.Carrier?.Cargo || 0);
-    const fuel = Math.max(0, s?.Carrier?.Fuel || 0);
-    const initialExtraMass = usedCapacity + fuel;
-    const jumps = Math.ceil(clampedRouteLy / 500);
-    let rem = clampedRouteLy, totalT = 0, simFuel = fuel;
-    for (let i = 0; i < jumps; i++) {
-      const leg = Math.min(500, rem);
-      rem -= leg;
-      const stepCost = Math.round(5 + (leg / 8) * (1 + (usedCapacity + simFuel) / 25000));
-      totalT += stepCost;
-      simFuel = Math.max(0, simFuel - stepCost);
-    }
-    let depotJumps = 0, depotFuel = fuel;
-    while (depotFuel > 0) {
-      const legCost = Math.round(5 + (500 / 8) * (1 + (usedCapacity + depotFuel) / 25000));
-      if (depotFuel < legCost) break;
-      depotFuel -= legCost;
-      depotJumps++;
-    }
-    tritEl.textContent = formatText(
-      state.flightTranslations.tritiumResult,
-      jumps, formatCount(totalT), formatCount(fuel), depotJumps, formatCount(initialExtraMass)
-    );
-  } else {
-    tritEl.textContent = state.flightTranslations.tritiumPrompt;
-  }
-}
-export function renderSpansh(view) {
-  if (!view) {
-    console.error('Falta la presentación de Spansh recibida del servidor.');
-    return;
-  }
-  const unifiedStations = Array.isArray(state.lastPayload && state.lastPayload.unifiedStations) ? state.lastPayload.unifiedStations : null;
-  const renderKey = JSON.stringify([state.sectionLanguage, view, unifiedStations]);
-  if (renderKey === state.lastSpanshRenderKey) return;
-  state.lastSpanshRenderKey = renderKey;
-
-  document.getElementById('spanshTitle').textContent = view.Title;
-  document.getElementById('spanshStatus').textContent = view.Status;
-  document.getElementById('spanshSummary').textContent = view.Summary;
-  document.getElementById('spanshUpdated').textContent = view.Updated;
-  document.getElementById('spanshUpdated').hidden = !view.Updated;
-  document.getElementById('spanshSourceNote').textContent = view.SourceNote;
-  document.getElementById('spanshStationsTitle').textContent = view.StationsTitle;
-
-  const headerLabels = {
-    body: view.BodyHeader,
-    type: view.TypeHeader,
-    arrival: view.ArrivalHeader,
-    landable: view.LandableHeader,
-    station: view.StationHeader,
-    stationBody: view.StationBodyHeader,
-    controllingFaction: view.FactionHeader
-  };
-  document.querySelectorAll('[data-spansh-key]').forEach(header => {
-    header.textContent = headerLabels[header.dataset.spanshKey] || '';
-    header.lang = state.sectionLanguage;
-  });
-
-  const renderRows = (bodyId, items, fields, emptyText) => {
-    const body = document.getElementById(bodyId);
-    body.replaceChildren();
-    if (!items.length) {
-      const row = document.createElement('tr');
-      const cell = document.createElement('td');
-      cell.colSpan = fields.length;
-      cell.textContent = emptyText;
-      row.append(cell);
-      body.append(row);
-      return;
-    }
-
-    items.forEach(item => {
-      const row = document.createElement('tr');
-      fields.forEach(field => {
-        const cell = document.createElement('td');
-        const value = item[field];
-        cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
-        row.append(cell);
-      });
-      body.append(row);
-    });
-  };
-
-  // Unified System Stations (Journal + Spansh + EDSM)
-  const spanshSecEl = document.getElementById('spanshSection');
-  if (unifiedStations) {
-    if (unifiedStations.length > 0 && spanshSecEl) spanshSecEl.hidden = false;
-    renderRows('spanshStationsTableBody', unifiedStations,
-      ['DisplayName', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction', 'Economy', 'Services', 'DataSource'], view.EmptyStations);
-  } else {
-    renderRows('spanshStationsTableBody', Array.isArray(view.Stations) ? view.Stations : [],
-      ['Name', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction'], view.EmptyStations);
-  }
-}
-
-export function renderCarrier(view) {
-  if (!view) {
-    console.error('Falta la presentación del portanaves recibida del servidor.');
-    return;
-  }
-  const renderKey = JSON.stringify([state.sectionLanguage, view]);
-  if (renderKey === state.lastCarrierRenderKey) return;
-  state.lastCarrierRenderKey = renderKey;
-  document.getElementById('carrierTitle').textContent = view.Title;
-  const status = document.getElementById('carrierStatus');
-  status.textContent = view.Status;
-  status.hidden = view.HasCarrier;
-  document.getElementById('carrierFieldHeader').textContent = view.FieldHeader;
-  document.getElementById('carrierValueHeader').textContent = view.ValueHeader;
-  const cards = document.getElementById('carrierCards');
-  cards.hidden = !view.HasCarrier;
-  cards.replaceChildren();
-  const addMetric = (parent, data, isFuel = false) => {
-    const metric = document.createElement('div');
-    metric.className = 'carrier-metric';
-    const header = document.createElement('div');
-    header.className = 'bar-header';
-    const heading = document.createElement('span');
-    heading.textContent = data.Title;
-    const values = document.createElement('span');
-    values.className = 'carrier-metric-values';
-    values.textContent = `${data.Left.Value} / ${data.Right.Value}`;
-    values.title = `${data.Left.Label}: ${data.Left.Value}; ${data.Right.Label}: ${data.Right.Value}`;
-    values.setAttribute('aria-label', values.title);
-    header.append(heading, values);
-    metric.append(header);
-    if (data.Percent != null) {
-      const bar = document.createElement('div');
-      bar.className = 'bar-track';
-      bar.setAttribute('role', 'progressbar');
-      bar.setAttribute('aria-valuemin', '0');
-      bar.setAttribute('aria-valuemax', '100');
-      bar.setAttribute('aria-valuenow', data.Percent);
-      bar.setAttribute('aria-label', data.Title);
-      const fill = document.createElement('div');
-      fill.className = isFuel ? 'bar-fill fuel' : 'bar-fill';
-      fill.style.width = `${Math.max(0, Math.min(100, data.Percent))}%`;
-      bar.append(fill);
-      metric.append(bar);
-    }
-    parent.append(metric);
-  };
-  if (view.HasCarrier) {
-    const summary = document.createElement('div');
-    summary.className = 'carrier-card carrier-metrics';
-    addMetric(summary, view.Space);
-    addMetric(summary, view.Finance);
-    addMetric(summary, view.Fuel, true);
-    cards.append(summary);
-    if (view.HasJump) {
-      const jump = document.createElement('div');
-      jump.className = 'carrier-card carrier-jump';
-      const heading = document.createElement('div');
-      heading.className = 'carrier-card-title';
-      heading.textContent = view.JumpTitle;
-      jump.append(heading);
-      view.Jump.forEach(row => {
-        const line = document.createElement('div');
-        const label = document.createElement('span');
-        const value = document.createElement('span');
-        line.className = 'carrier-card-row';
-        label.className = 'carrier-card-label';
-        value.className = 'carrier-card-value';
-        label.textContent = row.Label + ': ';
-        value.textContent = row.Value;
-        line.append(label, value);
-        jump.append(line);
-      });
-      cards.append(jump);
-    }
-  }
-  document.getElementById('carrierTableContainer').hidden = view.Rows.length === 0;
-  renderTableRows('carrierTableBody', view.Rows, [row => row.Label, row => row.Value], '');
-}
-
-
-export function buildHeaderMiniGaugeSvg(module) {
-  const pct = Math.min(100, Math.max(0, Number(module.Percent) || 0));
-  const track = 'rgba(138,150,168,0.22)';
-  const pctHalo = 'paint-order="stroke" stroke="rgba(4,8,14,0.94)" stroke-width="2.6" stroke-linejoin="round"';
-  if (module.GaugeKind === 'pips') {
-    const rawParts = String(module.ModeTag || '0|0|0|SYS|ENG|WEP').split('|');
-    const vals = rawParts.slice(0, 3).map(v => Math.min(4, Math.max(0, parseFloat(v) || 0)));
-    const cols = [
-      { lbl: rawParts[3] || 'SYS', val: vals[0] || 0, col: 'var(--hud-secondary)' },
-      { lbl: rawParts[4] || 'ENG', val: vals[1] || 0, col: 'var(--hud-ok)' },
-      { lbl: rawParts[5] || 'WEP', val: vals[2] || 0, col: 'var(--hud-accent)' }
-    ];
-    let bars = '';
-    cols.forEach((col, c) => {
-      const colX = 4 + c * 20;
-      for (let slot = 0; slot < 4; slot++) {
-        const fill = Math.min(1, Math.max(0, col.val - slot));
-        const sy = 25.5 - slot * 7.5;
-        bars += `<rect x="${colX}" y="${sy}" width="14" height="5.5" rx="1.2" fill="rgba(138,150,168,0.16)" stroke="rgba(138,150,168,0.3)" stroke-width="0.6" />`;
-        if (fill > 0.05) {
-          const fillH = 5.5 * fill;
-          const fillY = sy + (5.5 - fillH);
-          bars += `<rect x="${colX}" y="${fillY.toFixed(1)}" width="14" height="${fillH.toFixed(1)}" rx="1.2" fill="${col.col}" fill-opacity="0.92" />`;
-        }
-      }
-      bars += `<text x="${colX + 7}" y="41.5" text-anchor="middle" fill="var(--hud-muted)" font-family="Consolas,monospace" font-size="7.5" font-weight="700">${escapeHtml(col.lbl)}</text>`;
-    });
-    return `<svg viewBox="0 0 62 44" width="62" height="44" aria-hidden="true" style="display:block;">${bars}</svg>`;
-  }
-  let inner = '';
-  if (module.GaugeKind === 'hullShield') {
-    const shdUp = Boolean(module.SecondaryActive);
-    const shdCol = shdUp ? 'var(--hud-secondary)' : 'var(--hud-danger)';
-    const hullCol = pct <= 30 ? 'var(--hud-danger)' : (pct <= 65 ? 'var(--hud-accent)' : 'var(--hud-ok)');
-    const silD = module.ModeTag === 'SRV'
-      ? 'M 15,25 L 18,18 L 26,18 L 29,25 Z M 14,26 L 17,26 L 17,28 L 14,28 Z M 27,26 L 30,26 L 30,28 L 27,28 Z'
-      : module.ModeTag === 'FOOT'
-        ? 'M 22,15 A 3,3 0 1 1 21.9,15 Z M 17,28 C 17,22 27,22 27,28 Z'
-        : 'M 22,13 L 30,27 L 24.5,25.5 L 22,28 L 19.5,25.5 L 14,27 Z';
-    inner =
-      `<circle cx="22" cy="22" r="19.5" fill="none" stroke="${track}" stroke-width="2.5" />` +
-      `<circle cx="22" cy="22" r="15.2" fill="none" stroke="${track}" stroke-width="3" />` +
-      `<path d="${buildAvionicsArcPath(22, 22, 19.5, 210, 300)}" fill="none" stroke="${shdCol}" stroke-width="${shdUp ? 2.5 : 1.8}" stroke-linecap="round" ${shdUp ? '' : 'stroke-dasharray="2 2"'} />` +
-      (pct > 0.5 ? `<path d="${buildAvionicsArcPath(22, 22, 15.2, 210, 300 * pct / 100)}" fill="none" stroke="${hullCol}" stroke-width="3" stroke-linecap="round" />` : '') +
-      `<path d="${silD}" fill="var(--hud-accent)" fill-opacity="0.20" stroke="var(--hud-text)" stroke-opacity="0.28" stroke-width="0.65" />`;
-  } else if (module.GaugeKind === 'fuel') {
-    const fuelCol = pct <= 15 ? 'var(--hud-danger)' : (pct <= 35 ? 'var(--hud-accent)' : 'var(--hud-secondary)');
-    const fuelIconD = 'M 22,12 C 22,12 29,19.5 29,23.5 A 7,7 0 1 1 15,23.5 C 15,19.5 22,12 22,12 Z';
-    inner =
-      `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300)}" fill="none" stroke="${track}" stroke-width="3.2" stroke-linecap="round" />` +
-      (pct > 0.5 ? `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300 * pct / 100)}" fill="none" stroke="${fuelCol}" stroke-width="3.2" stroke-linecap="round" />` : '') +
-      `<path d="${fuelIconD}" fill="${fuelCol}" fill-opacity="0.18" stroke="var(--hud-text)" stroke-opacity="0.26" stroke-width="0.65" />`;
-  } else if (module.GaugeKind === 'cargo') {
-    const cargoCol = pct >= 95 ? 'var(--hud-accent)' : 'var(--hud-ok)';
-    const cargoIconD = 'M 22,13 L 29.5,17 L 29.5,26 L 22,30 L 14.5,26 L 14.5,17 Z M 14.5,17 L 22,21.5 L 29.5,17 M 22,21.5 L 22,30';
-    inner =
-      `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300)}" fill="none" stroke="${track}" stroke-width="3.2" stroke-linecap="round" />` +
-      (pct > 0.5 ? `<path d="${buildAvionicsArcPath(22, 22, 17.5, 210, 300 * pct / 100)}" fill="none" stroke="${cargoCol}" stroke-width="3.2" stroke-linecap="round" />` : '') +
-      `<path d="${cargoIconD}" fill="${cargoCol}" fill-opacity="0.18" stroke="var(--hud-text)" stroke-opacity="0.26" stroke-width="0.65" />`;
-  }
-  return `<svg viewBox="0 0 44 44" width="44" height="44" aria-hidden="true" style="display:block;">` +
-    inner +
-    `<text x="22" y="25.5" text-anchor="middle" fill="var(--hud-text)" ${pctHalo} font-family="Consolas,monospace" font-size="9.5" font-weight="900">${Math.round(pct)}%</text>` +
-    `</svg>`;
-}
-
-export function renderHeaderModules(modules) {
-  const enabledModules = modules.filter(item => item.Enabled);
-  const renderKey = JSON.stringify(enabledModules);
-  if (renderKey === state.lastHeaderModulesKey) return;
-  state.lastHeaderModulesKey = renderKey;
-  const telemetry = document.getElementById('headerTelemetry');
-  telemetry.replaceChildren();
-  for (const module of enabledModules) {
-    if (module.GaugeKind === 'hullShield' || module.GaugeKind === 'fuel' || module.GaugeKind === 'cargo' || module.GaugeKind === 'pips') {
-      const pill = document.createElement('div');
-      pill.className = 'telemetry-pill telemetry-gauge-pill';
-      pill.title = `${module.Label}: ${module.Value}`;
-      pill.setAttribute('aria-label', `${module.Label}: ${module.Value}`);
-      pill.innerHTML = buildHeaderMiniGaugeSvg(module);
-      pill.onclick = () => openWebHeaderModuleDetail(module);
-      telemetry.append(pill);
-      continue;
-    }
-    const pill = document.createElement('div');
-    pill.className = 'telemetry-pill';
-    const label = document.createElement('span');
-    label.className = 'lbl';
-    label.textContent = module.Label;
-    const value = document.createElement('span');
-    value.className = 'val';
-    value.textContent = module.Value;
-    pill.append(label, value);
-    pill.onclick = () => openWebHeaderModuleDetail(module);
-    telemetry.append(pill);
-  }
-}
-
-
-export function dismissActiveAlertBanner() {
-  if (!state.activeAlertBannerTopId) return;
-  const id = state.activeAlertBannerTopId;
-  postWebJson('/api/alerts/dismiss', { id }).catch(() => {});
-}
+import { refreshWebJournalFiles, renderWebBoxelSurvey, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
+import { renderWebFlightChecklist, renderWebSurvivalAndGcz } from './ops-tactical.js';
+import { renderWebVisionCards } from './ops-immersion.js';
+import { renderWebAvionicsVisuals, renderWebExoRadar, renderWebPlanetaryNav, renderWebRouteStarMap, renderWebSurfaceBookmarks, renderWebSystemMap, updateWebSurfaceGuidance } from './avionics-maps.js';
+import { applyNavigationMenuPosition, renderAlerts, renderHeaderModules, renderMemoized, renderWebBottomStatusBar } from './render-helpers.js';
+import { renderCarrier, renderCarrierTritium, renderCustomDeckTabs, renderMarket, renderMaterials, renderProfile, renderSpansh, renderWebLogbookAndScreenshots, renderWebTimedMacros } from './render-panels.js';
 
 export function renderState(payload) {
   state.lastPayload = payload;
@@ -589,15 +206,59 @@ export function renderState(payload) {
   }
   const formatOperation = (key, ...args) => formatText(operations[key], ...args);
 
-  if (isValidCssHexColor(s.ThemeAccentHex)) {
+  const pal = payload.colorAccessibilityPalette || payload.ColorAccessibilityPalette;
+  if (pal) {
+    const mode = pal.Mode || pal.mode || 'standard';
+    const accent = pal.AccentHex || pal.accentHex;
+    const secondary = pal.SecondaryHex || pal.secondaryHex;
+    const okHex = pal.OkHex || pal.okHex;
+    const dangerHex = pal.DangerHex || pal.dangerHex;
+    const bgHex = pal.BgHex || pal.bgHex;
+    const panelHex = pal.PanelHex || pal.panelHex;
+    const panelAltHex = pal.PanelAltHex || pal.panelAltHex;
+    const textHex = pal.TextHex || pal.textHex;
+    const mutedHex = pal.MutedHex || pal.mutedHex;
+    const palSig = `${mode}|${accent}|${secondary}|${okHex}|${dangerHex}|${bgHex}|${textHex}`;
+    if (palSig !== state.lastThemeAccent) {
+      state.lastThemeAccent = palSig;
+      const rootStyle = document.documentElement.style;
+      document.documentElement.dataset.a11yMode = mode;
+      if (isValidCssHexColor(accent)) {
+        rootStyle.setProperty('--hud-accent', accent.trim());
+        const themeMeta = document.getElementById('pwaThemeColor');
+        if (themeMeta) themeMeta.setAttribute('content', accent.trim());
+      }
+      if (isValidCssHexColor(secondary)) rootStyle.setProperty('--hud-secondary', secondary.trim());
+      if (isValidCssHexColor(okHex)) rootStyle.setProperty('--hud-ok', okHex.trim());
+      if (isValidCssHexColor(dangerHex)) rootStyle.setProperty('--hud-danger', dangerHex.trim());
+      if (isValidCssHexColor(bgHex)) rootStyle.setProperty('--hud-bg', bgHex.trim());
+      if (isValidCssHexColor(panelHex)) rootStyle.setProperty('--hud-panel', panelHex.trim());
+      if (isValidCssHexColor(panelAltHex)) rootStyle.setProperty('--hud-panel-alt', panelAltHex.trim());
+      if (isValidCssHexColor(textHex)) rootStyle.setProperty('--hud-text', textHex.trim());
+      if (isValidCssHexColor(mutedHex)) rootStyle.setProperty('--hud-muted', mutedHex.trim());
+    }
+  } else if (isValidCssHexColor(s.ThemeAccentHex)) {
     const cleanAccent = s.ThemeAccentHex.trim();
     if (cleanAccent !== state.lastThemeAccent) {
       state.lastThemeAccent = cleanAccent;
+      document.documentElement.dataset.a11yMode = 'standard';
       document.documentElement.style.setProperty('--hud-accent', cleanAccent);
       const themeMeta = document.getElementById('pwaThemeColor');
       if (themeMeta) themeMeta.setAttribute('content', cleanAccent);
     }
   }
+  const htBadge = document.getElementById('webHeadTrackingBadge');
+  if (htBadge) {
+    const ht = payload.headTracking;
+    if (ht && (ht.Enabled || ht.enabled || ht.GuiPanelOpen || ht.guiPanelOpen)) {
+      const statusTxt = ht.StatusText || ht.statusText || 'HT';
+      htBadge.textContent = `👁 ${statusTxt}`;
+      htBadge.hidden = false;
+    } else {
+      htBadge.hidden = true;
+    }
+  }
+  renderWebVisionCards(payload.missionBoardScan || null, payload.pioneerFinds || null);
   renderWebCockpitRadio(payload.radioStatus, payload.radioStations, payload.radioPresets, payload.radioOptions, payload.flightTranslations);
   renderWebAudioMixer(payload.audioMixer, payload.radioStatus, payload.radioStations);
 
@@ -646,6 +307,32 @@ export function renderState(payload) {
       item => `${formatCount(item.BuyPrice)} CR`
     ], operations.outfittingEmpty);
   });
+
+  const outComp = payload.outfittingCompare;
+  if (outComp) {
+    const matches = Array.isArray(outComp.StationMatches) ? outComp.StationMatches : (Array.isArray(outComp.stationMatches) ? outComp.stationMatches : []);
+    const targetName = outComp.TargetBuildName || outComp.targetBuildName || '';
+    const targetCount = outComp.TargetModuleCount ?? outComp.targetModuleCount ?? 0;
+    const missingCount = outComp.MissingTargetCount ?? outComp.missingTargetCount ?? 0;
+    const compSummaryEl = document.getElementById('webOutfittingCompareSummary');
+    if (compSummaryEl) {
+      compSummaryEl.textContent = targetCount === 0 && matches.length === 0
+        ? (operations.outfittingCompareEmpty || '')
+        : formatText(operations.outfittingCompareSummary, targetName || 'Live', missingCount, matches.length);
+    }
+    const compWrap = document.getElementById('webOutfittingMatchesTableWrap');
+    if (compWrap) compWrap.hidden = matches.length === 0;
+    const compSig = `${langKey}|` + matches.map(m => `${m.MatchKind || m.matchKind}:${m.ItemInternal || m.itemInternal}:${m.BuyPrice ?? m.buyPrice}`).join('|');
+    renderMemoized('webOutfittingMatchesBody', compSig, () => {
+      renderTableRows('webOutfittingMatchesBody', matches, [
+        m => m.MatchKind || m.matchKind || '—',
+        m => m.DisplayName || m.displayName || '—',
+        m => m.InstalledDisplayName || m.installedDisplayName || '—',
+        m => m.BuyPriceDisplay || m.buyPriceDisplay || `${formatCount(m.BuyPrice ?? m.buyPrice ?? 0)} CR`,
+        m => m.Reason || m.reason || '—'
+      ], operations.outfittingCompareEmpty || '');
+    });
+  }
 
   document.getElementById('shipyardStatus').textContent = view.shipyardStatus;
   const shipyardItems = s.Shipyard?.Items || [];
@@ -1057,14 +744,16 @@ export function renderState(payload) {
   if (cgSec) {
     cgSec.hidden = cgs.length === 0;
     if (cgs.length > 0) {
-      const cgsSig = `${langKey}|` + cgs.map(g => `${g.Title}:${g.StarSystem || ''}:${g.ProgressDisplay || g.CurrentTotal}:${g.ExpiryDisplay || ''}`).join('|');
+      const cap = Number(s.CargoCapacity || 0);
+      const cgsSig = `${langKey}|${cap}|` + cgs.map(g => `${g.Title}:${g.StarSystem || ''}:${g.BandAndTierDisplay || ''}:${g.ProgressDisplay || g.CurrentTotal}:${g.RemainingDisplay || ''}:${g.HaulEstimateDisplay || ''}`).join('|');
       renderMemoized('webCommunityGoalsTableBody', cgsSig, () => {
         renderTableRows('webCommunityGoalsTableBody', cgs, [
           g => g.Title,
           g => g.StarSystem || '---',
-          g => g.StationName || '---',
+          g => g.BandAndTierDisplay || '—',
           g => g.ProgressDisplay || formatCount(g.CurrentTotal),
-          g => g.ExpiryDisplay || '---'
+          g => g.RemainingDisplay || g.ExpiryDisplay || '---',
+          g => g.HaulEstimateDisplay || (cap > 0 ? `1,000t = ${Math.max(1, Math.ceil(1000 / cap))} trip(s)` : '—')
         ], '');
       });
     }
@@ -1134,6 +823,14 @@ export function renderState(payload) {
       }
     });
   }
+
+  const gp = payload.galnetPlayer;
+  const gpEl = document.getElementById('webGalnetNowPlaying');
+  if (gp && gpEl) gpEl.textContent = gp.SummaryText ?? gp.summaryText ?? 'GalNet voice reader idle.';
+
+  const sb = payload.cockpitSoundboard;
+  const sbChk = document.getElementById('webSoundboardToggle');
+  if (sb && sbChk) sbChk.checked = !!(sb.Enabled ?? sb.enabled);
 
   if (isValidCssHexColor(s.ThemeSecondaryHex)) {
     document.documentElement.style.setProperty('--hud-secondary', s.ThemeSecondaryHex.trim());
@@ -1211,6 +908,38 @@ export function renderState(payload) {
   document.getElementById('copilotTacticalStatus').textContent = copilotItems.length > 0
     ? copilotItems.join('  ·  ')
     : state.flightTranslations.copilotNominal;
+
+  const autonomy = payload.shipAutonomy;
+  const autonomyEl = document.getElementById('webAutonomySummary');
+  if (autonomy && autonomyEl) {
+    const autoDisp = autonomy.AutonomyDisplay || autonomy.autonomyDisplay || '---';
+    const burnRate = Number(autonomy.BurnRateTonsPerHour ?? autonomy.burnRateTonsPerHour ?? 0).toFixed(2);
+    const jumpRange = Number(autonomy.CurrentJumpRangeLy ?? autonomy.currentJumpRangeLy ?? 0).toFixed(1);
+    const jumpsLeft = autonomy.MaxJumpsRemaining ?? autonomy.maxJumpsRemaining ?? 0;
+    const totalLy = Math.round(Number(autonomy.TotalRangeRemainingLy ?? autonomy.totalRangeRemainingLy ?? 0));
+    const activeMw = Number(autonomy.ActivePowerMw ?? autonomy.activePowerMw ?? 0).toFixed(1);
+    const thermal = autonomy.ThermalState || autonomy.thermalState || 'Nominal';
+    autonomyEl.textContent = formatText(state.flightTranslations.autonomySummaryLine, autoDisp, burnRate, jumpRange, jumpsLeft, totalLy, activeMw, thermal);
+  }
+
+  const rebuy = payload.rebuyAudit;
+  const rebuyEl = document.getElementById('webRebuyAuditBadge');
+  if (rebuy && rebuyEl) {
+    const cost = Number(rebuy.RebuyCost ?? rebuy.rebuyCost ?? 0);
+    if (cost <= 0) {
+      rebuyEl.textContent = state.flightTranslations.rebuyUnknownLine || '';
+      rebuyEl.style.color = 'var(--hud-muted)';
+    } else {
+      const ratio = Number(rebuy.CoverageRatio ?? rebuy.coverageRatio ?? 0).toFixed(1);
+      const minMult = rebuy.MinimumSafeMultiplier ?? rebuy.minimumSafeMultiplier ?? 2;
+      const riskCredits = Number(rebuy.CargoValueAtRisk ?? rebuy.cargoValueAtRisk ?? 0);
+      const riskLevel = rebuy.RiskLevel || rebuy.riskLevel || 'safe';
+      rebuyEl.textContent = formatText(state.flightTranslations.rebuyAuditLine, formatCount(cost), ratio, minMult, formatCount(riskCredits));
+      rebuyEl.style.color = riskLevel === 'critical' ? 'var(--hud-danger)' : (riskLevel === 'warning' ? 'var(--hud-secondary)' : 'var(--hud-accent)');
+    }
+  }
+  renderWebSurvivalAndGcz(payload);
+  renderWebFlightChecklist(payload.flightChecklist);
 
   const targetBox = document.getElementById('webTargetCard');
   const target = s.CurrentTarget;
@@ -1392,6 +1121,35 @@ export function renderState(payload) {
       e => e.WatchlistNotes || '—'
     ], '');
   });
+
+  const ax = payload.antiXeno;
+  if (ax) {
+    const axCue = ax.ActiveAlertCue ?? ax.activeAlertCue ?? '';
+    const axBanner = document.getElementById('webAxAlertBanner');
+    if (axBanner) {
+      axBanner.textContent = axCue;
+      axBanner.hidden = !axCue;
+    }
+    const axSum = document.getElementById('webAxSummary');
+    if (axSum) {
+      axSum.textContent = ax.SummaryText ?? ax.summaryText ?? 'AX Standing By · 0 kills · 0 Cr';
+      axSum.style.color = (ax.CausticActive || ax.causticActive || ax.ShutdownFieldWarning || ax.shutdownFieldWarning)
+        ? 'var(--hud-danger)'
+        : 'var(--hud-secondary)';
+    }
+    const axRows = Array.isArray(ax.Breakdown ?? ax.breakdown) ? (ax.Breakdown ?? ax.breakdown) : [];
+    const axBody = document.getElementById('webAxKillsBody');
+    const axScroll = axBody?.closest('.table-scroll');
+    if (axScroll) axScroll.hidden = axRows.length === 0;
+    const axSig = `${langKey}|` + axRows.map(r => `${r.Variant || r.variant}:${r.Kills ?? r.kills}:${r.Credits ?? r.credits}`).join('|');
+    renderMemoized('webAxKillsBody', axSig, () => {
+      renderTableRows('webAxKillsBody', axRows, [
+        r => r.Variant ?? r.variant ?? '—',
+        r => formatCount(r.Kills ?? r.kills ?? 0),
+        r => r.CreditsDisplay ?? r.creditsDisplay ?? '0 Cr'
+      ], '');
+    });
+  }
 
   const sess = s.SessionStats || {};
   const netSign = (sess.NetCredits || 0) >= 0 ? '+' : '';
@@ -1623,6 +1381,53 @@ export function renderState(payload) {
   }
   renderCarrierTritium(s);
 
+  const fcUp = payload.carrierUpkeep;
+  if (fcUp) {
+    const fcSumEl = document.getElementById('webCarrierForecastSummary');
+    if (fcSumEl) {
+      fcSumEl.textContent = fcUp.SummaryText || fcUp.summaryText || '---';
+      fcSumEl.style.color = (fcUp.IsLowRunwayWarning ?? fcUp.isLowRunwayWarning) ? 'var(--hud-danger)' : 'var(--hud-secondary)';
+    }
+    const fcEcoEl = document.getElementById('webCarrierJumpFuelEconomics');
+    if (fcEcoEl) {
+      const hasFc = Boolean(fcUp.HasCarrier ?? fcUp.hasCarrier);
+      const tJump = Number(fcUp.TritiumPerMaxJumpTons ?? fcUp.tritiumPerMaxJumpTons ?? 0);
+      const tCost = Number(fcUp.TritiumCostPerMaxJumpCredits ?? fcUp.tritiumCostPerMaxJumpCredits ?? 0);
+      const dJumps = Number(fcUp.MaxJumpsWithDepotFuel ?? fcUp.maxJumpsWithDepotFuel ?? 0);
+      fcEcoEl.textContent = hasFc
+        ? `500 Ly Jump: ${formatCount(tJump)} t Tritium (~${formatCount(tCost)} CR) · Depot jumps: ${dJumps}`
+        : '---';
+    }
+    const upSvcs = Array.isArray(fcUp.Services ?? fcUp.services) ? (fcUp.Services ?? fcUp.services) : [];
+    const upSig = `${langKey}|` + upSvcs.map(x => `${x.Role}:${x.Active}:${x.CurrentWeeklyCost}`).join('|');
+    renderMemoized('webCarrierUpkeepServicesBody', upSig, () => {
+      renderTableRows('webCarrierUpkeepServicesBody', upSvcs, [
+        x => x.DisplayName || x.displayName || x.Role || '—',
+        x => x.StatusDisplay || x.statusDisplay || '—',
+        x => x.WeeklyCostDisplay || x.weeklyCostDisplay || '—',
+        x => x.SavingsDisplay || x.savingsDisplay || '—'
+      ], '—');
+    });
+  }
+
+  const fcMkt = payload.carrierMarketMonitor;
+  if (fcMkt) {
+    const ordSum = document.getElementById('webCarrierOrdersSummary');
+    if (ordSum) ordSum.textContent = fcMkt.SummaryText || fcMkt.summaryText || '---';
+    const ordList = Array.isArray(fcMkt.Orders ?? fcMkt.orders) ? (fcMkt.Orders ?? fcMkt.orders) : [];
+    const ordSig = `${langKey}|` + ordList.map(o => `${o.Commodity}:${o.OrderType}:${o.RemainingQuantity}:${o.CarrierPrice}:${o.AlertState}:${o.UnitSpreadCredits}`).join('|');
+    renderMemoized('webCarrierOrdersTableBody', ordSig, () => {
+      renderTableRows('webCarrierOrdersTableBody', ordList, [
+        o => o.Commodity || o.commodity || '—',
+        o => o.OrderType || o.orderType || '—',
+        o => o.FillDisplay || o.fillDisplay || '—',
+        o => o.PriceDisplay || o.priceDisplay || '—',
+        o => o.SpreadDisplay || o.spreadDisplay || '—',
+        o => o.StatusBadge || o.statusBadge || '—'
+      ], '—');
+    });
+  }
+
   const fcMats = s.CarrierMaterials || [];
   document.getElementById('webCarrierMaterialsStatus').textContent = fcMats.length === 0
     ? state.flightTranslations.fcMaterialsWaiting
@@ -1637,7 +1442,43 @@ export function renderState(payload) {
   document.getElementById('surfaceLiveCoords').textContent = s.HasLatLong
     ? `${s.BodyName || s.CurrentSystem || '---'} · LAT: ${Number(s.Latitude).toFixed(4)}° · LON: ${Number(s.Longitude).toFixed(4)}° · ALT: ${oneDecimal(s.Altitude)} m · ${state.flightTranslations.heading}: ${Math.round(s.Heading)}°`
     : state.flightTranslations.noSurface;
+  renderWebPlanetaryNav(payload);
   updateWebSurfaceGuidance(s);
+
+  const rf = payload.routeFeeder;
+  if (rf) {
+    const rfAuto = document.getElementById('webSpanshAutoCopy');
+    if (rfAuto) rfAuto.checked = Boolean(rf.AutoCopyEnabled ?? rf.autoCopyEnabled);
+    const rfVoice = document.getElementById('webRouteFeederVoice');
+    if (rfVoice) rfVoice.checked = Boolean(rf.VoiceAnnounceEnabled ?? rf.voiceAnnounceEnabled);
+
+    const rfItems = Array.isArray(rf.Items ?? rf.items) ? (rf.Items ?? rf.items) : [];
+    const rfTotal = Number(rf.TotalCount ?? rf.totalCount ?? rfItems.length);
+    const rfComp = Number(rf.CompletedCount ?? rf.completedCount ?? 0);
+    const rfSig = `${langKey}|${rfTotal}|${rfComp}|` + rfItems.map(x => `${x.Index ?? x.index}:${x.SystemName ?? x.systemName}:${x.Completed ?? x.completed}:${x.Details ?? x.details}`).join('|');
+    const statusEl = document.getElementById('webSpanshRouteStatus');
+    const tbody = document.getElementById('webSpanshRouteTableBody');
+    if (rfTotal > 0 && statusEl && tbody) {
+      const nextDet = rf.NextDetails ?? rf.nextDetails ?? '';
+      statusEl.textContent = `[${rfComp}/${rfTotal}] ${rf.StatusMessage ?? rf.statusMessage ?? ''}` + (nextDet ? ` · ${nextDet}` : '');
+      renderMemoized('webSpanshRouteTableBody', rfSig, () => {
+        renderTableRows('webSpanshRouteTableBody', rfItems, [
+          w => String(w.Index ?? w.index ?? ''),
+          w => `${(w.Completed ?? w.completed) ? '✓ ' : ''}${w.SystemName ?? w.systemName ?? ''}`,
+          w => w.DistanceDisplay ?? w.distanceDisplay ?? '—',
+          w => w.Details ?? w.details ?? ''
+        ], '');
+      });
+      const wrap = tbody.closest('.table-scroll');
+      if (wrap) wrap.hidden = false;
+    } else if (statusEl && state.renderSigs.get('webSpanshRouteTableBody') && rfTotal === 0) {
+      state.renderSigs.delete('webSpanshRouteTableBody');
+      tbody?.replaceChildren();
+      const wrap = tbody?.closest('.table-scroll');
+      if (wrap) wrap.hidden = true;
+      statusEl.textContent = rf.StatusMessage ?? rf.statusMessage ?? '';
+    }
+  }
   const surfEvents = s.RecentSurfaceEvents || [];
   const surfSig = `${langKey}|${state.flightTranslations.noSurface}|` + surfEvents.map(e => `${e.Timestamp}:${e.EventType}:${e.BodyName || ''}:${e.CoordinatesDisplay || ''}`).join('|');
   renderMemoized('surfaceEventsTableBody', surfSig, () => {
@@ -1735,6 +1576,40 @@ export function renderState(payload) {
       if (item.Stolen > 0) row.cells[2].style.color = 'var(--hud-danger)';
     });
   });
+
+  const sm = payload.smugglingProtocol;
+  if (sm) {
+    const risk = sm.RiskLevel ?? sm.riskLevel ?? 'CLEAR';
+    const badgeEl = document.getElementById('webSmugglingRiskBadge');
+    if (badgeEl) {
+      badgeEl.textContent = risk;
+      badgeEl.style.color = risk === 'HIGH' ? 'var(--hud-danger)' : (risk === 'CAUTION' ? 'var(--hud-secondary)' : 'var(--hud-accent)');
+    }
+    const smSumEl = document.getElementById('webSmugglingSummary');
+    if (smSumEl) smSumEl.textContent = sm.SummaryText ?? sm.summaryText ?? '';
+    const smAdvEl = document.getElementById('webSmugglingAdvice');
+    if (smAdvEl) smAdvEl.textContent = sm.ProtocolAdvice ?? sm.protocolAdvice ?? '';
+  }
+
+  const rg = payload.rareGoods;
+  if (rg) {
+    const rgSumEl = document.getElementById('webRareGoodsSummary');
+    if (rgSumEl) rgSumEl.textContent = rg.SummaryText ?? rg.summaryText ?? '';
+    const lots = Array.isArray(rg.Lots ?? rg.lots) ? (rg.Lots ?? rg.lots) : [];
+    const rgBody = document.getElementById('webRareGoodsBody');
+    const rgScroll = rgBody?.closest('.table-scroll');
+    if (rgScroll) rgScroll.hidden = lots.length === 0;
+    const rgSig = `${langKey}|` + lots.map(l => `${l.CommodityKey || l.commodityKey}:${l.Quantity ?? l.quantity}:${l.OriginSystem || l.originSystem}:${l.CurrentDistanceLy ?? l.currentDistanceLy}`).join('|');
+    renderMemoized('webRareGoodsBody', rgSig, () => {
+      renderTableRows('webRareGoodsBody', lots, [
+        l => l.CommodityName ?? l.commodityName ?? '',
+        l => formatCount(l.Quantity ?? l.quantity ?? 0),
+        l => l.OriginSystem ?? l.originSystem ?? '',
+        l => l.DistanceDisplay ?? l.distanceDisplay ?? '',
+        l => l.StatusBadge ?? l.statusBadge ?? ''
+      ], '');
+    });
+  }
 
   renderMaterials(s);
 
@@ -1974,558 +1849,3 @@ export function renderState(payload) {
   renderWebLogbookAndScreenshots(payload);
   document.body.classList.add('localized');
 }
-
-function renderWebTimedMacros(payload) {
-  const stopBtn = document.getElementById('btnWebStopMacro');
-  if (stopBtn) stopBtn.disabled = !payload.isMacroRunning;
-
-  const actionSel = document.getElementById('webMacroActionSelect');
-  if (actionSel && Array.isArray(payload.bindings)) {
-    const bSig = `${state.sectionLanguage}|${payload.bindings.length}`;
-    if (state.renderSigs.get('webMacroActions') !== bSig) {
-      state.renderSigs.set('webMacroActions', bSig);
-      const prev = actionSel.value;
-      const sorted = [...payload.bindings].sort((a, b) => (a.DisplayName || '').localeCompare(b.DisplayName || ''));
-      actionSel.innerHTML = sorted.map(b => `<option value="${escapeHtml(b.ActionId || '')}">${escapeHtml(b.DisplayName || b.ActionId || '')}</option>`).join('');
-      if (prev) actionSel.value = prev;
-    }
-  }
-
-  const listEl = document.getElementById('webTimedMacrosList');
-  if (!listEl) return;
-  const macros = Array.isArray(payload.voiceMacros) ? payload.voiceMacros : [];
-  const sig = JSON.stringify(macros.map(m => [m.triggerPhrase || m.TriggerPhrase, m.steps || m.Steps]));
-  renderMemoized('webTimedMacrosList', sig, () => {
-    listEl.innerHTML = macros.map((m, idx) => {
-      const trig = String(m.triggerPhrase ?? m.TriggerPhrase ?? '').split(',')[0].trim() || `#${idx + 1}`;
-      const steps = String(m.steps ?? m.Steps ?? '');
-      return `<div style="display:inline-flex;gap:4px;align-items:center;">` +
-        `<button type="button" class="deck-button" style="min-height:38px;padding:6px 12px;" data-action="run-timed-macro" data-steps="${escapeHtml(steps)}" title="${escapeHtml(steps)}">▶ ${escapeHtml(trig)}</button>` +
-        `<button type="button" class="deck-button icon-action-btn" style="min-height:38px;min-width:38px;" data-action="delete-timed-macro" data-index="${idx}" title="🗑">🗑</button>` +
-        `</div>`;
-    }).join('');
-  });
-}
-
-function renderWebLogbookAndScreenshots(payload) {
-  const entries = Array.isArray(payload.logbookEntries) ? payload.logbookEntries : [];
-  const sel = document.getElementById('webLogbookEntrySelect');
-  const preview = document.getElementById('webLogbookPreview');
-  if (sel) {
-    const sig = entries.map(e => `${e.id ?? e.Id}:${e.isAiNarrative ?? e.IsAiNarrative}`).join('|');
-    if (state.renderSigs.get('webLogbookEntries') !== sig) {
-      state.renderSigs.set('webLogbookEntries', sig);
-      const prev = sel.value;
-      sel.innerHTML = entries.map(e => {
-        const eid = e.id ?? e.Id ?? '';
-        const created = e.createdUtc ?? e.CreatedUtc ?? '';
-        const ai = !!(e.isAiNarrative ?? e.IsAiNarrative);
-        const title = e.title ?? e.Title ?? '';
-        return `<option value="${escapeHtml(eid)}">${escapeHtml(created.slice(0, 16).replace('T', ' '))} · ${ai ? '✨ ' : ''}${escapeHtml(title)}</option>`;
-      }).join('');
-      if (prev && entries.some(e => (e.id ?? e.Id) === prev)) sel.value = prev;
-      else if (entries.length > 0) sel.value = entries[0].id ?? entries[0].Id ?? '';
-    }
-    const active = entries.find(e => (e.id ?? e.Id) === sel.value) || entries[0];
-    if (preview && document.activeElement !== preview) {
-      preview.value = active ? (active.markdown ?? active.Markdown ?? '') : '';
-    }
-  }
-
-  const recent = Array.isArray(payload.screenshotManager?.recent) ? payload.screenshotManager.recent : [];
-  const statusEl = document.getElementById('webScreenshotsStatus');
-  if (statusEl) {
-    statusEl.textContent = recent.length === 0
-      ? (state.operationsTranslations?.screenshotsEmptyStatus || 'No screenshots converted in this session yet.')
-      : `${recent.length} · ${recent[0].outputFileName || recent[0].OutputFileName || ''}`;
-  }
-  const tbody = document.getElementById('webScreenshotsTableBody');
-  if (tbody) {
-    const emptyText = state.operationsTranslations?.screenshotsEmptyStatus || '0';
-    const sig = recent.map(s => `${s.outputFileName || s.OutputFileName}:${s.convertedBytes || s.ConvertedBytes}`).join('|');
-    renderMemoized('webScreenshotsTableBody', sig, () => {
-      renderTableRows('webScreenshotsTableBody', recent, [
-        r => (r.timestampUtc || r.TimestampUtc || '').slice(11, 19),
-        r => {
-          const sys = r.systemName || r.SystemName || '';
-          const body = r.bodyName || r.BodyName || '';
-          return body ? `${sys} / ${body}` : sys;
-        },
-        r => r.outputFileName || r.OutputFileName || '',
-        r => `${Math.round((r.convertedBytes ?? r.ConvertedBytes ?? 0) / 1024)} KB (-${r.savedPercent ?? r.SavedPercent ?? 0}%)`
-      ], emptyText);
-    });
-  }
-}
-
-
-export function renderMarket(payload) {
-  const items = payload.state.Market?.Items || [];
-  document.getElementById('marketStatus').textContent = payload.operationsView.marketStatus;
-  updateFilterCategories('marketCategoryFilter', items.map(item =>
-    [marketCategoryKey(item), item.DisplayCategory]));
-  const search = document.getElementById('marketSearch').value.trim().toLocaleLowerCase(state.sectionLanguage);
-  const category = document.getElementById('marketCategoryFilter').value;
-  const colonisationOnly = !!document.getElementById('marketColonisationOnly')?.checked;
-  const filtered = items.map((item, index) => ({ item, index })).filter(({ item }) =>
-    (!search || [item.Name, item.DisplayName].some(value => (value || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) &&
-    (!category || marketCategoryKey(item) === category) &&
-    (!colonisationOnly || (item.ColonisationNeeded || 0) > 0));
-  document.getElementById('marketFilterStatus').textContent =
-    formatText(state.operationsTranslations.filterCount, filtered.length, items.length);
-  const marketEmptyText = items.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.marketEmpty;
-  const marketSig = `${state.sectionLanguage}|${search}|${category}|${colonisationOnly ? 1 : 0}|${marketEmptyText}|` +
-    filtered.map(({ item, index }) => `${item.Name}:${item.BuyPrice}:${item.SellPrice}:${item.Stock}:${item.ColonisationNeeded}:${payload.operationsView.marketFlags?.[index] || ''}`).join('|');
-  renderMemoized('marketTableBody', marketSig, () => {
-    renderTableRows('marketTableBody', filtered, [
-      row => row.item.DisplayName,
-      row => row.item.DisplayCategory,
-      row => `${formatCount(row.item.BuyPrice)} CR`,
-      row => `${formatCount(row.item.SellPrice)} CR`,
-      row => `${formatCount(row.item.MeanPrice)} CR`,
-      row => formatCount(row.item.Stock),
-      row => row.item.StockBracket > 0 ? row.item.StockBracket : '—',
-      row => formatCount(row.item.Demand),
-      row => row.item.DemandBracket > 0 ? row.item.DemandBracket : '—',
-      row => row.item.ColonisationNeeded > 0 ? `🏗 ${formatCount(row.item.ColonisationNeeded)} t` : '—',
-      row => payload.operationsView.marketFlags[row.index]
-    ], marketEmptyText);
-  });
-}
-
-export function renderProfile(payload) {
-  const inaraCard = document.getElementById('webInaraProfileCard');
-  const inaraText = document.getElementById('webInaraProfileText');
-  const inaraLink = document.getElementById('webInaraProfileLink');
-  const ip = payload.state && payload.state.InaraProfile;
-  const inaraOn = !!(payload.enabledIntegrations && payload.enabledIntegrations.inara);
-  if (inaraCard && inaraText) {
-    if (inaraOn && ip && ip.CommanderName) {
-      const parts = [`INARA · ${ip.CommanderName}`];
-      if (ip.SquadronName) parts.push(ip.SquadronRank ? `${ip.SquadronName} (${ip.SquadronRank})` : ip.SquadronName);
-      if (ip.PreferredAllegiance) parts.push(ip.PreferredAllegiance);
-      inaraText.textContent = parts.join('  ·  ');
-      if (inaraLink) {
-        const safeInara = safeHttpsUrl(ip.InaraUrl);
-        inaraLink.href = safeInara || '#';
-        inaraLink.hidden = !safeInara;
-      }
-      inaraCard.hidden = false;
-    } else {
-      inaraCard.hidden = true;
-    }
-  }
-  const rows = payload.operationsView.profile;
-  document.getElementById('profileStatus').textContent = rows.length
-    ? formatText(state.operationsTranslations.profileCount, rows.length) : state.operationsTranslations.profileWaiting;
-  updateFilterCategories('profileCategoryFilter', rows.map(row => [filterCategoryKey(row.CategoryId), row.Category]));
-  const search = document.getElementById('profileSearch').value.trim().toLocaleLowerCase(state.sectionLanguage);
-  const category = document.getElementById('profileCategoryFilter').value;
-  const filtered = rows.filter(row =>
-    (!search || [row.Category, row.Name, row.Value, row.SearchName]
-      .some(value => (value || '').toLocaleLowerCase(state.sectionLanguage).includes(search))) &&
-    (!category || filterCategoryKey(row.CategoryId) === category));
-  document.getElementById('profileFilterStatus').textContent =
-    formatText(state.operationsTranslations.filterCount, filtered.length, rows.length);
-  const profEmptyText = rows.length ? state.operationsTranslations.filterNoMatches : state.operationsTranslations.profileEmpty;
-  const profSig = `${state.sectionLanguage}|${search}|${category}|${profEmptyText}|` +
-    filtered.map(r => `${r.Category}:${r.Name}:${r.Value}`).join('|');
-  renderMemoized('commanderProfileTableBody', profSig, () => {
-    renderTableRows('commanderProfileTableBody', filtered, [
-      item => item.Category, item => item.Name, item => item.Value
-    ], profEmptyText);
-  });
-}
-
-export function renderMaterials(telemetryState) {
-  const body = document.getElementById('materialsTableBody');
-  const materials = telemetryState.MaterialsInventory || [];
-
-  const text = state.materialTranslations;
-  document.getElementById('materialsStatus').textContent = !telemetryState.HasMaterialsTelemetry
-    ? text.waiting
-    : materials.length === 0
-      ? text.empty
-      : formatText(text.inventory, materials.length);
-
-  const search = document.getElementById('materialSearch').value.trim().toLocaleLowerCase();
-  const category = document.getElementById('materialCategoryFilter').value;
-  const rarity = document.getElementById('materialRarityFilter').value;
-  const filtered = materials.filter(material => {
-    const name = `${material.DisplayName || ''} ${material.Name || ''}`.toLocaleLowerCase();
-    if (search && !name.includes(search))
-      return false;
-    if (category && material.Category !== category)
-      return false;
-    if (rarity === 'unknown' && material.Grade != null)
-      return false;
-    if (rarity && rarity !== 'unknown' && Number(material.Grade) !== Number(rarity))
-      return false;
-    return true;
-  });
-
-  document.getElementById('materialsFilterStatus').textContent =
-    formatText(text.filtered, filtered.length, materials.length);
-
-  const matsSigBase = `${state.sectionLanguage}|${!!telemetryState.HasMaterialsTelemetry}|${search}|${category}|${rarity}|` +
-    filtered.map(m => `${m.Id}:${m.CountWithCapacityDisplay || m.Count}:${m.WishlistDisplay || ''}`).join('|');
-  const matsSig = `${matsSigBase}|sel:${state.webSelectedMaterialId || ''}`;
-  renderMemoized('materialsTableBody', matsSig, () => {
-    body.replaceChildren();
-    if (!telemetryState.HasMaterialsTelemetry || materials.length === 0 || filtered.length === 0) {
-      const row = document.createElement('tr');
-      const cell = document.createElement('td');
-      cell.colSpan = 5;
-      cell.textContent = !telemetryState.HasMaterialsTelemetry
-        ? text.unavailable
-        : materials.length === 0
-          ? text.emptyInventory
-          : text.noMatches;
-      row.append(cell);
-      body.append(row);
-      return;
-    }
-
-    const categoryNames = new Map([
-      ['En bruto', text.raw], ['Manufacturados', text.manufactured], ['Datos codificados', text.encoded]
-    ]);
-    filtered.forEach(material => {
-      const row = document.createElement('tr');
-      row.style.cursor = 'pointer';
-      if (state.webSelectedMaterialId && material.Id === state.webSelectedMaterialId)
-        row.classList.add('current-system');
-      row.addEventListener('click', () => {
-        state.webSelectedMaterialId = material.Id;
-        state.renderSigs.set('materialsTableBody', `${matsSigBase}|sel:${material.Id}`);
-        body.querySelectorAll('tr').forEach(r => r.classList.remove('current-system'));
-        row.classList.add('current-system');
-      });
-      const values = [
-        material.DisplayName,
-        categoryNames.get(material.Category) ?? material.Category,
-        [text.unclassified, text.veryCommon, text.common, text.standard, text.rare, text.veryRare][material.Grade] ?? text.unclassified,
-        material.CountWithCapacityDisplay || material.Count,
-        material.WishlistDisplay || '—'
-      ];
-      values.forEach(value => {
-        const cell = document.createElement('td');
-        cell.textContent = value ?? '';
-        row.append(cell);
-      });
-      body.append(row);
-    });
-  });
-}
-
-function patchDeckButtonVisuals(button, b) {
-  button._deckBtn = b;
-  const confirmPending = (state.webDeckConfirmPending.get(b.Id) || 0) > Date.now();
-  const safeAccent = isValidCssHexColor(b.AccentHex) ? b.AccentHex.trim() : '';
-  if (confirmPending) {
-    button.style.borderColor = '#EF4444';
-    button.style.background = '';
-    button.style.borderWidth = '2px';
-  } else if (b.IsActive) {
-    button.style.borderColor = '#22C55E';
-    button.style.background = 'rgba(34,197,94,0.22)';
-    button.style.borderWidth = '2px';
-  } else if (safeAccent) {
-    button.style.borderColor = safeAccent;
-    button.style.background = '';
-    button.style.borderWidth = '2px';
-  } else {
-    button.style.borderColor = '';
-    button.style.background = '';
-    button.style.borderWidth = '';
-  }
-  const bindSpan = button.querySelector('.deck-bind');
-  if (bindSpan) {
-    bindSpan.textContent = b.IsActive ? `● ON · ${b.FormattedBind}` : b.FormattedBind;
-    bindSpan.style.color = b.IsActive ? '#22C55E' : '';
-  }
-}
-
-export function renderCustomDeckTabs(tabs) {
-  const search = document.getElementById('deckSearch').value.trim().toLocaleLowerCase();
-  const layoutKey = JSON.stringify([
-    state.sectionLanguage,
-    'customTabs',
-    search,
-    (tabs || []).map(t => [
-      t.Id, t.Name, t.Icon, !!t.IsFavoritesTab,
-      (t.Buttons || []).map(b => [b.Id, b.Label, b.Icon, b.ActionId, b.FormattedBind, b.AccentHex, !!b.IsFavorite, !!b.RequireConfirmation, b.SizeScale])
-    ])
-  ]);
-  const container = document.getElementById('deckContainer');
-  if (layoutKey === state.lastDeckRenderKey) {
-    const activeById = new Map();
-    for (const tab of (tabs || [])) {
-      for (const b of (tab.Buttons || [])) activeById.set(b.Id, b);
-    }
-    container.querySelectorAll('button[data-deck-btn-id]').forEach(button => {
-      const b = activeById.get(button.dataset.deckBtnId);
-      if (b) patchDeckButtonVisuals(button, b);
-    });
-    return;
-  }
-  state.lastDeckRenderKey = layoutKey;
-
-  container.replaceChildren();
-  const visibleConfirmIds = new Set();
-  let renderedCount = 0;
-
-  for (const tab of tabs) {
-    const items = (tab.Buttons || []).filter(b =>
-      !search || `${b.Label || ''} ${b.ActionId || ''} ${b.FormattedBind || ''} ${tab.Name || ''}`.toLocaleLowerCase().includes(search));
-    if (items.length === 0 && search) continue;
-    renderedCount++;
-
-    const section = document.createElement('div');
-    section.className = 'deck-category module-section';
-    section.classList.toggle('active', state.activeSectionByTab.get('tab-deck') === tab.Id);
-    section.dataset.sectionTitle = tab.Id;
-    section.dataset.sectionLabel = tab.IsFavoritesTab ? `★ ${tab.Name}` : `${tab.Icon || '🎛'} ${tab.Name}`;
-    const title = document.createElement('h4');
-    title.textContent = section.dataset.sectionLabel;
-    const grid = document.createElement('div');
-    grid.style.display = 'flex';
-    grid.style.flexWrap = 'wrap';
-    grid.style.gap = '8px';
-
-    for (const b of items) {
-      visibleConfirmIds.add(b.Id);
-      const scale = Math.max(0.5, Math.min(4.0, Number(b.SizeScale || 1.0)));
-      const btnW = Math.max(88, Math.min(680, Math.round(156 * scale)));
-      const btnH = Math.max(72, Math.min(185, Math.round(88 * (0.70 + scale * 0.30))));
-
-      const button = document.createElement('button');
-      button.className = 'deck-button';
-      button.dataset.deckBtnId = b.Id;
-      button.style.flex = `0 1 ${btnW}px`;
-      button.style.minWidth = `${Math.min(btnW, 130)}px`;
-      button.style.minHeight = `${btnH}px`;
-
-      const iconSpan = document.createElement('span');
-      iconSpan.className = 'deck-icon';
-      iconSpan.textContent = `${b.Icon || '⚡'}${b.IsFavorite && !tab.IsFavoritesTab ? ' ★' : ''}${b.RequireConfirmation ? ' ⚠' : ''}`;
-      const titleSpan = document.createElement('span');
-      titleSpan.className = 'deck-title';
-      titleSpan.textContent = b.Label || b.ActionId;
-      const bindSpan = document.createElement('span');
-      bindSpan.className = 'deck-bind';
-      button.append(iconSpan, titleSpan, bindSpan);
-      patchDeckButtonVisuals(button, b);
-
-      button.addEventListener('click', () => {
-        const curBtn = button._deckBtn || b;
-        if (curBtn.RequireConfirmation) {
-          const now = Date.now();
-          const exp = state.webDeckConfirmPending.get(curBtn.Id) || 0;
-          if (now > exp) {
-            state.webDeckConfirmPending.set(curBtn.Id, now + 2500);
-            titleSpan.textContent = state.deckTranslations.confirmTapAgain || '⚠ TAP AGAIN';
-            button.style.borderColor = '#EF4444';
-            setTimeout(() => {
-              if ((state.webDeckConfirmPending.get(curBtn.Id) || 0) <= Date.now()) {
-                state.webDeckConfirmPending.delete(curBtn.Id);
-                const latest = button._deckBtn || curBtn;
-                titleSpan.textContent = latest.Label || latest.ActionId;
-                patchDeckButtonVisuals(button, latest);
-              }
-            }, 2600);
-            return;
-          }
-          state.webDeckConfirmPending.delete(curBtn.Id);
-          titleSpan.textContent = curBtn.Label || curBtn.ActionId;
-          patchDeckButtonVisuals(button, curBtn);
-        }
-        sendCmd(curBtn.ActionId);
-      });
-      grid.append(button);
-    }
-
-    section.append(title, grid);
-    container.append(section);
-  }
-
-  for (const key of state.webDeckConfirmPending.keys()) {
-    if (!visibleConfirmIds.has(key)) state.webDeckConfirmPending.delete(key);
-  }
-
-  if (renderedCount === 0) {
-    const card = document.createElement('div');
-    card.className = 'hud-card module-section active';
-    card.dataset.sectionTitle = 'Controles';
-    card.dataset.sectionLabel = state.deckTranslations.emptyTitle;
-    const title = document.createElement('h3');
-    title.textContent = state.deckTranslations.emptyTitle;
-    const message = document.createElement('p');
-    message.style.color = 'var(--hud-muted)';
-    message.textContent = search ? state.deckTranslations.noSearch : state.deckTranslations.noBindings;
-    card.append(title, message);
-    container.append(card);
-  }
-  if (document.getElementById('tab-deck')?.classList.contains('active')) {
-    updateSectionTabs();
-  }
-}
-
-
-export function renderWebBottomStatusBar(payload) {
-  if (typeof refreshWebRowDetailCovasButtonState === 'function') refreshWebRowDetailCovasButtonState();
-  if (typeof refreshWebMicButtonsState === 'function') refreshWebMicButtonsState();
-  renderWebCovasProposalPopup(payload);
-  const leftEl = document.getElementById('webStatusBarLeft');
-  if (leftEl && typeof payload.statusBarText === 'string' && payload.statusBarText.trim()) {
-    const msg = payload.statusBarText.trim();
-    leftEl.textContent = msg;
-    leftEl.title = msg;
-    leftEl.style.cursor = 'pointer';
-    leftEl.onclick = () => {
-      const dp = (state.lastPayload && state.lastPayload.detailPopup) || {};
-      const statusLabel = dp.statusBar || 'STATUS';
-      openWebStandaloneDetail(
-        statusLabel,
-        statusLabel,
-        [{ label: dp.message || 'Message', value: msg }],
-        [{ label: `📋 ${statusLabel}`, onClick: () => copyWebQuickText(msg) }]
-      );
-    };
-    if (msg.startsWith('⚠')) {
-      leftEl.style.color = 'var(--hud-danger)';
-    } else if (msg.startsWith('✓') || msg.startsWith('⬆')) {
-      leftEl.style.color = 'var(--hud-ok)';
-    } else {
-      leftEl.style.color = 'var(--hud-muted)';
-    }
-  }
-
-  const healthStrip = document.getElementById('webServiceHealthStrip');
-  const healthGrid = document.getElementById('webServiceHealthCardsGrid');
-  if (healthStrip && Array.isArray(payload.serviceHealth)) {
-    const items = payload.serviceHealth;
-    const sig = items.map(i => `${i.Id}:${i.Enabled}:${i.Status}:${i.Detail}`).join('|');
-    if (sig !== state.lastWebServiceHealthSignature) {
-      state.lastWebServiceHealthSignature = sig;
-      const enabled = items.filter(i => i.Enabled);
-      healthStrip.replaceChildren();
-      if (enabled.length === 0) {
-        const offPill = document.createElement('span');
-        offPill.className = 'service-health-pill status-off';
-        offPill.textContent = 'APIs: OFF';
-        healthStrip.append(offPill);
-      } else {
-        enabled.forEach(item => {
-          const pill = document.createElement('span');
-          pill.className = `service-health-pill ${statusHealthClass(item.Status, true)}`;
-          pill.title = `${item.Name}: ${item.Detail}`;
-          pill.textContent = item.Name;
-          healthStrip.append(pill);
-        });
-      }
-
-      if (healthGrid) {
-        healthGrid.replaceChildren();
-        items.forEach(item => {
-          const card = document.createElement('div');
-          card.className = `service-health-card ${statusHealthClass(item.Status, item.Enabled)}`;
-          card.style.cursor = 'pointer';
-          card.onclick = () => {
-            closeWebServiceHealthOverlay();
-            const dp = (state.lastPayload && state.lastPayload.detailPopup) || {};
-            const svcFields = [
-              { label: dp.state || 'State', value: item.Enabled ? (dp.serviceEnabled || 'Enabled') : (dp.serviceDisabled || 'Disabled') },
-              { label: dp.details || 'Details', value: item.Detail || '—' }
-            ];
-            const svcActions = [];
-            if (item.Enabled) {
-              svcActions.push({
-                label: `🔄 ${dp.syncNow || 'Sync now'}`,
-                onClick: () => {
-                  closeWebRowDetail();
-                  refreshWebServicesHealth();
-                }
-              });
-            }
-            openWebStandaloneDetail(dp.externalService || 'EXTERNAL SERVICE', item.Name || '—', svcFields, svcActions);
-          };
-          const nameEl = document.createElement('div');
-          nameEl.className = 'service-health-card-name';
-          nameEl.textContent = item.Name || '';
-          const detEl = document.createElement('div');
-          detEl.className = 'service-health-card-detail';
-          detEl.textContent = item.Detail || '';
-          card.append(nameEl, detEl);
-          healthGrid.append(card);
-        });
-      }
-    }
-  }
-
-  const issuesPill = document.getElementById('webStatusBarIssuesPill');
-  const issuesList = document.getElementById('webIssuesList');
-  if (issuesPill && Array.isArray(payload.diagnosticIssues)) {
-    const issues = payload.diagnosticIssues;
-    const sig = issues.map(i => `${i.TimestampUtc}:${i.Level}:${i.Category}:${i.Occurrences}:${i.Message}`).join('|');
-    if (sig !== state.lastWebIssuesSignature) {
-      state.lastWebIssuesSignature = sig;
-      if (issues.length === 0) {
-        issuesPill.hidden = true;
-      } else {
-        const totalOccurrences = issues.reduce((acc, i) => acc + Math.max(1, Number(i.Occurrences) || 1), 0);
-        const hasError = issues.some(i => String(i.Level || '').toUpperCase() === 'ERROR');
-        issuesPill.className = hasError ? 'status-issues-pill' : 'status-issues-pill level-warn';
-        issuesPill.textContent = totalOccurrences > issues.length
-          ? `🐛 ${issues.length} (${totalOccurrences})`
-          : `🐛 ${issues.length}`;
-        const first = issues[0];
-        issuesPill.title = `${first.Level} [${first.Category}]: ${first.Message}`;
-        issuesPill.hidden = false;
-      }
-
-      if (issuesList) {
-        issuesList.replaceChildren();
-        if (issues.length === 0) {
-          const emptyEl = document.createElement('div');
-          emptyEl.style.color = 'var(--hud-muted)';
-          emptyEl.textContent = '✓ 0';
-          issuesList.append(emptyEl);
-        } else {
-          issues.forEach(issue => {
-            const isWarn = String(issue.Level || '').toUpperCase() !== 'ERROR';
-            const row = document.createElement('div');
-            row.className = isWarn ? 'web-issue-row level-warn' : 'web-issue-row';
-            row.style.cursor = 'pointer';
-            row.onclick = () => {
-              closeWebIssuesOverlay();
-              const dp = (state.lastPayload && state.lastPayload.detailPopup) || {};
-              const issueFields = [
-                { label: dp.time || 'Time', value: issue.TimestampUtc || '—' },
-                { label: dp.type || 'Type', value: issue.Level || 'WARN' },
-                { label: dp.source || 'Source', value: issue.Category || 'General' },
-                { label: dp.occurrences || 'Occurrences', value: String(Math.max(1, Number(issue.Occurrences) || 1)) },
-                { label: dp.details || 'Details', value: issue.Message || '—' }
-              ];
-              if (issue.Details) issueFields.push({ label: dp.fullTrace || 'Full trace', value: issue.Details });
-              openWebStandaloneDetail(dp.diagnostics || 'DIAGNOSTICS', `${issue.Level || 'WARN'} · ${issue.Category || 'General'}`, issueFields, []);
-            };
-            const meta = document.createElement('div');
-            meta.className = 'web-issue-meta';
-            const leftMeta = document.createElement('span');
-            const countSuffix = (Number(issue.Occurrences) || 1) > 1 ? ` ×${issue.Occurrences}` : '';
-            leftMeta.textContent = `${issue.Level || 'WARN'} [${issue.Category || 'General'}]${countSuffix}`;
-            const rightMeta = document.createElement('span');
-            rightMeta.textContent = issue.TimestampUtc || '';
-            meta.append(leftMeta, rightMeta);
-            const msgEl = document.createElement('div');
-            msgEl.className = 'web-issue-msg';
-            msgEl.textContent = issue.Message || '';
-            row.append(meta, msgEl);
-            issuesList.append(row);
-          });
-        }
-      }
-    }
-  }
-}
-

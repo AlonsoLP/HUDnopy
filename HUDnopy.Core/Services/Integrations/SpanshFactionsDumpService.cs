@@ -19,10 +19,10 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
-using static HUDnopy.Services.JsonElementExtensions;
 
 namespace HUDnopy.Services.Integrations;
 
@@ -34,23 +34,45 @@ public sealed class SpanshFactionsDumpService : IDisposable
 {
     public const string FactionsDumpUrl = "https://downloads.spansh.co.uk/factions.json.gz";
     private const long MaxCompressedDumpBytes = 80L * 1024 * 1024;
+    private const long MaxDecompressedDumpBytes = 512L * 1024 * 1024;
+    private const long MaxLocalIndexDecompressedBytes = 128L * 1024 * 1024;
+    private const int MaxFactionRecords = 250_000;
     private static readonly TimeSpan AutoUpdateInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan TimerPollInterval = TimeSpan.FromMinutes(60);
     private static readonly TimeSpan StreamStallTimeout = TimeSpan.FromSeconds(30);
     private static readonly JsonSerializerOptions JsonOptions = HttpClientHeaderDefaults.CaseInsensitiveJsonOptions;
 
-    private sealed class DumpMetadata
+    private sealed record DumpMetadata(
+        string? ETag,
+        string? LastModified,
+        DateTimeOffset? DownloadedAtUtc,
+        int FactionCount,
+        int PresenceCount,
+        long IndexSizeBytes);
+
+    private sealed class SpanshDumpFactionDto
     {
-        public string? ETag { get; set; }
-        public string? LastModified { get; set; }
-        public DateTimeOffset? DownloadedAtUtc { get; set; }
-        public int FactionCount { get; set; }
-        public int PresenceCount { get; set; }
-        public long IndexSizeBytes { get; set; }
+        [JsonPropertyName("name")] public string? Name { get; set; }
+        [JsonPropertyName("allegiance")] public string? Allegiance { get; set; }
+        [JsonPropertyName("government")] public string? Government { get; set; }
+        [JsonPropertyName("systems")] public List<SpanshDumpSystemDto>? Systems { get; set; }
+    }
+
+    private sealed class SpanshDumpSystemDto
+    {
+        [JsonPropertyName("name")] public string? Name { get; set; }
+        [JsonPropertyName("system_name")] public string? SystemName { get; set; }
+        [JsonPropertyName("id64")] public ulong? Id64 { get; set; }
+        [JsonPropertyName("influence")] public double? Influence { get; set; }
+        [JsonPropertyName("state")] public string? State { get; set; }
+        [JsonPropertyName("is_controlling_faction")] public bool? IsControllingFaction { get; set; }
+        [JsonPropertyName("controlling")] public bool? Controlling { get; set; }
+        [JsonPropertyName("is_controlling")] public bool? IsControlling { get; set; }
     }
 
     private sealed class BoundedTimeoutStream(Stream inner, long maxBytes, TimeSpan stallTimeout, CancellationToken ct) : Stream
     {
+        private readonly CancellationTokenSource? _reusableCts = stallTimeout > TimeSpan.Zero ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
         private long _bytesRead;
 
         public override bool CanRead => inner.CanRead;
@@ -59,21 +81,53 @@ public sealed class SpanshFactionsDumpService : IDisposable
         public override long Length => throw new NotSupportedException();
         public override long Position { get => _bytesRead; set => throw new NotSupportedException(); }
         public override void Flush() { }
-        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask().GetAwaiter().GetResult();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ct.ThrowIfCancellationRequested();
+            int read = inner.Read(buffer, offset, count);
+            if (read > 0)
+            {
+                _bytesRead += read;
+                if (_bytesRead > maxBytes)
+                    throw new InvalidDataException($"Spansh factions stream exceeded max allowed size ({maxBytes} bytes).");
+            }
+            return read;
+        }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellationToken);
-            linked.CancelAfter(stallTimeout);
-            int read = await inner.ReadAsync(buffer, linked.Token).ConfigureAwait(false);
+            int read;
+            if (stallTimeout > TimeSpan.Zero && (cancellationToken == default || cancellationToken == ct) && _reusableCts is not null && _reusableCts.TryReset())
+            {
+                _reusableCts.CancelAfter(stallTimeout);
+                try
+                {
+                    read = await inner.ReadAsync(buffer, _reusableCts.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _reusableCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
+            }
+            else if (stallTimeout > TimeSpan.Zero)
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellationToken);
+                linked.CancelAfter(stallTimeout);
+                read = await inner.ReadAsync(buffer, linked.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                read = await inner.ReadAsync(buffer, cancellationToken == default ? ct : cancellationToken).ConfigureAwait(false);
+            }
+
             if (read > 0)
             {
                 _bytesRead += read;
                 if (_bytesRead > maxBytes)
-                    throw new InvalidDataException($"Spansh factions dump exceeded max compressed size ({maxBytes} bytes).");
+                    throw new InvalidDataException($"Spansh factions stream exceeded max allowed size ({maxBytes} bytes).");
             }
             return read;
         }
@@ -81,7 +135,10 @@ public sealed class SpanshFactionsDumpService : IDisposable
         protected override void Dispose(bool disposing)
         {
             if (disposing)
+            {
+                _reusableCts?.Dispose();
                 inner.Dispose();
+            }
             base.Dispose(disposing);
         }
     }
@@ -94,6 +151,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
     private readonly string _metaPath;
     private readonly SemaphoreSlim _downloadLock = new(1, 1);
     private readonly Lock _indexLock = new();
+    private readonly Lock _indexLoadLock = new();
     private readonly Lock _metaLock = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
@@ -105,8 +163,14 @@ public sealed class SpanshFactionsDumpService : IDisposable
     private DumpMetadata? _cachedMeta;
     private bool _metaLoaded;
     private volatile bool _isDownloading;
-    private string _lastMessage = "";
+    private volatile string _lastMessage = "";
+    private long _lastManualDownloadTicks;
     private int _disposed;
+
+    public int GetDownloadCooldownSeconds() =>
+        HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
+            Interlocked.Read(ref _lastManualDownloadTicks),
+            TimeSpan.FromSeconds(60));
 
     public event Action<SpanshFactionsDumpStatus>? StatusChanged;
 
@@ -126,7 +190,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
         _metaPath = Path.Combine(_cacheDir, "factions-meta.json");
 
         _configService.ConfigChanged += OnConfigChanged;
-        _timer = new PeriodicTimer(TimerPollInterval);
+        _timer = new PeriodicTimer(TimerPollInterval, _timeProvider);
         _ = Task.Run(RunAutoUpdateLoopAsync);
     }
 
@@ -199,12 +263,20 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
     public async Task<(bool Success, SpanshFactionsDumpStatus Status, string Message)> DownloadOrUpdateAsync(
         bool force = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool enforceManualCooldown = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, GetStatus(), "Service disposed.");
         if (!_configService.Current.EnableSpanshFactionsDump)
             return (false, GetStatus(), "Spansh factions dump is disabled in Settings.");
+
+        if (enforceManualCooldown)
+        {
+            int waitSeconds = GetDownloadCooldownSeconds();
+            if (waitSeconds > 0)
+                return (false, GetStatus(), $"Spansh: espera {waitSeconds} s antes de volver a descargar.");
+        }
 
         CancellationTokenSource? downloadCts = null;
         bool lockTaken = false;
@@ -233,10 +305,15 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
             if (response.StatusCode == HttpStatusCode.NotModified && prevMeta is not null && File.Exists(_indexPath))
             {
-                prevMeta.DownloadedAtUtc = _timeProvider.GetUtcNow();
-                WriteMetadata(prevMeta);
-                _lastMessage = $"Up to date ({prevMeta.FactionCount:N0} factions)";
-                return (true, GetStatus(), _lastMessage);
+                Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
+                var refreshedMeta = prevMeta with { DownloadedAtUtc = _timeProvider.GetUtcNow() };
+                if (WriteMetadata(refreshedMeta, downloadCts.Token))
+                {
+                    _lastMessage = $"Up to date ({refreshedMeta.FactionCount:N0} factions)";
+                    return (true, GetStatus(), _lastMessage);
+                }
+                _lastMessage = "Cancelled";
+                return (false, GetStatus(), _lastMessage);
             }
 
             if (!response.IsSuccessStatusCode)
@@ -251,27 +328,27 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 return (false, GetStatus(), _lastMessage);
             }
 
-            var records = new List<SpanshFactionRecord>(16384);
-            var byName = new Dictionary<string, SpanshFactionRecord>(16384, StringComparer.OrdinalIgnoreCase);
+            var records = new List<SpanshFactionRecord>(65536);
+            var byName = new Dictionary<string, SpanshFactionRecord>(65536, StringComparer.OrdinalIgnoreCase);
             int presenceCount = 0;
 
             await using var rawStream = await response.Content.ReadAsStreamAsync(downloadCts.Token).ConfigureAwait(false);
-            await using var boundedStream = new BoundedTimeoutStream(rawStream, MaxCompressedDumpBytes, StreamStallTimeout, downloadCts.Token);
-            await using var gzipStream = new GZipStream(boundedStream, CompressionMode.Decompress);
+            await using var boundedCompressedStream = new BoundedTimeoutStream(rawStream, MaxCompressedDumpBytes, StreamStallTimeout, downloadCts.Token);
+            await using var gzipStream = new GZipStream(boundedCompressedStream, CompressionMode.Decompress);
+            await using var boundedDecompressedStream = new BoundedTimeoutStream(gzipStream, MaxDecompressedDumpBytes, TimeSpan.Zero, downloadCts.Token);
 
-            await foreach (JsonDocument? doc in JsonSerializer.DeserializeAsyncEnumerable<JsonDocument>(
-                gzipStream, JsonOptions, downloadCts.Token).ConfigureAwait(false))
+            await foreach (SpanshDumpFactionDto? dto in JsonSerializer.DeserializeAsyncEnumerable<SpanshDumpFactionDto>(
+                boundedDecompressedStream, JsonOptions, downloadCts.Token).ConfigureAwait(false))
             {
-                if (doc is null)
+                if (dto is null)
                     continue;
-                using (doc)
+                if (ParseFactionDto(dto) is { } parsed && !byName.ContainsKey(parsed.Name))
                 {
-                    if (ParseFactionElement(doc.RootElement) is { } parsed && !byName.ContainsKey(parsed.Name))
-                    {
-                        byName[parsed.Name] = parsed;
-                        records.Add(parsed);
-                        presenceCount += parsed.Systems.Count;
-                    }
+                    if (records.Count >= MaxFactionRecords)
+                        throw new InvalidDataException($"Spansh factions dump exceeded max record count ({MaxFactionRecords}).");
+                    byName[parsed.Name] = parsed;
+                    records.Add(parsed);
+                    presenceCount += parsed.Systems.Count;
                 }
             }
 
@@ -281,23 +358,38 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 return (false, GetStatus(), _lastMessage);
             }
 
+            downloadCts.Token.ThrowIfCancellationRequested();
+            if (!_configService.Current.EnableSpanshFactionsDump || Volatile.Read(ref _disposed) != 0)
+            {
+                _lastMessage = "Cancelled";
+                return (false, GetStatus(), _lastMessage);
+            }
+
             records.Sort(static (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
             long indexBytes = await WriteCompactIndexAsync(records, downloadCts.Token).ConfigureAwait(false);
-
-            var newMeta = new DumpMetadata
+            if (indexBytes < 0)
             {
-                ETag = response.Headers.ETag?.Tag,
-                LastModified = response.Content.Headers.LastModified?.ToString("R", CultureInfo.InvariantCulture),
-                DownloadedAtUtc = _timeProvider.GetUtcNow(),
-                FactionCount = records.Count,
-                PresenceCount = presenceCount,
-                IndexSizeBytes = indexBytes
-            };
-            WriteMetadata(newMeta);
+                _lastMessage = "Cancelled";
+                return (false, GetStatus(), _lastMessage);
+            }
+
+            var newMeta = new DumpMetadata(
+                ETag: response.Headers.ETag?.ToString(),
+                LastModified: response.Content.Headers.LastModified?.ToString("R", CultureInfo.InvariantCulture),
+                DownloadedAtUtc: _timeProvider.GetUtcNow(),
+                FactionCount: records.Count,
+                PresenceCount: presenceCount,
+                IndexSizeBytes: indexBytes);
+            if (!WriteMetadata(newMeta, downloadCts.Token))
+            {
+                _lastMessage = "Cancelled";
+                return (false, GetStatus(), _lastMessage);
+            }
+            Interlocked.Exchange(ref _lastManualDownloadTicks, _timeProvider.GetUtcNow().UtcTicks);
 
             lock (_indexLock)
             {
-                if (_configService.Current.EnableSpanshFactionsDump && Volatile.Read(ref _disposed) == 0)
+                if (_configService.Current.EnableSpanshFactionsDump && Volatile.Read(ref _disposed) == 0 && !downloadCts.IsCancellationRequested)
                 {
                     _records = records;
                     _byName = byName;
@@ -307,15 +399,20 @@ public sealed class SpanshFactionsDumpService : IDisposable
             _lastMessage = $"Indexed {records.Count:N0} factions";
             return (true, GetStatus(), _lastMessage);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested || _lifetimeToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || _lifetimeToken.IsCancellationRequested || (downloadCts?.IsCancellationRequested ?? false))
         {
             _lastMessage = "Cancelled";
             return (false, GetStatus(), _lastMessage);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException or OperationCanceledException)
+        catch (ObjectDisposedException)
+        {
+            _lastMessage = "Cancelled";
+            return (false, GetStatus(), _lastMessage);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException or UriFormatException or OperationCanceledException)
         {
             AppDiagnosticsLogger.ExternalFailure("Spansh.Factions", "Factions dump update failed", ex);
-            _lastMessage = ex.Message;
+            _lastMessage = AppDiagnosticsLogger.SanitizeText(ex.Message);
             return (false, GetStatus(), _lastMessage);
         }
         finally
@@ -328,7 +425,9 @@ public sealed class SpanshFactionsDumpService : IDisposable
             downloadCts?.Dispose();
             _isDownloading = false;
             if (lockTaken)
-                _downloadLock.Release();
+            {
+                try { _downloadLock.Release(); } catch (ObjectDisposedException) { }
+            }
             RaiseStatusChanged();
         }
     }
@@ -381,39 +480,32 @@ public sealed class SpanshFactionsDumpService : IDisposable
                host.EndsWith(".spansh.co.uk", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static SpanshFactionRecord? ParseFactionElement(JsonElement el)
+    private static SpanshFactionRecord? ParseFactionDto(SpanshDumpFactionDto dto)
     {
-        if (el.ValueKind != JsonValueKind.Object)
-            return null;
-        string name = (GetStr(el, "name") ?? "").Trim();
+        string name = (dto.Name ?? "").Trim();
         if (string.IsNullOrWhiteSpace(name))
             return null;
 
-        string allegiance = (GetStr(el, "allegiance") ?? "").Trim();
-        string government = (GetStr(el, "government") ?? "").Trim();
-        var systems = new List<SpanshFactionPresence>();
+        string allegiance = (dto.Allegiance ?? "").Trim();
+        string government = (dto.Government ?? "").Trim();
+        var systems = dto.Systems is { Count: > 0 } rawSys
+            ? new List<SpanshFactionPresence>(rawSys.Count)
+            : new List<SpanshFactionPresence>();
 
-        if (el.TryGetProperty("systems", out var sysArr) && sysArr.ValueKind == JsonValueKind.Array)
+        if (dto.Systems is { Count: > 0 })
         {
-            foreach (var sys in sysArr.EnumerateArray())
+            foreach (var sys in dto.Systems)
             {
-                if (sys.ValueKind != JsonValueKind.Object)
-                    continue;
-                string sysName = (GetStr(sys, "name") ?? GetStr(sys, "system_name") ?? "").Trim();
+                string sysName = (sys.Name ?? sys.SystemName ?? "").Trim();
                 if (string.IsNullOrWhiteSpace(sysName))
                     continue;
-                ulong id64 = 0;
-                if (sys.TryGetProperty("id64", out var idEl) && idEl.ValueKind == JsonValueKind.Number)
-                    idEl.TryGetUInt64(out id64);
-
-                double rawInf = GetDouble(sys, "influence") ?? 0;
+                double rawInf = sys.Influence ?? 0;
                 double infPct = rawInf <= 1.0 && rawInf > 0 ? Math.Round(rawInf * 100.0, 2) : Math.Round(rawInf, 2);
-                string state = (GetStr(sys, "state") ?? "None").Trim();
-                bool isCtrl = IsBoolTrue(sys, "is_controlling_faction") ||
-                              IsBoolTrue(sys, "controlling") ||
-                              IsBoolTrue(sys, "is_controlling");
-
-                systems.Add(new SpanshFactionPresence(sysName, id64, infPct, state, isCtrl));
+                string state = (sys.State ?? "None").Trim();
+                bool isCtrl = sys.IsControllingFaction == true ||
+                              sys.Controlling == true ||
+                              sys.IsControlling == true;
+                systems.Add(new SpanshFactionPresence(sysName, sys.Id64 ?? 0, infPct, state, isCtrl));
             }
         }
 
@@ -434,9 +526,6 @@ public sealed class SpanshFactionsDumpService : IDisposable
         };
     }
 
-    private static bool IsBoolTrue(JsonElement obj, string prop) =>
-        obj.TryGetProperty(prop, out var val) && val.ValueKind == JsonValueKind.True;
-
     public List<SpanshFactionSearchRow> SearchFactions(string query, int maxResults = 25)
     {
         if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
@@ -455,22 +544,57 @@ public sealed class SpanshFactionsDumpService : IDisposable
             : "Spansh Dump";
 
         int cap = Math.Clamp(maxResults, 1, 50);
-        return records
-            .Where(r => r.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(r => string.Equals(r.Name, q, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(r => r.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(static r => r.SystemCount)
-            .ThenBy(static r => r.Name, StringComparer.OrdinalIgnoreCase)
-            .Take(cap)
-            .Select(r => new SpanshFactionSearchRow(
-                r.Name,
-                string.IsNullOrWhiteSpace(r.Allegiance) ? "—" : r.Allegiance,
-                string.IsNullOrWhiteSpace(r.Government) ? "—" : r.Government,
-                r.SystemCount,
-                r.ControlledCount,
-                r.TopSystemsDisplay,
-                updatedDisplay))
-            .ToList();
+        var exactMatches = new List<SpanshFactionRecord>(2);
+        var prefixMatches = new List<SpanshFactionRecord>(cap);
+        var containsMatches = new List<SpanshFactionRecord>(cap);
+
+        foreach (var r in records)
+        {
+            if (string.Equals(r.Name, q, StringComparison.OrdinalIgnoreCase))
+            {
+                exactMatches.Add(r);
+            }
+            else if (r.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+            {
+                prefixMatches.Add(r);
+            }
+            else if (r.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                containsMatches.Add(r);
+            }
+        }
+
+        static int CompareMatches(SpanshFactionRecord a, SpanshFactionRecord b)
+        {
+            int sc = b.SystemCount.CompareTo(a.SystemCount);
+            return sc != 0 ? sc : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (exactMatches.Count > 1) exactMatches.Sort(CompareMatches);
+        if (exactMatches.Count < cap && prefixMatches.Count > 1) prefixMatches.Sort(CompareMatches);
+        if (exactMatches.Count + prefixMatches.Count < cap && containsMatches.Count > 1) containsMatches.Sort(CompareMatches);
+
+        var rows = new List<SpanshFactionSearchRow>(Math.Min(cap, exactMatches.Count + prefixMatches.Count + containsMatches.Count));
+        void AppendRows(List<SpanshFactionRecord> bucket)
+        {
+            for (int i = 0; i < bucket.Count && rows.Count < cap; i++)
+            {
+                var r = bucket[i];
+                rows.Add(new SpanshFactionSearchRow(
+                    r.Name,
+                    string.IsNullOrWhiteSpace(r.Allegiance) ? "—" : r.Allegiance,
+                    string.IsNullOrWhiteSpace(r.Government) ? "—" : r.Government,
+                    r.SystemCount,
+                    r.ControlledCount,
+                    r.TopSystemsDisplay,
+                    updatedDisplay));
+            }
+        }
+
+        AppendRows(exactMatches);
+        AppendRows(prefixMatches);
+        AppendRows(containsMatches);
+        return rows;
     }
 
     public SpanshFactionRecord? FindFaction(string name)
@@ -488,11 +612,26 @@ public sealed class SpanshFactionsDumpService : IDisposable
         if (byName.TryGetValue(clean, out var exact))
             return exact;
 
-        return records
-            .Where(r => r.Name.Contains(clean, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(r => r.Name.StartsWith(clean, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(static r => r.SystemCount)
-            .FirstOrDefault();
+        SpanshFactionRecord? best = null;
+        bool bestStarts = false;
+        int bestCount = -1;
+        foreach (var r in records)
+        {
+            if (!r.Name.Contains(clean, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool starts = r.Name.StartsWith(clean, StringComparison.OrdinalIgnoreCase);
+            int sysCount = r.SystemCount;
+            if (best is null ||
+                (starts && !bestStarts) ||
+                (starts == bestStarts && sysCount > bestCount))
+            {
+                best = r;
+                bestStarts = starts;
+                bestCount = sysCount;
+            }
+        }
+        return best;
     }
 
     public List<EliteBgsFactionWatchItem> BuildWatchlistFallbackItems(IReadOnlyCollection<string> factionNames)
@@ -551,16 +690,16 @@ public sealed class SpanshFactionsDumpService : IDisposable
         {
             _cachedMeta = null;
             _metaLoaded = false;
-        }
 
-        try
-        {
-            if (File.Exists(_indexPath)) File.Delete(_indexPath);
-            if (File.Exists(_metaPath)) File.Delete(_metaPath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to clear factions dump files: {ex.Message}");
+            try
+            {
+                if (File.Exists(_indexPath)) File.Delete(_indexPath);
+                if (File.Exists(_metaPath)) File.Delete(_metaPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to clear factions dump files: {ex.Message}");
+            }
         }
 
         _lastMessage = "";
@@ -579,47 +718,61 @@ public sealed class SpanshFactionsDumpService : IDisposable
             }
         }
 
-        if (!File.Exists(_indexPath))
+        lock (_indexLoadLock)
         {
-            records = new List<SpanshFactionRecord>(0);
-            byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
-            return false;
-        }
+            lock (_indexLock)
+            {
+                if (_records is not null && _byName is not null)
+                {
+                    records = _records;
+                    byName = _byName;
+                    return true;
+                }
+            }
 
-        try
-        {
-            using var fileStream = new FileStream(_indexPath, FileMode.Open, FileAccess.Read, FileShare.Read, 32 * 1024);
-            using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
-            var loaded = JsonSerializer.Deserialize<List<SpanshFactionRecord>>(gzipStream, JsonOptions);
-            if (loaded is null || loaded.Count == 0)
+            if (!File.Exists(_indexPath))
             {
                 records = new List<SpanshFactionRecord>(0);
                 byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
                 return false;
             }
 
-            var map = new Dictionary<string, SpanshFactionRecord>(loaded.Count, StringComparer.OrdinalIgnoreCase);
-            foreach (var r in loaded)
+            try
             {
-                if (!string.IsNullOrWhiteSpace(r.Name) && !map.ContainsKey(r.Name))
-                    map[r.Name] = r;
-            }
-
-            lock (_indexLock)
-            {
-                if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableSpanshFactionsDump)
+                using var fileStream = new FileStream(_indexPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 32 * 1024);
+                using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
+                using var boundedDecompressed = new BoundedTimeoutStream(gzipStream, MaxLocalIndexDecompressedBytes, TimeSpan.Zero, CancellationToken.None);
+                var loaded = JsonSerializer.Deserialize<List<SpanshFactionRecord>>(boundedDecompressed, JsonOptions);
+                if (loaded is null || loaded.Count == 0)
                 {
-                    _records ??= loaded;
-                    _byName ??= map;
-                    records = _records;
-                    byName = _byName;
-                    return true;
+                    records = new List<SpanshFactionRecord>(0);
+                    byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
+                    return false;
+                }
+
+                var map = new Dictionary<string, SpanshFactionRecord>(loaded.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (var r in loaded)
+                {
+                    if (!string.IsNullOrWhiteSpace(r.Name) && !map.ContainsKey(r.Name))
+                        map[r.Name] = r;
+                }
+
+                lock (_indexLock)
+                {
+                    if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableSpanshFactionsDump)
+                    {
+                        _records ??= loaded;
+                        _byName ??= map;
+                        records = _records;
+                        byName = _byName;
+                        return true;
+                    }
                 }
             }
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
-        {
-            AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to load local factions index: {ex.Message}");
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to load local factions index: {ex.Message}");
+            }
         }
 
         records = new List<SpanshFactionRecord>(0);
@@ -639,6 +792,9 @@ public sealed class SpanshFactionsDumpService : IDisposable
                 await JsonSerializer.SerializeAsync(gz, records, JsonOptions, ct).ConfigureAwait(false);
                 await gz.FlushAsync(ct).ConfigureAwait(false);
             }
+            if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                return -1;
+
             File.Move(tmpPath, _indexPath, overwrite: true);
             return new FileInfo(_indexPath).Length;
         }
@@ -678,23 +834,31 @@ public sealed class SpanshFactionsDumpService : IDisposable
         }
     }
 
-    private void WriteMetadata(DumpMetadata meta)
+    private bool WriteMetadata(DumpMetadata meta, CancellationToken ct)
     {
+        if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+            return false;
+
         Directory.CreateDirectory(_cacheDir);
         string tmpPath = _metaPath + $".{Guid.NewGuid():N}.tmp";
         try
         {
             File.WriteAllText(tmpPath, JsonSerializer.Serialize(meta, JsonOptions));
-            File.Move(tmpPath, _metaPath, overwrite: true);
             lock (_metaLock)
             {
+                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableSpanshFactionsDump)
+                    return false;
+
+                File.Move(tmpPath, _metaPath, overwrite: true);
                 _cachedMeta = meta;
                 _metaLoaded = true;
+                return true;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to persist factions metadata: {ex.Message}");
+            return false;
         }
         finally
         {
@@ -743,6 +907,5 @@ public sealed class SpanshFactionsDumpService : IDisposable
         try { _timer.Dispose(); } catch { }
         try { _disposeCts.Dispose(); } catch { }
         _httpClient.Dispose();
-        try { _downloadLock.Dispose(); } catch { }
     }
 }

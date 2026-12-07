@@ -41,7 +41,8 @@ internal static class AlertTranslations
         "thargoid-contact", "notoriety-increase", "combat-gear-reminder",
         "supercruise-assist-off", "surface-touchdown", "odyssey-combat-alert",
         "external-service-error", "galnet-news", "exploration-anomaly", "hge-candidate", "exobio-radius-reentry",
-        "pip-advisor", "target-massacre", "target-known-pilot", "plugin-alert", "bgs-watchlist-change"
+        "pip-advisor", "target-massacre", "target-known-pilot", "plugin-alert", "bgs-watchlist-change",
+        "outfitting-match", "rebuy-risk"
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<AlertDefinition>> Catalog = Load();

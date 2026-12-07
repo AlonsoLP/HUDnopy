@@ -25,7 +25,7 @@ namespace HUDnopy.Services.AiCopilot;
 /// </summary>
 internal static partial class AiTextUtilities
 {
-    [GeneratedRegex(@"<think>[\s\S]*?(?:</think>|$)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<think(?:ing)?(?:\s[^>]*)?>[\s\S]*?(?:</think(?:ing)?>|$)", RegexOptions.IgnoreCase)]
     internal static partial Regex ThinkBlockRegex();
 
     [GeneratedRegex(@"(?:\[\[\s*QUERY\s*[:|](?:(?!\]\]).)*?\]\]|\[{1,2}\s*QUERY\s*[:|][^\]]*\]{1,2})", RegexOptions.IgnoreCase)]
@@ -71,8 +71,8 @@ internal static partial class AiTextUtilities
     [GeneratedRegex(@"(?<!(?:LAT|LON):?\s+-?\d+)(?<=[1-9]\d{0,2}),(?=\d{3}(?!\d))|(?<=\d)\.(?=\d{3}(?:\.\d{3})+(?!\d))|(?<=\d(?:\.\d{3})+)\.(?=\d{3}(?!\d))", RegexOptions.IgnoreCase)]
     private static partial Regex RxSpeechThousandsSep();
 
-    // In comma-decimal European locales, only strip commas in multi-group thousands (1,250,000) or credits (500,000 CR)
-    [GeneratedRegex(@"(?<!(?:LAT|LON):?\s+-?\d+)(?:(?<=[1-9]\d{0,2}),(?=\d{3},\d{3}(?!\d))|(?<=\d(?:\,\d{3})+),(?=\d{3}(?!\d))|(?<=[1-9]\d{0,2}),(?=\d{3}\s*CR\b))", RegexOptions.IgnoreCase)]
+    // In comma-decimal European locales, strip multi-group thousands (1,250,000 or 1.250.000) or credits (500,000 CR / 500.000 CR)
+    [GeneratedRegex(@"(?<!(?:LAT|LON):?\s+-?\d+)(?:(?<=[1-9]\d{0,2}),(?=\d{3},\d{3}(?!\d))|(?<=\d(?:,\d{3})+),(?=\d{3}(?!\d))|(?<=[1-9]\d{0,2}),(?=\d{3}\s*CR\b)|(?<=[1-9]\d{0,2})\.(?=\d{3}\.\d{3}(?!\d))|(?<=\d(?:\.\d{3})+)\.(?=\d{3}(?!\d))|(?<=[1-9]\d{0,2})\.(?=\d{3}\s*CR\b))", RegexOptions.IgnoreCase)]
     private static partial Regex RxSpeechEuroThousandsSep();
 
     [GeneratedRegex(@"(\d+(?:[.,]\d+)?)\s*/\s*(\d+(?:[.,]\d+)?)\s*t\b", RegexOptions.IgnoreCase)]
@@ -375,7 +375,7 @@ internal static partial class AiTextUtilities
         if (ContainsWholePhrase(phonText, phonWake))
             return true;
 
-        if (phonWake.Length >= 4)
+        if (phonWake.Length >= 4 && !phonWake.Contains(' ', StringComparison.Ordinal))
         {
             foreach (string token in phonText.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -466,6 +466,38 @@ internal static partial class AiTextUtilities
             || lower.Contains("o que tem na tela", StringComparison.Ordinal);
     }
 
+    internal static bool IsMissionBoardVisionPrompt(string text, string? wakeWord)
+    {
+        string lower = NormalizeVoiceMatchText(text, wakeWord);
+        return lower.Contains("mission board", StringComparison.Ordinal)
+            || lower.Contains("scan missions", StringComparison.Ordinal)
+            || lower.Contains("massacre stack", StringComparison.Ordinal)
+            || lower.Contains("tablon de misiones", StringComparison.Ordinal)
+            || lower.Contains("analiza las misiones", StringComparison.Ordinal)
+            || lower.Contains("escanea las misiones", StringComparison.Ordinal)
+            || lower.Contains("apilar misiones", StringComparison.Ordinal)
+            || lower.Contains("tableau des missions", StringComparison.Ordinal)
+            || lower.Contains("missionsbrett", StringComparison.Ordinal)
+            || lower.Contains("доска миссий", StringComparison.Ordinal)
+            || lower.Contains("quadro de missoes", StringComparison.Ordinal);
+    }
+
+    internal static bool IsPioneerVisionPrompt(string text, string? wakeWord)
+    {
+        string lower = NormalizeVoiceMatchText(text, wakeWord);
+        return lower.Contains("pioneer supplies", StringComparison.Ordinal)
+            || lower.Contains("scan pioneer", StringComparison.Ordinal)
+            || lower.Contains("escanea pioneer", StringComparison.Ordinal)
+            || lower.Contains("tienda pioneer", StringComparison.Ordinal)
+            || lower.Contains("pioneer shop", StringComparison.Ordinal)
+            || lower.Contains("bartender", StringComparison.Ordinal)
+            || lower.Contains("trajes g3", StringComparison.Ordinal)
+            || lower.Contains("armas g3", StringComparison.Ordinal)
+            || lower.Contains("pre engineered", StringComparison.Ordinal)
+            || lower.Contains("pre ingenierizado", StringComparison.Ordinal)
+            || lower.Contains("camarero", StringComparison.Ordinal);
+    }
+
     internal static bool ContainsAny(string text, params string[] terms)
     {
         foreach (string t in terms)
@@ -531,10 +563,11 @@ internal static partial class AiTextUtilities
     /// Resolves the Gemini thinking token budget according to user config ("no", "auto", "yes")
     /// and prompt complexity in dynamic ("auto") mode.
     /// </summary>
-    internal static int ResolveThinkingBudget(AppConfig cfg, string? userPrompt)
+    internal static int ResolveThinkingBudget(AppConfig cfg, string? userPrompt, string? verbosityOverride = null)
     {
         string mode = (cfg.AiThinkingMode ?? "auto").Trim().ToLowerInvariant();
-        int activeBudget = string.Equals(cfg.AiVerbosity, "detailed", StringComparison.OrdinalIgnoreCase) ? 1024 : 512;
+        string effectiveVerbosity = string.IsNullOrWhiteSpace(verbosityOverride) ? cfg.AiVerbosity : verbosityOverride;
+        int activeBudget = string.Equals(effectiveVerbosity?.Trim(), "detailed", StringComparison.OrdinalIgnoreCase) ? 1024 : 512;
         return mode switch
         {
             "no" => 0,
@@ -573,17 +606,22 @@ internal static partial class AiTextUtilities
         return m.Contains("2.5") || m.Contains("flash-lite-latest") || m.Contains("flash-latest") || m.Contains("pro-latest") || m.Contains("gemini-3");
     }
 
-    internal static int GetVerbosityMaxTokens(AppConfig cfg) =>
-        (cfg.AiVerbosity ?? "normal").Trim().ToLowerInvariant() switch
+    internal static int GetVerbosityMaxTokens(AppConfig cfg, string? verbosityOverride = null) =>
+        (string.IsNullOrWhiteSpace(verbosityOverride) ? cfg.AiVerbosity ?? "normal" : verbosityOverride).Trim().ToLowerInvariant() switch
         {
             "brief" => 320,
             "detailed" => 1100,
             _ => 600
         };
 
-    internal static Dictionary<string, object> BuildGeminiGenerationConfig(AppConfig cfg, string model, int thinkingBudget, bool includeThinking = true)
+    internal static Dictionary<string, object> BuildGeminiGenerationConfig(
+        AppConfig cfg,
+        string model,
+        int thinkingBudget,
+        bool includeThinking = true,
+        int? maxTokensOverride = null)
     {
-        int baseMax = GetVerbosityMaxTokens(cfg);
+        int baseMax = maxTokensOverride ?? GetVerbosityMaxTokens(cfg);
         var gen = new Dictionary<string, object>
         {
             ["temperature"] = 0.6,

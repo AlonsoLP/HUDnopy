@@ -8,7 +8,7 @@ updates:
 
   - package-ecosystem: "nuget"
     directories:
-      - "/"
+      - "/HUDnopy.Desktop"
       - "/HUDnopy.Core"
       - "/HUDnopy.Tests"
     schedule:

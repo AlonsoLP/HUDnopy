@@ -13,6 +13,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -36,6 +37,7 @@ internal static partial class Program
     private static int _skipped;
     private static string? _filter;
     private static string? _junitPath;
+    private static readonly TimeSpan AsyncTestTimeout = TimeSpan.FromSeconds(30);
     private static readonly List<TestCaseResult> _results = new();
 
     [GeneratedRegex(@"\{(\d+)(?:,-?\d+)?(?::[^}]+)?\}")]
@@ -151,9 +153,19 @@ internal static partial class Program
             await RunTestAsync("57. v0.8.0 Portable Profile Bundle, Flight Recorder Replay & Declarative Plugins", TestV080ProfileBundleFlightRecorderAndDeclarativePluginsAsync);
             await RunTestAsync("58. v0.8.0 Bass Shaker Haptics, Stream Deck Hardware API & LED UDP Bridge", TestV080HapticsStreamDeckHardwareApiAndUdpLedBridgeAsync);
             await RunTestAsync("59. v0.8.0 Powerplay 2.0 Tactical, Encrypted Wingman Sync & BGS Watchlist Post-Tick", TestV080PowerplayTacticalWingSyncE2eeAndBgsPostTickAsync);
+            await RunTestAsync("60. v0.8.0 Outfitting Build Comparator, Fuel Autonomy & Rebuy Auditor", TestV080OutfittingComparatorAutonomyAndRebuyAuditAsync);
+            await RunTestAsync("61. v0.8.0 Accessibility Palettes, OpenTrack Head Tracking & Specialized Vision", TestV080AccessibilityHeadTrackingAndSpecializedVisionAsync);
+            await RunTestAsync("62. v0.8.0 Emergency Rescue, Canopy Breach, Bartender Safe Sell & Ground CZ", TestV080EmergencyRescueCanopyBreachBartenderAndGczAsync);
+            await RunTestAsync("63. v0.8.0 Aviation Checklists, Community Goals & Career Trophy Heatmap", TestV080FlightChecklistsCommunityGoalsAndTrophyHeatmapAsync);
+            await RunTestAsync("64. v0.8.0 .binds Vault & Launcher, Auto-Updater & Process/Network Health Monitor", TestV080BindsVaultLauncherUpdaterAndHealthMonitorAsync);
+            await RunTestAsync("65. v0.8.0 Planetary Glide Helper, Voice Bearing & Persistent Route Feeder", TestV080PlanetaryGlideVoiceBearingAndRouteFeederAsync);
+            await RunTestAsync("66. v0.8.0 Carrier Upkeep Forecaster & Market Order Arbitrage Monitor", TestV080CarrierUpkeepForecasterAndMarketArbitrageAsync);
+            await RunTestAsync("67. v0.8.0 Anti-Xeno Tactical, Smuggling Protocol & Rare Goods Route Planner", TestV080AntiXenoSmugglingAndRareGoodsAsync);
+            await RunTestAsync("68. v0.8.0 Multi-CMDR FID Isolation, Field Notes, GalNet Voice, Soundboard & Cheatsheet", TestV080MultiCmdrFieldNotesGalnetSoundboardAndCheatsheetAsync);
         }
         finally
         {
+            await SharedRestWebHost.ShutdownAsync();
             AppDiagnosticsLogger.LogsDirectory = prevLogsDir;
             WebHttpsCertificate.DisposeCachedCertificate();
             string leakedCert = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
@@ -167,6 +179,20 @@ internal static partial class Program
 
         Console.WriteLine();
         Console.WriteLine($"Results: {_passed} passed, {_failed} failed{(_skipped > 0 ? $", {_skipped} skipped" : "")} ({totalSw.ElapsedMilliseconds} ms).");
+        if (string.IsNullOrWhiteSpace(_filter) && _results.Count > 0)
+        {
+            var slowest = _results
+                .Where(static r => !r.Skipped)
+                .OrderByDescending(static r => r.ElapsedMs)
+                .Take(3)
+                .Select(static r =>
+                {
+                    int colon = r.Name.IndexOf(':');
+                    string shortName = colon > 0 ? r.Name[..colon] : r.Name;
+                    return $"{shortName} ({r.ElapsedMs} ms)";
+                });
+            Console.WriteLine($"Slowest: {string.Join(", ", slowest)}.");
+        }
         if (!string.IsNullOrWhiteSpace(_filter) && _passed + _failed == 0)
         {
             Console.Error.WriteLine($"No tests matched filter \"{_filter}\".");
@@ -264,11 +290,19 @@ internal static partial class Program
         var sw = Stopwatch.StartNew();
         try
         {
-            await test();
+            await test().WaitAsync(AsyncTestTimeout);
             sw.Stop();
             Console.WriteLine($"[PASS] {name} ({sw.ElapsedMilliseconds} ms)");
             _passed++;
             _results.Add(new TestCaseResult(name, true, false, sw.ElapsedMilliseconds, null, null));
+        }
+        catch (TimeoutException)
+        {
+            sw.Stop();
+            string msg = $"Timed out after {AsyncTestTimeout.TotalSeconds:0}s";
+            Console.WriteLine($"[FAIL] {name}: {msg}");
+            _failed++;
+            _results.Add(new TestCaseResult(name, false, false, sw.ElapsedMilliseconds, msg, null));
         }
         catch (Exception ex)
         {
@@ -285,6 +319,18 @@ internal static partial class Program
             throw new InvalidOperationException(message);
     }
 
+    private static void AssertEqual<T>(T actual, T expected, string message)
+    {
+        if (!EqualityComparer<T>.Default.Equals(actual, expected))
+            throw new InvalidOperationException($"{message} (expected '{expected}', got '{actual}').");
+    }
+
+    private static void AssertContains(string actual, string expectedSubstring, string message, StringComparison comparison = StringComparison.Ordinal)
+    {
+        if (actual is null || !actual.Contains(expectedSubstring, comparison))
+            throw new InvalidOperationException($"{message} (missing '{expectedSubstring}' in '{actual}').");
+    }
+
     private static string? _cachedRepoRoot;
     private static readonly Dictionary<string, Dictionary<string, Dictionary<string, string>>> CachedLanguageSections = new(StringComparer.OrdinalIgnoreCase);
 
@@ -295,11 +341,11 @@ internal static partial class Program
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "HUDnopy.csproj")))
+            if (File.Exists(Path.Combine(dir.FullName, "HUDnopy.slnx")))
                 return _cachedRepoRoot = dir.FullName;
             dir = dir.Parent;
         }
-        throw new DirectoryNotFoundException("Could not locate HUDnopy.csproj repository root.");
+        throw new DirectoryNotFoundException("Could not locate HUDnopy.slnx repository root.");
     }
 
     private static string GetLanguagesDirectory() =>

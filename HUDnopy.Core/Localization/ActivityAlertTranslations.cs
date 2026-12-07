@@ -129,7 +129,10 @@ internal static class ActivityAlertTranslations
         ["targetMassacreTitle"] = 0, ["targetMassacre"] = 2,
         ["targetKnownPilotTitle"] = 0, ["targetKnownPilot"] = 2,
         ["pluginAlertTitle"] = 0, ["pluginAlertBody"] = 2,
-        ["bgsWatchlistChangeTitle"] = 0, ["bgsWatchlistChangeBody"] = 5
+        ["bgsWatchlistChangeTitle"] = 0, ["bgsWatchlistChangeBody"] = 5,
+        ["outfittingMatchTitle"] = 0, ["outfittingMatchBody"] = 3,
+        ["rebuyRiskTitle"] = 0, ["rebuyRiskCriticalBody"] = 3, ["rebuyRiskWarningBody"] = 4,
+        ["canopyProtocolTitle"] = 0, ["canopyProtocolBody"] = 3
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =

@@ -10,7 +10,6 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -51,10 +50,22 @@ internal static class CommunitySyncHelpers
         !string.IsNullOrWhiteSpace(state.GameVersion) &&
         state.GameVersion.Contains("beta", StringComparison.OrdinalIgnoreCase);
 
+    internal static void ExtendCooldownUntil(ref long cooldownUntilTicks, long candidateTicks)
+    {
+        long current = Interlocked.Read(ref cooldownUntilTicks);
+        while (candidateTicks > current)
+        {
+            long prev = Interlocked.CompareExchange(ref cooldownUntilTicks, candidateTicks, current);
+            if (prev == current)
+                return;
+            current = prev;
+        }
+    }
+
     internal static void ApplyRetryAfterCooldown(HttpResponseMessage response, ref long cooldownUntilTicks, TimeSpan defaultDelay)
     {
         TimeSpan delay = HttpClientHeaderDefaults.TryGetRetryAfterDelay(response, TimeSpan.FromMinutes(2)) ?? defaultDelay;
-        Interlocked.Exchange(ref cooldownUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
+        ExtendCooldownUntil(ref cooldownUntilTicks, DateTimeOffset.UtcNow.Add(delay).UtcTicks);
     }
 
     internal static Dictionary<string, object?> SanitizeElementToDictionary(
@@ -84,11 +95,19 @@ internal static class CommunitySyncHelpers
     private static object? SanitizeJsonValue(JsonElement el, bool preserveLatLon = false, bool stripEddnForbidden = true) => el.ValueKind switch
     {
         JsonValueKind.Object => SanitizeElementToDictionary(el, preserveLatLon, stripEddnForbidden),
-        JsonValueKind.Array => el.EnumerateArray().Select(item => SanitizeJsonValue(item, preserveLatLon, stripEddnForbidden)).ToList(),
+        JsonValueKind.Array => SanitizeArray(el, preserveLatLon, stripEddnForbidden),
         JsonValueKind.String => el.GetString(),
         JsonValueKind.Number => el.TryGetInt64(out long l) ? l : (el.TryGetDouble(out double d) && double.IsFinite(d) ? d : 0.0),
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         _ => null
     };
+
+    private static List<object?> SanitizeArray(JsonElement arr, bool preserveLatLon, bool stripEddnForbidden)
+    {
+        var list = new List<object?>(arr.GetArrayLength());
+        foreach (var item in arr.EnumerateArray())
+            list.Add(SanitizeJsonValue(item, preserveLatLon, stripEddnForbidden));
+        return list;
+    }
 }

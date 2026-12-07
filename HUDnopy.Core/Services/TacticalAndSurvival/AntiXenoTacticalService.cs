@@ -1,0 +1,511 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/AntiXenoTacticalService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Headless Anti-Xeno (AX) tactical assistant tracking caustic damage,
+//              Thargoid Shutdown Field / EMP cues, and variant-level kill bonds.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.Json;
+using System.Threading;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Tracks Anti-Xeno combat events: caustic damage warnings, Thargoid Shutdown Field / EMP alerts,
+/// and per-variant Thargoid kill bond breakdowns without blocking or holding locks during callbacks.
+/// </summary>
+public sealed class AntiXenoTacticalService : IDisposable
+{
+    private const double CausticAlertCooldownSeconds = 12.0;
+    private const double ShutdownAlertCooldownSeconds = 8.0;
+    private const double ShutdownBannerExpirySeconds = 12.0;
+
+    private readonly EliteFileWatcherService _watcher;
+    private readonly IGameEventSource _eventHub;
+    private readonly ConfigService _configService;
+    private readonly object _sync = new();
+
+    private AntiXenoTacticalSnapshot _currentSnapshot = AntiXenoTacticalSnapshot.Empty;
+    private bool _inThargoidEncounter;
+    private bool _causticActive;
+    private bool _shutdownFieldWarning;
+    private string _activeAlertCue = "";
+    private DateTimeOffset _lastCausticAlertUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastShutdownAlertUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _shutdownWarningUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset? _sessionStartUtc;
+
+    private int _scouts;
+    private int _hunters;
+    private int _cyclops;
+    private int _basilisk;
+    private int _medusa;
+    private int _hydra;
+    private int _orthrus;
+
+    private long _scoutCredits;
+    private long _hunterCredits;
+    private long _cyclopsCredits;
+    private long _basiliskCredits;
+    private long _medusaCredits;
+    private long _hydraCredits;
+    private long _orthrusCredits;
+
+    private int _disposed;
+
+    /// <summary>Raised outside internal locks whenever the AX tactical snapshot changes.</summary>
+    public event Action<AntiXenoTacticalSnapshot>? SnapshotUpdated;
+
+    /// <summary>Raised outside internal locks for live AX voice/alert cues: (title, message, isCritical).</summary>
+    public event Action<string, string, bool>? PriorityVoiceAlertRequested;
+
+    /// <summary>Latest immutable Anti-Xeno tactical snapshot.</summary>
+    public AntiXenoTacticalSnapshot CurrentSnapshot => Volatile.Read(ref _currentSnapshot);
+
+    /// <summary>
+    /// Initializes the headless Anti-Xeno tactical service and subscribes to telemetry feeds.
+    /// </summary>
+    public AntiXenoTacticalService(
+        EliteFileWatcherService watcher,
+        IGameEventSource eventHub,
+        ConfigService configService)
+    {
+        _watcher = watcher ?? throw new ArgumentNullException(nameof(watcher));
+        _eventHub = eventHub ?? throw new ArgumentNullException(nameof(eventHub));
+        _configService = configService ?? throw new ArgumentNullException(nameof(configService));
+
+        _watcher.StateUpdated += OnStateUpdated;
+        _eventHub.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    /// <summary>
+    /// Clears active caustic and shutdown warning banners and republishes the snapshot.
+    /// </summary>
+    public void ClearCaustic()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        AntiXenoTacticalSnapshot snap;
+        lock (_sync)
+        {
+            _causticActive = false;
+            _shutdownFieldWarning = false;
+            _activeAlertCue = "";
+            snap = BuildSnapshotLocked();
+            Volatile.Write(ref _currentSnapshot, snap);
+        }
+
+        PublishSnapshot(snap);
+    }
+
+    /// <summary>
+    /// Resets session AX kill counts, credits, and active warnings.
+    /// </summary>
+    public void ResetSession()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        AntiXenoTacticalSnapshot snap;
+        lock (_sync)
+        {
+            _inThargoidEncounter = false;
+            _causticActive = false;
+            _shutdownFieldWarning = false;
+            _activeAlertCue = "";
+            _sessionStartUtc = null;
+            _lastCausticAlertUtc = DateTimeOffset.MinValue;
+            _lastShutdownAlertUtc = DateTimeOffset.MinValue;
+            _shutdownWarningUtc = DateTimeOffset.MinValue;
+
+            _scouts = _hunters = _cyclops = _basilisk = _medusa = _hydra = _orthrus = 0;
+            _scoutCredits = _hunterCredits = _cyclopsCredits = _basiliskCredits = _medusaCredits = _hydraCredits = _orthrusCredits = 0;
+
+            snap = BuildSnapshotLocked();
+            Volatile.Write(ref _currentSnapshot, snap);
+        }
+
+        PublishSnapshot(snap);
+    }
+
+    /// <summary>
+    /// Builds a concise tactical status report suitable for COVAS voice readback without LLM inference.
+    /// </summary>
+    public string BuildVoiceSummary()
+    {
+        var snap = CurrentSnapshot;
+        var alerts = new List<string>();
+        if (snap.CausticActive)
+            alerts.Add("Caustic damage active — overheat above 180 percent or launch decontamination.");
+        if (snap.ShutdownFieldWarning)
+            alerts.Add("Energy surge detected — prepare Shutdown Field Neutralizer.");
+
+        string threat = alerts.Count > 0 ? string.Join(" ", alerts) : "No active caustic or surge threat.";
+        if (snap.TotalKills == 0)
+            return $"Anti-Xeno tactical status: {threat} Zero Thargoid kills logged this session.";
+
+        var parts = new List<string>();
+        if (snap.Hydra > 0) parts.Add($"{snap.Hydra} Hydra");
+        if (snap.Medusa > 0) parts.Add($"{snap.Medusa} Medusa");
+        if (snap.Orthrus > 0) parts.Add($"{snap.Orthrus} Orthrus");
+        if (snap.Basilisk > 0) parts.Add($"{snap.Basilisk} Basilisk");
+        if (snap.Cyclops > 0) parts.Add($"{snap.Cyclops} Cyclops");
+        if (snap.Hunters > 0) parts.Add($"{snap.Hunters} Hunter");
+        if (snap.Scouts > 0) parts.Add($"{snap.Scouts} Scout");
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"Anti-Xeno tactical status: {threat} Session kills: {snap.TotalKills} ({string.Join(", ", parts)}) totaling {snap.TotalAxBonds:N0} credits.");
+    }
+
+    private void OnStateUpdated(ShipState state)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || state is null)
+            return;
+
+        AntiXenoTacticalSnapshot? updated = null;
+        var now = DateTimeOffset.UtcNow;
+
+        lock (_sync)
+        {
+            bool changed = false;
+            if (_causticActive && (state.OverHeating || state.Docked))
+            {
+                _causticActive = false;
+                changed = true;
+            }
+
+            if (_shutdownFieldWarning && (now - _shutdownWarningUtc).TotalSeconds >= ShutdownBannerExpirySeconds)
+            {
+                _shutdownFieldWarning = false;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                RefreshAlertCueLocked();
+                updated = BuildSnapshotLocked();
+                Volatile.Write(ref _currentSnapshot, updated);
+            }
+        }
+
+        if (updated is not null)
+            PublishSnapshot(updated);
+    }
+
+    private void OnJournalEventReceived(GameJournalEvent gameEvent)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        bool isLiveOrReplay = !gameEvent.IsHistorical || gameEvent.IsReplay;
+        bool alertsEnabled = _configService.Current.EnableAxTacticalAlerts;
+
+        AntiXenoTacticalSnapshot? updated = null;
+        string? alertTitle = null;
+        string? alertMessage = null;
+        bool alertCritical = false;
+
+        lock (_sync)
+        {
+            bool changed = false;
+            var now = gameEvent.Timestamp == default ? DateTimeOffset.UtcNow : gameEvent.Timestamp;
+
+            switch (gameEvent.EventType)
+            {
+                case "ReceiveText":
+                {
+                    string rawMsg = GetString(gameEvent.Data, "Message");
+                    string locMsg = GetString(gameEvent.Data, "Message_Localised");
+                    string combined = $"{rawMsg} {locMsg}".Trim();
+
+                    if (IsCausticMessage(combined))
+                    {
+                        _inThargoidEncounter = true;
+                        _causticActive = true;
+                        RefreshAlertCueLocked();
+                        changed = true;
+
+                        if (isLiveOrReplay && alertsEnabled &&
+                            (DateTimeOffset.UtcNow - _lastCausticAlertUtc).TotalSeconds >= CausticAlertCooldownSeconds)
+                        {
+                            _lastCausticAlertUtc = DateTimeOffset.UtcNow;
+                            alertTitle = "AX Caustic Damage";
+                            alertMessage = "Caustic damage active! Overheat above 180 percent, deploy Caustic Sink, or launch Decontamination Limpet.";
+                            alertCritical = true;
+                        }
+                    }
+                    else if (IsShutdownSurgeMessage(combined))
+                    {
+                        _inThargoidEncounter = true;
+                        _shutdownFieldWarning = true;
+                        _shutdownWarningUtc = DateTimeOffset.UtcNow;
+                        RefreshAlertCueLocked();
+                        changed = true;
+
+                        if (isLiveOrReplay && alertsEnabled &&
+                            (DateTimeOffset.UtcNow - _lastShutdownAlertUtc).TotalSeconds >= ShutdownAlertCooldownSeconds)
+                        {
+                            _lastShutdownAlertUtc = DateTimeOffset.UtcNow;
+                            alertTitle = "Thargoid Shutdown Field";
+                            alertMessage = "Energy surge detected! Hold Shutdown Field Neutralizer now.";
+                            alertCritical = true;
+                        }
+                    }
+                    break;
+                }
+
+                case "Music":
+                {
+                    string track = GetString(gameEvent.Data, "MusicTrack");
+                    if (track.Contains("Thargoid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!_inThargoidEncounter)
+                        {
+                            _inThargoidEncounter = true;
+                            changed = true;
+                        }
+
+                        if (track.Contains("EMP", StringComparison.OrdinalIgnoreCase) ||
+                            track.Contains("Shutdown", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _shutdownFieldWarning = true;
+                            _shutdownWarningUtc = DateTimeOffset.UtcNow;
+                            RefreshAlertCueLocked();
+                            changed = true;
+
+                            if (isLiveOrReplay && alertsEnabled &&
+                                (DateTimeOffset.UtcNow - _lastShutdownAlertUtc).TotalSeconds >= ShutdownAlertCooldownSeconds)
+                            {
+                                _lastShutdownAlertUtc = DateTimeOffset.UtcNow;
+                                alertTitle = "Thargoid Shutdown Field";
+                                alertMessage = "Energy surge detected! Hold Shutdown Field Neutralizer now.";
+                                alertCritical = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                case "FactionKillBond":
+                {
+                    string victim = GetString(gameEvent.Data, "VictimFaction");
+                    string awarding = GetString(gameEvent.Data, "AwardingFaction");
+                    long reward = GetLong(gameEvent.Data, "Reward");
+
+                    if (reward > 0 && IsAxFactionBond(victim, awarding))
+                    {
+                        _inThargoidEncounter = true;
+                        _sessionStartUtc ??= now;
+                        ClassifyAndAddKillLocked(reward, victim);
+                        changed = true;
+                    }
+                    break;
+                }
+
+                case "Docked":
+                case "RepairAll":
+                case "Resurrect":
+                case "Died":
+                {
+                    if (_causticActive || _shutdownFieldWarning || _inThargoidEncounter)
+                    {
+                        _causticActive = false;
+                        _shutdownFieldWarning = false;
+                        _inThargoidEncounter = false;
+                        RefreshAlertCueLocked();
+                        changed = true;
+                    }
+                    break;
+                }
+            }
+
+            if (changed)
+            {
+                updated = BuildSnapshotLocked();
+                Volatile.Write(ref _currentSnapshot, updated);
+            }
+        }
+
+        if (updated is not null)
+            PublishSnapshot(updated);
+
+        if (alertTitle is not null && alertMessage is not null)
+            PublishPriorityVoiceAlert(alertTitle, alertMessage, alertCritical);
+    }
+
+    private static bool IsCausticMessage(string combined) =>
+        combined.Contains("caustic", StringComparison.OrdinalIgnoreCase) ||
+        combined.Contains("corrosive", StringComparison.OrdinalIgnoreCase) ||
+        combined.Contains("AX_CausticDamage", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsShutdownSurgeMessage(string combined) =>
+        combined.Contains("energy surge", StringComparison.OrdinalIgnoreCase) ||
+        combined.Contains("shutdown", StringComparison.OrdinalIgnoreCase) ||
+        combined.Contains("Thargoid_EMP", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAxFactionBond(string victimFaction, string awardingFaction) =>
+        victimFaction.Contains("Thargoid", StringComparison.OrdinalIgnoreCase) ||
+        awardingFaction.Contains("PilotsFederation", StringComparison.OrdinalIgnoreCase) ||
+        awardingFaction.Contains("AntiXeno", StringComparison.OrdinalIgnoreCase) ||
+        awardingFaction.Contains("$Faction_AX", StringComparison.OrdinalIgnoreCase);
+
+    private void ClassifyAndAddKillLocked(long reward, string victimFaction)
+    {
+        if (reward >= 55_000_000)
+        {
+            _hydra++;
+            _hydraCredits += reward;
+        }
+        else if (reward >= 38_000_000)
+        {
+            if (victimFaction.Contains("Orthrus", StringComparison.OrdinalIgnoreCase))
+            {
+                _orthrus++;
+                _orthrusCredits += reward;
+            }
+            else
+            {
+                _medusa++;
+                _medusaCredits += reward;
+            }
+        }
+        else if (reward >= 22_000_000)
+        {
+            _basilisk++;
+            _basiliskCredits += reward;
+        }
+        else if (reward >= 7_500_000)
+        {
+            _cyclops++;
+            _cyclopsCredits += reward;
+        }
+        else if (reward >= 4_000_000)
+        {
+            _hunters++;
+            _hunterCredits += reward;
+        }
+        else
+        {
+            _scouts++;
+            _scoutCredits += reward;
+        }
+    }
+
+    private void RefreshAlertCueLocked()
+    {
+        if (_shutdownFieldWarning && _causticActive)
+            _activeAlertCue = "SURGE + CAUSTIC ACTIVE — Trigger Shutdown Field Neutralizer & overheat >180% / Caustic Sink!";
+        else if (_shutdownFieldWarning)
+            _activeAlertCue = "ENERGY SURGE DETECTED — Activate Shutdown Field Neutralizer!";
+        else if (_causticActive)
+            _activeAlertCue = "CAUSTIC ACTIVE — Overheat >180% or deploy Caustic Sink / Decontamination Limpet";
+        else
+            _activeAlertCue = "";
+    }
+
+    private AntiXenoTacticalSnapshot BuildSnapshotLocked()
+    {
+        int totalKills = _scouts + _hunters + _cyclops + _basilisk + _medusa + _hydra + _orthrus;
+        long totalBonds = _scoutCredits + _hunterCredits + _cyclopsCredits + _basiliskCredits + _medusaCredits + _hydraCredits + _orthrusCredits;
+
+        double killsPerHour = 0;
+        if (totalKills > 0 && _sessionStartUtc is DateTimeOffset startUtc)
+        {
+            double elapsedHours = Math.Max((DateTimeOffset.UtcNow - startUtc).TotalHours, 1.0 / 60.0);
+            killsPerHour = Math.Round(totalKills / elapsedHours, 1);
+        }
+
+        var breakdown = new List<AntiXenoKillSummary>(7);
+        if (_hydra > 0) breakdown.Add(new AntiXenoKillSummary("Hydra", _hydra, _hydraCredits, RareGoodsCatalog.FormatCredits(_hydraCredits)));
+        if (_medusa > 0) breakdown.Add(new AntiXenoKillSummary("Medusa", _medusa, _medusaCredits, RareGoodsCatalog.FormatCredits(_medusaCredits)));
+        if (_orthrus > 0) breakdown.Add(new AntiXenoKillSummary("Orthrus", _orthrus, _orthrusCredits, RareGoodsCatalog.FormatCredits(_orthrusCredits)));
+        if (_basilisk > 0) breakdown.Add(new AntiXenoKillSummary("Basilisk", _basilisk, _basiliskCredits, RareGoodsCatalog.FormatCredits(_basiliskCredits)));
+        if (_cyclops > 0) breakdown.Add(new AntiXenoKillSummary("Cyclops", _cyclops, _cyclopsCredits, RareGoodsCatalog.FormatCredits(_cyclopsCredits)));
+        if (_hunters > 0) breakdown.Add(new AntiXenoKillSummary("Hunter (Glaive/Scythe)", _hunters, _hunterCredits, RareGoodsCatalog.FormatCredits(_hunterCredits)));
+        if (_scouts > 0) breakdown.Add(new AntiXenoKillSummary("Scout", _scouts, _scoutCredits, RareGoodsCatalog.FormatCredits(_scoutCredits)));
+
+        string stateLabel = _shutdownFieldWarning ? "SURGE ALERT"
+            : _causticActive ? "CAUSTIC ACTIVE"
+            : _inThargoidEncounter ? "AX ENGAGEMENT"
+            : "AX Standing By";
+
+        string summary = totalKills > 0
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{stateLabel} · {totalKills} kills ({killsPerHour:0.0}/h) · {totalBonds:N0} Cr")
+            : $"{stateLabel} · 0 kills · 0 Cr";
+
+        return new AntiXenoTacticalSnapshot(
+            InThargoidEncounter: _inThargoidEncounter,
+            CausticActive: _causticActive,
+            ShutdownFieldWarning: _shutdownFieldWarning,
+            ActiveAlertCue: _activeAlertCue,
+            TotalKills: totalKills,
+            TotalAxBonds: totalBonds,
+            KillsPerHour: killsPerHour,
+            Scouts: _scouts,
+            Hunters: _hunters,
+            Cyclops: _cyclops,
+            Basilisk: _basilisk,
+            Medusa: _medusa,
+            Hydra: _hydra,
+            Orthrus: _orthrus,
+            SummaryText: summary,
+            Breakdown: breakdown);
+    }
+
+    private void PublishSnapshot(AntiXenoTacticalSnapshot snapshot)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { handler(snapshot); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("AntiXenoTactical", "Snapshot subscriber failed.", ex); }
+        }
+    }
+
+    private void PublishPriorityVoiceAlert(string title, string message, bool isCritical)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(PriorityVoiceAlertRequested))
+        {
+            try { handler(title, message, isCritical); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("AntiXenoTactical", "Voice alert subscriber failed.", ex); }
+        }
+    }
+
+    private static string GetString(JsonElement data, string propName)
+    {
+        if (data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(propName, out var el) &&
+            el.ValueKind == JsonValueKind.String)
+            return el.GetString() ?? "";
+        return "";
+    }
+
+    private static long GetLong(JsonElement data, string propName)
+    {
+        if (data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(propName, out var el) &&
+            el.TryGetInt64(out long val))
+            return val;
+        return 0;
+    }
+
+    /// <summary>Unsubscribes cleanly from telemetry feeds; safe against double-dispose.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _watcher.StateUpdated -= OnStateUpdated;
+        _eventHub.JournalEventReceived -= OnJournalEventReceived;
+    }
+}
