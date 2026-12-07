@@ -106,10 +106,10 @@ public static class ExpeditionAnalyticsService
                 files = FilterFilesByCommanderFid(
                     new DirectoryInfo(journalFolder)
                         .EnumerateFiles("Journal.*.log")
-                        .OrderByDescending(static f => f.LastWriteTimeUtc)
-                        .Take(Math.Clamp(maxFiles, 1, 300))
-                        .ToList(),
-                    commanderFidFilter);
+                        .OrderByDescending(static f => f.LastWriteTimeUtc),
+                    journalFolder,
+                    commanderFidFilter,
+                    Math.Clamp(maxFiles, 1, 300));
             }
             catch (Exception ex)
             {
@@ -400,10 +400,10 @@ public static class ExpeditionAnalyticsService
                 files = FilterFilesByCommanderFid(
                     new DirectoryInfo(journalFolder)
                         .EnumerateFiles("Journal.*.log")
-                        .OrderByDescending(static f => f.LastWriteTimeUtc)
-                        .Take(Math.Clamp(maxFiles, 1, 200))
-                        .ToList(),
-                    commanderFidFilter);
+                        .OrderByDescending(static f => f.LastWriteTimeUtc),
+                    journalFolder,
+                    commanderFidFilter,
+                    Math.Clamp(maxFiles, 1, 200));
             }
             catch (Exception ex)
             {
@@ -588,7 +588,7 @@ public static class ExpeditionAnalyticsService
 
     private sealed class TrophyFileData
     {
-        public int UniqueSystemsCount;
+        public HashSet<string> CoordSystems = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, int> SystemVisits = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<(int X, int Z), int> Heatmap = new();
         public Dictionary<string, double> ScanGravitiesG = new(StringComparer.OrdinalIgnoreCase);
@@ -636,10 +636,10 @@ public static class ExpeditionAnalyticsService
                 files = FilterFilesByCommanderFid(
                     new DirectoryInfo(journalFolder)
                         .EnumerateFiles("Journal.*.log")
-                        .OrderByDescending(static f => f.LastWriteTimeUtc)
-                        .Take(Math.Clamp(maxFiles, 1, 500))
-                        .ToList(),
-                    commanderFidFilter);
+                        .OrderByDescending(static f => f.LastWriteTimeUtc),
+                    journalFolder,
+                    commanderFidFilter,
+                    Math.Clamp(maxFiles, 1, 500));
             }
             catch (Exception ex)
             {
@@ -727,7 +727,8 @@ public static class ExpeditionAnalyticsService
                                                 int gx = Math.Clamp((int)Math.Floor(x / 1000.0), -55, 55);
                                                 int gz = Math.Clamp((int)Math.Floor(z / 1000.0), -35, 75);
                                                 local.Heatmap[(gx, gz)] = local.Heatmap.GetValueOrDefault((gx, gz)) + 1;
-                                                local.UniqueSystemsCount++;
+                                                if (!string.IsNullOrWhiteSpace(sys))
+                                                    local.CoordSystems.Add(sys);
                                             }
                                         }
 
@@ -759,6 +760,11 @@ public static class ExpeditionAnalyticsService
 
                                 case "Touchdown":
                                     {
+                                        if ((root.TryGetProperty("PlayerControlled", out var pcProp) && pcProp.ValueKind == JsonValueKind.False) ||
+                                            (root.TryGetProperty("OnPlanet", out var opProp) && opProp.ValueKind == JsonValueKind.False))
+                                        {
+                                            break;
+                                        }
                                         string body = ReadStr(root, "Body");
                                         if (!string.IsNullOrWhiteSpace(body))
                                         {
@@ -787,7 +793,11 @@ public static class ExpeditionAnalyticsService
                                         if (totalBio <= 0 && root.TryGetProperty("BioData", out var bioArr) && bioArr.ValueKind == JsonValueKind.Array)
                                         {
                                             foreach (var b in bioArr.EnumerateArray())
+                                            {
+                                                if (b.ValueKind != JsonValueKind.Object)
+                                                    continue;
                                                 totalBio += ReadLong(b, "Value") + ReadLong(b, "Bonus");
+                                            }
                                         }
                                         RecordPayout(local, totalBio, "Vista Genomics", evTs);
                                         break;
@@ -801,7 +811,10 @@ public static class ExpeditionAnalyticsService
                     }
 
                     if (TrophyFileCache.Count >= MaxCachedFiles)
-                        TrophyFileCache.Clear();
+                    {
+                        foreach (string oldKey in TrophyFileCache.Keys.Take(64))
+                            TrophyFileCache.TryRemove(oldKey, out _);
+                    }
                     TrophyFileCache[fullPath] = new CachedTrophyEntry(len, mtimeTicks, local);
                     partials.Add(local);
                 }
@@ -811,6 +824,7 @@ public static class ExpeditionAnalyticsService
                 }
             });
 
+            var coordSystems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var systemVisits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var heatmap = new Dictionary<(int X, int Z), int>();
             var globalScanGravities = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
@@ -825,11 +839,10 @@ public static class ExpeditionAnalyticsService
             double longestJump = 0;
             string longestJumpSys = "";
             DateTimeOffset? longestJumpTs = null;
-            int totalCoordHits = 0;
 
             foreach (var p in partials)
             {
-                totalCoordHits += p.UniqueSystemsCount;
+                coordSystems.UnionWith(p.CoordSystems);
                 foreach (var kv in p.SystemVisits)
                     systemVisits[kv.Key] = systemVisits.GetValueOrDefault(kv.Key) + kv.Value;
                 foreach (var kv in p.Heatmap)
@@ -883,7 +896,7 @@ public static class ExpeditionAnalyticsService
                 trophies.Add(new CareerTrophyRecord(
                     "farthest",
                     "Farthest From Sol",
-                    $"{farthestLy:N1} Ly",
+                    string.Create(CultureInfo.InvariantCulture, $"{farthestLy:N1} Ly"),
                     farthestSys,
                     farthestTs));
             }
@@ -892,7 +905,7 @@ public static class ExpeditionAnalyticsService
                 trophies.Add(new CareerTrophyRecord(
                     "max-g",
                     "Max Gravity Touchdown",
-                    $"{maxLandedG:0.00} G",
+                    string.Create(CultureInfo.InvariantCulture, $"{maxLandedG:0.00} G"),
                     maxLandedBody,
                     maxLandedTs));
             }
@@ -901,7 +914,7 @@ public static class ExpeditionAnalyticsService
                 trophies.Add(new CareerTrophyRecord(
                     "best-payout",
                     "Largest Single Payout",
-                    $"{bestPayout:N0} CR",
+                    string.Create(CultureInfo.InvariantCulture, $"{bestPayout:N0} CR"),
                     bestPayoutSource,
                     bestPayoutTs));
             }
@@ -910,7 +923,7 @@ public static class ExpeditionAnalyticsService
                 trophies.Add(new CareerTrophyRecord(
                     "longest-jump",
                     "Longest Single Jump",
-                    $"{longestJump:0.2} Ly",
+                    string.Create(CultureInfo.InvariantCulture, $"{longestJump:0.00} Ly"),
                     longestJumpSys,
                     longestJumpTs));
             }
@@ -919,7 +932,7 @@ public static class ExpeditionAnalyticsService
                 trophies.Add(new CareerTrophyRecord(
                     "home-hub",
                     "Most Visited System",
-                    $"{topVisited.Value:N0} visits",
+                    string.Create(CultureInfo.InvariantCulture, $"{topVisited.Value:N0} visits"),
                     topVisited.Key,
                     null));
             }
@@ -932,7 +945,7 @@ public static class ExpeditionAnalyticsService
 
             return new CareerTrophyAndHeatmapSnapshot(
                 JournalsScanned: files.Count,
-                UniqueSystemsWithCoords: Math.Max(systemVisits.Count, totalCoordHits > 0 ? systemVisits.Count : 0),
+                UniqueSystemsWithCoords: coordSystems.Count,
                 FarthestFromSolLy: Math.Round(farthestLy, 1),
                 FarthestSystemName: farthestSys,
                 MaxGravityLandedG: Math.Round(maxLandedG, 2),
@@ -974,16 +987,22 @@ public static class ExpeditionAnalyticsService
     private static double ReadDoubleProp(JsonElement el) =>
         el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) ? d : double.NaN;
 
-    private static List<FileInfo> FilterFilesByCommanderFid(List<FileInfo> files, string? commanderFidFilter)
+    private static List<FileInfo> FilterFilesByCommanderFid(
+        IEnumerable<FileInfo> orderedFiles,
+        string journalFolder,
+        string? commanderFidFilter,
+        int maxFiles)
     {
         string target = CommanderProfileService.SanitizeFid(commanderFidFilter);
-        if (string.IsNullOrEmpty(target) || files.Count == 0)
-            return files;
+        if (string.IsNullOrEmpty(target))
+            return orderedFiles.Take(maxFiles).ToList();
 
-        var filtered = new List<FileInfo>(files.Count);
-        foreach (var file in files)
+        var filtered = new List<FileInfo>(Math.Min(maxFiles, 64));
+        foreach (var file in orderedFiles)
         {
-            if (CommanderProfileService.TryReadJournalHeader(file.FullName, out string fileFid, out _, out _, out _))
+            if (filtered.Count >= maxFiles)
+                break;
+            if (EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, file.FullName, out string fileFid))
             {
                 if (!string.IsNullOrEmpty(fileFid) &&
                     !string.Equals(fileFid, target, StringComparison.OrdinalIgnoreCase))

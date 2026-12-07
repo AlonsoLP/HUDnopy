@@ -84,13 +84,14 @@ public sealed class RebuyAuditService : IDisposable
                 ts);
         }
 
-        double ratio = Math.Round((double)Math.Max(0, credits) / rebuyCost, 2);
+        double rawRatio = (double)Math.Max(0, credits) / rebuyCost;
+        double ratio = Math.Round(rawRatio, 2);
         string risk = credits < rebuyCost
             ? "critical"
-            : (ratio < safeMult ? "warning" : "safe");
+            : (rawRatio < safeMult ? "warning" : "safe");
 
         string cargoSuffix = cargoValueAtRisk > 0
-            ? $" · Cargo at risk: {cargoValueAtRisk:N0} CR"
+            ? string.Create(CultureInfo.InvariantCulture, $" · Cargo at risk: {cargoValueAtRisk:N0} CR")
             : "";
         string summary = string.Create(
             CultureInfo.InvariantCulture,
@@ -110,14 +111,21 @@ public sealed class RebuyAuditService : IDisposable
     public RebuyAuditSnapshot Reevaluate(bool allowAlert = false)
     {
         var state = _fileWatcher.State;
-        int minMult = _configService.Current.RebuySafetyMultiplier;
+        int minMult;
+        lock (ConfigService.StateSyncRoot)
+            minMult = _configService.Current.RebuySafetyMultiplier;
+
         RebuyAuditSnapshot snap;
         bool shouldAlert = false;
+        bool snapshotChanged;
 
         lock (_syncLock)
         {
+            var prev = _current;
             snap = Evaluate(state.Credits, state.ShipRebuyCost, minMult, state.CargoValueAtRiskCredits);
-            Volatile.Write(ref _current, snap);
+            snapshotChanged = (snap with { UpdatedAtUtc = prev.UpdatedAtUtc }) != prev;
+            if (snapshotChanged)
+                Volatile.Write(ref _current, snap);
 
             if (allowAlert && snap.RiskLevel is "warning" or "critical")
             {
@@ -135,7 +143,8 @@ public sealed class RebuyAuditService : IDisposable
 
         if (Volatile.Read(ref _disposed) == 0)
         {
-            SnapshotUpdated?.Invoke(snap);
+            if (snapshotChanged)
+                SnapshotUpdated?.Invoke(snap);
             if (shouldAlert)
                 RiskDetected?.Invoke(snap);
         }
@@ -151,10 +160,13 @@ public sealed class RebuyAuditService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            gameEvent.IsHistorical ||
+            gameEvent.IsReplay ||
+            _fileWatcher.IsReplayMode)
+        {
             return;
-        if (gameEvent.IsHistorical && !gameEvent.IsReplay)
-            return;
+        }
 
         if (gameEvent.EventType is "MarketBuy" or "ModuleBuy" or "ShipyardBuy" or "MissionAccepted" or "Loadout" or "ShipyardSwap" or "Undocked")
             Reevaluate(allowAlert: true);

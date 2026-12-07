@@ -653,7 +653,7 @@ public static partial class SystemMapLayoutBuilder
             {
                 innerBotY = Math.Max(sB.CenterY, matchingBary.CenterY);
                 double innerTopY = Math.Min(sA.CenterY, matchingBary.CenterY);
-                spineLines.Add(new SystemMapSpineLine(innerBusX, Math.Min(sA.CenterY, innerTopY), innerBusX, innerBotY));
+                spineLines.Add(new SystemMapSpineLine(innerBusX, innerTopY, innerBusX, innerBotY));
                 spineLines.Add(new SystemMapSpineLine(innerBusX, matchingBary.CenterY, matchingBary.AnchorLeftX, matchingBary.CenterY));
             }
             else
@@ -683,13 +683,16 @@ public static partial class SystemMapLayoutBuilder
         if (outerUnits.Count >= 2)
         {
             double busX = innerPairBands.Count > 0 ? outerBusX : innerBusX;
-            double minY = outerUnits.Min(static u => u.TapY);
-            double maxY = outerUnits.Max(static u => u.TapY);
-            spineLines.Add(new SystemMapSpineLine(busX, minY, busX, maxY));
+            double minY = double.MaxValue;
+            double maxY = double.MinValue;
             foreach (var u in outerUnits)
             {
-                spineLines.Add(new SystemMapSpineLine(busX, u.TapY, u.TapX, u.TapY));
+                if (u.TapY < minY) minY = u.TapY;
+                if (u.TapY > maxY) maxY = u.TapY;
             }
+            spineLines.Add(new SystemMapSpineLine(busX, minY, busX, maxY));
+            foreach (var u in outerUnits)
+                spineLines.Add(new SystemMapSpineLine(busX, u.TapY, u.TapX, u.TapY));
         }
     }
 

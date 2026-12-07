@@ -11,7 +11,6 @@
 using System;
 using System.IO;
 using System.IO.Compression;
-using System.Text;
 using System.Text.Json;
 
 namespace HUDnopy.Services;
@@ -64,7 +63,9 @@ public static class ShipLoadoutExportService
                 gzip.Write(utf8, 0, utf8.Length);
             }
 
-            string base64 = Convert.ToBase64String(output.ToArray());
+            string base64 = output.TryGetBuffer(out ArraySegment<byte> seg)
+                ? Convert.ToBase64String(seg.AsSpan())
+                : Convert.ToBase64String(output.ToArray());
             return Uri.EscapeDataString(base64);
         }
         catch
@@ -124,7 +125,9 @@ public static class ShipLoadoutExportService
                slot.StartsWith("ShipKit", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("Bobble", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("ShipNameplate", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("ShipName", StringComparison.OrdinalIgnoreCase) ||
                slot.StartsWith("ShipID", StringComparison.OrdinalIgnoreCase) ||
+               slot.StartsWith("ShipCockpit", StringComparison.OrdinalIgnoreCase) ||
                slot.Equals("WeaponColour", StringComparison.OrdinalIgnoreCase) ||
                slot.Equals("EngineColour", StringComparison.OrdinalIgnoreCase) ||
                slot.Equals("Voicepack", StringComparison.OrdinalIgnoreCase) ||

@@ -60,13 +60,18 @@ export async function saveWebMiningFilter() {
   }
 }
 
+let _pipPresetBusy = false;
+
 export async function applyWebPipPreset(preset) {
-  if (!preset) return;
+  if (!preset || _pipPresetBusy) return;
+  _pipPresetBusy = true;
   try {
     const data = await postWebJson('/api/pips/preset', { preset });
     showToast(`${data?.success ? '⚡' : '⚠'} PIP: ${preset}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
+  } finally {
+    _pipPresetBusy = false;
   }
 }
 
@@ -90,6 +95,10 @@ export function exportWebEncountersCsv() {
 export async function archiveWebSessionLedger() {
   try {
     const data = await postWebJson('/api/session/ledger/archive', {});
+    if (data?.success === false || data?.ok === false) {
+      if (data.message) showToast(`⚠ ${data.message}`);
+      return;
+    }
     showToast(data?.archived ? '💾 Session archived' : '🔄 Session reset');
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -134,7 +143,11 @@ export async function clearWebTargetBuild() {
   const inputEl = document.getElementById('webTargetBuildInput');
   if (inputEl) inputEl.value = '';
   try {
-    await postWebJson('/api/outfitting/target', { clear: true });
+    const data = await postWebJson('/api/outfitting/target', { clear: true });
+    if (data?.success === false || data?.ok === false) {
+      if (data.message) showToast(`⚠ ${data.message}`);
+      return;
+    }
     showToast('✕ Target build cleared.');
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -148,8 +161,12 @@ export async function copyWebRescueReport(kind) {
     ? (rescue.HullSealsText || rescue.hullSealsText || '')
     : (rescue.FuelRatsText || rescue.fuelRatsText || '');
   if (!text) return;
+  if (!navigator.clipboard?.writeText) {
+    showToast('⚠ Clipboard unavailable');
+    return;
+  }
   try {
-    await navigator.clipboard?.writeText(text);
+    await navigator.clipboard.writeText(text);
     showToast(kind === 'hull' ? '🦭 Hull Seals report copied' : '🐀 Fuel Rats report copied');
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -181,8 +198,12 @@ export async function copyWebRepairSystem() {
   const canopy = state.lastPayload?.canopyBreach;
   const sys = canopy?.NearestRepairSystem || canopy?.nearestRepairSystem || '';
   if (!sys) return;
+  if (!navigator.clipboard?.writeText) {
+    showToast('⚠ Clipboard unavailable');
+    return;
+  }
   try {
-    await navigator.clipboard?.writeText(sys);
+    await navigator.clipboard.writeText(sys);
     showToast(`📋 ${sys}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);

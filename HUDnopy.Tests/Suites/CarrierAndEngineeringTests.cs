@@ -135,9 +135,30 @@ internal static partial class Program
                 "Moon inside parent ring with 3.45G and ecc 0.88 must detect shepherd-moon, extreme-gravity, and high-eccentricity.");
 
             var hgeImp = ExplorationAnomalyEngine.EvaluateHgeCandidate("Empire", "None", 5_000_000, "en-GB");
+            var hgeUnrest = ExplorationAnomalyEngine.EvaluateHgeCandidate("Federation", "CivilUnrest", 1_000_000, "en-GB");
             var hgeZeroPop = ExplorationAnomalyEngine.EvaluateHgeCandidate("Empire", "None", 0, "en-GB");
-            Assert(hgeImp is not null && hgeImp.MaterialName.Contains("Imperial Shielding", StringComparison.Ordinal) && hgeZeroPop is null,
-                "EvaluateHgeCandidate must detect Imperial Shielding on populated Empire systems and skip zero-population systems.");
+            Assert(hgeImp is not null && hgeImp.MaterialName.Contains("Imperial Shielding", StringComparison.Ordinal) &&
+                   hgeUnrest is not null && hgeUnrest.MaterialName.Contains("Improvised Components", StringComparison.Ordinal) &&
+                   hgeZeroPop is null,
+                "EvaluateHgeCandidate must detect Imperial Shielding, CivilUnrest Improvised Components, and skip zero-population systems.");
+
+            // Grazing moon check must remain active even when shepherd-moon warning is disabled
+            cfg.Current.AnomalyEnableShepherdMoons = false;
+            var grazingMoon = new ExplorationBodyItem
+            {
+                BodyId = 6,
+                BodyName = "Dryau Grazing",
+                PlanetClass = "Rocky body",
+                DirectParentBodyId = 4,
+                ParentPlanetBodyId = 4,
+                SemiMajorAxisMeters = 190_000_000,
+                SurfaceGravity = 9.8,
+                Landable = true
+            };
+            var grazingHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(grazingMoon, [ringedParent, grazingMoon], cfg.Current, "en-GB");
+            cfg.Current.AnomalyEnableShepherdMoons = true;
+            Assert(grazingHits.Any(static h => h.Code == "ring-grazing"),
+                "Grazing moon must still evaluate when AnomalyEnableShepherdMoons is disabled.");
 
             // Live AlertService trigger verification for exploration-anomaly & hge-candidate
             var bindings = new BindingsService(cfg);
@@ -215,6 +236,15 @@ internal static partial class Program
             Assert(fullPlan.Success && Volatile.Read(ref traderSearchCalls) == 3 &&
                    seenTraderFilters.Any(static b => b.Contains("Extraction", StringComparison.Ordinal) && b.Contains("has_large_pad", StringComparison.Ordinal)),
                 $"Expected 3 economy-typed + large-pad Spansh trader queries for Anaconda (calls={traderSearchCalls}).");
+
+            cfg.Current.EnableSpanshSystemData = false;
+            var sharedEngPlan = await EngineeringShoppingPlannerService.PlanShoppingTripAsync(
+                ["fsd_range_g5", "fsd_mass_manager"], watcher.State, spansh);
+            var farseerStop = sharedEngPlan.Stops.FirstOrDefault(static s => s.SystemName == "Deciat");
+            Assert(farseerStop is not null &&
+                   farseerStop.Details.Contains("Increased Range", StringComparison.Ordinal) &&
+                   farseerStop.Details.Contains("Mass Manager", StringComparison.Ordinal),
+                $"Shared engineer must preserve multiple blueprints (got '{farseerStop?.Details}').");
 
             // 6. Kestrel endpoints /api/wishlist/shopping-trip & /api/exploration/boxel
             cfg.Current.EngineeringWishlistBlueprints = ["fsd_range_g5"];
@@ -300,6 +330,9 @@ internal static partial class Program
             };
 
             Assert(comparator.ImportTargetBuild(edsyUrl, null, out string importMsg), $"ImportTargetBuild failed: {importMsg}");
+            Assert(OutfittingBuildComparatorService.TryImportTargetBuild(edsyUrl + "&tag=b5test", out _, out _, out var trimmedMods, out _) &&
+                   trimmedMods.Count > 0,
+                "EDSY URL extraction must trim trailing & query parameters cleanly.");
 
             // Ship currently has 5D FSD (unengineered), engineered 6C Thrusters (must NOT trigger stock upgrade), and D-rated Life Support (excluded from stock upgrade)
             watcher.ApplyCapiEnrichment(s =>
@@ -364,7 +397,10 @@ internal static partial class Program
             });
             var fuelState1 = watcher.State.Snapshot();
             autonomy.UpdateFromState(fuelState1, t0);
-            // Burn 0.015t over 15 seconds = 3.6 t/h
+            // Burn 0.015t over 15 seconds = 3.6 t/h (with an intermediate 150ms burst that must not starve the anchor)
+            var burstState = fuelState1.Snapshot();
+            burstState.FuelMain = 29.999;
+            autonomy.UpdateFromState(burstState, t0.AddMilliseconds(150));
             var fuelState2 = fuelState1.Snapshot();
             fuelState2.FuelMain = 29.985;
             var measuredSnap = autonomy.UpdateFromState(fuelState2, t0.AddSeconds(15));
@@ -382,12 +418,14 @@ internal static partial class Program
             Assert(scoopSnap.IsScooping && !scoopSnap.IsMeasuredBurnRate && scoopSnap.ThermalState == "Fuel Scooping",
                 "Scooping state must pause EWMA measurement cleanly.");
 
-            // 3. RebuyAuditService: safe/warning/critical classification & discrete alerts + cargo value at risk
+            // 3. RebuyAuditService: safe/warning/critical classification & unrounded boundary + replay isolation
             var safeAudit = RebuyAuditService.Evaluate(15_000_000, 4_000_000, 3, 500_000);
             var warnAudit = RebuyAuditService.Evaluate(8_000_000, 4_000_000, 3, 1_200_000);
+            var boundaryWarn = RebuyAuditService.Evaluate(1_999_000, 1_000_000, 2, 0);
             var critAudit = RebuyAuditService.Evaluate(3_500_000, 4_000_000, 3, 1_200_000);
-            Assert(safeAudit.RiskLevel == "safe" && warnAudit.RiskLevel == "warning" && critAudit.RiskLevel == "critical",
-                $"Rebuy risk levels mismatch: {safeAudit.RiskLevel}/{warnAudit.RiskLevel}/{critAudit.RiskLevel}");
+            Assert(safeAudit.RiskLevel == "safe" && warnAudit.RiskLevel == "warning" &&
+                   boundaryWarn.RiskLevel == "warning" && critAudit.RiskLevel == "critical",
+                $"Rebuy risk levels mismatch: {safeAudit.RiskLevel}/{warnAudit.RiskLevel}/{boundaryWarn.RiskLevel}/{critAudit.RiskLevel}");
 
             using var rebuyAudit = new RebuyAuditService(cfg, watcher, hub);
             int rebuyRiskCount = 0;
@@ -409,6 +447,10 @@ internal static partial class Program
                 using var doc = JsonDocument.Parse(json);
                 return doc.RootElement.Clone();
             }
+
+            hub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, ParseJson(
+                """{"Type":"gold","Count":30,"BuyPrice":50000,"TotalCost":1500000}"""), IsHistorical: false, IsReplay: true));
+            Assert(rebuyRiskCount == 0, "Replay journal event must not fire RebuyAudit RiskDetected alert.");
 
             hub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, ParseJson(
                 """{"Type":"gold","Count":30,"BuyPrice":50000,"TotalCost":1500000}"""), IsHistorical: false));
@@ -573,6 +615,26 @@ internal static partial class Program
             var plainList = RouteFeederService.ParseRouteText("1. Sol\n- Alpha Centauri -> Proxima\n2) Barnard's Star");
             Assert(plainList.Count == 3 && plainList[0].SystemName == "Sol" && plainList[1].SystemName == "Alpha Centauri" && plainList[2].SystemName == "Barnard's Star",
                 "Plain-text route list parser mismatch.");
+
+            var euroUsCsv = RouteFeederService.ParseRouteText("\"System Name\",\"Distance\"\n\"Dahan\",\"1,234.56\"\n\"Eranin\",\"12,34\"");
+            Assert(euroUsCsv.Count == 2 &&
+                   Math.Abs(euroUsCsv[0].DistanceLy - 1234.56) < 0.01 &&
+                   Math.Abs(euroUsCsv[1].DistanceLy - 12.34) < 0.01,
+                "RouteFeeder CSV must parse both thousands+dot and European comma distance strings accurately.");
+
+            // Sub-150ms sample burst + 360->0 deg bearing wrap check on PlanetaryNavigationAssistService
+            nav.SetTarget(10.0, 0.0, "North Pole");
+            clock = clock.AddSeconds(10);
+            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.0; s.Longitude = -0.001; s.Heading = 0; s.Altitude = 1000; });
+            clock = clock.AddMilliseconds(50);
+            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.01; s.Longitude = -0.001; });
+            clock = clock.AddSeconds(1);
+            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.02; s.Longitude = -0.001; });
+            Assert(nav.Current.VerticalSpeedMps != 0 || nav.Current.HorizontalSpeedMps > 0,
+                "Sub-150ms surface telemetry burst must not starve subsequent velocity estimation.");
+            Assert(nav.Current.SummaryText.Contains("BRG 0°", StringComparison.Ordinal) ||
+                   !nav.Current.SummaryText.Contains("BRG 360°", StringComparison.Ordinal),
+                $"Bearing wrap near 360 deg must display BRG 0° instead of 360° (got '{nav.Current.SummaryText}').");
 
             // 3. Zero-LLM COVAS commands for PlanetaryNav & RouteFeeder + Kestrel REST endpoints
             using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
@@ -783,6 +845,16 @@ internal static partial class Program
                 Assert(arbRes.StatusCode == HttpStatusCode.OK && arbBody.Contains("Ray Gateway", StringComparison.Ordinal),
                     $"POST /api/carrier/arbitrage mismatch: {arbRes.StatusCode} {arbBody}");
             }
+
+            // Empty cAPI market snapshot after positive orders must mark final order filled, and ResetForCommanderSwitch must clear
+            alerts.Clear();
+            watcher.ApplyCapiEnrichment(s => s.CarrierMarketOrders = []);
+            var filledSell = carrierSvc.MarketMonitor.Orders.First(o => o.Commodity == "Platinum" && o.OrderType == "Sell");
+            Assert(filledSell.AlertState == "filled" && alerts.Any(a => a.Title.Contains("Order Filled", StringComparison.Ordinal)),
+                "Empty cAPI order list after active orders must transition remaining positive order to filled.");
+            carrierSvc.ResetForCommanderSwitch();
+            Assert(!carrierSvc.UpkeepForecast.HasCarrier && !carrierSvc.MarketMonitor.HasOrders,
+                "ResetForCommanderSwitch must clear tracked carrier orders and upkeep snapshots.");
 
             carrierSvc.Dispose();
             carrierSvc.Dispose();

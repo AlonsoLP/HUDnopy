@@ -325,7 +325,7 @@ public partial class EliteFileWatcherService
         return CommanderProfileService.SanitizeFid(_configService.Current.ActiveCommanderFid);
     }
 
-    private static bool TryResolveJournalSessionFid(string folder, string journalPath, out string fid)
+    internal static bool TryResolveJournalSessionFid(string folder, string journalPath, out string fid)
     {
         fid = "";
         if (string.IsNullOrWhiteSpace(journalPath))

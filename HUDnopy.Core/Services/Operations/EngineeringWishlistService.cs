@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using HUDnopy.Models;
@@ -170,7 +171,9 @@ public static class EngineeringWishlistService
         if (requiredTotals.Count == 0)
             return new List<WishlistMaterialRow>();
 
-        var ownedByKey = AggregateInventory(state);
+        var ownedByKey = state is null
+            ? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            : AggregateInventory(state);
         var rows = new List<WishlistMaterialRow>(requiredTotals.Count);
         foreach (var kv in requiredTotals)
         {
@@ -219,7 +222,7 @@ public static class EngineeringWishlistService
         return totals;
     }
 
-    private static readonly Dictionary<string, string> InternalMaterialAliases = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenDictionary<string, string> InternalMaterialAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         ["dataminedwake"] = "dataminedwakeexceptions",
         ["disruptedwakeechoes"] = "atypicaldisruptedwakeechoes",
@@ -231,7 +234,7 @@ public static class EngineeringWishlistService
         ["fedcorecomposites"] = "coredynamicscomposites",
         ["fedproprietarycomposites"] = "proprietarycomposites",
         ["shieldsoakanalysis"] = "untypicalshieldscans"
-    };
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private static string NormalizeMaterialKey(string raw)
     {
@@ -252,7 +255,7 @@ public static class EngineeringWishlistService
         return InternalMaterialAliases.TryGetValue(key, out string? mapped) ? mapped : key;
     }
 
-    private static readonly Dictionary<string, string> MaterialTraderCategories = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenDictionary<string, string> MaterialTraderCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         ["arsenic"] = "Raw",
         ["cadmium"] = "Raw",
@@ -275,7 +278,7 @@ public static class EngineeringWishlistService
         ["crackedindustrialfirmware"] = "Encoded",
         ["untypicalshieldscans"] = "Encoded",
         ["modifiedembeddedfirmware"] = "Encoded"
-    };
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     public static string ResolveTraderCategory(string? materialName, string? blueprintCategory)
     {

@@ -10,6 +10,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -60,6 +61,23 @@ public static class DeckLayoutService
     public static readonly object DeckTabsSyncRoot = new();
 
     public static readonly double[] SizeScalePresets = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0];
+
+    private static readonly FrozenDictionary<string, Func<ShipState, bool>> LiveActiveEvaluators =
+        new Dictionary<string, Func<ShipState, bool>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["landinggeartoggle"] = static s => s.LandingGearDown,
+            ["togglecargoscoop"] = static s => s.CargoScoopDeployed,
+            ["togglecargoscoop_buggy"] = static s => s.CargoScoopDeployed,
+            ["shipspotlighttoggle"] = static s => s.LightsOn,
+            ["nightvisiontoggle"] = static s => s.NightVision,
+            ["deployhardpointtoggle"] = static s => s.HardpointsDeployed,
+            ["togglebuttonupinput"] = static s => s.SilentRunning,
+            ["toggleflightassist"] = static s => s.FlightAssistOff,
+            ["autobreakbuggybutton"] = static s => s.SrvHandbrake,
+            ["headlightsbuggybutton"] = static s => s.SrvHighBeam,
+            ["togglebuggyturretbutton"] = static s => s.SrvUsingTurretView,
+            ["playerhudmodetoggle"] = static s => s.AnalysisMode
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsVirtualRadioAction(string? actionId) =>
         !string.IsNullOrWhiteSpace(actionId) && (
@@ -232,6 +250,10 @@ public static class DeckLayoutService
     /// </summary>
     public static List<DeckTabDefinition> EnsureEditableTabs(AppConfig cfg, BindingsService bindingsService)
     {
+        string language;
+        lock (ConfigService.StateSyncRoot)
+            language = cfg.InterfaceLanguage;
+
         lock (DeckTabsSyncRoot)
         {
             if (cfg.DeckTabs is not null)
@@ -254,7 +276,7 @@ public static class DeckLayoutService
             }
 
             if (cfg.DeckTabs is null || cfg.DeckTabs.Count == 0)
-                cfg.DeckTabs = CreateDefaultTabs(bindingsService, cfg.InterfaceLanguage);
+                cfg.DeckTabs = CreateDefaultTabs(bindingsService, language);
             return cfg.DeckTabs;
         }
     }
@@ -270,15 +292,19 @@ public static class DeckLayoutService
         bool hideUnassigned,
         string? searchQuery = null)
     {
+        bool useCustomDeckLayout;
+        lock (ConfigService.StateSyncRoot)
+            useCustomDeckLayout = cfg.UseCustomDeckLayout;
+
         var bindingLookup = GetPresentedLookup(bindingsService, uiLanguage);
         var savedTabsSnapshot = SnapshotDeckTabs(cfg);
-        var sourceTabs = cfg.UseCustomDeckLayout && savedTabsSnapshot.Count > 0
+        var sourceTabs = useCustomDeckLayout && savedTabsSnapshot.Count > 0
             ? savedTabsSnapshot.Where(static t => t.IsVisible).OrderBy(static t => t.Order).ToList()
             : CreateDefaultTabs(bindingsService, uiLanguage, bindingLookup);
 
         // If not yet using full custom layout, honor only explicit favorite flags saved in DeckTabs
         HashSet<string>? externalFavorites = null;
-        if (!cfg.UseCustomDeckLayout && savedTabsSnapshot.Count > 0)
+        if (!useCustomDeckLayout && savedTabsSnapshot.Count > 0)
         {
             externalFavorites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var b in savedTabsSnapshot
@@ -381,21 +407,7 @@ public static class DeckLayoutService
         if (string.IsNullOrWhiteSpace(actionId) || s is null)
             return false;
 
-        return actionId.ToLowerInvariant() switch
-        {
-            "landinggeartoggle" => s.LandingGearDown,
-            "togglecargoscoop" or "togglecargoscoop_buggy" => s.CargoScoopDeployed,
-            "shipspotlighttoggle" => s.LightsOn,
-            "nightvisiontoggle" => s.NightVision,
-            "deployhardpointtoggle" => s.HardpointsDeployed,
-            "togglebuttonupinput" => s.SilentRunning,
-            "toggleflightassist" => s.FlightAssistOff,
-            "autobreakbuggybutton" => s.SrvHandbrake,
-            "headlightsbuggybutton" => s.SrvHighBeam,
-            "togglebuggyturretbutton" => s.SrvUsingTurretView,
-            "playerhudmodetoggle" => s.AnalysisMode,
-            _ => false
-        };
+        return LiveActiveEvaluators.TryGetValue(actionId, out var eval) && eval(s);
     }
 
     /// <summary>
@@ -445,6 +457,11 @@ public static class DeckLayoutService
             error = "Empty deck profile JSON.";
             return false;
         }
+        if (json.Length > 512 * 1024)
+        {
+            error = "Deck profile JSON exceeds maximum size (512 KB).";
+            return false;
+        }
         try
         {
             var parsed = JsonSerializer.Deserialize<List<DeckTabDefinition>>(json, ProfileJsonOptions);
@@ -490,7 +507,9 @@ public static class DeckLayoutService
                 string tabIcon = Clamp(t.Icon, 16);
                 t.Icon = string.IsNullOrWhiteSpace(tabIcon) ? "🎛" : tabIcon;
                 string rawContext = (t.AutoContext ?? "").Trim().ToLowerInvariant();
-                t.AutoContext = rawContext is "combat" or "srv" or "onfoot" or "landing" ? rawContext : "";
+                t.AutoContext = rawContext is "combat" or "srv" or "onfoot" or "landing" or "mining" or "exploration"
+                    ? rawContext
+                    : "";
                 t.Order = sanitizedTabs.Count;
 
                 var cleanButtons = new List<CustomDeckButtonItem>();

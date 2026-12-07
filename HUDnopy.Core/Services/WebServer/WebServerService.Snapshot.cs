@@ -10,26 +10,14 @@
 
 using System;
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.IO;
-using System.IO.Compression;
 using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Net.WebSockets;
-using System.Security.Cryptography.X509Certificates;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 using HUDnopy.Models;
 using HUDnopy.Localization;
 using HUDnopy.Services.Integrations;
@@ -53,8 +41,9 @@ public partial class WebServerService
                     return;
                 }
                 string remoteIp = NormalizeRemoteIp(context.Connection.RemoteIpAddress);
-                if (!IsLoopbackIp(remoteIp) && access is not null &&
-                    access.GetExpiry(context.Request.Cookies["hudnopy-session"]) is null)
+                string? sessionToken = context.Request.Cookies["hudnopy-session"];
+                DateTimeOffset? expiry = !IsLoopbackIp(remoteIp) ? access?.GetExpiry(sessionToken) : null;
+                if (!IsLoopbackIp(remoteIp) && access is not null && expiry is null)
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return;
@@ -77,46 +66,84 @@ public partial class WebServerService
                     return;
                 }
 
-                if (_hardwareSockets.Count >= 8)
-                {
-                    socketCts.Dispose();
-                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-                    return;
-                }
-
-                using var ws = await context.WebSockets.AcceptWebSocketAsync();
-                var id = Guid.NewGuid();
-                var client = new WebSocketClient(ws, remoteIp, "HardwareDeck", null);
-                _hardwareSockets[id] = client;
-                Task? pumpTask = null;
+                bool hwSlotReserved = false;
                 try
                 {
-                    var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
-                    byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(dto, CamelCaseJsonOptions);
-                    await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
-                    pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
-
-                    var buffer = new byte[512];
-                    while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
+                    if (expiry is not null)
                     {
-                        var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token).ConfigureAwait(false);
-                        if (result.MessageType == WebSocketMessageType.Close)
+                        TimeSpan remaining = expiry.Value - DateTimeOffset.UtcNow;
+                        if (remaining <= TimeSpan.Zero)
                         {
-                            client.CompleteOutbound();
-                            await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None).ConfigureAwait(false);
-                            break;
+                            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                            return;
+                        }
+                        socketCts.CancelAfter(remaining);
+                    }
+
+                    lock (_wsSlotLock)
+                    {
+                        if (_hwActiveCount >= 8)
+                        {
+                            context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                            return;
+                        }
+                        _hwActiveCount++;
+                        hwSlotReserved = true;
+                    }
+
+                    using var ws = await context.WebSockets.AcceptWebSocketAsync();
+                    var id = Guid.NewGuid();
+                    var client = new WebSocketClient(ws, remoteIp, "HardwareDeck", sessionToken);
+                    _hardwareSockets[id] = client;
+
+                    // Revalidate blocklist and session token after insertion to close TOCTOU races during handshake.
+                    if (!IsLoopbackIp(remoteIp) &&
+                        (_blockedIps.ContainsKey(remoteIp) || (access is not null && access.GetExpiry(sessionToken) is null)))
+                    {
+                        _hardwareSockets.TryRemove(id, out _);
+                        client.CompleteOutbound();
+                        await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.PolicyViolation, "Session revoked", CancellationToken.None).ConfigureAwait(false);
+                        return;
+                    }
+
+                    Task? pumpTask = null;
+                    try
+                    {
+                        var dto = HardwareTelemetrySnapshotBuilder.Build(_fileWatcher.State, _configService.Current);
+                        byte[] initialBytes = JsonSerializer.SerializeToUtf8Bytes(dto, CamelCaseJsonOptions);
+                        await SendInitialBytesAsync(client, initialBytes, socketCts.Token).ConfigureAwait(false);
+                        pumpTask = RunClientSendPumpAsync(id, client, socketCts.Token);
+
+                        var buffer = new byte[512];
+                        while (ws.State == WebSocketState.Open && !socketCts.IsCancellationRequested)
+                        {
+                            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), socketCts.Token).ConfigureAwait(false);
+                            if (result.MessageType == WebSocketMessageType.Close)
+                            {
+                                client.CompleteOutbound();
+                                await CloseReceivedWebSocketAsync(client, WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None).ConfigureAwait(false);
+                                break;
+                            }
                         }
                     }
+                    catch { }
+                    finally
+                    {
+                        client.CompleteOutbound();
+                        if (pumpTask is not null)
+                        {
+                            try { await Task.WhenAny(pumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
+                        }
+                        _hardwareSockets.TryRemove(id, out _);
+                    }
                 }
-                catch { }
                 finally
                 {
-                    client.CompleteOutbound();
-                    if (pumpTask is not null)
+                    if (hwSlotReserved)
                     {
-                        try { await Task.WhenAny(pumpTask, Task.Delay(500)).ConfigureAwait(false); } catch { }
+                        lock (_wsSlotLock)
+                            _hwActiveCount = Math.Max(0, _hwActiveCount - 1);
                     }
-                    _hardwareSockets.TryRemove(id, out _);
                     socketCts.Dispose();
                 }
             });
@@ -406,7 +433,9 @@ public partial class WebServerService
         bool useCustom = cfg.UseCustomDeckLayout;
         bool hideUnassigned = cfg.HideUnassignedBindings;
         int activeMask = ComputeDeckActiveMask(state);
-        int tabCount = cfg.DeckTabs?.Count ?? 0;
+        int tabCount;
+        lock (DeckLayoutService.DeckTabsSyncRoot)
+            tabCount = cfg.DeckTabs?.Count ?? 0;
 
         var cached = Volatile.Read(ref _cachedResolvedDeck);
         if (cached is not null &&
@@ -520,13 +549,9 @@ public partial class WebServerService
         string language = cfg.InterfaceLanguage;
         var lang = GetCachedLanguageBundle(language);
         var state = _fileWatcher.State;
-        List<string> blueprints;
-        List<SurfaceBookmarkItem> surfaceBookmarksSnapshot;
-        lock (ConfigService.StateSyncRoot)
-        {
-            blueprints = cfg.EngineeringWishlistBlueprints?.ToList() ?? new List<string>();
-            surfaceBookmarksSnapshot = cfg.SurfaceBookmarks?.ToList() ?? new List<SurfaceBookmarkItem>();
-        }
+        long deckRev = Volatile.Read(ref _deckConfigRevision);
+        string[] blueprints = SnapshotBlueprints(cfg.EngineeringWishlistBlueprints, deckRev);
+        SurfaceBookmarkItem[] surfaceBookmarksSnapshot = SnapshotSurfaceBookmarks(cfg.SurfaceBookmarks, deckRev);
         var radio = CockpitRadio;
         var radioStatus = radio?.GetStatus();
         string? radioNow = radioStatus is { IsPlaying: true } ? radioStatus.StationName : null;
@@ -615,7 +640,6 @@ public partial class WebServerService
             miningMinPercent = cfg.MiningMinPercent,
             miningTargetCores = cfg.MiningTargetCores ?? "",
             prospectorEval = state.LastProspectedAsteroid is null ? null : MiningProspectorEvaluator.Evaluate(state.LastProspectedAsteroid, cfg),
-            pipAdvice = PipAdvisorEngine.Evaluate(state, state.IsInDanger || state.BeingInterdicted),
             autoContextDeck = cfg.AutoContextDeck,
             autoContextDeckTabId,
             deckTabs = resolvedDeckTabs,
@@ -660,7 +684,7 @@ public partial class WebServerService
             alerts = _alertService.Alerts,
             activeAlerts = _alertService.ActiveAlerts,
             alertToastDurationSeconds = Math.Clamp(cfg.AlertToastDurationSeconds, 3, 15),
-            bannerAlertIds = SnapshotBannerAlertIds(cfg.AlertPreferences),
+            bannerAlertIds = SnapshotBannerAlertIds(cfg.AlertPreferences, deckRev),
             galaxyStatus = _galaxyStatus.Current,
             landingPad = state.AssignedLandingPad is int pad && pad > 0
                 ? BuildLandingPadWebView(pad, state.AssignedLandingStation, state.AssignedLandingStationType, state.CurrentSystem, language)
@@ -690,7 +714,6 @@ public partial class WebServerService
             canopyBreach = _canopyBreach?.Current ?? CanopyBreachSnapshot.Empty,
             groundCz = _groundCz?.Current ?? GroundConflictZoneSnapshot.Empty,
             flightChecklist = _flightChecklist?.Current ?? FlightChecklistSnapshot.Empty,
-            bindsVault = _bindsLauncher?.Current ?? BindsLauncherSnapshot.Empty,
             systemHealth = _systemHealth?.Current ?? ProcessNetworkHealthSnapshot.Empty,
             planetaryNav = _planetaryNav?.Current ?? PlanetaryNavigationSnapshot.Empty,
             routeFeeder = _routeFeeder?.Current ?? RouteFeederSnapshot.Empty,
@@ -729,14 +752,14 @@ public partial class WebServerService
                 isLoading = Galpedia.IsLoading,
                 entry = Galpedia.CurrentEntry
             },
-            spanshFactionsStatus = SpanshFactionsDump?.GetStatus(),
             aiMetrics = new
             {
                 zeroTokenResponses = _aiCopilot.ZeroTokenResponses,
                 llmTurns = _aiCopilot.LlmTurns
             },
             activeCovasProfile = _aiCopilot.GetActiveCovasProfile(),
-            voiceMacros = SnapshotVoiceMacros(cfg.AiVoiceMacros),
+            bindings = GetCachedBindingsProjection(deckRev),
+            voiceMacros = SnapshotVoiceMacros(cfg.AiVoiceMacros, deckRev),
             isMacroRunning = _inputSimulator.IsMacroRunning,
             screenshotManager = new
             {
@@ -749,33 +772,103 @@ public partial class WebServerService
         };
     }
 
-    private static VoiceMacroDefinition[] SnapshotVoiceMacros(List<VoiceMacroDefinition>? macros)
+    private object[] GetCachedBindingsProjection(long deckRevision)
     {
-        if (macros is null || macros.Count == 0)
+        var source = _bindingsService.Bindings;
+        var cached = Volatile.Read(ref _cachedBindingsProjection);
+        if (cached is not null && cached.Revision == deckRevision && ReferenceEquals(cached.Source, source))
+            return cached.Items;
+
+        object[] items = source.Count == 0
+            ? Array.Empty<object>()
+            : source.Select(static b => (object)new { b.ActionId, b.DisplayName }).ToArray();
+        Volatile.Write(ref _cachedBindingsProjection, new BindingsProjectionCache(source, deckRevision, items));
+        return items;
+    }
+
+    private VoiceMacroDefinition[] SnapshotVoiceMacros(List<VoiceMacroDefinition>? macros, long deckRevision)
+    {
+        if (macros is null)
             return Array.Empty<VoiceMacroDefinition>();
         lock (ConfigService.StateSyncRoot)
         {
-            return macros.Where(static m => m is not null).Select(static m => new VoiceMacroDefinition
+            int count = macros.Count;
+            if (count == 0)
+                return Array.Empty<VoiceMacroDefinition>();
+            var cached = Volatile.Read(ref _cachedVoiceMacros);
+            if (cached is not null && cached.Revision == deckRevision && cached.Count == count)
+                return cached.Macros;
+
+            var snapshot = macros.Where(static m => m is not null).Select(static m => new VoiceMacroDefinition
             {
                 TriggerPhrase = m.TriggerPhrase ?? "",
                 Steps = m.Steps ?? "",
                 SpokenConfirmation = m.SpokenConfirmation ?? ""
             }).ToArray();
+            Volatile.Write(ref _cachedVoiceMacros, new VoiceMacrosCache(deckRevision, count, snapshot));
+            return snapshot;
         }
     }
 
-    private static string[] SnapshotBannerAlertIds(Dictionary<string, AlertChannelPreferences>? preferences)
+    private string[] SnapshotBlueprints(List<string>? source, long deckRevision)
+    {
+        if (source is null)
+            return Array.Empty<string>();
+        lock (ConfigService.StateSyncRoot)
+        {
+            int count = source.Count;
+            if (count == 0)
+                return Array.Empty<string>();
+            var cached = Volatile.Read(ref _cachedBlueprints);
+            if (cached is not null && cached.Revision == deckRevision && cached.Count == count)
+                return cached.Items;
+
+            string[] items = source.ToArray();
+            Volatile.Write(ref _cachedBlueprints, new BlueprintsCache(deckRevision, count, items));
+            return items;
+        }
+    }
+
+    private SurfaceBookmarkItem[] SnapshotSurfaceBookmarks(List<SurfaceBookmarkItem>? source, long deckRevision)
+    {
+        if (source is null)
+            return Array.Empty<SurfaceBookmarkItem>();
+        lock (ConfigService.StateSyncRoot)
+        {
+            int count = source.Count;
+            if (count == 0)
+                return Array.Empty<SurfaceBookmarkItem>();
+            var cached = Volatile.Read(ref _cachedSurfaceBookmarks);
+            if (cached is not null && cached.Revision == deckRevision && cached.Count == count)
+                return cached.Items;
+
+            SurfaceBookmarkItem[] items = source.ToArray();
+            Volatile.Write(ref _cachedSurfaceBookmarks, new SurfaceBookmarksCache(deckRevision, count, items));
+            return items;
+        }
+    }
+
+    private string[] SnapshotBannerAlertIds(Dictionary<string, AlertChannelPreferences>? preferences, long deckRevision)
     {
         if (preferences is null)
             return Array.Empty<string>();
         lock (ConfigService.StateSyncRoot)
         {
-            return preferences
+            int count = preferences.Count;
+            if (count == 0)
+                return Array.Empty<string>();
+            var cached = Volatile.Read(ref _cachedBannerAlertIds);
+            if (cached is not null && cached.Revision == deckRevision && cached.Count == count)
+                return cached.Ids;
+
+            var ids = preferences
                 .Where(static kv => kv.Value is not null &&
                                     kv.Value.VisualEnabled &&
                                     string.Equals(AlertChannelPreferences.NormalizeVisualStyle(kv.Value.VisualStyle), "banner", StringComparison.Ordinal))
                 .Select(static kv => kv.Key)
                 .ToArray();
+            Volatile.Write(ref _cachedBannerAlertIds, new BannerAlertIdsCache(deckRevision, count, ids));
+            return ids;
         }
     }
 
@@ -912,24 +1005,61 @@ public partial class WebServerService
 
     private object? BuildBoxelWebView(ShipState state)
     {
-        var cached = _cachedBoxelView;
-        if (cached is { } c &&
-            string.Equals(c.System, state.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
-            c.HeliumRich == state.CurrentBoxelHeliumRich &&
-            c.RecentCount == state.RecentVisitedSystems.Count)
+        string currentSystem = state.CurrentSystem ?? "";
+        bool heliumRich = state.CurrentBoxelHeliumRich;
+        int recentCount = state.RecentVisitedSystems.Count;
+        var cached = Volatile.Read(ref _cachedBoxelView);
+        if (cached is not null &&
+            string.Equals(cached.System, currentSystem, StringComparison.OrdinalIgnoreCase) &&
+            cached.HeliumRich == heliumRich &&
+            cached.RecentCount == recentCount)
         {
-            return c.View;
+            return cached.View;
         }
 
-        if (!BoxelSurveyService.TryParseProceduralSystem(state.CurrentSystem, out var info) || info is null)
+        if (!BoxelSurveyService.TryParseProceduralSystem(currentSystem, out var info) || info is null)
         {
-            _cachedBoxelView = (state.CurrentSystem, state.CurrentBoxelHeliumRich, state.RecentVisitedSystems.Count, null);
+            Volatile.Write(ref _cachedBoxelView, new BoxelViewCache(currentSystem, heliumRich, recentCount, null));
             return null;
         }
 
-        var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, state);
-        var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
-        object view = new
+        // Compute an immediate in-memory preview first and refresh full journal history asynchronously
+        // so WebSocket state broadcasts never perform synchronous disk scans.
+        var (quickCandidates, quickNext) = BoxelSurveyService.BuildCandidates(info, System.Collections.Frozen.FrozenSet<string>.Empty, count: 12);
+        object immediateView = BuildBoxelViewModel(info, heliumRich, 0, quickCandidates, quickNext);
+
+        if (Interlocked.CompareExchange(ref _boxelScanInFlight, 1, 0) == 0)
+        {
+            string journalFolder = _configService.Current.JournalFolderPath;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, info.BoxelPrefix, state);
+                    var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+                    object fullView = BuildBoxelViewModel(info, heliumRich, visited.Count, candidates, next);
+                    Volatile.Write(ref _cachedBoxelView, new BoxelViewCache(currentSystem, heliumRich, recentCount, fullView));
+                    if (Volatile.Read(ref _disposed) == 0 && IsRunning && !_sockets.IsEmpty)
+                        OnBroadcastRequested();
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _boxelScanInFlight, 0);
+                }
+            });
+        }
+
+        return cached?.View ?? immediateView;
+    }
+
+    private static object BuildBoxelViewModel(
+        BoxelInfo info,
+        bool heliumRich,
+        int visitedCount,
+        IReadOnlyList<BoxelCandidateItem> candidates,
+        string? nextCandidate) =>
+        new
         {
             sectorName = info.SectorName,
             boxelPrefix = info.BoxelPrefix,
@@ -937,9 +1067,9 @@ public partial class WebServerService
             cubeSizeLy = info.CubeSizeLy,
             currentIndex = info.CurrentIndex,
             expectedProfileKey = info.ExpectedProfileKey,
-            heliumRich = state.CurrentBoxelHeliumRich,
-            visitedCount = visited.Count,
-            nextCandidate = next,
+            heliumRich,
+            visitedCount,
+            nextCandidate,
             candidates = candidates.Select(static c => new
             {
                 systemName = c.SystemName,
@@ -950,16 +1080,9 @@ public partial class WebServerService
                 statusBadge = c.StatusBadge
             }).ToArray()
         };
-        _cachedBoxelView = (state.CurrentSystem, state.CurrentBoxelHeliumRich, state.RecentVisitedSystems.Count, view);
-        return view;
-    }
 
     private object BuildOperationsView(ShipState state, string language)
     {
-        var culture = System.Globalization.CultureInfo.GetCultureInfo(language);
-        string progress = state.Colonisation.ConstructionProgress.HasValue
-            ? $"{(state.Colonisation.ConstructionProgress.Value * 100).ToString("0.#", culture)}%"
-            : "---";
 
         var marketFlagsCache = Volatile.Read(ref _cachedMarketFlags);
         if (marketFlagsCache is null ||
@@ -1057,6 +1180,10 @@ public partial class WebServerService
             !ReferenceEquals(snapStatuses.Colonisation, state.Colonisation) ||
             !string.Equals(snapStatuses.Language, language, StringComparison.Ordinal))
         {
+            var culture = System.Globalization.CultureInfo.GetCultureInfo(language);
+            string progress = state.Colonisation.ConstructionProgress.HasValue
+                ? $"{(state.Colonisation.ConstructionProgress.Value * 100).ToString("0.#", culture)}%"
+                : "---";
             snapStatuses = new SnapshotStatusesCache(
                 state.Market,
                 state.Outfitting,
@@ -1090,6 +1217,8 @@ public partial class WebServerService
         };
     }
 
+    private readonly ArrayBufferWriter<byte> _stateBufferWriter = new(16384);
+
     public async Task BroadcastStateAsync()
     {
         if (!IsRunning || (_sockets.IsEmpty && _hardwareSockets.IsEmpty)) return;
@@ -1108,10 +1237,14 @@ public partial class WebServerService
 
                     if (!_sockets.IsEmpty)
                     {
-                        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(BuildFullPayload());
+                        _stateBufferWriter.Clear();
+                        using (var writer = new Utf8JsonWriter(_stateBufferWriter))
+                            JsonSerializer.Serialize(writer, BuildFullPayload());
+                        var span = _stateBufferWriter.WrittenSpan;
                         var prevBytes = Volatile.Read(ref _lastBroadcastBytes);
-                        if (prevBytes is null || !bytes.AsSpan().SequenceEqual(prevBytes))
+                        if (prevBytes is null || !span.SequenceEqual(prevBytes))
                         {
+                            byte[] bytes = span.ToArray();
                             Volatile.Write(ref _lastBroadcastBytes, bytes);
                             foreach (var (_, client) in _sockets)
                                 client.EnqueueState(bytes);
@@ -1159,18 +1292,20 @@ public partial class WebServerService
     {
         lock (_radioEventLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
             if (CockpitRadio is not null && !_radioSubscribed)
             {
                 _radioSubscribed = true;
                 CockpitRadio.StatusChanged += OnRadioStatusChanged;
             }
+            _radioSpectrumTimer?.Dispose();
+            _radioSpectrumTimer = new System.Threading.Timer(
+                _ => BroadcastRadioSpectrumFrame(),
+                null,
+                TimeSpan.FromMilliseconds(250),
+                TimeSpan.FromMilliseconds(85));
         }
-        _radioSpectrumTimer?.Dispose();
-        _radioSpectrumTimer = new System.Threading.Timer(
-            _ => BroadcastRadioSpectrumFrame(),
-            null,
-            TimeSpan.FromMilliseconds(250),
-            TimeSpan.FromMilliseconds(85));
     }
 
     private void StopRadioSpectrumTimer()
@@ -1182,9 +1317,9 @@ public partial class WebServerService
                 _radioSubscribed = false;
                 CockpitRadio.StatusChanged -= OnRadioStatusChanged;
             }
+            _radioSpectrumTimer?.Dispose();
+            _radioSpectrumTimer = null;
         }
-        _radioSpectrumTimer?.Dispose();
-        _radioSpectrumTimer = null;
     }
 
     private readonly ArrayBufferWriter<byte> _spectrumWriterBuffer = new(256);
@@ -1221,14 +1356,14 @@ public partial class WebServerService
             {
                 byte[] bytes = SerializeSpectrumFrame("radio_spectrum", radioBands);
                 foreach (var (_, client) in _sockets)
-                    client.EnqueueSpectrum(bytes);
+                    client.EnqueueRadioSpectrum(bytes);
             }
 
             if (aiBands is { Length: > 0 })
             {
                 byte[] bytes = SerializeSpectrumFrame("ai_spectrum", aiBands);
                 foreach (var (_, client) in _sockets)
-                    client.EnqueueSpectrum(bytes);
+                    client.EnqueueAiSpectrum(bytes);
             }
         }
         catch { /* non-fatal visualizer tick */ }
@@ -1311,14 +1446,20 @@ public partial class WebServerService
             {
                 try { client.SendLock.Release(); } catch (ObjectDisposedException) { }
             }
-            if (removeClient && _sockets.TryRemove(id, out _))
+            if (removeClient)
             {
-                client.CompleteOutbound();
-                if (client.Socket.State == WebSocketState.Open)
+                bool removedWebSocket = _sockets.TryRemove(id, out _);
+                bool removedHardware = !removedWebSocket && _hardwareSockets.TryRemove(id, out _);
+                if (removedWebSocket || removedHardware)
                 {
-                    try { client.Socket.Abort(); } catch { }
+                    client.CompleteOutbound();
+                    if (client.Socket.State == WebSocketState.Open)
+                    {
+                        try { client.Socket.Abort(); } catch { }
+                    }
+                    if (removedWebSocket)
+                        ServerStatusChanged?.Invoke();
                 }
-                ServerStatusChanged?.Invoke();
             }
         }
     }

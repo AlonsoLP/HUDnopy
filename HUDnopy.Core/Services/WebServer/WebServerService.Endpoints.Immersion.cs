@@ -9,30 +9,13 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.IO;
-using System.IO.Compression;
-using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Net.WebSockets;
-using System.Security.Cryptography.X509Certificates;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 using HUDnopy.Models;
 using HUDnopy.Localization;
-using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Services;
 
@@ -116,7 +99,14 @@ public partial class WebServerService
             app.MapPost("/api/ai/vision", async (HttpContext context) =>
             {
                 string prompt = "";
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                if (!isValidBody)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." });
+                    return;
+                }
+                using (doc)
                 {
                     if (doc is not null)
                         prompt = JsonElementExtensions.GetStr(doc.RootElement, "prompt") ?? "";
@@ -293,8 +283,11 @@ public partial class WebServerService
                     return;
                 }
 
-                _configService.Current.ThemeAccentHex = hex!;
-                _configService.Current.ThemeSecondaryHex = hex!;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    _configService.Current.ThemeAccentHex = hex!;
+                    _configService.Current.ThemeSecondaryHex = hex!;
+                }
                 _configService.Save();
                 _fileWatcher.RefreshState();
                 await WriteJsonAsync(context, new { ok = true });
@@ -376,7 +369,6 @@ public partial class WebServerService
                         _configService.Current.AiVoiceMacros = VoiceMacroDefinition.CreateDefaults();
                     _configService.Save();
                     VoiceMacrosUpdated?.Invoke();
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, message = "Voice macros reset." });
                     return;
                 }
@@ -401,7 +393,6 @@ public partial class WebServerService
                     }
                     _configService.Save();
                     VoiceMacrosUpdated?.Invoke();
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, message = "Macro removed." });
                     return;
                 }
@@ -446,14 +437,7 @@ public partial class WebServerService
                 }
                 _configService.Save();
                 VoiceMacrosUpdated?.Invoke();
-                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = true, message = "Macro saved." });
-            });
-
-            app.MapGet("/api/logbook/entries", async (HttpContext context) =>
-            {
-                var entries = CommanderLogbook?.GetEntries() ?? Array.Empty<CommanderLogbookEntry>();
-                await WriteJsonAsync(context, new { success = true, entries }, camelCase: true);
             });
 
             app.MapPost("/api/logbook/generate", async (HttpContext context) =>
@@ -490,12 +474,6 @@ public partial class WebServerService
                 if (deleted)
                     _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = deleted });
-            });
-
-            app.MapGet("/api/screenshots/recent", async (HttpContext context) =>
-            {
-                var recent = ScreenshotManager?.GetRecentScreenshots() ?? Array.Empty<ProcessedScreenshotItem>();
-                await WriteJsonAsync(context, new { success = true, recent }, camelCase: true);
             });
 
             app.MapGet("/api/accessibility/head-tracking", async (HttpContext context) =>
@@ -587,6 +565,7 @@ public partial class WebServerService
                 string itemId = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "itemId") ?? "") : "";
                 string label = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "label") ?? "") : "";
 
+                bool ok = true;
                 switch (action.Trim().ToLowerInvariant())
                 {
                     case "select":
@@ -602,14 +581,14 @@ public partial class WebServerService
                         FlightChecklist.ResetChecks();
                         break;
                     case "add":
-                        FlightChecklist.AddCustomItem(label);
+                        ok = FlightChecklist.AddCustomItem(label);
                         break;
                     case "clear-custom":
                         FlightChecklist.ClearCustomItems();
                         break;
                 }
 
-                await WriteJsonAsync(context, new { ok = true, checklist = FlightChecklist.Current }, camelCase: true);
+                await WriteJsonAsync(context, new { ok, checklist = FlightChecklist.Current }, camelCase: true);
             });
 
             app.MapGet("/api/commanders", async (HttpContext context) =>
@@ -716,7 +695,7 @@ public partial class WebServerService
                 string action = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "play") : "play";
                 int? idx = doc is not null ? JsonElementExtensions.GetInt(doc.RootElement, "index") : null;
 
-                var (ok, msg) = action.ToLowerInvariant() switch
+                var (ok, msg) = action.Trim().ToLowerInvariant() switch
                 {
                     "next" => GalnetPlayer.Next(),
                     "prev" or "previous" => GalnetPlayer.Previous(),

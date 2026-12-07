@@ -20,9 +20,6 @@ namespace HUDnopy.Services;
 /// </summary>
 public static class EmergencyRescueService
 {
-    public const string FuelRatsUrl = "https://fuelrats.com/i-need-fuel";
-    public const string HullSealsUrl = "https://hullseals.space/repair-requests/";
-
     public static EmergencyRescueSnapshot BuildSnapshot(
         ShipState state,
         CanopyBreachSnapshot? canopy = null)
@@ -38,22 +35,31 @@ public static class EmergencyRescueService
             : state.BodyName.Trim();
         string gameMode = state.IsOdyssey ? "PC Live (Odyssey 4.0)" : "PC Live (Horizons 4.0)";
 
-        double fuelPct = state.FuelMax > 0
-            ? Math.Round(Math.Clamp(state.FuelMain / state.FuelMax * 100.0, 0.0, 100.0), 1)
+        double safeFuelMain = double.IsFinite(state.FuelMain) ? Math.Max(0.0, state.FuelMain) : 0.0;
+        double safeFuelMax = double.IsFinite(state.FuelMax) ? Math.Max(0.0, state.FuelMax) : 0.0;
+        double safeFuelReservoir = double.IsFinite(state.FuelReservoir) ? Math.Max(0.0, state.FuelReservoir) : 0.0;
+        double safeHullHealth = double.IsFinite(state.HullHealth) ? state.HullHealth : 100.0;
+
+        double fuelPct = safeFuelMax > 0
+            ? Math.Round(Math.Clamp(safeFuelMain / safeFuelMax * 100.0, 0.0, 100.0), 1)
             : 100.0;
         double hullPct = state.HasHullTelemetry
-            ? Math.Round(Math.Clamp(state.HullHealth, 0.0, 100.0), 1)
+            ? Math.Round(Math.Clamp(safeHullHealth, 0.0, 100.0), 1)
             : 100.0;
 
-        bool fuelEmpty = state.FuelMax > 0 && state.FuelMain <= 0.01 && state.FuelReservoir <= 0.05;
-        bool fuelLow = state.FuelMax > 0 && fuelPct <= 5.0;
+        bool fuelEmpty = safeFuelMax > 0 && safeFuelMain <= 0.01 && safeFuelReservoir <= 0.05;
+        bool fuelLow = safeFuelMax > 0 && fuelPct <= 5.0;
         bool hullCrit = state.HasHullTelemetry && hullPct < 20.0;
         bool isCodeRed = state.CockpitBreached || fuelEmpty;
         bool isDistress = isCodeRed || fuelLow || hullCrit;
 
         string reason = isCodeRed
             ? (state.CockpitBreached ? "CODE RED · CANOPY BREACH" : "CODE RED · NO FUEL / EMERGENCY O2")
-            : (hullCrit ? $"CRITICAL HULL ({hullPct:0.#}%)" : (fuelLow ? $"CRITICAL FUEL ({fuelPct:0.#}%)" : "Standby"));
+            : (hullCrit
+                ? string.Create(CultureInfo.InvariantCulture, $"CRITICAL HULL ({hullPct:0.#}%)")
+                : (fuelLow
+                    ? string.Create(CultureInfo.InvariantCulture, $"CRITICAL FUEL ({fuelPct:0.#}%)")
+                    : "Standby"));
 
         string o2Display = state.CockpitBreached
             ? (canopy is { Active: true }
@@ -67,7 +73,7 @@ public static class EmergencyRescueService
 
         string fuelRatsText = string.Create(
             CultureInfo.InvariantCulture,
-            $"{codeRedNotice}CMDR: {cmdr} | System: {system} | Body: {body} | Mode: {gameMode} | Fuel: {state.FuelMain:0.0}/{state.FuelMax:0.0}t ({fuelPct:0.#}%) | Canopy: {o2Display}");
+            $"{codeRedNotice}CMDR: {cmdr} | System: {system} | Body: {body} | Mode: {gameMode} | Fuel: {safeFuelMain:0.0}/{safeFuelMax:0.0}t ({fuelPct:0.#}%) | Canopy: {o2Display}");
 
         string hullSealsText = string.Create(
             CultureInfo.InvariantCulture,

@@ -179,22 +179,22 @@ export function toggleWebLocalSfx(enabled) {
   if (state.webLocalSfxEnabled) playWebLocalClickSfx();
 }
 
+let _radioVolumeSyncTimer = null;
+
 export function toggleWebLocalRadioMirror(enabled) {
   state.webLocalRadioMirror = !!enabled;
   state.webLocalRadioAutoplayBlockedUrl = '';
-  state.webLocalRadioFailedUrl = '';
   safeStorageSet('hudnopy_web_local_radio', state.webLocalRadioMirror ? '1' : '0');
   syncWebLocalRadioMirror(state.lastPayload && state.lastPayload.radioStatus, state.lastPayload && state.lastPayload.radioStations, !!enabled);
 }
 
-export function syncWebLocalRadioMirror(status, stations, userInitiated = false) {
+function syncWebLocalRadioMirror(status, stations, userInitiated = false) {
   const audioEl = document.getElementById('webLocalRadioAudio');
   if (!audioEl) return;
   if (!audioEl.dataset.errBound) {
     audioEl.dataset.errBound = '1';
     audioEl.addEventListener('error', () => {
       if (!state.webLocalRadioCurrentUrl) return;
-      state.webLocalRadioFailedUrl = state.webLocalRadioCurrentUrl;
       showToast('⚠ Radio stream playback failed in browser.');
     });
   }
@@ -207,7 +207,6 @@ export function syncWebLocalRadioMirror(status, stations, userInitiated = false)
     if (audioEl.src) { audioEl.removeAttribute('src'); audioEl.load(); }
     state.webLocalRadioCurrentUrl = '';
     state.webLocalRadioAutoplayBlockedUrl = '';
-    state.webLocalRadioFailedUrl = '';
     return;
   }
   const rawVol = status.VolumePercent ?? 45;
@@ -220,7 +219,6 @@ export function syncWebLocalRadioMirror(status, stations, userInitiated = false)
   if (urlChanged) {
     state.webLocalRadioCurrentUrl = url;
     state.webLocalRadioAutoplayBlockedUrl = '';
-    state.webLocalRadioFailedUrl = '';
     audioEl.src = url;
   }
   if (urlChanged || (userInitiated && audioEl.paused)) {
@@ -285,7 +283,7 @@ export function previewWebRadioVolume(val) {
   if (valEl) valEl.textContent = `${num} %`;
 }
 
-export async function setWebAudioMixer(patch) {
+async function setWebAudioMixer(patch) {
   playWebLocalClickSfx();
   return postWebJson('/api/audio/mixer', patch);
 }
@@ -376,11 +374,15 @@ export async function changeWebRadioStation() {
   return postWebJson('/api/radio', { action: 'play', stationId: sel.value });
 }
 
-export async function setWebRadioVolume(val) {
+export function setWebRadioVolume(val) {
   const num = Math.max(0, Math.min(100, Number(val) || 0));
   state.webAudioLocalLockUntil.set('radioVolume', Date.now() + 800);
   if (state.webAudioMixerState) state.webAudioMixerState.radioVolume = num;
-  return postWebJson('/api/radio', { action: 'volume', volume: num });
+  if (_radioVolumeSyncTimer) clearTimeout(_radioVolumeSyncTimer);
+  _radioVolumeSyncTimer = setTimeout(() => {
+    _radioVolumeSyncTimer = null;
+    void postWebJson('/api/radio', { action: 'volume', volume: num });
+  }, 150);
 }
 
 
@@ -402,7 +404,7 @@ export function toggleWebHaptics(enabled) {
   if (state.webHapticsEnabled) triggerWebHaptic('tap');
 }
 
-export function refreshWebFullscreenButton() {
+function refreshWebFullscreenButton() {
   const btn = document.getElementById('btnWebFullscreen');
   if (!btn) return;
   const supported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
@@ -436,7 +438,7 @@ export async function toggleWebFullscreen() {
   refreshWebFullscreenButton();
 }
 
-export function refreshWebWakeLockButton() {
+function refreshWebWakeLockButton() {
   const btn = document.getElementById('btnWebWakeLock');
   if (!btn) return;
   const supported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
@@ -445,7 +447,7 @@ export function refreshWebWakeLockButton() {
   btn.classList.toggle('active', !!state.webWakeLockSentinel || state.webWakeLockDesired || state.webWakeLockAutoFromFullscreen);
 }
 
-export async function acquireWebWakeLock() {
+async function acquireWebWakeLock() {
   if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
   if (state.webWakeLockInFlight) return state.webWakeLockInFlight;
   const req = (async () => {
@@ -475,7 +477,7 @@ export async function acquireWebWakeLock() {
   return req;
 }
 
-export async function releaseWebWakeLock() {
+async function releaseWebWakeLock() {
   if (state.webWakeLockSentinel) {
     try { await state.webWakeLockSentinel.release(); } catch { }
     state.webWakeLockSentinel = null;
@@ -515,6 +517,12 @@ export function initWebPwaTools() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && (state.webWakeLockDesired || state.webWakeLockAutoFromFullscreen) && !state.webWakeLockSentinel) {
       acquireWebWakeLock();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (state.webLocalAudioCtx && typeof state.webLocalAudioCtx.close === 'function') {
+      try { state.webLocalAudioCtx.close(); } catch { }
+      state.webLocalAudioCtx = null;
     }
   });
   if (state.webWakeLockDesired) acquireWebWakeLock();

@@ -198,7 +198,7 @@ internal static class HttpClientHeaderDefaults
             if (cl > maxBytes)
                 throw new InvalidDataException($"HTTP response size ({cl} bytes) exceeds limit ({maxBytes} bytes).");
             if (cl > 0)
-                initialCapacity = (int)cl;
+                initialCapacity = (int)Math.Min(cl, 256 * 1024);
         }
 
         using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -388,8 +388,15 @@ internal static class HttpClientHeaderDefaults
     /// <summary>
     /// Strips any leading <c>CMDR </c> prefix and surrounding whitespace from a commander name.
     /// </summary>
-    public static string CleanCommanderName(string? raw) =>
-        (raw ?? "").Replace("CMDR ", "", StringComparison.OrdinalIgnoreCase).Trim();
+    public static string CleanCommanderName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+        ReadOnlySpan<char> span = raw.AsSpan().Trim();
+        while (span.StartsWith("CMDR ", StringComparison.OrdinalIgnoreCase))
+            span = span[5..].TrimStart();
+        return span.ToString();
+    }
 
     public static bool IsValidSystemName(string? raw)
     {

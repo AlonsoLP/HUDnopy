@@ -80,7 +80,9 @@ public partial class InputSimulatorService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Input simulator disposed.");
 
-        var language = _configService.Current.InterfaceLanguage;
+        string language;
+        lock (ConfigService.StateSyncRoot)
+            language = _configService.Current.InterfaceLanguage;
         var text = InputTranslations.ForLanguage(language);
         if (string.IsNullOrWhiteSpace(actionId))
             return (false, string.Format(text["actionMissing"], actionId ?? ""));
@@ -185,7 +187,11 @@ public partial class InputSimulatorService : IDisposable
             return (false, string.Format(text["noKey"], presentation.DisplayName));
         }
 
-        if (_configService.Current.FocusGameWindowOnInput)
+        bool focusGameWindow;
+        lock (ConfigService.StateSyncRoot)
+            focusGameWindow = _configService.Current.FocusGameWindowOnInput;
+
+        if (focusGameWindow)
         {
             var (focused, focusMessage) = await FocusEliteDangerousWindowAsync(text, ct).ConfigureAwait(false);
             if (!focused)
@@ -255,7 +261,8 @@ public partial class InputSimulatorService : IDisposable
 
     private static string FormatComboLabel(string mainKey, List<string>? modifiers)
     {
-        static string Clean(string token) => token.Replace("Key_", "", StringComparison.OrdinalIgnoreCase);
+        static string Clean(string token) =>
+            token.StartsWith("Key_", StringComparison.OrdinalIgnoreCase) ? token[4..] : token;
         if (modifiers is null || modifiers.Count == 0)
             return Clean(mainKey);
         return string.Join(" + ", modifiers.Where(static m => !string.IsNullOrWhiteSpace(m)).Select(Clean).Append(Clean(mainKey)));
@@ -476,6 +483,12 @@ public partial class InputSimulatorService : IDisposable
                 if (string.IsNullOrWhiteSpace(actionPart) || actionPart.Length > 80)
                     return (false, "", $"Invalid action token '{token}'.");
 
+                if (actionPart.StartsWith("Macro:", StringComparison.OrdinalIgnoreCase) ||
+                    actionPart.StartsWith("Seq:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (false, "", $"Nested macro or sequence token '{token}' is not allowed inside macro steps.");
+                }
+
                 foreach (char ch in actionPart)
                 {
                     if (!char.IsLetterOrDigit(ch) && ch is not ('_' or ':' or '-'))
@@ -560,14 +573,14 @@ public partial class InputSimulatorService : IDisposable
         if (GetForegroundWindow() != windowHandle)
         {
             if (!IsWindow(windowHandle))
-                _cachedWindowHandle = IntPtr.Zero;
+                Volatile.Write(ref _cachedWindowHandle, IntPtr.Zero);
             return (false, text["focusDenied"]);
         }
 
         return (true, "");
     }
 
-    private static IntPtr _cachedWindowHandle;
+    private static nint _cachedWindowHandle;
 
     private static bool IsValidEliteWindowHandle(IntPtr hWnd)
     {
@@ -599,41 +612,52 @@ public partial class InputSimulatorService : IDisposable
 
     private static IntPtr FindEliteDangerousWindow()
     {
-        IntPtr cached = _cachedWindowHandle;
-        if (cached != IntPtr.Zero && IsValidEliteWindowHandle(cached))
+        nint cached = Volatile.Read(ref _cachedWindowHandle);
+        if (cached != 0 && IsValidEliteWindowHandle(cached))
             return cached;
 
-        _cachedWindowHandle = IntPtr.Zero;
+        Volatile.Write(ref _cachedWindowHandle, 0);
 
-        IntPtr processMatch = IntPtr.Zero;
-        foreach (var process in Process.GetProcesses())
+        nint processMatch = 0;
+        ReadOnlySpan<string> processNames = ["EliteDangerous64", "EliteDangerous32", "EliteDangerous"];
+        foreach (string procName in processNames)
         {
-            using (process)
+            Process[] matches;
+            try
             {
-                if (processMatch != IntPtr.Zero)
-                    continue;
+                matches = Process.GetProcessesByName(procName);
+            }
+            catch
+            {
+                continue;
+            }
 
-                try
+            foreach (var process in matches)
+            {
+                using (process)
                 {
-                    if (!EliteFileWatcherService.IsEliteProcessName(process.ProcessName))
+                    if (processMatch != 0)
                         continue;
 
-                    IntPtr windowHandle = process.MainWindowHandle;
-                    if (windowHandle != IntPtr.Zero)
-                        processMatch = windowHandle;
-                }
-                catch (InvalidOperationException)
-                {
-                    // Process may have exited while enumerating its windows.
-                }
-                catch (System.ComponentModel.Win32Exception)
-                {
-                    // Windows may deny access to protected process information.
+                    try
+                    {
+                        nint windowHandle = process.MainWindowHandle;
+                        if (windowHandle != 0)
+                            processMatch = windowHandle;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Process may have exited while enumerating its windows.
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        // Windows may deny access to protected process information.
+                    }
                 }
             }
         }
 
-        _cachedWindowHandle = processMatch;
+        Volatile.Write(ref _cachedWindowHandle, processMatch);
         return processMatch;
     }
 

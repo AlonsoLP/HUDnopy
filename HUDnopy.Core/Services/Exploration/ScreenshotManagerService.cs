@@ -79,14 +79,21 @@ public sealed class ScreenshotManagerService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            gameEvent.IsHistorical ||
+            gameEvent.IsReplay ||
+            _fileWatcher.IsReplayMode)
+        {
             return;
+        }
 
         if (!string.Equals(gameEvent.EventType, "Screenshot", StringComparison.Ordinal))
             return;
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableScreenshotManager || _converter is null)
+        bool enabled;
+        lock (ConfigService.StateSyncRoot)
+            enabled = _configService.Current.EnableScreenshotManager;
+        if (!enabled || _converter is null)
             return;
 
         // Clone the JsonElement so it remains valid after the upstream JsonDocument is disposed
@@ -132,8 +139,33 @@ public sealed class ScreenshotManagerService : IDisposable
         DateTimeOffset timestampUtc,
         CancellationToken ct = default)
     {
-        var cfg = _configService.Current;
-        if (!cfg.EnableScreenshotManager)
+        bool enabled;
+        string cfgSourceFolder;
+        string cfgOutputFolder;
+        string cfgFormat;
+        bool cfgSubfolderBySystem;
+        string cfgTemplate;
+        int cfgJpegQuality;
+        bool cfgDeleteOriginalBmp;
+        bool cfgSendToDiscord;
+        bool cfgEnableDiscord;
+
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            enabled = cfg.EnableScreenshotManager;
+            cfgSourceFolder = cfg.ScreenshotSourceFolder;
+            cfgOutputFolder = cfg.ScreenshotOutputFolder;
+            cfgFormat = cfg.ScreenshotFormat;
+            cfgSubfolderBySystem = cfg.ScreenshotSubfolderBySystem;
+            cfgTemplate = cfg.ScreenshotFilenameTemplate;
+            cfgJpegQuality = cfg.ScreenshotJpegQuality;
+            cfgDeleteOriginalBmp = cfg.ScreenshotDeleteOriginalBmp;
+            cfgSendToDiscord = cfg.ScreenshotSendToDiscord;
+            cfgEnableDiscord = cfg.EnableDiscord;
+        }
+
+        if (!enabled)
             return (false, null, "Screenshot manager is disabled.");
         if (_converter is null)
             return (false, null, "No image converter is registered.");
@@ -146,9 +178,9 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!safeSourceName.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
             return (false, null, $"Skipped non-BMP screenshot '{safeSourceName}'.");
 
-        string sourceFolder = string.IsNullOrWhiteSpace(cfg.ScreenshotSourceFolder)
+        string sourceFolder = string.IsNullOrWhiteSpace(cfgSourceFolder)
             ? AppConfig.GetDefaultScreenshotsPath()
-            : cfg.ScreenshotSourceFolder.Trim();
+            : cfgSourceFolder.Trim();
 
         if (!Directory.Exists(sourceFolder))
             return (false, null, $"Screenshot source folder does not exist: {sourceFolder}");
@@ -163,31 +195,38 @@ public sealed class ScreenshotManagerService : IDisposable
 
         var state = _fileWatcher.State;
         string systemName = (JsonElementExtensions.GetStr(data, "System") ?? state.CurrentSystem ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(systemName) || systemName == "Desconocido")
+        if (string.IsNullOrWhiteSpace(systemName) ||
+            systemName == "---" ||
+            systemName.Equals("Unknown", StringComparison.OrdinalIgnoreCase) ||
+            systemName.Equals("Desconocido", StringComparison.OrdinalIgnoreCase))
+        {
             systemName = "Unknown_System";
+        }
 
         string bodyName = (JsonElementExtensions.GetStr(data, "Body") ?? state.BodyName ?? "").Trim();
-        double? lat = TryGetDouble(data, "Latitude") ?? state.Latitude;
-        double? lon = TryGetDouble(data, "Longitude") ?? state.Longitude;
+        double? lat = TryGetDouble(data, "Latitude")
+            ?? (state.HasLatLong && double.IsFinite(state.Latitude) ? state.Latitude : null);
+        double? lon = TryGetDouble(data, "Longitude")
+            ?? (state.HasLatLong && double.IsFinite(state.Longitude) ? state.Longitude : null);
         string cmdr = string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName.Trim();
         string ship = string.IsNullOrWhiteSpace(state.ShipName) ? (state.ShipType ?? "Ship") : state.ShipName.Trim();
 
-        string format = string.Equals(cfg.ScreenshotFormat, "jpg", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(cfg.ScreenshotFormat, "jpeg", StringComparison.OrdinalIgnoreCase)
+        string format = string.Equals(cfgFormat, "jpg", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(cfgFormat, "jpeg", StringComparison.OrdinalIgnoreCase)
             ? "jpg"
             : "png";
         string ext = format == "jpg" ? ".jpg" : ".png";
 
-        string baseOutputDir = string.IsNullOrWhiteSpace(cfg.ScreenshotOutputFolder)
+        string baseOutputDir = string.IsNullOrWhiteSpace(cfgOutputFolder)
             ? sourceFolder
-            : cfg.ScreenshotOutputFolder.Trim();
-        string targetDir = cfg.ScreenshotSubfolderBySystem
+            : cfgOutputFolder.Trim();
+        string targetDir = cfgSubfolderBySystem
             ? Path.Combine(baseOutputDir, SanitizePathSegment(systemName, 48))
             : baseOutputDir;
         Directory.CreateDirectory(targetDir);
 
         string baseName = FormatTemplateFilename(
-            cfg.ScreenshotFilenameTemplate,
+            cfgTemplate,
             timestampUtc,
             systemName,
             bodyName,
@@ -199,9 +238,21 @@ public sealed class ScreenshotManagerService : IDisposable
 
         long originalBytes = new FileInfo(sourcePath).Length;
         var metadata = new ScreenshotMetadata(systemName, bodyName, cmdr, ship, lat, lon, timestampUtc);
-        int quality = Math.Clamp(cfg.ScreenshotJpegQuality, 50, 100);
+        int quality = Math.Clamp(cfgJpegQuality, 50, 100);
 
-        bool converted = _converter.ConvertBmp(sourcePath, targetPath, format, quality, metadata, out string convertErr);
+        bool converted;
+        string convertErr;
+        try
+        {
+            converted = _converter.ConvertBmp(sourcePath, targetPath, format, quality, metadata, out convertErr);
+        }
+        catch (Exception ex)
+        {
+            TryDeleteSilently(targetPath);
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed to convert '{safeSourceName}': {ex.Message}");
+            return (false, null, ex.Message);
+        }
+
         if (!converted)
         {
             TryDeleteSilently(targetPath);
@@ -221,7 +272,7 @@ public sealed class ScreenshotManagerService : IDisposable
         }
 
         bool deletedOriginal = false;
-        if (cfg.ScreenshotDeleteOriginalBmp &&
+        if (cfgDeleteOriginalBmp &&
             !string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(targetPath), StringComparison.OrdinalIgnoreCase))
         {
             try
@@ -265,13 +316,13 @@ public sealed class ScreenshotManagerService : IDisposable
         AppDiagnosticsLogger.Info("ScreenshotManager",
             $"Converted '{safeSourceName}' ({originalBytes / 1024} KB) -> '{item.OutputFileName}' ({convertedBytes / 1024} KB, -{savedPct}%).");
 
-        if (cfg.ScreenshotSendToDiscord && cfg.EnableDiscord && _discord is not null)
-            _ = TrySendConvertedToDiscordAsync(item, ct);
+        if (cfgSendToDiscord && cfgEnableDiscord && _discord is not null)
+            _ = TrySendConvertedToDiscordAsync(item, cmdr, ct);
 
         return (true, item, $"Converted to {item.OutputFileName}");
     }
 
-    private async Task TrySendConvertedToDiscordAsync(ProcessedScreenshotItem item, CancellationToken ct)
+    private async Task TrySendConvertedToDiscordAsync(ProcessedScreenshotItem item, string commanderName, CancellationToken ct)
     {
         try
         {
@@ -285,10 +336,10 @@ public sealed class ScreenshotManagerService : IDisposable
             byte[] bytes = await File.ReadAllBytesAsync(item.OutputPath, ct).ConfigureAwait(false);
             string bodyPart = string.IsNullOrWhiteSpace(item.BodyName) ? "" : $" · {item.BodyName}";
             string coordsPart = item.Latitude.HasValue && item.Longitude.HasValue
-                ? $" ({item.Latitude.Value:0.00}, {item.Longitude.Value:0.00})"
+                ? $" ({item.Latitude.Value.ToString("0.00", CultureInfo.InvariantCulture)}, {item.Longitude.Value.ToString("0.00", CultureInfo.InvariantCulture)})"
                 : "";
             string title = $"📸 {item.SystemName}{bodyPart}";
-            string desc = $"CMDR {_fileWatcher.State.CommanderName} · {item.SystemName}{bodyPart}{coordsPart}";
+            string desc = $"CMDR {commanderName} · {item.SystemName}{bodyPart}{coordsPart}";
             await _discord.SendWebhookWithImageAsync(title, desc, bytes, item.OutputFileName, 0xFF7100, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -376,28 +427,25 @@ public sealed class ScreenshotManagerService : IDisposable
             .Replace("{cmdr}", cmdrSafe, StringComparison.OrdinalIgnoreCase)
             .Replace("{ship}", shipSafe, StringComparison.OrdinalIgnoreCase);
 
-        string cleaned = SanitizePathSegment(rendered, 110);
-        while (cleaned.Contains("__", StringComparison.Ordinal))
-            cleaned = cleaned.Replace("__", "_", StringComparison.Ordinal);
-        cleaned = cleaned.Trim('_', '-', '.', ' ');
+        string cleaned = SanitizePathSegment(rendered, 110).Trim('_', '-', '.', ' ');
         return string.IsNullOrWhiteSpace(cleaned) ? $"ED_{dateStr}" : cleaned;
     }
 
     internal static string SanitizePathSegment(string? raw, int maxLen)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        if (string.IsNullOrWhiteSpace(raw) || maxLen <= 0)
             return "Unknown";
         var sb = new StringBuilder(Math.Min(raw.Length, maxLen));
+        bool prevUnderscore = false;
         foreach (char ch in raw.Trim())
         {
+            char mapped = (Array.IndexOf(InvalidFileChars, ch) >= 0 || ch is '/' or '\\' or ':' or ' ') ? '_' : ch;
+            if (mapped == '_' && prevUnderscore)
+                continue;
             if (sb.Length >= maxLen)
                 break;
-            if (Array.IndexOf(InvalidFileChars, ch) >= 0 || ch is '/' or '\\' or ':')
-                sb.Append('_');
-            else if (ch == ' ')
-                sb.Append('_');
-            else
-                sb.Append(ch);
+            sb.Append(mapped);
+            prevUnderscore = mapped == '_';
         }
         string result = sb.ToString().Trim('_', '.', ' ');
         return string.IsNullOrWhiteSpace(result) ? "Unknown" : result;
@@ -415,7 +463,9 @@ public sealed class ScreenshotManagerService : IDisposable
             if (!File.Exists(candidate))
                 return candidate;
         }
-        return Path.Combine(dir, $"{baseName}_{Guid.NewGuid():N}"[..Math.Min(110, baseName.Length + 10)] + ext);
+        int maxBase = Math.Max(1, 110 - 33);
+        string truncatedBase = baseName.Length > maxBase ? baseName[..maxBase] : baseName;
+        return Path.Combine(dir, $"{truncatedBase}_{Guid.NewGuid():N}{ext}");
     }
 
     private static double? TryGetDouble(JsonElement el, string prop) =>

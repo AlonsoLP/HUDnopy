@@ -41,8 +41,9 @@ public sealed class SessionLedgerService : IDisposable
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly GameEventHub _gameEvents;
-    private readonly string _storagePath;
+    private string _storagePath;
     private readonly Lock _syncLock = new();
+    private readonly Lock _ioSync = new();
 
     private readonly Dictionary<string, long> _activityCredits = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _activityEvents = new(StringComparer.Ordinal);
@@ -71,6 +72,46 @@ public sealed class SessionLedgerService : IDisposable
         ResetCountersLocked();
         LoadFromDisk();
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    /// <summary>
+    /// Isolates session ledger history to a specific commander profile directory.
+    /// </summary>
+    public void SwitchCommanderDirectory(string? commanderDirectory, bool isInitialAdoption = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
+            return;
+
+        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "session-ledger.json");
+        string? jsonToSave = null;
+
+        lock (_syncLock)
+        {
+            if (string.Equals(_storagePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _storagePath = targetPath;
+            if (File.Exists(targetPath))
+            {
+                _history.Clear();
+                LoadFromDiskLocked(targetPath);
+                ResetCountersLocked();
+            }
+            else if (isInitialAdoption && _history.Count > 0)
+            {
+                jsonToSave = SerializeHistoryLocked();
+            }
+            else if (!isInitialAdoption)
+            {
+                _history.Clear();
+                ResetCountersLocked();
+            }
+        }
+
+        if (jsonToSave is not null)
+            SaveHistoryJson(targetPath, jsonToSave);
+
+        LedgerUpdated?.Invoke();
     }
 
     public SessionLedgerSnapshot GetSnapshot()
@@ -132,9 +173,16 @@ public sealed class SessionLedgerService : IDisposable
 
     public bool ArchiveAndResetSession()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return false;
+
         bool archived = false;
+        string? jsonToSave = null;
+        string savePath;
+
         lock (_syncLock)
         {
+            savePath = _storagePath;
             if (_totalEvents > 0 || _rareMaterialsCollected > 0 || _activityCredits.Values.Any(static v => v != 0))
             {
                 DateTimeOffset endUtc = DateTimeOffset.UtcNow;
@@ -145,7 +193,11 @@ public sealed class SessionLedgerService : IDisposable
                     .Where(static kv => kv.Value > 0)
                     .OrderByDescending(static kv => kv.Value)
                     .Select(static kv => kv.Key)
-                    .FirstOrDefault() ?? (_activityEvents.OrderByDescending(static kv => kv.Value).Select(static kv => kv.Key).FirstOrDefault() ?? "general");
+                    .FirstOrDefault() ?? (_activityEvents
+                    .Where(static kv => kv.Value > 0)
+                    .OrderByDescending(static kv => kv.Value)
+                    .Select(static kv => kv.Key)
+                    .FirstOrDefault() ?? "general");
 
                 _history.Add(new SessionLedgerHistoryEntry
                 {
@@ -160,12 +212,15 @@ public sealed class SessionLedgerService : IDisposable
                 while (_history.Count > MaxHistorySessions)
                     _history.RemoveAt(0);
 
-                SaveHistoryLocked();
+                jsonToSave = SerializeHistoryLocked();
                 archived = true;
             }
 
             ResetCountersLocked();
         }
+
+        if (jsonToSave is not null)
+            SaveHistoryJson(savePath, jsonToSave);
 
         LedgerUpdated?.Invoke();
         return archived;
@@ -204,20 +259,38 @@ public sealed class SessionLedgerService : IDisposable
         var sb = new StringBuilder();
         sb.AppendLine("# HUDnopy Session Profitability Ledger");
         sb.AppendLine();
-        sb.AppendLine($"- **Session Net:** {snap.TotalNetCredits:N0} CR ({snap.TotalCreditsPerHour:N0} CR/h)");
-        sb.AppendLine($"- **Duration:** {snap.ElapsedMinutes:0.0} min · **Rare G4/G5 Materials:** {snap.RareMaterialsCollected}");
+        sb.AppendLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"- **Session Net:** {snap.TotalNetCredits:N0} CR ({snap.TotalCreditsPerHour:N0} CR/h)"));
+        sb.AppendLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"- **Duration:** {snap.ElapsedMinutes:0.0} min · **Rare G4/G5 Materials:** {snap.RareMaterialsCollected}"));
         if (snap.HistoricalAvgCreditsPerHour > 0)
-            sb.AppendLine($"- **Historical Avg:** {snap.HistoricalAvgCreditsPerHour:N0} CR/h ({(snap.DeltaVsAveragePercent >= 0 ? "+" : "")}{snap.DeltaVsAveragePercent:0.0}%)");
+        {
+            string deltaPart = snap.DeltaVsAveragePercent is double d
+                ? $" ({(d >= 0 ? "+" : "")}{d.ToString("0.0", CultureInfo.InvariantCulture)}%)"
+                : "";
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"- **Historical Avg:** {snap.HistoricalAvgCreditsPerHour:N0} CR/h{deltaPart}"));
+        }
         sb.AppendLine();
         sb.AppendLine("| Activity | Net CR | CR/h | Events |");
         sb.AppendLine("| --- | ---: | ---: | ---: |");
         foreach (var row in snap.Activities)
-            sb.AppendLine($"| {row.ActivityLabel} | {row.NetCredits:N0} | {row.CreditsPerHour:N0} | {row.EventCount} |");
+        {
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| {row.ActivityLabel} | {row.NetCredits:N0} | {row.CreditsPerHour:N0} | {row.EventCount} |"));
+        }
         return sb.ToString();
     }
 
     internal void RecordEvent(string eventType, JsonElement data, DateTimeOffset timestamp)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         bool updated = false;
         DateTimeOffset utc = timestamp.ToUniversalTime();
 
@@ -240,15 +313,52 @@ public sealed class SessionLedgerService : IDisposable
                         break;
                     }
 
+                case "EjectCargo":
+                    {
+                        string commodity = EliteFileWatcherService.NormalizeCommodityKey(
+                            JsonElementExtensions.GetStr(data, "Type") ??
+                            JsonElementExtensions.GetStr(data, "Type_Localised") ??
+                            "");
+                        int count = (int)Math.Max(1, JsonElementExtensions.GetLong(data, "Count") ?? 1);
+                        if (!string.IsNullOrEmpty(commodity) &&
+                            _refinedTonsByCommodity.TryGetValue(commodity, out int avail) &&
+                            avail > 0)
+                        {
+                            int next = avail - count;
+                            if (next > 0)
+                                _refinedTonsByCommodity[commodity] = next;
+                            else
+                                _refinedTonsByCommodity.Remove(commodity);
+                        }
+                        break;
+                    }
+
+                case "Died":
+                case "SelfDestruct":
+                    _refinedTonsByCommodity.Clear();
+                    break;
+
+                case "Resurrect":
+                    {
+                        _refinedTonsByCommodity.Clear();
+                        long rebuyCost = JsonElementExtensions.GetLong(data, "Cost") ?? 0;
+                        if (rebuyCost > 0)
+                        {
+                            AddActivityLocked("combat", -rebuyCost, utc);
+                            updated = true;
+                        }
+                        break;
+                    }
+
                 case "Bounty":
                     {
-                        long reward = JsonElementExtensions.GetInt(data, "TotalReward") ?? 0;
+                        long reward = JsonElementExtensions.GetLong(data, "TotalReward") ?? 0;
                         if (reward <= 0 &&
                             data.TryGetProperty("Rewards", out var rewards) &&
                             rewards.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var r in rewards.EnumerateArray())
-                                reward += JsonElementExtensions.GetInt(r, "Reward") ?? 0;
+                                reward += JsonElementExtensions.GetLong(r, "Reward") ?? 0;
                         }
                         if (reward > 0)
                         {
@@ -260,7 +370,7 @@ public sealed class SessionLedgerService : IDisposable
 
                 case "FactionKillBond":
                     {
-                        long reward = JsonElementExtensions.GetInt(data, "Reward") ?? 0;
+                        long reward = JsonElementExtensions.GetLong(data, "Reward") ?? 0;
                         if (reward > 0)
                         {
                             AddActivityLocked("combat", reward, utc);
@@ -272,7 +382,7 @@ public sealed class SessionLedgerService : IDisposable
                 case "RedeemVoucher":
                     {
                         string? vType = JsonElementExtensions.GetStr(data, "Type");
-                        long amount = JsonElementExtensions.GetInt(data, "Amount") ?? 0;
+                        long amount = JsonElementExtensions.GetLong(data, "Amount") ?? 0;
                         if (amount > 0)
                         {
                             if (string.Equals(vType, "trade", StringComparison.OrdinalIgnoreCase))
@@ -292,15 +402,15 @@ public sealed class SessionLedgerService : IDisposable
 
                 case "SellOrganicData":
                     {
-                        long earned = JsonElementExtensions.GetInt(data, "TotalEarnings") ?? 0;
+                        long earned = JsonElementExtensions.GetLong(data, "TotalEarnings") ?? 0;
                         if (earned <= 0 &&
                             data.TryGetProperty("BioData", out var bio) &&
                             bio.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var item in bio.EnumerateArray())
                             {
-                                earned += (JsonElementExtensions.GetInt(item, "Value") ?? 0) +
-                                          (JsonElementExtensions.GetInt(item, "Bonus") ?? 0);
+                                earned += (JsonElementExtensions.GetLong(item, "Value") ?? 0) +
+                                          (JsonElementExtensions.GetLong(item, "Bonus") ?? 0);
                             }
                         }
                         if (earned > 0)
@@ -314,9 +424,9 @@ public sealed class SessionLedgerService : IDisposable
                 case "SellExplorationData":
                 case "MultiSellExplorationData":
                     {
-                        long earned = JsonElementExtensions.GetInt(data, "TotalEarnings") ?? 0;
+                        long earned = JsonElementExtensions.GetLong(data, "TotalEarnings") ?? 0;
                         if (earned <= 0)
-                            earned = JsonElementExtensions.GetInt(data, "BaseValue") ?? 0;
+                            earned = JsonElementExtensions.GetLong(data, "BaseValue") ?? 0;
                         if (earned > 0)
                         {
                             AddActivityLocked("exploration", earned, utc);
@@ -327,8 +437,8 @@ public sealed class SessionLedgerService : IDisposable
 
                 case "MarketSell":
                     {
-                        long sale = JsonElementExtensions.GetInt(data, "TotalSale") ?? 0;
-                        long count = JsonElementExtensions.GetInt(data, "Count") ?? 0;
+                        long sale = JsonElementExtensions.GetLong(data, "TotalSale") ?? 0;
+                        long count = JsonElementExtensions.GetLong(data, "Count") ?? 0;
                         string commodity = EliteFileWatcherService.NormalizeCommodityKey(
                             JsonElementExtensions.GetStr(data, "Type") ??
                             JsonElementExtensions.GetStr(data, "Type_Localised") ??
@@ -359,7 +469,7 @@ public sealed class SessionLedgerService : IDisposable
 
                 case "MarketBuy":
                     {
-                        long cost = JsonElementExtensions.GetInt(data, "TotalCost") ?? 0;
+                        long cost = JsonElementExtensions.GetLong(data, "TotalCost") ?? 0;
                         if (cost > 0)
                         {
                             AddActivityLocked("trade", -cost, utc);
@@ -370,7 +480,7 @@ public sealed class SessionLedgerService : IDisposable
 
                 case "MissionCompleted":
                     {
-                        long reward = JsonElementExtensions.GetInt(data, "Reward") ?? 0;
+                        long reward = JsonElementExtensions.GetLong(data, "Reward") ?? 0;
                         if (reward > 0)
                         {
                             AddActivityLocked("missions", reward, utc);
@@ -381,7 +491,7 @@ public sealed class SessionLedgerService : IDisposable
 
                 case "ColonisationContribution":
                     {
-                        long reward = JsonElementExtensions.GetInt(data, "Reward") ?? 0;
+                        long reward = JsonElementExtensions.GetLong(data, "Reward") ?? 0;
                         AddActivityLocked("colonisation", reward, utc);
                         updated = true;
                         break;
@@ -392,11 +502,11 @@ public sealed class SessionLedgerService : IDisposable
                         string category = JsonElementExtensions.GetStr(data, "Category") ?? "";
                         string rawName = JsonElementExtensions.GetStr(data, "Name") ?? "";
                         string dispName = JsonElementExtensions.GetStr(data, "Name_Localised") ?? rawName;
-                        int count = (int)Math.Max(1, JsonElementExtensions.GetInt(data, "Count") ?? 1);
+                        int count = (int)Math.Max(1, JsonElementExtensions.GetLong(data, "Count") ?? 1);
                         int grade = 0;
                         if (MaterialMetadataCatalog.TryGetGrade(category, rawName, out int catGrade))
                             grade = catGrade;
-                        else if (JsonElementExtensions.GetInt(data, "Grade") is { } explicitGrade)
+                        else if (JsonElementExtensions.GetLong(data, "Grade") is { } explicitGrade)
                             grade = (int)explicitGrade;
 
                         if (grade >= 4)
@@ -419,7 +529,7 @@ public sealed class SessionLedgerService : IDisposable
                                 string type = JsonElementExtensions.GetStr(item, "Type") ?? "";
                                 string name = JsonElementExtensions.GetStr(item, "Name") ?? "";
                                 string disp = JsonElementExtensions.GetStr(item, "Name_Localised") ?? name;
-                                int count = (int)Math.Max(1, JsonElementExtensions.GetInt(item, "Count") ?? 1);
+                                int count = (int)Math.Max(1, JsonElementExtensions.GetLong(item, "Count") ?? 1);
                                 if (type.Equals("Data", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(disp))
                                 {
                                     TouchClockLocked(utc);
@@ -440,7 +550,7 @@ public sealed class SessionLedgerService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical || gameEvent.IsReplay)
             return;
 
         RecordEvent(gameEvent.EventType, gameEvent.Data, gameEvent.Timestamp);
@@ -487,22 +597,25 @@ public sealed class SessionLedgerService : IDisposable
 
     private void LoadFromDisk()
     {
+        lock (_syncLock)
+            LoadFromDiskLocked(_storagePath);
+    }
+
+    private void LoadFromDiskLocked(string path)
+    {
         try
         {
-            if (!File.Exists(_storagePath))
+            if (!File.Exists(path))
                 return;
 
-            string json = File.ReadAllText(_storagePath, Encoding.UTF8);
+            string json = File.ReadAllText(path, Encoding.UTF8);
             var list = JsonSerializer.Deserialize<List<SessionLedgerHistoryEntry>>(json, JsonOptions);
             if (list is null)
                 return;
 
-            lock (_syncLock)
-            {
-                _history.Clear();
-                foreach (var entry in list.TakeLast(MaxHistorySessions))
-                    _history.Add(entry);
-            }
+            _history.Clear();
+            foreach (var entry in list.Where(static e => e is not null).TakeLast(MaxHistorySessions))
+                _history.Add(entry);
         }
         catch (Exception ex)
         {
@@ -510,12 +623,15 @@ public sealed class SessionLedgerService : IDisposable
         }
     }
 
-    private void SaveHistoryLocked()
+    private string SerializeHistoryLocked() =>
+        JsonSerializer.Serialize(_history.TakeLast(MaxHistorySessions).ToList(), JsonOptions);
+
+    private void SaveHistoryJson(string path, string json)
     {
         try
         {
-            string json = JsonSerializer.Serialize(_history.TakeLast(MaxHistorySessions).ToList(), JsonOptions);
-            JournalEventHelpers.AtomicWriteUtf8File(_storagePath, json);
+            lock (_ioSync)
+                JournalEventHelpers.AtomicWriteUtf8File(path, json);
         }
         catch (Exception ex)
         {

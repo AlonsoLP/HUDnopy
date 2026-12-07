@@ -27,13 +27,15 @@ namespace HUDnopy.Services;
 /// </summary>
 public sealed class CommanderProfileService : IDisposable
 {
+    private const long MaxProfileFileBytes = 2L * 1024 * 1024;
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _watcher;
     private readonly IGameEventSource _eventHub;
     private readonly string _vaultRoot;
     private readonly string _registryPath;
-    private readonly object _sync = new();
-    private readonly object _registryWriteLock = new();
+    private readonly Lock _sync = new();
+    private readonly Lock _switchLock = new();
+    private readonly Lock _registryWriteLock = new();
 
     private readonly Dictionary<string, CommanderRegistryItemDto> _profiles = new(StringComparer.OrdinalIgnoreCase);
     private string _activeFid = "";
@@ -148,28 +150,28 @@ public sealed class CommanderProfileService : IDisposable
                 {
                     using var doc = JsonDocument.Parse(line);
                     var root = doc.RootElement;
-                    string evt = GetString(root, "event");
+                    string evt = JsonElementExtensions.GetStr(root, "event") ?? "";
 
                     if (string.Equals(evt, "Commander", StringComparison.Ordinal))
                     {
-                        string f = SanitizeFid(GetString(root, "FID"));
+                        string f = SanitizeFid(JsonElementExtensions.GetStr(root, "FID"));
                         if (!string.IsNullOrEmpty(f)) fid = f;
-                        string n = GetString(root, "Name");
+                        string n = JsonElementExtensions.GetStr(root, "Name") ?? "";
                         if (!string.IsNullOrEmpty(n)) commanderName = n;
                     }
                     else if (string.Equals(evt, "LoadGame", StringComparison.Ordinal))
                     {
-                        string f = SanitizeFid(GetString(root, "FID"));
+                        string f = SanitizeFid(JsonElementExtensions.GetStr(root, "FID"));
                         if (!string.IsNullOrEmpty(f)) fid = f;
-                        string c = GetString(root, "Commander");
+                        string c = JsonElementExtensions.GetStr(root, "Commander") ?? "";
                         if (!string.IsNullOrEmpty(c)) commanderName = c;
-                        string s = GetString(root, "Ship_Localised");
-                        if (string.IsNullOrEmpty(s)) s = GetString(root, "Ship");
+                        string s = JsonElementExtensions.GetStr(root, "Ship_Localised") ?? "";
+                        if (string.IsNullOrEmpty(s)) s = JsonElementExtensions.GetStr(root, "Ship") ?? "";
                         if (!string.IsNullOrEmpty(s)) ship = s;
                     }
                     else if (evt is "Location" or "FSDJump")
                     {
-                        string sys = GetString(root, "StarSystem");
+                        string sys = JsonElementExtensions.GetStr(root, "StarSystem") ?? "";
                         if (!string.IsNullOrEmpty(sys) && string.IsNullOrEmpty(starSystem))
                             starSystem = sys;
                     }
@@ -208,7 +210,14 @@ public sealed class CommanderProfileService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return CurrentSnapshot;
 
-        string folder = _configService.Current.JournalFolderPath;
+        string folder;
+        bool autoSwitch;
+        lock (ConfigService.StateSyncRoot)
+        {
+            folder = _configService.Current.JournalFolderPath;
+            autoSwitch = _configService.Current.AutoSwitchCommanderProfile;
+        }
+
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
             return CurrentSnapshot;
 
@@ -269,7 +278,7 @@ public sealed class CommanderProfileService : IDisposable
             }
 
             regDto = SnapshotRegistryLocked();
-            snap = BuildSnapshotLocked();
+            snap = BuildSnapshotLocked(autoSwitch);
             Volatile.Write(ref _currentSnapshot, snap);
         }
 
@@ -292,99 +301,101 @@ public sealed class CommanderProfileService : IDisposable
         if (string.IsNullOrEmpty(safeTarget))
             return (false, "Invalid Frontier FID.");
 
-        string oldFid;
+        string targetDir = GetCommanderDirectory(safeTarget);
         bool isInitialAdoption;
         CommanderRegistryDto regDto;
         MultiCommanderSnapshot snap;
-        string targetDir = GetCommanderDirectory(safeTarget);
 
-        bool shouldPersistAndPublishEarly = false;
-        lock (_sync)
+        lock (_switchLock)
         {
-            oldFid = _activeFid;
-            isInitialAdoption = string.IsNullOrEmpty(oldFid);
+            bool autoSwitch;
+            lock (ConfigService.StateSyncRoot)
+                autoSwitch = _configService.Current.AutoSwitchCommanderProfile;
 
-            if (!isInitialAdoption && string.Equals(oldFid, safeTarget, StringComparison.OrdinalIgnoreCase))
+            string oldFid;
+            bool shouldPersistAndPublishEarly = false;
+            lock (_sync)
             {
-                if (!_profiles.ContainsKey(safeTarget))
+                oldFid = _activeFid;
+                isInitialAdoption = string.IsNullOrEmpty(oldFid);
+
+                if (!isInitialAdoption && string.Equals(oldFid, safeTarget, StringComparison.OrdinalIgnoreCase))
                 {
-                    _profiles[safeTarget] = new CommanderRegistryItemDto { Fid = safeTarget, LastSeenUtc = DateTimeOffset.UtcNow };
-                    shouldPersistAndPublishEarly = true;
+                    if (!_profiles.ContainsKey(safeTarget))
+                    {
+                        _profiles[safeTarget] = new CommanderRegistryItemDto { Fid = safeTarget, LastSeenUtc = DateTimeOffset.UtcNow };
+                        shouldPersistAndPublishEarly = true;
+                    }
+                    regDto = shouldPersistAndPublishEarly ? SnapshotRegistryLocked() : new CommanderRegistryDto();
+                    snap = BuildSnapshotLocked(autoSwitch);
+                    Volatile.Write(ref _currentSnapshot, snap);
+                    if (!shouldPersistAndPublishEarly)
+                        return (true, $"Commander {safeTarget} is already active.");
                 }
-                regDto = shouldPersistAndPublishEarly ? SnapshotRegistryLocked() : new CommanderRegistryDto();
-                snap = BuildSnapshotLocked();
-                Volatile.Write(ref _currentSnapshot, snap);
-                if (!shouldPersistAndPublishEarly)
-                    return (true, $"Commander {safeTarget} is already active.");
-            }
-            else
-            {
-                regDto = new CommanderRegistryDto();
-                snap = MultiCommanderSnapshot.Empty;
+                else
+                {
+                    regDto = new CommanderRegistryDto();
+                    snap = MultiCommanderSnapshot.Empty;
+                }
             }
 
             if (shouldPersistAndPublishEarly)
             {
-                // Exit lock before saving/publishing missing active registry entry.
+                SaveRegistry(regDto);
+                PublishSnapshot(snap);
+                return (true, $"Commander {safeTarget} is already active.");
+            }
+
+            // Perform file I/O and config capture/apply outside _sync to avoid lock contention or lock-order inversion.
+            if (isInitialAdoption)
+            {
+                if (!File.Exists(Path.Combine(targetDir, "profile.json")))
+                {
+                    var currentPayload = CaptureConfigPayload();
+                    SaveProfilePayload(targetDir, currentPayload);
+                }
+                else
+                {
+                    var existingPayload = LoadProfilePayload(targetDir);
+                    ApplyConfigPayload(existingPayload);
+                }
             }
             else
             {
-                if (!_profiles.TryGetValue(safeTarget, out var regEntry))
+                var outgoingPayload = CaptureConfigPayload();
+                SaveProfilePayload(GetCommanderDirectory(oldFid), outgoingPayload);
+
+                var incomingPayload = LoadProfilePayload(targetDir);
+                ApplyConfigPayload(incomingPayload);
+            }
+
+            lock (ConfigService.StateSyncRoot)
+            {
+                _configService.Current.ActiveCommanderFid = safeTarget;
+                autoSwitch = _configService.Current.AutoSwitchCommanderProfile;
+            }
+
+            lock (_sync)
+            {
+                if (!_profiles.ContainsKey(safeTarget))
                 {
-                    regEntry = new CommanderRegistryItemDto
+                    _profiles[safeTarget] = new CommanderRegistryItemDto
                     {
                         Fid = safeTarget,
                         LastSeenUtc = DateTimeOffset.UtcNow
                     };
-                    _profiles[safeTarget] = regEntry;
-                }
-
-                if (isInitialAdoption)
-                {
-                    // First FID adoption: save existing AppConfig commander fields into target profile
-                    // non-destructively so initial users never lose their current setup.
-                    if (!File.Exists(Path.Combine(targetDir, "profile.json")))
-                    {
-                        var currentPayload = CaptureConfigPayload();
-                        SaveProfilePayload(targetDir, currentPayload);
-                    }
-                    else
-                    {
-                        var existingPayload = LoadProfilePayload(targetDir);
-                        ApplyConfigPayload(existingPayload);
-                    }
-                }
-                else
-                {
-                    // Switching CMDR A -> CMDR B: persist A first, then strictly isolate B.
-                    var outgoingPayload = CaptureConfigPayload();
-                    SaveProfilePayload(GetCommanderDirectory(oldFid), outgoingPayload);
-
-                    var incomingPayload = LoadProfilePayload(targetDir);
-                    ApplyConfigPayload(incomingPayload);
-                }
-
-                lock (ConfigService.StateSyncRoot)
-                {
-                    _configService.Current.ActiveCommanderFid = safeTarget;
                 }
 
                 _activeFid = safeTarget;
                 regDto = SnapshotRegistryLocked();
-                snap = BuildSnapshotLocked();
+                snap = BuildSnapshotLocked(autoSwitch);
                 Volatile.Write(ref _currentSnapshot, snap);
             }
-        }
 
-        if (shouldPersistAndPublishEarly)
-        {
+            _configService.Save();
             SaveRegistry(regDto);
-            PublishSnapshot(snap);
-            return (true, $"Commander {safeTarget} is already active.");
         }
 
-        _configService.Save();
-        SaveRegistry(regDto);
         PublishSnapshot(snap);
         PublishActiveCommanderChanged(safeTarget, targetDir, isInitialAdoption);
 
@@ -407,15 +418,19 @@ public sealed class CommanderProfileService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay || _watcher.IsReplayMode)
             return;
+
+        bool autoSwitch;
+        lock (ConfigService.StateSyncRoot)
+            autoSwitch = _configService.Current.AutoSwitchCommanderProfile;
 
         if (gameEvent.EventType is "Location" or "FSDJump")
         {
             if (gameEvent.IsHistorical)
                 return;
 
-            string arrivedSys = GetString(gameEvent.Data, "StarSystem");
+            string arrivedSys = JsonElementExtensions.GetStr(gameEvent.Data, "StarSystem") ?? "";
             if (string.IsNullOrWhiteSpace(arrivedSys) || arrivedSys == "---")
                 return;
 
@@ -432,7 +447,7 @@ public sealed class CommanderProfileService : IDisposable
                         activeEntry.LastSystem = arrivedSys;
                         activeEntry.LastSeenUtc = gameEvent.Timestamp == default ? DateTimeOffset.UtcNow : gameEvent.Timestamp;
                         sysRegDto = SnapshotRegistryLocked();
-                        sysSnap = BuildSnapshotLocked();
+                        sysSnap = BuildSnapshotLocked(autoSwitch);
                         Volatile.Write(ref _currentSnapshot, sysSnap);
                     }
                 }
@@ -449,16 +464,16 @@ public sealed class CommanderProfileService : IDisposable
         if (gameEvent.EventType is not ("Commander" or "LoadGame"))
             return;
 
-        string rawFid = GetString(gameEvent.Data, "FID");
+        string rawFid = JsonElementExtensions.GetStr(gameEvent.Data, "FID") ?? "";
         string safeFid = SanitizeFid(rawFid);
         if (string.IsNullOrEmpty(safeFid))
             return;
 
         string name = gameEvent.EventType == "Commander"
-            ? GetString(gameEvent.Data, "Name")
-            : GetString(gameEvent.Data, "Commander");
+            ? (JsonElementExtensions.GetStr(gameEvent.Data, "Name") ?? "")
+            : (JsonElementExtensions.GetStr(gameEvent.Data, "Commander") ?? "");
         string ship = gameEvent.EventType == "LoadGame"
-            ? (!string.IsNullOrEmpty(GetString(gameEvent.Data, "Ship_Localised")) ? GetString(gameEvent.Data, "Ship_Localised") : GetString(gameEvent.Data, "Ship"))
+            ? (JsonElementExtensions.GetStr(gameEvent.Data, "Ship_Localised") ?? JsonElementExtensions.GetStr(gameEvent.Data, "Ship") ?? "")
             : "";
 
         bool shouldSwitch = false;
@@ -490,11 +505,11 @@ public sealed class CommanderProfileService : IDisposable
             bool isLive = !gameEvent.IsHistorical;
             bool isDifferent = !string.Equals(_activeFid, safeFid, StringComparison.OrdinalIgnoreCase);
 
-            if (isDifferent && (string.IsNullOrEmpty(_activeFid) || (isLive && _configService.Current.AutoSwitchCommanderProfile)))
+            if (isDifferent && (string.IsNullOrEmpty(_activeFid) || (isLive && autoSwitch)))
                 shouldSwitch = true;
 
             regDto = SnapshotRegistryLocked();
-            snap = BuildSnapshotLocked();
+            snap = BuildSnapshotLocked(autoSwitch);
             Volatile.Write(ref _currentSnapshot, snap);
         }
 
@@ -562,21 +577,27 @@ public sealed class CommanderProfileService : IDisposable
         {
             var cfg = _configService.Current;
             cfg.MaterialWishlist = new Dictionary<string, int>(payload.MaterialWishlist ?? new(), StringComparer.OrdinalIgnoreCase);
-            cfg.EngineeringWishlistBlueprints = payload.EngineeringWishlistBlueprints?.ToList() ?? new();
-            cfg.SurfaceBookmarks = payload.SurfaceBookmarks?.ToList() ?? new();
+            cfg.EngineeringWishlistBlueprints = payload.EngineeringWishlistBlueprints?.Where(static x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new();
+            cfg.SurfaceBookmarks = payload.SurfaceBookmarks?.Where(static b => b is not null).ToList() ?? new();
             cfg.SystemNotes = new Dictionary<string, string>(payload.SystemNotes ?? new(), StringComparer.OrdinalIgnoreCase);
             cfg.ShipRoleCovasProfiles = payload.ShipRoleCovasProfiles is { Count: > 0 }
-                ? new Dictionary<string, ShipCovasProfile>(payload.ShipRoleCovasProfiles, StringComparer.OrdinalIgnoreCase)
+                ? payload.ShipRoleCovasProfiles
+                    .Where(static kv => kv.Value is not null)
+                    .ToDictionary(static kv => kv.Key, static kv => kv.Value, StringComparer.OrdinalIgnoreCase)
                 : ShipCovasProfile.CreateDefaultRoleProfiles();
-            cfg.ShipSpecificCovasProfiles = new Dictionary<string, ShipCovasProfile>(payload.ShipSpecificCovasProfiles ?? new(), StringComparer.OrdinalIgnoreCase);
-            cfg.AiCommanderMemory = payload.AiCommanderMemory?.ToList() ?? new();
+            cfg.ShipSpecificCovasProfiles = payload.ShipSpecificCovasProfiles is { Count: > 0 }
+                ? payload.ShipSpecificCovasProfiles
+                    .Where(static kv => kv.Value is not null)
+                    .ToDictionary(static kv => kv.Key, static kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, ShipCovasProfile>(StringComparer.OrdinalIgnoreCase);
+            cfg.AiCommanderMemory = payload.AiCommanderMemory?.Where(static m => !string.IsNullOrWhiteSpace(m)).ToList() ?? new();
             cfg.EliteBgsWatchedFactions = payload.EliteBgsWatchedFactions ?? "";
             cfg.EdsmCommanderName = payload.EdsmCommanderName ?? "";
             cfg.InaraCommanderName = payload.InaraCommanderName ?? "";
         }
     }
 
-    private MultiCommanderSnapshot BuildSnapshotLocked()
+    private MultiCommanderSnapshot BuildSnapshotLocked(bool autoSwitch)
     {
         var list = _profiles.Values
             .OrderByDescending(static p => p.LastSeenUtc)
@@ -592,7 +613,6 @@ public sealed class CommanderProfileService : IDisposable
             .ToList();
 
         string activeName = list.FirstOrDefault(p => p.IsActive)?.CommanderName ?? "";
-        bool autoSwitch = _configService.Current.AutoSwitchCommanderProfile;
         string summary = list.Count == 0
             ? "No commander FID profiles discovered yet."
             : string.Create(
@@ -624,9 +644,17 @@ public sealed class CommanderProfileService : IDisposable
 
     private void LoadRegistry()
     {
+        string cfgActiveFid;
+        bool autoSwitch;
+        lock (ConfigService.StateSyncRoot)
+        {
+            cfgActiveFid = _configService.Current.ActiveCommanderFid;
+            autoSwitch = _configService.Current.AutoSwitchCommanderProfile;
+        }
+
         try
         {
-            if (File.Exists(_registryPath))
+            if (File.Exists(_registryPath) && new FileInfo(_registryPath).Length <= MaxProfileFileBytes)
             {
                 string json = File.ReadAllText(_registryPath, Encoding.UTF8);
                 var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.CommanderRegistryDto);
@@ -634,7 +662,7 @@ public sealed class CommanderProfileService : IDisposable
                 {
                     lock (_sync)
                     {
-                        _activeFid = SanitizeFid(string.IsNullOrWhiteSpace(_configService.Current.ActiveCommanderFid) ? dto.ActiveFid : _configService.Current.ActiveCommanderFid);
+                        _activeFid = SanitizeFid(string.IsNullOrWhiteSpace(cfgActiveFid) ? dto.ActiveFid : cfgActiveFid);
                         _profiles.Clear();
                         if (dto.Profiles is not null)
                         {
@@ -649,7 +677,7 @@ public sealed class CommanderProfileService : IDisposable
                             }
                         }
 
-                        var snap = BuildSnapshotLocked();
+                        var snap = BuildSnapshotLocked(autoSwitch);
                         Volatile.Write(ref _currentSnapshot, snap);
                     }
                     return;
@@ -663,8 +691,8 @@ public sealed class CommanderProfileService : IDisposable
 
         lock (_sync)
         {
-            _activeFid = SanitizeFid(_configService.Current.ActiveCommanderFid);
-            var snap = BuildSnapshotLocked();
+            _activeFid = SanitizeFid(cfgActiveFid);
+            var snap = BuildSnapshotLocked(autoSwitch);
             Volatile.Write(ref _currentSnapshot, snap);
         }
     }
@@ -673,25 +701,15 @@ public sealed class CommanderProfileService : IDisposable
     {
         lock (_registryWriteLock)
         {
-            string tmp = $"{_registryPath}.{Guid.NewGuid():N}.tmp";
             try
             {
-                Directory.CreateDirectory(_vaultRoot);
-                File.WriteAllText(tmp, JsonSerializer.Serialize(dto, CoreJsonContext.Default.CommanderRegistryDto), Encoding.UTF8);
-                File.Move(tmp, _registryPath, overwrite: true);
+                JournalEventHelpers.AtomicWriteUtf8File(
+                    _registryPath,
+                    JsonSerializer.Serialize(dto, CoreJsonContext.Default.CommanderRegistryDto));
             }
             catch (Exception ex)
             {
                 AppDiagnosticsLogger.Warn("CommanderProfileService", $"Failed to save registry: {ex.Message}");
-            }
-            finally
-            {
-                try
-                {
-                    if (File.Exists(tmp))
-                        File.Delete(tmp);
-                }
-                catch { }
             }
         }
     }
@@ -701,7 +719,7 @@ public sealed class CommanderProfileService : IDisposable
         string path = Path.Combine(commanderDir, "profile.json");
         try
         {
-            if (File.Exists(path))
+            if (File.Exists(path) && new FileInfo(path).Length <= MaxProfileFileBytes)
             {
                 string json = File.ReadAllText(path, Encoding.UTF8);
                 var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.CommanderProfilePayloadDto);
@@ -720,25 +738,15 @@ public sealed class CommanderProfileService : IDisposable
     private static void SaveProfilePayload(string commanderDir, CommanderProfilePayloadDto payload)
     {
         string path = Path.Combine(commanderDir, "profile.json");
-        string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            Directory.CreateDirectory(commanderDir);
-            File.WriteAllText(tmp, JsonSerializer.Serialize(payload, CoreJsonContext.Default.CommanderProfilePayloadDto), Encoding.UTF8);
-            File.Move(tmp, path, overwrite: true);
+            JournalEventHelpers.AtomicWriteUtf8File(
+                path,
+                JsonSerializer.Serialize(payload, CoreJsonContext.Default.CommanderProfilePayloadDto));
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("CommanderProfileService", $"Failed to save commander profile: {ex.Message}");
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tmp))
-                    File.Delete(tmp);
-            }
-            catch { }
         }
     }
 
@@ -752,15 +760,6 @@ public sealed class CommanderProfileService : IDisposable
             return Path.Combine(cfgDir, "Commanders");
 
         return HttpClientHeaderDefaults.GetLocalDataPath("Commanders");
-    }
-
-    private static string GetString(JsonElement data, string propName)
-    {
-        if (data.ValueKind == JsonValueKind.Object &&
-            data.TryGetProperty(propName, out var el) &&
-            el.ValueKind == JsonValueKind.String)
-            return el.GetString() ?? "";
-        return "";
     }
 
     private void PublishSnapshot(MultiCommanderSnapshot snap)

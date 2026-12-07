@@ -12,11 +12,7 @@ import { state, SECTION_ICONS } from './state.js';
 export function formatNumber(n) {
   const num = Number(n);
   if (!Number.isFinite(num)) return '0';
-  try {
-    return num.toLocaleString(state.sectionLanguage || undefined);
-  } catch {
-    return String(num);
-  }
+  return formatCount(num);
 }
 
 export function formatText(template, ...args) {
@@ -155,6 +151,7 @@ export function switchTab(tabId, btn) {
 export function updateSectionTabs() {
   const activeTab = document.querySelector('.tab-view.active');
   const sectionTabs = document.getElementById('sectionTabs');
+  if (!sectionTabs) return;
   sectionTabs.replaceChildren();
   const sections = activeTab ? [...activeTab.querySelectorAll('.module-section')] : [];
   sectionTabs.classList.toggle('section-tabs-empty', sections.length <= 1);
@@ -173,8 +170,8 @@ export function updateSectionTabs() {
     section.classList.toggle('active', isSelected);
     const key = section.dataset.sectionKey;
     if (key && state.sectionLanguage && !Object.prototype.hasOwnProperty.call(state.sectionTranslations, key))
-      console.error(`Falta la traducción de la sección: ${key}`);
-    const label = state.sectionTranslations[key] || section.dataset.sectionLabel || section.dataset.sectionTitle || `Sección ${index + 1}`;
+      console.error(`Missing section translation: ${key}`);
+    const label = state.sectionTranslations[key] || section.dataset.sectionLabel || section.dataset.sectionTitle || `Section ${index + 1}`;
     if (isSelected) activeLabel.textContent = label;
 
     const button = document.createElement('button');
@@ -183,10 +180,10 @@ export function updateSectionTabs() {
     button.textContent = (key && SECTION_ICONS[key]) ? SECTION_ICONS[key] : String(index + 1);
     button.title = label;
     button.setAttribute('aria-label', label);
-    if ((key && state.sectionTranslations[key]) || section.dataset.sectionLabel) button.lang = state.sectionLanguage;
+    if (state.sectionLanguage && ((key && state.sectionTranslations[key]) || section.dataset.sectionLabel)) button.lang = state.sectionLanguage;
     button.classList.toggle('active', isSelected);
     button.addEventListener('click', () => {
-      state.activeSectionByTab.set(activeTab.id, section.dataset.sectionTitle);
+      if (activeTab) state.activeSectionByTab.set(activeTab.id, section.dataset.sectionTitle);
       sections.forEach(item => item.classList.toggle('active', item === section));
       sectionTabs.querySelectorAll('button').forEach(item => item.classList.toggle('active', item === button));
       activeLabel.textContent = label;
@@ -198,6 +195,7 @@ export function updateSectionTabs() {
 
 export function showToast(msg) {
   const t = document.getElementById('toast');
+  if (!t) return;
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(state.toastTimer);
@@ -206,6 +204,7 @@ export function showToast(msg) {
 
 export function renderTableRows(tableBodyId, items, columns, emptyText) {
   const body = document.getElementById(tableBodyId);
+  if (!body) return;
   body.replaceChildren();
   if (!items.length) {
     const row = document.createElement('tr');
@@ -245,6 +244,7 @@ export const marketCategoryKey = item => filterCategoryKey(item.Category?.trim()
 
 export function updateFilterCategories(id, entries) {
   const select = document.getElementById(id);
+  if (!select) return;
   const selected = select.value;
   const oldLabel = select.selectedOptions[0]?.textContent;
   const categories = new Map();
@@ -387,7 +387,7 @@ export function parseCsvRow(line) {
 }
 
 
-export function sanitizeWebInput(raw, mode) {
+function sanitizeWebInput(raw, mode) {
   if (!raw) return '';
   if (mode === 'int') return raw.replace(/[^0-9]/g, '');
   let out = '';

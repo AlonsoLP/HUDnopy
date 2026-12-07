@@ -9,29 +9,16 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.IO;
-using System.IO.Compression;
+using System.Globalization;
 using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Net.WebSockets;
-using System.Security.Cryptography.X509Certificates;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
+using Microsoft.AspNetCore.Http.Features;
 using HUDnopy.Models;
-using HUDnopy.Localization;
 using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Services;
@@ -172,6 +159,8 @@ public partial class WebServerService
                     {
                         try { await Task.WhenAll(tasks); } catch { }
                     }
+                    if (context.RequestAborted.IsCancellationRequested)
+                        return;
 
                     int failedCount = tasks.Count(static t => t.IsFaulted);
                     SetStatusBarMessage(
@@ -210,7 +199,8 @@ public partial class WebServerService
                 var (localFields, allSources) = UnifiedDataMerger.BuildRouteSystemLocalFields(
                     systemName,
                     _fileWatcher.State,
-                    _configService.Current);
+                    _configService.Current,
+                    spanshRoute: Volatile.Read(ref _activeSpanshRoute));
 
                 var spanshTask = _spanshSystemDataService.LookupRouteSystemSpanshAsync(systemName, context.RequestAborted);
                 var edsmTask = _communitySync is not null
@@ -218,7 +208,7 @@ public partial class WebServerService
                     : Task.FromResult<RouteSystemEdsmSummary?>(null);
 
                 await Task.WhenAll(spanshTask, edsmTask);
-                var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(await spanshTask, await edsmTask);
+                var (remoteFields, remoteSources) = UnifiedDataMerger.MergeRouteSystemRemoteFields(spanshTask.Result, edsmTask.Result);
 
                 foreach (var src in remoteSources)
                 {
@@ -353,18 +343,20 @@ public partial class WebServerService
                 List<SurfaceBookmarkItem> bookmarksSnapshot;
                 if (action.Equals("delete", StringComparison.OrdinalIgnoreCase))
                 {
+                    int removedCount;
                     lock (ConfigService.StateSyncRoot)
                     {
                         _configService.Current.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
-                        _configService.Current.SurfaceBookmarks.RemoveAll(b => string.Equals(b.Label, label, StringComparison.OrdinalIgnoreCase));
+                        removedCount = _configService.Current.SurfaceBookmarks.RemoveAll(b => string.Equals(b.Label, label, StringComparison.OrdinalIgnoreCase));
                         bookmarksSnapshot = _configService.Current.SurfaceBookmarks.ToList();
                     }
-                    _configService.Save();
+                    if (removedCount > 0)
+                        _configService.Save();
                     await WriteJsonAsync(context, new { success = true, bookmarks = bookmarksSnapshot }, camelCase: true);
                     return;
                 }
 
-                if (!st.HasLatLong)
+                if (!st.HasLatLong || !double.IsFinite(st.Latitude) || !double.IsFinite(st.Longitude))
                 {
                     await WriteJsonAsync(context, new { success = false, message = "No active planetary coordinates." });
                     return;
@@ -382,7 +374,7 @@ public partial class WebServerService
                         Label = string.IsNullOrWhiteSpace(label) ? fallbackLabel : label,
                         Latitude = Math.Round(st.Latitude, 4),
                         Longitude = Math.Round(st.Longitude, 4),
-                        CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+                        CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
                     });
                     bookmarksSnapshot = _configService.Current.SurfaceBookmarks.ToList();
                 }
@@ -410,25 +402,41 @@ public partial class WebServerService
                     await WriteJsonAsync(context, new { success = false, message = "Current system is not procedural.", candidates = Array.Empty<object>() }, camelCase: true);
                     return;
                 }
-                var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, st);
-                var (pre, _) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
-                var toCheck = pre.Where(static c => !c.IsCurrent && !c.VisitedLocally).Select(static c => c.SystemName).Take(5).ToArray();
-                var extKnown = await BoxelSurveyService.CheckKnownSystemsSpanshAsync(toCheck, _spanshSystemDataService, context.RequestAborted);
-                var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12, extKnown);
-                await WriteJsonAsync(context, new
+                if (Interlocked.CompareExchange(ref _boxelCheckBusy, 1, 0) != 0)
                 {
-                    success = true,
-                    nextCandidate = next,
-                    candidates = candidates.Select(static c => new
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, message = "Boxel check already in progress.", candidates = Array.Empty<object>() }, camelCase: true);
+                    return;
+                }
+                try
+                {
+                    string journalFolder = _configService.Current.JournalFolderPath;
+                    var visited = await Task.Run(
+                        () => BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, info.BoxelPrefix, st),
+                        context.RequestAborted).ConfigureAwait(false);
+                    var (pre, _) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+                    var toCheck = pre.Where(static c => !c.IsCurrent && !c.VisitedLocally).Select(static c => c.SystemName).Take(5).ToArray();
+                    var extKnown = await BoxelSurveyService.CheckKnownSystemsSpanshAsync(toCheck, _spanshSystemDataService, context.RequestAborted);
+                    var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12, extKnown);
+                    await WriteJsonAsync(context, new
                     {
-                        systemName = c.SystemName,
-                        index = c.Index,
-                        isCurrent = c.IsCurrent,
-                        visitedLocally = c.VisitedLocally,
-                        knownExternally = c.KnownExternally,
-                        statusBadge = c.StatusBadge
-                    }).ToArray()
-                }, camelCase: true);
+                        success = true,
+                        nextCandidate = next,
+                        candidates = candidates.Select(static c => new
+                        {
+                            systemName = c.SystemName,
+                            index = c.Index,
+                            isCurrent = c.IsCurrent,
+                            visitedLocally = c.VisitedLocally,
+                            knownExternally = c.KnownExternally,
+                            statusBadge = c.StatusBadge
+                        }).ToArray()
+                    }, camelCase: true);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _boxelCheckBusy, 0);
+                }
             });
 
             app.MapGet("/api/surface/tactical-sites", async (HttpContext context) =>
@@ -523,8 +531,14 @@ public partial class WebServerService
                     return;
                 }
 
+                var bodyFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+                if (bodyFeature is { IsReadOnly: false })
+                    bodyFeature.MaxRequestBodySize = 2 * 1024 * 1024;
+
                 using var doc = await TryReadJsonBodyAsync(context);
                 string text = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "text") ?? "") : "";
+                if (text.Length > 1_500_000)
+                    text = text[..1_500_000];
                 string source = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "sourceName") ?? "Web Clipboard") : "Web Clipboard";
                 var (ok, msg, snap) = RouteFeeder.ImportRouteText(text, source);
                 await WriteJsonAsync(context, new { ok, message = msg, routeFeeder = snap }, camelCase: true);

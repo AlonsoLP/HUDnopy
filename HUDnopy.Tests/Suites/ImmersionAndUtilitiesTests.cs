@@ -105,6 +105,16 @@ internal static partial class Program
                     "Duplicate timestamp/system screenshot must receive unique _2 suffix.");
             }
 
+            // Verify ScreenshotManager does NOT inject bogus (0,0) when HasLatLong is false
+            watcher.ApplyCapiEnrichment(s => { s.RawFlags = 0; s.Latitude = 0; s.Longitude = 0; s.CurrentSystem = "Colonia"; });
+            await File.WriteAllBytesAsync(bmpPath, new byte[2048]);
+            using (var noCoordShotDoc = JsonDocument.Parse("""{"Filename":"Screenshot_0001.bmp","System":"Colonia"}"""))
+            {
+                var noCoordRes = await shots.ProcessScreenshotEventAsync(noCoordShotDoc.RootElement, new DateTimeOffset(2026, 12, 6, 12, 16, 0, TimeSpan.Zero));
+                Assert(noCoordRes.Processed && noCoordRes.Item is not null && !noCoordRes.Item.Latitude.HasValue && !noCoordRes.Item.Longitude.HasValue,
+                    "ScreenshotManager must omit coordinates when HasLatLong is false rather than stamping (0,0).");
+            }
+
             using (var travDoc = JsonDocument.Parse("""{"Filename":"..\\secret.bmp"}"""))
             {
                 var travRes = await shots.ProcessScreenshotEventAsync(travDoc.RootElement, DateTimeOffset.UtcNow);
@@ -132,6 +142,26 @@ internal static partial class Program
             Assert(reloadedLogbook.GetEntries().Count == 1, "Logbook entries must persist atomically to disk.");
             Assert(reloadedLogbook.DeleteEntry(lbEntry.Id) && reloadedLogbook.GetEntries().Count == 0,
                 "DeleteEntry must remove persisted entry cleanly.");
+
+            // Multi-CMDR FID filtering before maxFiles cap in CommanderLogbookService ("session" takes 1 file)
+            string olderCmdrALog = Path.Combine(journalDir, "Journal.2026-12-01T000000.01.log");
+            string newerCmdrBLog = Path.Combine(journalDir, "Journal.2026-12-07T000000.01.log");
+            await File.WriteAllTextAsync(olderCmdrALog,
+                """{"timestamp":"2026-12-01T00:00:00Z","event":"LoadGame","Commander":"CmdrOne","FID":"F9990001"}""" + "\n" +
+                """{"timestamp":"2026-12-01T00:01:00Z","event":"FSDJump","StarSystem":"LogbookAlphaSys","JumpDist":15.0}""" + "\n" +
+                """{"timestamp":"2026-12-01T00:02:00Z","event":"Scan","BodyName":"LogbookAlphaSys 1","PlanetClass":"Earthlike body","WasDiscovered":false}""" + "\n");
+            await File.WriteAllTextAsync(newerCmdrBLog,
+                """{"timestamp":"2026-12-07T00:00:00Z","event":"LoadGame","Commander":"CmdrTwo","FID":"F9990002"}""" + "\n" +
+                """{"timestamp":"2026-12-07T00:01:00Z","event":"FSDJump","StarSystem":"LogbookBetaSys","JumpDist":20.0}""" + "\n" +
+                """{"timestamp":"2026-12-07T00:02:00Z","event":"Scan","BodyName":"LogbookBetaSys 1","PlanetClass":"Earthlike body","WasDiscovered":false}""" + "\n");
+            File.SetLastWriteTimeUtc(olderCmdrALog, DateTime.UtcNow.AddMinutes(-5));
+            File.SetLastWriteTimeUtc(newerCmdrBLog, DateTime.UtcNow);
+            watcher.ApplyCapiEnrichment(s => s.CommanderFid = "F9990001");
+            var (fidLbOk, fidLbEntry, _) = await logbook.GenerateEntryAsync("session", useAiNarrative: false);
+            Assert(fidLbOk && fidLbEntry is not null &&
+                   fidLbEntry.Markdown.Contains("LogbookAlphaSys 1", StringComparison.Ordinal) &&
+                   !fidLbEntry.Markdown.Contains("LogbookBetaSys", StringComparison.Ordinal),
+                "CommanderLogbookService must filter files by active FID before applying session maxFiles cap.");
 
             // 3. ShipCovasProfileResolver + AiPromptBuilder + AlertSpeechService Piper fallback
             cfg.Current.EnableShipCovasProfiles = true;
@@ -554,9 +584,12 @@ internal static partial class Program
             Assert(DeclarativePluginService.IsSafeExternalWebhookUrl("https://hooks.example.org/hook") &&
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("http://hooks.example.org/hook") &&
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("https://127.0.0.1/hook") &&
+                   !DeclarativePluginService.IsSafeExternalWebhookUrl("https://[::ffff:127.0.0.1]/hook") &&
+                   !DeclarativePluginService.IsSafeExternalWebhookUrl("https://100.64.1.1/hook") &&
+                   !DeclarativePluginService.IsSafeExternalWebhookUrl("https://user:pass@hooks.example.org/hook") &&
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("https://localhost/hook") &&
                    !DeclarativePluginService.IsSafeExternalWebhookUrl("https://192.168.1.5/hook"),
-                "SSRF webhook validator must enforce HTTPS and reject loopback/private hosts.");
+                "SSRF webhook validator must enforce HTTPS, reject userinfo, and reject loopback/CGNAT/IPv4-mapped/private hosts.");
 
             string samplePath = plugins.CreateSamplePlugin();
             Assert(File.Exists(samplePath) &&
@@ -602,6 +635,16 @@ internal static partial class Program
             Assert(hitUrl.Contains("hooks.example.org", StringComparison.Ordinal) &&
                    alerts.Alerts.Any(static a => a.AlertId == "plugin-alert"),
                 "Enabled plugin rule must raise plugin-alert and invoke allowed HTTPS webhook on live event.");
+
+            int pluginCallsBeforeReplay = externalUploadCalls;
+            int pluginAlertsBeforeReplay = alerts.Alerts.Count(static a => a.AlertId == "plugin-alert");
+            using (var sdReplayDoc = JsonDocument.Parse("""{"timestamp":"2026-12-06T12:20:05Z","event":"Shutdown"}"""))
+            {
+                hub.Publish(new GameJournalEvent("Shutdown", DateTimeOffset.UtcNow, sdReplayDoc.RootElement.Clone(), IsHistorical: false, IsReplay: true));
+            }
+            Assert(Volatile.Read(ref externalUploadCalls) == pluginCallsBeforeReplay &&
+                   alerts.Alerts.Count(static a => a.AlertId == "plugin-alert") == pluginAlertsBeforeReplay,
+                "DeclarativePluginService must ignore IsReplay events (no alerts or webhooks).");
 
             // 3. FlightRecorderService: record Journal frames -> compressed .hudrec.gz -> replay at 5x with 0 EDDN calls!
             using var recorder = new FlightRecorderService(watcher, hub, recDir);
@@ -1203,13 +1246,31 @@ internal static partial class Program
             Assert(checklist.Current.Items.First(i => i.Id == "limpets_ok").AutoPassed,
                 "Adding 64 limpets must auto-pass limpets_ok checklist row.");
 
-            // Custom item persistence & keyword check
+            // Custom item persistence & deterministic custom ID + TinyHardpoint exclusion + rebuy_ok :0.0 format
             Assert(checklist.AddCustomItem("Check SRV Fuel"), "AddCustomItem failed.");
+            string customId1 = checklist.Current.Items.First(i => i.Label == "Check SRV Fuel").Id;
+            checklist.ToggleItem(customId1);
             using (var reloadedChecklist = new FlightChecklistService(watcher, hub, checklistDir))
             {
-                Assert(reloadedChecklist.Current.Items.Any(i => i.Label == "Check SRV Fuel"),
-                    "Custom checklist item must persist across service restarts.");
+                var reloadedCustom = reloadedChecklist.Current.Items.FirstOrDefault(i => i.Label == "Check SRV Fuel");
+                Assert(reloadedCustom is not null &&
+                       reloadedCustom.Id == customId1 &&
+                       reloadedCustom.ManualChecked,
+                    $"Custom checklist item must keep deterministic FNV-1a ID across instances (id1={customId1}, id2={reloadedCustom?.Id}).");
             }
+
+            checklist.SelectProfile("combat");
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.Credits = 2_500_000;
+                s.ShipRebuyCost = 1_000_000;
+                s.ShipModules.Clear();
+                s.ShipModules.Add(new ShipModuleItem { Slot = "TinyHardpoint1", Item = "hpt_heatsinklauncher_tiny" });
+            });
+            var combatWep = checklist.Current.Items.First(i => i.Id == "weapons_ok");
+            var combatRebuy = checklist.Current.Items.First(i => i.Id == "rebuy_ok");
+            Assert(!combatWep.AutoPassed && combatRebuy.StatusDetail == "2.5x coverage",
+                $"TinyHardpoint utilities must not pass weapons_ok and rebuy_ok must format 2.5x cleanly (wep={combatWep.AutoPassed}, rebuy='{combatRebuy.StatusDetail}').");
 
             // Zero-LLM checklist voice commands
             using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
@@ -1366,6 +1427,12 @@ internal static partial class Program
             var savedHotas = vault.SaveCurrentAsProfile("HOTAS Desk", "Primary X56 layout");
             Assert(savedHotas.Success && savedHotas.Profile is not null && vault.Current.Profiles.Count == 1,
                 $"Failed to save named .binds profile: {savedHotas.Message}");
+            string origCreatedUtc = savedHotas.Profile!.CreatedUtc;
+            await Task.Delay(1050);
+            var updatedHotas = vault.SaveCurrentAsProfile("HOTAS Desk", "Updated description");
+            Assert(updatedHotas.Success && updatedHotas.Profile is not null &&
+                   updatedHotas.Profile.CreatedUtc == origCreatedUtc,
+                $"SaveCurrentAsProfile must preserve CreatedUtc across profile updates (expected '{origCreatedUtc}', got '{updatedHotas.Profile?.CreatedUtc}').");
 
             // Simulate user switching binds cleanly and verify ApplyProfile restores HOTAS + creates pre-switch backup
             string modifiedXml = hotasXml.Replace("MyHotas", "ModifiedXbox", StringComparison.Ordinal);
@@ -1388,6 +1455,7 @@ internal static partial class Program
             var epicTarget = vault.ResolveLaunchTarget("epic");
             var goodCustom = vault.ResolveLaunchTarget("custom", customExe);
             var badUnc = vault.ResolveLaunchTarget("custom", @"\\evil-share\EDLaunch.exe");
+            var badForwardUnc = vault.ResolveLaunchTarget("custom", "//evil-share/EDLaunch.exe");
             var badExt = vault.ResolveLaunchTarget("custom", cfgPath);
             cfg.Current.GameLaunchMode = "custom";
             cfg.Current.CustomGameLauncherPath = customExe;
@@ -1395,7 +1463,7 @@ internal static partial class Program
             Assert(steamTarget.Valid && steamTarget.Target.Contains("359320", StringComparison.Ordinal) &&
                    epicTarget.Valid && epicTarget.IsUri &&
                    goodCustom.Valid && !goodCustom.IsUri &&
-                   !badUnc.Valid && !badExt.Valid &&
+                   !badUnc.Valid && !badForwardUnc.Valid && !badExt.Valid &&
                    dryLaunch.Success && bindings.ActivePresetName == "MyHotas",
                 "Launcher validation or pre-launch profile switch failed.");
 

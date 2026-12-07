@@ -121,7 +121,7 @@ public static class EngineeringShoppingPlannerService
         var neededQueries = neededTraderTypes.Where(t => missingByTraderCat.ContainsKey(t.Item1)).ToList();
         if (neededQueries.Count > 0)
         {
-            if (!spansh.IsEnabled || string.IsNullOrWhiteSpace(state.CurrentSystem))
+            if (!spansh.IsEnabled || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
             {
                 spanshSkip = !spansh.IsEnabled
                     ? "Spansh is disabled — skipped Material Trader station lookups (engineers routed offline)."
@@ -162,12 +162,12 @@ public static class EngineeringShoppingPlannerService
             }
         }
 
-        // Add Engineer stops cleanly from offline Bubble catalog
-        var seenEngineers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Add Engineer stops cleanly from offline Bubble catalog (preserve distinct blueprints per shared engineer)
+        var seenEngineerBlueprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string id in bpIds)
         {
             var bp = EngineeringWishlistService.Catalog.FirstOrDefault(b => string.Equals(b.Id, id, StringComparison.OrdinalIgnoreCase));
-            if (bp is null || string.IsNullOrWhiteSpace(bp.EngineerId) || !seenEngineers.Add(bp.EngineerId))
+            if (bp is null || string.IsNullOrWhiteSpace(bp.EngineerId) || !seenEngineerBlueprints.Add($"{bp.EngineerId}|{bp.Id}"))
                 continue;
             var eng = EngineeringWishlistService.EngineerLocations.FirstOrDefault(e => string.Equals(e.Id, bp.EngineerId, StringComparison.OrdinalIgnoreCase));
             if (eng is not null)
@@ -184,7 +184,15 @@ public static class EngineeringShoppingPlannerService
             if (existingIdx >= 0)
             {
                 var ex = deduped[existingIdx];
-                deduped[existingIdx] = (ex.Role, ex.SystemName, ex.Base, $"{ex.Details}; {stop.Details}", ex.X ?? stop.X, ex.Y ?? stop.Y, ex.Z ?? stop.Z);
+                string extra = stop.Details;
+                if (string.Equals(stop.Role, "Engineer", StringComparison.Ordinal) &&
+                    string.Equals(ex.Role, "Engineer", StringComparison.Ordinal))
+                {
+                    int sep = extra.IndexOf(" · ", StringComparison.Ordinal);
+                    if (sep > 0 && ex.Details.StartsWith(extra[..sep], StringComparison.OrdinalIgnoreCase))
+                        extra = extra[(sep + 3)..];
+                }
+                deduped[existingIdx] = (ex.Role, ex.SystemName, ex.Base, $"{ex.Details}; {extra}", ex.X ?? stop.X, ex.Y ?? stop.Y, ex.Z ?? stop.Z);
             }
             else
             {
@@ -198,26 +206,31 @@ public static class EngineeringShoppingPlannerService
             return new ShoppingTripPlan(false, msg, [], [], 0, largePad, odysseyWarn, spanshSkip);
         }
 
-        double[] startPos = state.StarPos is { Length: 3 } ? state.StarPos : [0.0, 0.0, 0.0];
+        bool hasCur = HasFiniteStarPos(state.StarPos);
+        double[] startPos = hasCur ? state.StarPos! : [0.0, 0.0, 0.0];
         var ordered = OptimizeStopOrder(startPos, deduped);
 
         var finalStops = new List<ShoppingTripStop>(ordered.Count);
         var waypoints = new List<SpanshRouteWaypoint>(ordered.Count);
         double totalLy = 0;
         double curX = startPos[0], curY = startPos[1], curZ = startPos[2];
-        bool hasCur = state.StarPos is { Length: 3 };
 
         for (int i = 0; i < ordered.Count; i++)
         {
             var s = ordered[i];
             double legLy = 0;
-            if (hasCur && s.X is double sx && s.Y is double sy && s.Z is double sz)
+            if (hasCur &&
+                s.X is double sx && double.IsFinite(sx) &&
+                s.Y is double sy && double.IsFinite(sy) &&
+                s.Z is double sz && double.IsFinite(sz))
             {
                 legLy = Math.Round(Distance3D(curX, curY, curZ, sx, sy, sz), 1);
                 totalLy += legLy;
                 curX = sx; curY = sy; curZ = sz;
             }
-            else if (s.X is double sx2 && s.Y is double sy2 && s.Z is double sz2)
+            else if (s.X is double sx2 && double.IsFinite(sx2) &&
+                     s.Y is double sy2 && double.IsFinite(sy2) &&
+                     s.Z is double sz2 && double.IsFinite(sz2))
             {
                 curX = sx2; curY = sy2; curZ = sz2;
                 hasCur = true;
@@ -277,13 +290,13 @@ public static class EngineeringShoppingPlannerService
             }
         }
 
-        // 2-opt pass on stops with known 3D coordinates
+        // 2-opt pass on stops with known 3D coordinates (including first leg from startPos via i = -1)
         bool improved = true;
         int guard = 0;
         while (improved && guard++ < 32)
         {
             improved = false;
-            for (int i = 0; i < route.Count - 2; i++)
+            for (int i = -1; i < route.Count - 2; i++)
             {
                 for (int j = i + 2; j < route.Count; j++)
                 {
@@ -310,11 +323,23 @@ public static class EngineeringShoppingPlannerService
             return 0;
         var a = edgeAfterIndex < 0 ? (X: (double?)startPos[0], Y: (double?)startPos[1], Z: (double?)startPos[2]) : (route[edgeAfterIndex].X, route[edgeAfterIndex].Y, route[edgeAfterIndex].Z);
         var b = route[edgeAfterIndex + 1];
-        if (a.X is double ax && a.Y is double ay && a.Z is double az &&
-            b.X is double bx && b.Y is double by && b.Z is double bz)
+        if (a.X is double ax && double.IsFinite(ax) &&
+            a.Y is double ay && double.IsFinite(ay) &&
+            a.Z is double az && double.IsFinite(az) &&
+            b.X is double bx && double.IsFinite(bx) &&
+            b.Y is double by && double.IsFinite(by) &&
+            b.Z is double bz && double.IsFinite(bz))
+        {
             return Distance3D(ax, ay, az, bx, by, bz);
+        }
         return 10_000;
     }
+
+    private static bool HasFiniteStarPos(double[]? pos) =>
+        pos is { Length: >= 3 } &&
+        double.IsFinite(pos[0]) &&
+        double.IsFinite(pos[1]) &&
+        double.IsFinite(pos[2]);
 
     private static void ReverseRange<T>(List<T> list, int left, int right)
     {

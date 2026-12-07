@@ -31,7 +31,8 @@ public sealed class SystemHealthMonitorService : IDisposable
     private readonly ConfigService _configService;
     private readonly Func<CancellationToken, Task<int?>>? _latencyProbeOverride;
     private readonly HttpClient _http;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
+    private readonly CancellationTokenSource _disposeCts = new();
 
     private Timer? _timer;
     private int _disposed;
@@ -134,20 +135,46 @@ public sealed class SystemHealthMonitorService : IDisposable
             return ProcessNetworkHealthSnapshot.Empty;
         }
 
+        CancellationTokenSource? linked = null;
+        try
+        {
+            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            return ProcessNetworkHealthSnapshot.Empty;
+        }
+
         if (Interlocked.Exchange(ref _sampling, 1) != 0)
+        {
+            linked.Dispose();
             return _current;
+        }
 
         try
         {
+            CancellationToken effectiveCt = linked.Token;
             var (running, procName, pid, cpuPct, workingSetMb, privateMb) = SampleEliteProcess();
 
-            int? latencyMs = probeEnabled ? _lastLatencyMs : null;
+            int? latencyMs = null;
+            bool shouldProbe = false;
+            DateTimeOffset now = DateTimeOffset.UtcNow;
             if (probeEnabled)
             {
-                DateTimeOffset now = DateTimeOffset.UtcNow;
-                if (forceNetworkProbe || _lastNetworkProbeUtc == default || (now - _lastNetworkProbeUtc) >= MinNetworkProbeInterval)
+                lock (_sync)
                 {
-                    latencyMs = await ProbeFrontierLatencyAsync(ct).ConfigureAwait(false);
+                    latencyMs = _lastLatencyMs;
+                    shouldProbe = forceNetworkProbe ||
+                                  _lastNetworkProbeUtc == default ||
+                                  (now - _lastNetworkProbeUtc) >= MinNetworkProbeInterval;
+                }
+            }
+
+            if (probeEnabled && shouldProbe)
+            {
+                latencyMs = await ProbeFrontierLatencyAsync(effectiveCt).ConfigureAwait(false);
+                lock (_sync)
+                {
                     _lastLatencyMs = latencyMs;
                     _lastNetworkProbeUtc = now;
                 }
@@ -158,7 +185,7 @@ public sealed class SystemHealthMonitorService : IDisposable
             string sampledAt = DateTimeOffset.UtcNow.ToString("HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
 
             var snap = new ProcessNetworkHealthSnapshot(
-                stripEnabled || forceNetworkProbe,
+                stripEnabled,
                 probeEnabled,
                 running,
                 procName,
@@ -180,6 +207,7 @@ public sealed class SystemHealthMonitorService : IDisposable
         finally
         {
             Interlocked.Exchange(ref _sampling, 0);
+            linked.Dispose();
         }
     }
 
@@ -296,6 +324,8 @@ public sealed class SystemHealthMonitorService : IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Head, FrontierStatusProbeUrl);
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             sw.Stop();
+            if ((int)resp.StatusCode >= 500)
+                return null;
             return (int)Math.Clamp(sw.ElapsedMilliseconds, 1, 60_000);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -338,7 +368,7 @@ public sealed class SystemHealthMonitorService : IDisposable
         {
             try
             {
-                await SampleNowAsync(forceNetworkProbe: false).ConfigureAwait(false);
+                await SampleNowAsync(forceNetworkProbe: false, _disposeCts.Token).ConfigureAwait(false);
             }
             catch { }
         });
@@ -354,6 +384,8 @@ public sealed class SystemHealthMonitorService : IDisposable
             _timer?.Dispose();
             _timer = null;
         }
+        try { _disposeCts.Cancel(); } catch { }
         _http.Dispose();
+        try { _disposeCts.Dispose(); } catch { }
     }
 }

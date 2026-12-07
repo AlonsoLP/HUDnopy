@@ -32,9 +32,13 @@ export function applyNavigationMenuPosition(position) {
 
 function showAlertToast(alert) {
   state.alertToastId = alert.Id;
-  document.getElementById('alertToastTitle').textContent = alert.Title || state.inputTranslations.alertFallback;
-  document.getElementById('alertToastMessage').textContent = alert.Message || '';
+  const fallbackTitle = state.inputTranslations?.alertFallback || 'Alert';
+  const titleEl = document.getElementById('alertToastTitle');
+  const msgEl = document.getElementById('alertToastMessage');
   const toast = document.getElementById('alertToast');
+  if (titleEl) titleEl.textContent = alert.Title || fallbackTitle;
+  if (msgEl) msgEl.textContent = alert.Message || '';
+  if (!toast) return;
   const severity = ['information', 'warning', 'critical'][alert.Severity] || 'information';
   toast.className = `alert-${severity}`;
   toast.classList.add('show');
@@ -46,35 +50,44 @@ export function renderAlerts(payload) {
   const alerts = payload.alerts || [];
   const activeAlerts = payload.activeAlerts || [];
   const bannerAlertIds = new Set(payload.bannerAlertIds || []);
+  const fallbackTitle = state.inputTranslations?.alertFallback || 'Alert';
   const toastSec = Number(payload.alertToastDurationSeconds);
   state.webAlertToastDurationMs = (Number.isFinite(toastSec) ? Math.min(15, Math.max(3, toastSec)) : 10) * 1000;
 
   const activeBanner = document.getElementById('activeAlertBanner');
-  if (activeAlerts.length > 0) {
-    const current = activeAlerts[0];
-    state.activeAlertBannerTopId = current.Id || null;
-    const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
-    activeBanner.className = `alert-${severityName}`;
-    const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
-    const template = activeAlerts.length === 1 ? state.coreAlertTranslations.activeOne : state.coreAlertTranslations.activeMany;
-    document.getElementById('activeAlertBannerTitle').textContent = formatText(template, ...args);
-    document.getElementById('activeAlertBannerMessage').textContent = current.Message || '';
-    activeBanner.hidden = false;
-  } else {
-    state.activeAlertBannerTopId = null;
-    activeBanner.hidden = true;
+  if (activeBanner) {
+    if (activeAlerts.length > 0) {
+      const current = activeAlerts[0];
+      state.activeAlertBannerTopId = current.Id || null;
+      const severityName = ['information', 'warning', 'critical'][current.Severity] || 'information';
+      activeBanner.className = `alert-${severityName}`;
+      const args = activeAlerts.length === 1 ? [current.Title] : [activeAlerts.length, current.Title];
+      const template = activeAlerts.length === 1 ? state.coreAlertTranslations.activeOne : state.coreAlertTranslations.activeMany;
+      const bTitle = document.getElementById('activeAlertBannerTitle');
+      const bMsg = document.getElementById('activeAlertBannerMessage');
+      if (bTitle) bTitle.textContent = formatText(template, ...args);
+      if (bMsg) bMsg.textContent = current.Message || '';
+      activeBanner.hidden = false;
+    } else {
+      state.activeAlertBannerTopId = null;
+      activeBanner.hidden = true;
+    }
   }
 
+  const toastEl = document.getElementById('alertToast');
   const currentToast = alerts.find(alert => alert.Id === state.alertToastId);
-  if (currentToast && document.getElementById('alertToast').classList.contains('show')) {
-    document.getElementById('alertToastTitle').textContent = currentToast.Title || state.inputTranslations.alertFallback;
-    document.getElementById('alertToastMessage').textContent = currentToast.Message;
+  if (currentToast && toastEl && toastEl.classList.contains('show')) {
+    const tTitle = document.getElementById('alertToastTitle');
+    const tMsg = document.getElementById('alertToastMessage');
+    if (tTitle) tTitle.textContent = currentToast.Title || fallbackTitle;
+    if (tMsg) tMsg.textContent = currentToast.Message;
   }
 
   const listSig = `${state.sectionLanguage || ''}|${alerts.length}|` +
     alerts.slice(0, 8).map(a => `${a.Id}:${a.Severity}:${a.Title}:${a.Message}`).join('|');
   renderMemoized('alertList', listSig, () => {
     const list = document.getElementById('alertList');
+    if (!list) return;
     list.replaceChildren();
     if (alerts.length === 0) {
       list.textContent = state.dashboardTranslations.noAlerts;
@@ -86,7 +99,7 @@ export function renderAlerts(payload) {
       item.className = `alert-item alert-${severity}`;
       const heading = document.createElement('div');
       heading.className = 'alert-item-title';
-      heading.textContent = alert.Title || state.inputTranslations.alertFallback;
+      heading.textContent = alert.Title || fallbackTitle;
       const time = document.createElement('span');
       time.className = 'alert-time';
       time.textContent = new Date(alert.Timestamp).toLocaleTimeString(state.sectionLanguage || undefined);
@@ -109,7 +122,7 @@ export function renderAlerts(payload) {
   state.hasAlertSnapshot = true;
 }
 
-export function buildHeaderMiniGaugeSvg(module) {
+function buildHeaderMiniGaugeSvg(module) {
   const pct = Math.min(100, Math.max(0, Number(module.Percent) || 0));
   const track = 'rgba(138,150,168,0.22)';
   const pctHalo = 'paint-order="stroke" stroke="rgba(4,8,14,0.94)" stroke-width="2.6" stroke-linejoin="round"';
@@ -221,25 +234,28 @@ export function renderWebBottomStatusBar(payload) {
   const leftEl = document.getElementById('webStatusBarLeft');
   if (leftEl && typeof payload.statusBarText === 'string' && payload.statusBarText.trim()) {
     const msg = payload.statusBarText.trim();
-    leftEl.textContent = msg;
-    leftEl.title = msg;
-    leftEl.style.cursor = 'pointer';
-    leftEl.onclick = () => {
-      const dp = (state.lastPayload && state.lastPayload.detailPopup) || {};
-      const statusLabel = dp.statusBar || 'STATUS';
-      openWebStandaloneDetail(
-        statusLabel,
-        statusLabel,
-        [{ label: dp.message || 'Message', value: msg }],
-        [{ label: `📋 ${statusLabel}`, onClick: () => copyWebQuickText(msg) }]
-      );
-    };
-    if (msg.startsWith('⚠')) {
-      leftEl.style.color = 'var(--hud-danger)';
-    } else if (msg.startsWith('✓') || msg.startsWith('⬆')) {
-      leftEl.style.color = 'var(--hud-ok)';
-    } else {
-      leftEl.style.color = 'var(--hud-muted)';
+    if (leftEl.dataset.lastMsg !== msg) {
+      leftEl.dataset.lastMsg = msg;
+      leftEl.textContent = msg;
+      leftEl.title = msg;
+      leftEl.style.cursor = 'pointer';
+      leftEl.onclick = () => {
+        const dp = (state.lastPayload && state.lastPayload.detailPopup) || {};
+        const statusLabel = dp.statusBar || 'STATUS';
+        openWebStandaloneDetail(
+          statusLabel,
+          statusLabel,
+          [{ label: dp.message || 'Message', value: msg }],
+          [{ label: `📋 ${statusLabel}`, onClick: () => copyWebQuickText(msg) }]
+        );
+      };
+      if (msg.startsWith('⚠')) {
+        leftEl.style.color = 'var(--hud-danger)';
+      } else if (msg.startsWith('✓') || msg.startsWith('⬆')) {
+        leftEl.style.color = 'var(--hud-ok)';
+      } else {
+        leftEl.style.color = 'var(--hud-muted)';
+      }
     }
   }
 

@@ -105,6 +105,7 @@
     min-width: 0;
   }
   .telemetry-pill {
+    min-height: 38px;
     background: var(--hud-panel-alt);
     border: 1px solid rgba(255,255,255,0.12);
     border-left: 3px solid var(--hud-accent);
@@ -1137,6 +1138,7 @@
     gap: 8px;
   }
   .service-health-card {
+    min-height: 38px;
     padding: 8px 10px;
     border-radius: 4px;
     border: 1.2px solid var(--hud-muted);
@@ -1177,6 +1179,7 @@
     gap: 6px;
   }
   .web-issue-row {
+    min-height: 38px;
     padding: 8px 10px;
     border-radius: 4px;
     border-left: 3px solid var(--hud-danger);

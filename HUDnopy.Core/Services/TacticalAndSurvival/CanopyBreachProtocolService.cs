@@ -107,7 +107,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent ev)
     {
-        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
         if (string.Equals(ev.EventType, "CockpitBreached", StringComparison.OrdinalIgnoreCase))
@@ -123,10 +123,18 @@ public sealed class CanopyBreachProtocolService : IDisposable
             }
 
             var snap = BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
-            BreachActivated?.Invoke(snap);
+            if (Volatile.Read(ref _disposed) == 0)
+                BreachActivated?.Invoke(snap);
 
-            if (_configService.Current.EnableSpanshSystemData)
-                _ = RefreshNearestRepairStationAsync(_lifetimeCts.Token);
+            bool spanshEnabled;
+            lock (ConfigService.StateSyncRoot)
+                spanshEnabled = _configService.Current.EnableSpanshSystemData;
+
+            if (spanshEnabled)
+            {
+                try { _ = RefreshNearestRepairStationAsync(_lifetimeCts.Token); }
+                catch (ObjectDisposedException) { }
+            }
         }
         else if (string.Equals(ev.EventType, "Synthesis", StringComparison.OrdinalIgnoreCase))
         {
@@ -147,7 +155,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
                     BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
             }
         }
-        else if (ev.EventType is "Docked" or "Repair" or "RepairAll" or "Died" or "Resurrect" or "LoadGame")
+        else if (ev.EventType is "Docked" or "Repair" or "RepairAll" or "Died" or "Resurrect" or "LoadGame" or "SelfDestruct")
         {
             bool deactivated = false;
             lock (_sync)
@@ -165,7 +173,7 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
     private void OnShipStateUpdated(ShipState state)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
             return;
 
         bool changed = false;
@@ -191,61 +199,79 @@ public sealed class CanopyBreachProtocolService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        var state = _fileWatcher.State;
-        if (!_configService.Current.EnableSpanshSystemData || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
+        CancellationTokenSource? linked = null;
+        try
         {
-            var localStation = _spansh.State.Snapshot?.Stations
-                .Where(static s => !string.IsNullOrWhiteSpace(s.Name) &&
-                                   !s.Type.Contains("Carrier", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(static s => s.DistanceToArrival ?? double.MaxValue)
-                .FirstOrDefault();
-            lock (_sync)
-            {
-                _repairSearchAttempted = true;
-                if (localStation is not null)
-                {
-                    _nearestRepairSystem = state.CurrentSystem;
-                    _nearestRepairStation = localStation.Name;
-                    _nearestRepairDistLy = 0.0;
-                }
-            }
-            BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
+            linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
             return;
         }
 
-        try
+        using (linked)
         {
-            bool largePad = EngineeringShoppingPlannerService.IsLargeShip(state.ShipType) ||
-                            EngineeringShoppingPlannerService.IsLargeShip(state.ShipTypeInternal);
-            var (ok, results, _) = await _spansh.SearchNearestServicesAsync(
-                "repair",
-                state.CurrentSystem,
-                state.StarPos,
-                ct,
-                forceRefresh: false,
-                requireLargePad: largePad).ConfigureAwait(false);
+            CancellationToken effectiveCt = linked.Token;
+            bool spanshEnabled;
+            lock (ConfigService.StateSyncRoot)
+                spanshEnabled = _configService.Current.EnableSpanshSystemData;
 
-            lock (_sync)
+            var state = _fileWatcher.State;
+            if (!spanshEnabled || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
             {
-                _repairSearchAttempted = true;
-                if (ok && results.Count > 0)
+                var localStation = _spansh.State.Snapshot?.Stations
+                    .Where(static s => !string.IsNullOrWhiteSpace(s.Name) &&
+                                       !s.Type.Contains("Carrier", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(static s => s.DistanceToArrival ?? double.MaxValue)
+                    .FirstOrDefault();
+                lock (_sync)
                 {
-                    var top = results[0];
-                    _nearestRepairSystem = top.SystemName;
-                    _nearestRepairStation = top.StationName;
-                    _nearestRepairDistLy = TryParseDistanceLy(top.DistanceDisplay);
+                    _repairSearchAttempted = true;
+                    if (localStation is not null)
+                    {
+                        _nearestRepairSystem = state.CurrentSystem;
+                        _nearestRepairStation = localStation.Name;
+                        _nearestRepairDistLy = 0.0;
+                    }
                 }
+                BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
+                return;
             }
 
-            BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
-        }
-        catch (OperationCanceledException)
-        {
-            // Ignore shutdown cancellation
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("CanopyProtocol", $"Nearest repair lookup failed: {ex.Message}");
+            try
+            {
+                bool largePad = EngineeringShoppingPlannerService.IsLargeShip(state.ShipType) ||
+                                EngineeringShoppingPlannerService.IsLargeShip(state.ShipTypeInternal);
+                var (ok, results, _) = await _spansh.SearchNearestServicesAsync(
+                    "repair",
+                    state.CurrentSystem,
+                    state.StarPos,
+                    effectiveCt,
+                    forceRefresh: false,
+                    requireLargePad: largePad).ConfigureAwait(false);
+
+                lock (_sync)
+                {
+                    _repairSearchAttempted = true;
+                    if (ok && results.Count > 0)
+                    {
+                        var top = results[0];
+                        _nearestRepairSystem = top.SystemName;
+                        _nearestRepairStation = top.StationName;
+                        _nearestRepairDistLy = TryParseDistanceLy(top.DistanceDisplay);
+                    }
+                }
+
+                BuildAndPublishSnapshot(DateTimeOffset.UtcNow);
+            }
+            catch (OperationCanceledException)
+            {
+                // Ignore shutdown cancellation
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("CanopyProtocol", $"Nearest repair lookup failed: {ex.Message}");
+            }
         }
     }
 
@@ -258,6 +284,9 @@ public sealed class CanopyBreachProtocolService : IDisposable
         var (grade, maxSec) = ResolveLifeSupportSpec(state);
         var (charges, iron, nickel) = CountOxygenSynthesisCharges(state);
         double jumpRange = _autonomy.Current.CurrentJumpRangeLy;
+        bool spanshEnabled;
+        lock (ConfigService.StateSyncRoot)
+            spanshEnabled = _configService.Current.EnableSpanshSystemData;
 
         CanopyBreachSnapshot next;
         lock (_sync)
@@ -270,9 +299,9 @@ public sealed class CanopyBreachProtocolService : IDisposable
 
             string stationLabel = !string.IsNullOrWhiteSpace(_nearestRepairStation)
                 ? (_nearestRepairDistLy.HasValue
-                    ? $"{_nearestRepairSystem} · {_nearestRepairStation} ({_nearestRepairDistLy.Value:0.1} Ly)"
+                    ? string.Create(CultureInfo.InvariantCulture, $"{_nearestRepairSystem} · {_nearestRepairStation} ({_nearestRepairDistLy.Value:0.0} Ly)")
                     : $"{_nearestRepairSystem} · {_nearestRepairStation}")
-                : (_configService.Current.EnableSpanshSystemData ? "Searching repair dock..." : "Enable Spansh for remote repair dock");
+                : (spanshEnabled ? "Searching repair dock..." : "Enable Spansh for remote repair dock");
 
             string guidance = _active
                 ? $"O2 {remainingDisplay} (Life Support {grade}) · Synth x{charges} ({iron} Fe / {nickel} Ni) · {stationLabel}"
@@ -297,7 +326,8 @@ public sealed class CanopyBreachProtocolService : IDisposable
             Volatile.Write(ref _current, next);
         }
 
-        SnapshotUpdated?.Invoke(next);
+        if (Volatile.Read(ref _disposed) == 0)
+            SnapshotUpdated?.Invoke(next);
         return next;
     }
 
@@ -319,15 +349,49 @@ public sealed class CanopyBreachProtocolService : IDisposable
         {
             // Clean shutdown
         }
+        catch (ObjectDisposedException)
+        {
+            // Clean shutdown
+        }
     }
 
     private static double? TryParseDistanceLy(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return null;
-        string token = raw.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)[0].Replace(',', '.');
-        return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && double.IsFinite(d)
-            ? d
+        string token = raw.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+
+        if (!token.Contains(','))
+        {
+            return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out double plain) &&
+                   double.IsFinite(plain)
+                ? plain
+                : null;
+        }
+
+        if (token.Contains('.'))
+        {
+            return double.TryParse(token, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double grouped) &&
+                   double.IsFinite(grouped)
+                ? grouped
+                : null;
+        }
+
+        int firstComma = token.IndexOf(',');
+        int lastComma = token.LastIndexOf(',');
+        int decimals = token.Length - firstComma - 1;
+        if (firstComma == lastComma && decimals > 0 && decimals != 3)
+        {
+            string normalized = token.Replace(',', '.');
+            return double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double commaDecimal) &&
+                   double.IsFinite(commaDecimal)
+                ? commaDecimal
+                : null;
+        }
+
+        return double.TryParse(token, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double thousands) &&
+               double.IsFinite(thousands)
+            ? thousands
             : null;
     }
 
@@ -339,6 +403,10 @@ public sealed class CanopyBreachProtocolService : IDisposable
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         try { _lifetimeCts.Cancel(); } catch { }
-        try { _lifetimeCts.Dispose(); } catch { }
+        try { Task.WhenAny(_tickTask, Task.Delay(300)).GetAwaiter().GetResult(); } catch { }
+        if (_tickTask.IsCompleted)
+        {
+            try { _lifetimeCts.Dispose(); } catch { }
+        }
     }
 }

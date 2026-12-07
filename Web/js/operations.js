@@ -366,7 +366,7 @@ export function importWebSpanshCsv(input) {
     if (lines.length < 2) showToast('⚠ CSV is empty or has no data rows');
     const rawCsv = String(reader.result || '');
     if (rawCsv.trim()) {
-      postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' }).catch(() => { });
+      void postWebJson('/api/route-feeder/import', { text: rawCsv, sourceName: file.name || 'CSV Route' });
     }
     if (!tbody || lines.length < 2) {
       return;
@@ -429,6 +429,10 @@ export async function importWebPastedRoute() {
 export async function routeFeederWebAction(action, extra = {}) {
   try {
     const res = await postWebJson('/api/route-feeder/action', { action, ...extra });
+    if (res?.ok === false || res?.success === false) {
+      if (res.message) showToast(`⚠ ${res.message}`);
+      return;
+    }
     const sys = res?.copiedSystem || res?.routeFeeder?.nextSystemName || '';
     if (action === 'copy' && sys) {
       copyWebQuickText(sys);
@@ -699,11 +703,17 @@ export async function searchWebSpanshFactions() {
 }
 
 export async function planWebShoppingTrip(loadRoute = false) {
+  if (_opsInFlight.has('shopping-trip')) return;
+  _opsInFlight.add('shopping-trip');
   const sumEl = document.getElementById('webShoppingTripSummary');
   const wrapEl = document.getElementById('webShoppingTripWrap');
   const loadBtn = document.getElementById('btnWebLoadShoppingTripRoute');
   try {
     const data = await postWebJson('/api/wishlist/shopping-trip', { loadRoute: !!loadRoute });
+    if (!data || (data.success === false && !data.summaryText)) {
+      if (data?.message) showToast(`⚠ ${data.message}`);
+      return;
+    }
     state.lastShoppingTrip = data;
     if (sumEl) {
       const notes = [data.summaryText, data.odysseyWarning, data.spanshSkippedWarning].filter(Boolean);
@@ -724,10 +734,12 @@ export async function planWebShoppingTrip(loadRoute = false) {
     } else {
       if (wrapEl) wrapEl.hidden = true;
       if (loadBtn) loadBtn.hidden = true;
-      showToast(`⚠ ${data.summaryText || state.operationsTranslations?.shoppingTripEmpty || 'No stops'}`);
+      showToast(`⚠ ${data.summaryText || data.message || state.operationsTranslations?.shoppingTripEmpty || 'No stops'}`);
     }
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
+  } finally {
+    _opsInFlight.delete('shopping-trip');
   }
 }
 
@@ -739,6 +751,7 @@ export function renderWebBoxelSurvey(boxelInfo) {
   const card = document.getElementById('webBoxelCard');
   if (!card) return;
   if (!boxelInfo || !boxelInfo.boxelPrefix) {
+    state.renderSigs.delete('webBoxelSurvey');
     card.hidden = true;
     state.lastBoxelInfo = null;
     return;
@@ -746,16 +759,21 @@ export function renderWebBoxelSurvey(boxelInfo) {
   state.lastBoxelInfo = boxelInfo;
   card.hidden = false;
   const fl = state.flightTranslations || {};
+  const cands = Array.isArray(boxelInfo.candidates) ? boxelInfo.candidates : [];
+  const boxelSig = `${state.sectionLanguage}|${boxelInfo.boxelPrefix}|${boxelInfo.massCode}|${boxelInfo.cubeSizeLy}|${boxelInfo.currentIndex}|${boxelInfo.expectedProfileKey}|${boxelInfo.heliumRich ? 1 : 0}|` +
+    cands.map(c => `${c.index}:${c.systemName}:${c.statusBadge}`).join('|');
+  if (state.renderSigs.get('webBoxelSurvey') === boxelSig) return;
+  state.renderSigs.set('webBoxelSurvey', boxelSig);
+
   const sumEl = document.getElementById('webBoxelSummary');
   const profEl = document.getElementById('webBoxelProfile');
   const heEl = document.getElementById('webBoxelHeliumBadge');
   if (sumEl) sumEl.textContent = `${boxelInfo.boxelPrefix} · Mass ${boxelInfo.massCode} (${boxelInfo.cubeSizeLy} AL) · #${boxelInfo.currentIndex}`;
   if (profEl) profEl.textContent = fl[boxelInfo.expectedProfileKey] || '';
   if (heEl) {
-    heEl.textContent = fl.boxelHeliumRich || 'Boxel Rico en Helio';
+    heEl.textContent = fl.boxelHeliumRich || 'Helium-Rich Boxel';
     heEl.hidden = !boxelInfo.heliumRich;
   }
-  const cands = Array.isArray(boxelInfo.candidates) ? boxelInfo.candidates : [];
   renderTableRows('webBoxelCandidatesBody', cands, [
     c => c.index,
     c => c.systemName,

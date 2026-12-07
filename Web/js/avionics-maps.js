@@ -194,7 +194,7 @@ loadWebSurfaceSites();
 
 }
 
-export async function loadWebSurfaceSites() {
+async function loadWebSurfaceSites() {
   try {
     const resp = await fetch('/api/surface/tactical-sites');
     if (!resp.ok) return;
@@ -228,7 +228,7 @@ export function resetWebSurfaceSiteChecklist() {
   renderWebSurfaceSiteMap();
 }
 
-export function renderWebSurfaceSiteMap() {
+function renderWebSurfaceSiteMap() {
   const svg = document.getElementById('webSurfaceSiteSvg');
   const sumEl = document.getElementById('webSurfaceSiteSummary');
   const chkEl = document.getElementById('webSurfaceSiteChecklist');
@@ -259,8 +259,10 @@ export function renderWebSurfaceSiteMap() {
   }[k] || '#38BDF8');
 
   for (const node of (site.nodes || [])) {
-    const px = 20 + ((Number(node.x) || 50) / 100) * 320;
-    const py = 20 + ((Number(node.y) || 50) / 100) * 150;
+    const nx = Number(node.x);
+    const ny = Number(node.y);
+    const px = 20 + ((Number.isFinite(nx) ? nx : 50) / 100) * 320;
+    const py = 20 + ((Number.isFinite(ny) ? ny : 50) / 100) * 150;
     const done = state.surfaceSiteDoneNodes.has(node.id);
     const col = done ? '#22C55E' : kindColor(node.kind);
 
@@ -330,8 +332,19 @@ export function renderWebRouteStarMap(payload) {
   const canvas = document.getElementById('webRouteStarMapCanvas');
   const metaEl = document.getElementById('webRouteStarMapMeta');
   if (!canvas || !payload || !payload.state) return;
+  if (document.hidden || canvas.offsetParent === null) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth || canvas.width || 560;
+  const h = canvas.clientHeight || canvas.height || 260;
+  const targetW = Math.max(1, Math.round(w * dpr));
+  const targetH = Math.max(1, Math.round(h * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
 
   const s = payload.state;
   const navRoute = Array.isArray(s.NavRoute) ? s.NavRoute : [];
@@ -347,14 +360,18 @@ export function renderWebRouteStarMap(payload) {
 
   if (state.routeMapSource === 'spansh') {
     for (const wp of spanshRoute) {
-      if (typeof wp.x !== 'number' || typeof wp.y !== 'number' || typeof wp.z !== 'number') continue;
-      const pt = { x: wp.x, y: wp.y, z: wp.z, kind: wp.isNeutron ? 'neutron' : 'other', cur: (wp.systemName || '').toLowerCase() === (s.CurrentSystem || '').toLowerCase() };
+      const wx = wp.X ?? wp.x;
+      const wy = wp.Y ?? wp.y;
+      const wz = wp.Z ?? wp.z;
+      if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) continue;
+      const wName = String(wp.SystemName ?? wp.systemName ?? '').toLowerCase();
+      const pt = { x: wx, y: wy, z: wz, kind: (wp.IsNeutron ?? wp.isNeutron) ? 'neutron' : 'other', cur: wName !== '' && wName === (s.CurrentSystem || '').toLowerCase() };
       routePts.push(pt);
       points.push(pt);
     }
   } else {
     for (const wp of navRoute) {
-      if (typeof wp.X !== 'number' || typeof wp.Y !== 'number' || typeof wp.Z !== 'number') continue;
+      if (!Number.isFinite(wp.X) || !Number.isFinite(wp.Y) || !Number.isFinite(wp.Z)) continue;
       const isNeutron = String(wp.StarClass || '').toUpperCase() === 'N';
       const kind = isNeutron ? 'neutron' : wp.IsFuelStar ? 'scoop' : 'dry';
       if (!isNeutron && !wp.IsFuelStar) {
@@ -370,18 +387,22 @@ export function renderWebRouteStarMap(payload) {
   }
 
   for (const v of trail) {
-    if (typeof v.X !== 'number' || typeof v.Y !== 'number' || typeof v.Z !== 'number') continue;
+    if (!Number.isFinite(v.X) || !Number.isFinite(v.Y) || !Number.isFinite(v.Z)) continue;
     const pt = { x: v.X, y: v.Y, z: v.Z, kind: 'trail', cur: false };
     trailPts.push(pt);
     points.push(pt);
   }
   for (const d of dssa) {
-    if (typeof d.X !== 'number' || typeof d.Y !== 'number' || typeof d.Z !== 'number') continue;
+    if (!Number.isFinite(d.X) || !Number.isFinite(d.Y) || !Number.isFinite(d.Z)) continue;
     points.push({ x: d.X, y: d.Y, z: d.Z, kind: 'dssa', cur: false });
   }
 
-  const w = canvas.width;
-  const h = canvas.height;
+  const coordsSig = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}:${p.kind}:${p.cur ? 1 : 0}`).join('|');
+  const mapSig = `${state.routeMapSource}|${state.routeMapYaw.toFixed(3)}|${state.routeMapPitch.toFixed(3)}|${state.routeMapZoom.toFixed(2)}|${targetW}x${targetH}|${coordsSig}`;
+  if (state.renderSigs.get('webRouteStarMapCanvas') === mapSig) return;
+  state.renderSigs.set('webRouteStarMapCanvas', mapSig);
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   if (points.length === 0) {
     if (metaEl) metaEl.textContent = '';
@@ -485,6 +506,7 @@ export function targetWebLastExoSample() {
   if (latEl) latEl.value = exo.LastSampleLatitude.toFixed(4);
   if (lonEl) lonEl.value = exo.LastSampleLongitude.toFixed(4);
   if (typeof updateWebSurfaceGuidance === 'function') updateWebSurfaceGuidance();
+  scheduleWebSurfaceTargetSync();
 }
 
 let _bookmarkBusy = false;
@@ -529,6 +551,7 @@ export function navigateWebBookmark(lat, lon) {
   if (latEl) latEl.value = Number(lat).toFixed(4);
   if (lonEl) lonEl.value = Number(lon).toFixed(4);
   if (typeof updateWebSurfaceGuidance === 'function') updateWebSurfaceGuidance();
+  scheduleWebSurfaceTargetSync();
 }
 
 export function renderWebSurfaceBookmarks(bookmarks) {
@@ -561,7 +584,7 @@ export function buildAvionicsArcPath(cx, cy, r, startDeg, sweepDeg) {
   return `M ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2}`;
 }
 
-export function buildWebVitalsSvg(hullPct, shieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl) {
+function buildWebVitalsSvg(hullPct, shieldsUp, fuelPct, cargoPct, modeTag, fuelLbl, cargoLbl, fl) {
   const t = (k, fb) => (fl && fl[k]) ? fl[k] : fb;
   const hullCol = hullPct <= 30 ? 'var(--hud-danger)' : (hullPct <= 65 ? 'var(--hud-accent)' : 'var(--hud-ok)');
   const shdCol = shieldsUp ? 'var(--hud-secondary)' : 'var(--hud-danger)';
@@ -600,7 +623,7 @@ export function buildWebVitalsSvg(hullPct, shieldsUp, fuelPct, cargoPct, modeTag
     `</svg>`;
 }
 
-export function renderWebSegmentedBar(containerId, segments, totalOverride) {
+function renderWebSegmentedBar(containerId, segments, totalOverride) {
   const host = document.getElementById(containerId);
   if (!host) return;
   const valid = (segments || []).filter(s => s && s.value > 0);
@@ -1300,19 +1323,37 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
   const planets = celestial.filter(n => !n.isStar && (n.indentLevel ?? 0) === 0);
 
   const attachInspect = (el, n) => {
-    el.addEventListener('click', () => {
+    const activateNode = () => {
       const tbody = document.getElementById('explorationBodiesTableBody');
       if (!tbody) return;
       const rows = [...tbody.querySelectorAll('tr')].filter(r => r.children.length > 1);
       const targetFull = (n.bodyName || '').trim().toLowerCase();
-      const matchTr = rows.find(r => (r.children[0]?.textContent || '').replace(/^[└─\s]+/, '').trim().toLowerCase() === targetFull);
+      const targetShort = (n.shortLabel || '').trim().toLowerCase();
+      const cleanCell = r => (r.children[0]?.textContent || '').replace(/^[└─\s]+/, '').trim().toLowerCase();
+      const matchTr = (targetFull && rows.find(r => cleanCell(r) === targetFull))
+        || (targetShort && rows.find(r => cleanCell(r) === targetShort))
+        || (targetFull && rows.find(r => {
+          const c = cleanCell(r);
+          return c.endsWith(' ' + targetFull) || targetFull.endsWith(' ' + c);
+        }));
       if (matchTr) openWebRowDetailFromTr(matchTr);
+    };
+    el.addEventListener('click', activateNode);
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        activateNode();
+      }
     });
   };
 
   if (rootStar) {
-    const gStar = makeEl('g', { cursor: 'pointer' });
+    const label = rootStar.bodyName || rootStar.shortLabel || 'Star';
+    const gStar = makeEl('g', { cursor: 'pointer', tabindex: '0', role: 'button', 'aria-label': label });
     gStar.appendChild(makeEl('circle', { cx, cy, r: Math.max(10, Math.min(18, rootStar.radiusPx || 14)), fill: rootStar.fillHex || '#FFCC66', stroke: rootStar.strokeHex || '#FDBA74' }));
+    const tipStar = makeEl('title', {});
+    tipStar.textContent = `${label} (${rootStar.bodyType || rootStar.starType || 'Star'})`;
+    gStar.appendChild(tipStar);
     gStar.appendChild(makeEl('circle', { cx, cy, r: 20, fill: 'transparent' }));
     attachInspect(gStar, rootStar);
     svg.appendChild(gStar);
@@ -1321,7 +1362,7 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
   const maxOrbit = Math.min(w, h) * 0.44;
   const minOrbit = 28;
   const hasAnySma = planets.some(p => Number(p.semiMajorAxisMeters) > 0);
-  const planetPos = new Map();
+  const bodyPos = new Map();
 
   planets.forEach((p, idx) => {
     const origIdx = nodes.indexOf(p);
@@ -1333,14 +1374,15 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
     const angle = (typeof p.periapsisDeg === 'number' ? p.periapsisDeg : (idx * 137.5) % 360) * Math.PI / 180;
     const px = cx + orbitR * Math.cos(angle);
     const py = cy + orbitR * 0.72 * Math.sin(angle);
-    planetPos.set(origIdx, { px, py });
+    bodyPos.set(origIdx, { px, py });
 
-    const g = makeEl('g', { cursor: 'pointer', opacity: matchesWebSystemMapFilter(p, state.systemMapFilter) ? '1' : '0.22' });
+    const label = p.bodyName || p.shortLabel || '';
+    const g = makeEl('g', { cursor: 'pointer', tabindex: '0', role: 'button', 'aria-label': label, opacity: matchesWebSystemMapFilter(p, state.systemMapFilter) ? '1' : '0.22' });
     const r = Math.max(4.5, Math.min(11, (p.radiusPx || 8) * 0.72));
     if (p.hasBioHalo) g.appendChild(makeEl('circle', { cx: px, cy: py, r: r + 3.5, fill: 'none', stroke: '#42D674', 'stroke-width': 1.2, 'stroke-dasharray': '3 2' }));
     g.appendChild(makeEl('circle', { cx: px, cy: py, r, fill: p.fillHex || '#94A3B8', stroke: p.strokeHex || '#CBD5E1', 'stroke-width': p.isHighGravity ? 2 : 1.2 }));
     const tip = makeEl('title', {});
-    tip.textContent = `${p.bodyName || p.shortLabel || ''} (${p.bodyType || ''})`;
+    tip.textContent = `${label} (${p.bodyType || ''})`;
     g.appendChild(tip);
     g.appendChild(makeEl('circle', { cx: px, cy: py, r: 19, fill: 'transparent' }));
     attachInspect(g, p);
@@ -1348,21 +1390,32 @@ function renderWebSystemMapOrrery(nodes, svg, makeEl) {
   });
 
   const moonCounts = new Map();
-  celestial.filter(n => !n.isStar && (n.indentLevel ?? 0) > 0).forEach(m => {
-    const host = planetPos.get(m.parentIndex);
-    if (!host) return;
+  const moons = celestial
+    .filter(n => !n.isStar && (n.indentLevel ?? 0) > 0)
+    .sort((a, b) => (a.indentLevel ?? 0) - (b.indentLevel ?? 0));
+  for (const m of moons) {
+    const origIdx = nodes.indexOf(m);
+    const host = bodyPos.get(m.parentIndex);
+    if (!host) continue;
     const ord = moonCounts.get(m.parentIndex) || 0;
     moonCounts.set(m.parentIndex, ord + 1);
     const ma = (ord * 72 + 25) * Math.PI / 180;
-    const mr = 14 + ord * 4.5;
+    const isSubMoon = (m.indentLevel ?? 0) >= 2;
+    const mr = (isSubMoon ? 9 : 14) + ord * 4.5;
     const mx = host.px + mr * Math.cos(ma);
     const my = host.py + mr * Math.sin(ma);
-    const gm = makeEl('g', { cursor: 'pointer', opacity: matchesWebSystemMapFilter(m, state.systemMapFilter) ? '1' : '0.22' });
-    gm.appendChild(makeEl('circle', { cx: mx, cy: my, r: 3.2, fill: m.fillHex || '#94A3B8', stroke: m.strokeHex || '#CBD5E1' }));
+    bodyPos.set(origIdx, { px: mx, py: my });
+
+    const label = m.bodyName || m.shortLabel || '';
+    const gm = makeEl('g', { cursor: 'pointer', tabindex: '0', role: 'button', 'aria-label': label, opacity: matchesWebSystemMapFilter(m, state.systemMapFilter) ? '1' : '0.22' });
+    gm.appendChild(makeEl('circle', { cx: mx, cy: my, r: isSubMoon ? 2.5 : 3.2, fill: m.fillHex || '#94A3B8', stroke: m.strokeHex || '#CBD5E1' }));
+    const tipMoon = makeEl('title', {});
+    tipMoon.textContent = `${label} (${m.bodyType || 'Moon'})`;
+    gm.appendChild(tipMoon);
     gm.appendChild(makeEl('circle', { cx: mx, cy: my, r: 19, fill: 'transparent' }));
     attachInspect(gm, m);
     svg.appendChild(gm);
-  });
+  }
 }
 
 export function renderWebGalaxyHeatmap(snapshot) {
@@ -1371,8 +1424,16 @@ export function renderWebGalaxyHeatmap(snapshot) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const w = canvas.width || 560;
-  const h = canvas.height || 220;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth || canvas.width || 560;
+  const h = canvas.clientHeight || canvas.height || 220;
+  const targetW = Math.max(1, Math.round(w * dpr));
+  const targetH = Math.max(1, Math.round(h * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#080B10';
   ctx.fillRect(0, 0, w, h);
 
@@ -1408,7 +1469,11 @@ export function renderWebGalaxyHeatmap(snapshot) {
 
   const cells = snapshot?.heatmapCells || snapshot?.HeatmapCells || [];
   if (cells.length > 0) {
-    const maxV = Math.max(1, ...cells.map(c => Number(c.visits ?? c.Visits ?? 1)));
+    let maxV = 1;
+    for (const c of cells) {
+      const v = Number(c.visits ?? c.Visits ?? 1);
+      if (Number.isFinite(v) && v > maxV) maxV = v;
+    }
     const cw = Math.max(4, 1000 * rxScale);
     const ch = Math.max(4, 1000 * rzScale);
     const denom = Math.log(1 + maxV);
@@ -1417,7 +1482,8 @@ export function renderWebGalaxyHeatmap(snapshot) {
     for (const c of cells) {
       const gx = Number(c.gridX ?? c.GridX ?? 0) * 1000;
       const gz = Number(c.gridZ ?? c.GridZ ?? 0) * 1000;
-      const v = Number(c.visits ?? c.Visits ?? 1);
+      const rawV = Number(c.visits ?? c.Visits ?? 1);
+      const v = Number.isFinite(rawV) ? Math.max(0, rawV) : 0;
       const t = denom > 0 ? Math.log(1 + v) / denom : 1;
       const [px, py] = proj(gx, gz);
       ctx.globalAlpha = Math.min(1, 0.3 + t * 0.7);

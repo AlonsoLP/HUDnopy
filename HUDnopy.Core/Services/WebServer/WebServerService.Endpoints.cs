@@ -9,30 +9,13 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
-using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Net.WebSockets;
-using System.Security.Cryptography.X509Certificates;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Encodings.Web;
-using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
-using HUDnopy.Models;
 using HUDnopy.Localization;
-using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Services;
 
@@ -137,8 +120,12 @@ public partial class WebServerService
                 var st = _fileWatcher.State;
                 var radio = CockpitRadio?.GetStatus();
                 var (prompt, reply, replyUtc) = _aiCopilot.LastCovasExchange;
-                int hullPct = st.HasHullTelemetry ? (int)Math.Round(Math.Clamp(st.HullHealth, 0, 100)) : -1;
-                int fuelPct = st.FuelMax > 0 ? (int)Math.Round(Math.Clamp(st.FuelMain / st.FuelMax * 100.0, 0, 100)) : -1;
+                int hullPct = st.HasHullTelemetry && double.IsFinite(st.HullHealth)
+                    ? (int)Math.Round(Math.Clamp(st.HullHealth, 0, 100))
+                    : -1;
+                int fuelPct = double.IsFinite(st.FuelMax) && st.FuelMax > 0 && double.IsFinite(st.FuelMain)
+                    ? (int)Math.Round(Math.Clamp(st.FuelMain / st.FuelMax * 100.0, 0, 100))
+                    : -1;
 
                 await WriteJsonAsync(context, new
                 {
@@ -230,7 +217,7 @@ public partial class WebServerService
                         await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
                         return;
                     }
-                    action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "stop").Trim().ToLowerInvariant();
+                    action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "").Trim().ToLowerInvariant();
                     stationId = (JsonElementExtensions.GetStr(doc.RootElement, "stationId") ?? "").Trim();
                     volume = JsonElementExtensions.GetInt(doc.RootElement, "volume");
                     dspMode = (JsonElementExtensions.GetStr(doc.RootElement, "dspMode") ?? "").Trim();
@@ -284,27 +271,34 @@ public partial class WebServerService
                 }
                 else if (action == "options")
                 {
-                    if (optAutoDuck.HasValue) _configService.Current.RadioAutoDuckEnabled = optAutoDuck.Value;
-                    if (optSquelch.HasValue) _configService.Current.RadioSquelchEnabled = optSquelch.Value;
-                    if (optCombatDuck.HasValue) _configService.Current.RadioCombatDuckEnabled = optCombatDuck.Value;
-                    if (optWitchspace.HasValue) _configService.Current.RadioWitchspaceStaticEnabled = optWitchspace.Value;
+                    lock (ConfigService.StateSyncRoot)
+                    {
+                        var cfg = _configService.Current;
+                        if (optAutoDuck.HasValue) cfg.RadioAutoDuckEnabled = optAutoDuck.Value;
+                        if (optSquelch.HasValue) cfg.RadioSquelchEnabled = optSquelch.Value;
+                        if (optCombatDuck.HasValue) cfg.RadioCombatDuckEnabled = optCombatDuck.Value;
+                        if (optWitchspace.HasValue) cfg.RadioWitchspaceStaticEnabled = optWitchspace.Value;
+                    }
                     _configService.Save();
                     radio.RefreshDuckingState();
-                    _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else if (action == "volume" && volume.HasValue)
                 {
                     radio.SetVolumePercent(volume.Value);
                     _configService.Save();
+                    await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
+                }
+                else if (action == "stop")
+                {
+                    radio.Stop();
                     _ = BroadcastStateAsync();
                     await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
                 }
                 else
                 {
-                    radio.Stop();
-                    _ = BroadcastStateAsync();
-                    await WriteJsonAsync(context, new { success = true, status = radio.GetStatus() }, camelCase: true);
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid or incomplete radio action." }, camelCase: true);
                 }
             });
 
@@ -318,21 +312,62 @@ public partial class WebServerService
                     return;
                 }
                 var root = doc.RootElement;
-                var cfg = _configService.Current;
-                if (JsonElementExtensions.GetInt(root, "masterVolume") is int mv) cfg.AudioMasterVolumePercent = Math.Clamp(mv, 0, 100);
-                if (JsonElementExtensions.GetInt(root, "voiceVolume") is int vv) cfg.AudioVoiceVolumePercent = Math.Clamp(vv, 0, 100);
-                if (JsonElementExtensions.GetInt(root, "alertsVolume") is int av) cfg.AlertSoundVolumePercent = Math.Clamp(av, 0, 100);
-                if (JsonElementExtensions.GetInt(root, "radioVolume") is int rv) cfg.RadioVolumePercent = Math.Clamp(rv, 0, 100);
-                if (GetOptionalBool(root, "masterMuted") is bool mm) cfg.AudioMasterMuted = mm;
-                if (GetOptionalBool(root, "voiceMuted") is bool vm) cfg.AudioVoiceMuted = vm;
-                if (GetOptionalBool(root, "alertsMuted") is bool am) cfg.AudioAlertsMuted = am;
-                if (GetOptionalBool(root, "radioMuted") is bool rm) cfg.AudioRadioMuted = rm;
-                if (JsonElementExtensions.GetStr(root, "voiceDspMode") is string vd && !string.IsNullOrWhiteSpace(vd)) cfg.AudioVoiceDspMode = AudioPlaybackHelper.NormalizeVoiceDspMode(vd);
-                if (GetOptionalBool(root, "rogerBeep") is bool rb) cfg.AudioRogerBeepEnabled = rb;
-                if (GetOptionalBool(root, "deckClick") is bool dc) cfg.AudioDeckClickEnabled = dc;
-                _configService.Save();
+                int? mv = JsonElementExtensions.GetInt(root, "masterVolume");
+                int? vv = JsonElementExtensions.GetInt(root, "voiceVolume");
+                int? av = JsonElementExtensions.GetInt(root, "alertsVolume");
+                int? rv = JsonElementExtensions.GetInt(root, "radioVolume");
+                bool? mm = GetOptionalBool(root, "masterMuted");
+                bool? vm = GetOptionalBool(root, "voiceMuted");
+                bool? am = GetOptionalBool(root, "alertsMuted");
+                bool? rm = GetOptionalBool(root, "radioMuted");
+                string? vd = JsonElementExtensions.GetStr(root, "voiceDspMode");
+                bool? rb = GetOptionalBool(root, "rogerBeep");
+                bool? dc = GetOptionalBool(root, "deckClick");
+
+                bool changed = false;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
+                    if (mv is int mvi)
+                    {
+                        int clamped = Math.Clamp(mvi, 0, 100);
+                        if (cfg.AudioMasterVolumePercent != clamped) { cfg.AudioMasterVolumePercent = clamped; changed = true; }
+                    }
+                    if (vv is int vvi)
+                    {
+                        int clamped = Math.Clamp(vvi, 0, 100);
+                        if (cfg.AudioVoiceVolumePercent != clamped) { cfg.AudioVoiceVolumePercent = clamped; changed = true; }
+                    }
+                    if (av is int avi)
+                    {
+                        int clamped = Math.Clamp(avi, 0, 100);
+                        if (cfg.AlertSoundVolumePercent != clamped) { cfg.AlertSoundVolumePercent = clamped; changed = true; }
+                    }
+                    if (rv is int rvi)
+                    {
+                        int clamped = Math.Clamp(rvi, 0, 100);
+                        if (cfg.RadioVolumePercent != clamped) { cfg.RadioVolumePercent = clamped; changed = true; }
+                    }
+                    if (mm is bool mmb && cfg.AudioMasterMuted != mmb) { cfg.AudioMasterMuted = mmb; changed = true; }
+                    if (vm is bool vmb && cfg.AudioVoiceMuted != vmb) { cfg.AudioVoiceMuted = vmb; changed = true; }
+                    if (am is bool amb && cfg.AudioAlertsMuted != amb) { cfg.AudioAlertsMuted = amb; changed = true; }
+                    if (rm is bool rmb && cfg.AudioRadioMuted != rmb) { cfg.AudioRadioMuted = rmb; changed = true; }
+                    if (!string.IsNullOrWhiteSpace(vd))
+                    {
+                        string normalizedDsp = AudioPlaybackHelper.NormalizeVoiceDspMode(vd);
+                        if (!string.Equals(cfg.AudioVoiceDspMode, normalizedDsp, StringComparison.Ordinal))
+                        {
+                            cfg.AudioVoiceDspMode = normalizedDsp;
+                            changed = true;
+                        }
+                    }
+                    if (rb is bool rbb && cfg.AudioRogerBeepEnabled != rbb) { cfg.AudioRogerBeepEnabled = rbb; changed = true; }
+                    if (dc is bool dcb && cfg.AudioDeckClickEnabled != dcb) { cfg.AudioDeckClickEnabled = dcb; changed = true; }
+                }
+
+                if (changed)
+                    _configService.Save();
                 CockpitRadio?.RefreshMixerGain();
-                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = true }, camelCase: true);
             });
 

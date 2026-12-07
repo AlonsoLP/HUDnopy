@@ -190,10 +190,9 @@ public sealed class BindsProfileLauncherService : IDisposable
                     TotalBytes = totalBytes,
                     PrimaryPresetName = activePreset
                 };
-                File.WriteAllText(
+                JournalEventHelpers.AtomicWriteUtf8File(
                     Path.Combine(dir, "manifest.json"),
-                    JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto),
-                    Encoding.UTF8);
+                    JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto));
 
                 PruneOldBackupsLocked(GetMaxBackups());
                 created = true;
@@ -243,6 +242,7 @@ public sealed class BindsProfileLauncherService : IDisposable
                 return (false, "Service disposed.", null);
 
             string dir = ResolveSafeSubdirectory(_profilesRoot, slug);
+            var existingManifest = TryReadManifest(Path.Combine(dir, "profile.json"));
             if (Directory.Exists(dir))
             {
                 foreach (var oldFile in Directory.GetFiles(dir))
@@ -257,7 +257,6 @@ public sealed class BindsProfileLauncherService : IDisposable
                 File.WriteAllBytes(Path.Combine(dir, fileName), bytes);
 
             string nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
-            var existingManifest = TryReadManifest(Path.Combine(dir, "profile.json"));
             var manifest = new VaultManifestDto
             {
                 Id = slug,
@@ -270,10 +269,9 @@ public sealed class BindsProfileLauncherService : IDisposable
                 TotalBytes = totalBytes,
                 PrimaryPresetName = activePreset
             };
-            File.WriteAllText(
+            JournalEventHelpers.AtomicWriteUtf8File(
                 Path.Combine(dir, "profile.json"),
-                JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto),
-                Encoding.UTF8);
+                JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto));
 
             profileEntry = new BindsNamedProfileEntry(
                 slug, cleanName, manifest.Description, manifest.CreatedUtc, nowUtc,
@@ -308,6 +306,21 @@ public sealed class BindsProfileLauncherService : IDisposable
         string targetFolder = GetBindingsFolder();
         if (string.IsNullOrWhiteSpace(targetFolder))
             return (false, "Bindings folder path is empty.");
+
+        string validatedSrcDir;
+        try
+        {
+            validatedSrcDir = ResolveSafeSubdirectory(_profilesRoot, cleanId);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+
+        if (!Directory.Exists(validatedSrcDir))
+            return (false, $"Profile '{cleanId}' not found.");
+        if (CollectBindsSourceFiles(validatedSrcDir).Count == 0)
+            return (false, $"Profile '{cleanId}' contains no .binds files.");
 
         // Always snapshot active bindings before overwriting them.
         CreateBackupIfChanged("pre-profile-switch", force: false);
@@ -427,6 +440,21 @@ public sealed class BindsProfileLauncherService : IDisposable
         string targetFolder = GetBindingsFolder();
         if (string.IsNullOrWhiteSpace(targetFolder))
             return (false, "Bindings folder path is empty.");
+
+        string validatedBackupDir;
+        try
+        {
+            validatedBackupDir = ResolveSafeSubdirectory(_backupsRoot, cleanId);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+
+        if (!Directory.Exists(validatedBackupDir))
+            return (false, $"Backup '{cleanId}' not found.");
+        if (CollectBindsSourceFiles(validatedBackupDir).Count == 0)
+            return (false, $"Backup '{cleanId}' contains no .binds files.");
 
         CreateBackupIfChanged("pre-restore", force: false);
 
@@ -586,7 +614,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         if (string.IsNullOrWhiteSpace(clean))
             return new GameLaunchTargetResult(false, mode, "", false, "Custom executable path is empty.");
 
-        if (!Path.IsPathFullyQualified(clean) || clean.StartsWith(@"\\", StringComparison.Ordinal))
+        if (!Path.IsPathFullyQualified(clean))
             return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must be a local absolute .exe path.");
 
         string full;
@@ -598,6 +626,9 @@ public sealed class BindsProfileLauncherService : IDisposable
         {
             return new GameLaunchTargetResult(false, mode, "", false, ex.Message);
         }
+
+        if (full.StartsWith(@"\\", StringComparison.Ordinal) || clean.StartsWith("//", StringComparison.Ordinal))
+            return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must be a local absolute .exe path.");
 
         if (!string.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase))
             return new GameLaunchTargetResult(false, mode, "", false, "Custom launcher must point to an .exe executable.");
@@ -811,8 +842,9 @@ public sealed class BindsProfileLauncherService : IDisposable
 
     private void PruneOldBackupsLocked(int maxKeep)
     {
+        int safeKeep = Math.Clamp(maxKeep, 1, 200);
         var backups = LoadBackupsLocked();
-        for (int i = maxKeep; i < backups.Count; i++)
+        for (int i = safeKeep; i < backups.Count; i++)
         {
             try
             {
@@ -894,7 +926,9 @@ public sealed class BindsProfileLauncherService : IDisposable
             result.Add((name, bytes));
 
             byte[] nameBytes = Encoding.UTF8.GetBytes(name.ToLowerInvariant());
+            sha.AppendData(BitConverter.GetBytes(nameBytes.Length));
             sha.AppendData(nameBytes);
+            sha.AppendData(BitConverter.GetBytes(bytes.Length));
             sha.AppendData(bytes);
         }
 
@@ -916,10 +950,17 @@ public sealed class BindsProfileLauncherService : IDisposable
         {
             string name = Path.GetFileName(srcPath);
             string dstPath = Path.Combine(targetFolder, name);
-            string tmpPath = dstPath + ".hudnopy.tmp";
-            byte[] data = ReadAllBytesShared(srcPath);
-            File.WriteAllBytes(tmpPath, data);
-            File.Move(tmpPath, dstPath, overwrite: true);
+            string tmpPath = $"{dstPath}.{Guid.NewGuid():N}.hudnopy.tmp";
+            try
+            {
+                byte[] data = ReadAllBytesShared(srcPath);
+                File.WriteAllBytes(tmpPath, data);
+                File.Move(tmpPath, dstPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            }
         }
     }
 

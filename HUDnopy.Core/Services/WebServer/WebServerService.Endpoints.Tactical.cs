@@ -9,30 +9,15 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.IO;
-using System.IO.Compression;
-using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Net.WebSockets;
-using System.Security.Cryptography.X509Certificates;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 using HUDnopy.Models;
-using HUDnopy.Localization;
-using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Services;
 
@@ -43,27 +28,47 @@ public partial class WebServerService
             app.MapPost("/api/pips/preset", async (HttpContext context) =>
             {
                 string preset = "balanced";
-                using (var doc = await TryReadJsonBodyAsync(context))
+                var (isValidBody, doc) = await TryReadOptionalJsonBodyAsync(context);
+                if (!isValidBody)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Invalid JSON payload." }, camelCase: true);
+                    return;
+                }
+                using (doc)
                 {
                     if (doc is not null)
                         preset = JsonElementExtensions.GetStr(doc.RootElement, "preset") ?? "balanced";
                 }
 
-                string[] seq = PipAdvisorEngine.GetPresetSequence(preset);
-                bool ok = true;
-                string lastMsg = "";
-                foreach (string step in seq)
+                if (!await _pipPresetLock.WaitAsync(TimeSpan.FromMilliseconds(250), context.RequestAborted).ConfigureAwait(false))
                 {
-                    var (stepOk, msg) = await _inputSimulator.ExecuteActionAsync(step, context.RequestAborted);
-                    lastMsg = msg;
-                    if (!stepOk)
-                    {
-                        ok = false;
-                        break;
-                    }
-                    await Task.Delay(55, context.RequestAborted);
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, message = "PIP sequence already in progress." }, camelCase: true);
+                    return;
                 }
-                await WriteJsonAsync(context, new { success = ok, preset, message = ok ? preset : lastMsg }, camelCase: true);
+                try
+                {
+                    IReadOnlyList<string> seq = PipAdvisorEngine.GetPresetSequence(preset);
+                    bool ok = true;
+                    string lastMsg = "";
+                    foreach (string step in seq)
+                    {
+                        var (stepOk, msg) = await _inputSimulator.ExecuteActionAsync(step, context.RequestAborted);
+                        lastMsg = msg;
+                        if (!stepOk)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        await Task.Delay(55, context.RequestAborted);
+                    }
+                    await WriteJsonAsync(context, new { success = ok, preset, message = ok ? preset : lastMsg }, camelCase: true);
+                }
+                finally
+                {
+                    _pipPresetLock.Release();
+                }
             });
 
             app.MapGet("/api/tactical/encounters", async (HttpContext context) =>
@@ -258,24 +263,20 @@ public partial class WebServerService
                     return;
                 }
                 string? id = JsonElementExtensions.GetStr(doc.RootElement, "id");
-                bool enabled = doc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+                if (!doc.RootElement.TryGetProperty("enabled", out var en) ||
+                    en.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Boolean 'enabled' property is required." }, camelCase: true);
+                    return;
+                }
+                bool enabled = en.ValueKind == JsonValueKind.True;
                 bool ok = _declarativePlugins.SetPluginEnabled(id, enabled);
                 _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new
                 {
                     success = ok,
                     plugins = _declarativePlugins.GetPluginSummaries()
-                }, camelCase: true);
-            });
-
-            app.MapPost("/api/plugins/reload", async (HttpContext context) =>
-            {
-                _declarativePlugins?.ReloadPlugins();
-                _ = BroadcastStateAsync();
-                await WriteJsonAsync(context, new
-                {
-                    success = _declarativePlugins is not null,
-                    plugins = _declarativePlugins?.GetPluginSummaries() ?? Array.Empty<PluginSummaryItem>()
                 }, camelCase: true);
             });
 
@@ -430,7 +431,14 @@ public partial class WebServerService
                 }
 
                 using var doc = await TryReadJsonBodyAsync(context);
-                string reason = doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "reason") ?? "web") : "web";
+                string reason = (doc is not null ? (JsonElementExtensions.GetStr(doc.RootElement, "reason") ?? "web") : "web")
+                    .Replace("\r", " ", StringComparison.Ordinal)
+                    .Replace("\n", " ", StringComparison.Ordinal)
+                    .Trim();
+                if (reason.Length > 80)
+                    reason = reason[..80];
+                else if (reason.Length == 0)
+                    reason = "web";
                 bool force = doc is not null &&
                              doc.RootElement.TryGetProperty("force", out var forceProp) &&
                              forceProp.ValueKind == JsonValueKind.True;

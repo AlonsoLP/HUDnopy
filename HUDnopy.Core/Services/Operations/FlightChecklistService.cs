@@ -11,10 +11,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using HUDnopy.Models;
@@ -27,8 +27,6 @@ namespace HUDnopy.Services;
 /// </summary>
 public sealed class FlightChecklistService : IDisposable
 {
-    public static readonly string[] ValidProfiles = ["standard", "mining", "exploration", "combat"];
-
     private sealed class PersistedChecklistState
     {
         public string ActiveProfileId { get; set; } = "standard";
@@ -44,8 +42,7 @@ public sealed class FlightChecklistService : IDisposable
 
     private static readonly JsonSerializerOptions StorageJsonOptions = new()
     {
-        WriteIndented = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        WriteIndented = true
     };
 
     private static readonly IReadOnlyDictionary<string, (string Name, ChecklistDefinition[] Items)> ProfileCatalog =
@@ -85,6 +82,7 @@ public sealed class FlightChecklistService : IDisposable
     private string _storageDir;
     private string _filePath;
     private readonly Lock _sync = new();
+    private readonly Lock _ioSync = new();
 
     private PersistedChecklistState _persisted;
     private FlightChecklistSnapshot _current = FlightChecklistSnapshot.Empty;
@@ -122,8 +120,9 @@ public sealed class FlightChecklistService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
             return;
 
-        string targetDir = commanderDirectory.Trim();
+        string targetDir = Path.GetFullPath(commanderDirectory.Trim());
         string targetPath = Path.Combine(targetDir, "flight-checklist.json");
+        string? jsonToSave = null;
 
         lock (_sync)
         {
@@ -139,13 +138,16 @@ public sealed class FlightChecklistService : IDisposable
             }
             else if (isInitialAdoption)
             {
-                PersistLocked();
+                jsonToSave = SerializeStateLocked();
             }
             else
             {
                 _persisted = new PersistedChecklistState();
             }
         }
+
+        if (jsonToSave is not null)
+            PersistJson(targetPath, jsonToSave);
 
         Reevaluate(_fileWatcher.State);
     }
@@ -164,12 +166,16 @@ public sealed class FlightChecklistService : IDisposable
             return;
 
         string norm = NormalizeProfileId(profileId);
+        string path;
+        string json;
         lock (_sync)
         {
             _persisted.ActiveProfileId = norm;
             _persisted.ManualCheckedIds.Clear();
-            PersistLocked();
+            path = _filePath;
+            json = SerializeStateLocked();
         }
+        PersistJson(path, json);
         Reevaluate(_fileWatcher.State);
     }
 
@@ -179,6 +185,8 @@ public sealed class FlightChecklistService : IDisposable
             return;
 
         string id = itemId.Trim();
+        string path;
+        string json;
         lock (_sync)
         {
             int idx = _persisted.ManualCheckedIds.FindIndex(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
@@ -186,8 +194,10 @@ public sealed class FlightChecklistService : IDisposable
                 _persisted.ManualCheckedIds.RemoveAt(idx);
             else
                 _persisted.ManualCheckedIds.Add(id);
-            PersistLocked();
+            path = _filePath;
+            json = SerializeStateLocked();
         }
+        PersistJson(path, json);
         Reevaluate(_fileWatcher.State);
     }
 
@@ -196,11 +206,15 @@ public sealed class FlightChecklistService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
+        string path;
+        string json;
         lock (_sync)
         {
             _persisted.ManualCheckedIds.Clear();
-            PersistLocked();
+            path = _filePath;
+            json = SerializeStateLocked();
         }
+        PersistJson(path, json);
         Reevaluate(_fileWatcher.State);
     }
 
@@ -212,6 +226,8 @@ public sealed class FlightChecklistService : IDisposable
         string clean = label.Trim();
         if (clean.Length > 80) clean = clean[..80];
 
+        string path;
+        string json;
         lock (_sync)
         {
             if (_persisted.CustomItems.Count >= 12 ||
@@ -219,8 +235,10 @@ public sealed class FlightChecklistService : IDisposable
                 return false;
 
             _persisted.CustomItems.Add(clean);
-            PersistLocked();
+            path = _filePath;
+            json = SerializeStateLocked();
         }
+        PersistJson(path, json);
         Reevaluate(_fileWatcher.State);
         return true;
     }
@@ -230,30 +248,43 @@ public sealed class FlightChecklistService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
+        string path;
+        string json;
         lock (_sync)
         {
             _persisted.CustomItems.Clear();
             _persisted.ManualCheckedIds.RemoveAll(static id => id.StartsWith("custom_", StringComparison.OrdinalIgnoreCase));
-            PersistLocked();
+            path = _filePath;
+            json = SerializeStateLocked();
         }
+        PersistJson(path, json);
         Reevaluate(_fileWatcher.State);
     }
 
     public (string CheckedLabel, string NextPendingLabel, bool AllComplete) CheckNextPending()
     {
-        var cur = Current;
-        var pending = cur.Items.FirstOrDefault(static i => !i.IsComplete);
-        if (pending is null)
-            return ("", "", true);
+        if (Volatile.Read(ref _disposed) != 0)
+            return ("", "", false);
 
+        FlightChecklistItemSnapshot? pending;
+        string? path = null;
+        string? json = null;
         lock (_sync)
         {
+            pending = BuildSnapshotLocked(_fileWatcher.State).Items.FirstOrDefault(static i => !i.IsComplete);
+            if (pending is null)
+                return ("", "", true);
+
             if (!_persisted.ManualCheckedIds.Contains(pending.Id, StringComparer.OrdinalIgnoreCase))
             {
                 _persisted.ManualCheckedIds.Add(pending.Id);
-                PersistLocked();
+                path = _filePath;
+                json = SerializeStateLocked();
             }
         }
+
+        if (json is not null && path is not null)
+            PersistJson(path, json);
 
         var nextSnap = Reevaluate(_fileWatcher.State);
         return (pending.Label, nextSnap.NextPendingLabel, nextSnap.CompletedCount == nextSnap.TotalCount);
@@ -261,7 +292,7 @@ public sealed class FlightChecklistService : IDisposable
 
     public (bool Matched, string CheckedLabel, string NextPendingLabel, bool AllComplete) CheckByKeyword(string? spokenText)
     {
-        if (string.IsNullOrWhiteSpace(spokenText))
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(spokenText))
             return (false, "", "", false);
 
         string clean = spokenText.Trim().ToLowerInvariant();
@@ -283,16 +314,25 @@ public sealed class FlightChecklistService : IDisposable
         }
 
         if (matched is null)
-            return (false, "", Current.NextPendingLabel, Current.CompletedCount == Current.TotalCount);
+        {
+            var cur = Current;
+            return (false, "", cur.NextPendingLabel, cur.CompletedCount == cur.TotalCount);
+        }
 
+        string? path = null;
+        string? json = null;
         lock (_sync)
         {
             if (!_persisted.ManualCheckedIds.Contains(matched.Id, StringComparer.OrdinalIgnoreCase))
             {
                 _persisted.ManualCheckedIds.Add(matched.Id);
-                PersistLocked();
+                path = _filePath;
+                json = SerializeStateLocked();
             }
         }
+
+        if (json is not null && path is not null)
+            PersistJson(path, json);
 
         var nextSnap = Reevaluate(_fileWatcher.State);
         return (true, matched.Label, nextSnap.NextPendingLabel, nextSnap.CompletedCount == nextSnap.TotalCount);
@@ -306,8 +346,13 @@ public sealed class FlightChecklistService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent ev)
     {
-        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            ev.IsHistorical ||
+            ev.IsReplay ||
+            _fileWatcher.IsReplayMode)
+        {
             return;
+        }
 
         if (string.Equals(ev.EventType, "Undocked", StringComparison.OrdinalIgnoreCase))
         {
@@ -324,70 +369,113 @@ public sealed class FlightChecklistService : IDisposable
     private FlightChecklistSnapshot Reevaluate(ShipState state)
     {
         FlightChecklistSnapshot next;
+        bool changed;
         lock (_sync)
         {
-            string profileId = NormalizeProfileId(_persisted.ActiveProfileId);
-            var defs = GetActiveDefinitions(profileId, out string profileName);
-            var manualSet = new HashSet<string>(_persisted.ManualCheckedIds, StringComparer.OrdinalIgnoreCase);
-
-            var items = new List<FlightChecklistItemSnapshot>(defs.Count + _persisted.CustomItems.Count);
-            foreach (var def in defs)
-            {
-                var (autoOk, detail) = def.IsAutoEvaluated
-                    ? EvaluateAutoCheck(def.Id, state)
-                    : (false, "Manual / Voice Check");
-                bool manual = manualSet.Contains(def.Id);
-                bool complete = def.IsAutoEvaluated ? (autoOk || manual) : manual;
-                if (manual && !autoOk && def.IsAutoEvaluated)
-                    detail = $"{detail} (Manual Override)";
-
-                items.Add(new FlightChecklistItemSnapshot(
-                    def.Id,
-                    def.Label,
-                    def.IsAutoEvaluated,
-                    autoOk,
-                    manual,
-                    complete,
-                    detail));
-            }
-
-            for (int i = 0; i < _persisted.CustomItems.Count; i++)
-            {
-                string customLabel = _persisted.CustomItems[i];
-                string id = $"custom_{i}_{customLabel.GetHashCode(StringComparison.OrdinalIgnoreCase):X}";
-                bool manual = manualSet.Contains(id);
-                items.Add(new FlightChecklistItemSnapshot(
-                    id,
-                    customLabel,
-                    IsAutoEvaluated: false,
-                    AutoPassed: false,
-                    ManualChecked: manual,
-                    IsComplete: manual,
-                    StatusDetail: "Custom Check"));
-            }
-
-            int completed = items.Count(static x => x.IsComplete);
-            int warnings = items.Count(static x => x.IsAutoEvaluated && !x.IsComplete);
-            string nextPending = items.FirstOrDefault(static x => !x.IsComplete)?.Label ?? "";
-            string summary = completed == items.Count
-                ? $"{profileName}: {completed}/{items.Count} Ready for launch"
-                : $"{profileName}: {completed}/{items.Count} · Next: {nextPending}";
-
-            next = new FlightChecklistSnapshot(
-                profileId,
-                profileName,
-                completed,
-                items.Count,
-                warnings,
-                nextPending,
-                items,
-                summary);
-
-            Volatile.Write(ref _current, next);
+            next = BuildSnapshotLocked(state);
+            changed = !SnapshotsEqual(_current, next);
+            if (changed)
+                Volatile.Write(ref _current, next);
         }
 
-        SnapshotUpdated?.Invoke(next);
+        if (changed)
+            SnapshotUpdated?.Invoke(next);
         return next;
+    }
+
+    private FlightChecklistSnapshot BuildSnapshotLocked(ShipState state)
+    {
+        string profileId = NormalizeProfileId(_persisted.ActiveProfileId);
+        var defs = GetActiveDefinitions(profileId, out string profileName);
+        var manualSet = new HashSet<string>(_persisted.ManualCheckedIds, StringComparer.OrdinalIgnoreCase);
+
+        var items = new List<FlightChecklistItemSnapshot>(defs.Count + _persisted.CustomItems.Count);
+        foreach (var def in defs)
+        {
+            var (autoOk, detail) = def.IsAutoEvaluated
+                ? EvaluateAutoCheck(def.Id, state)
+                : (false, "Manual / Voice Check");
+            bool manual = manualSet.Contains(def.Id);
+            bool complete = def.IsAutoEvaluated ? (autoOk || manual) : manual;
+            if (manual && !autoOk && def.IsAutoEvaluated)
+                detail = $"{detail} (Manual Override)";
+
+            items.Add(new FlightChecklistItemSnapshot(
+                def.Id,
+                def.Label,
+                def.IsAutoEvaluated,
+                autoOk,
+                manual,
+                complete,
+                detail));
+        }
+
+        for (int i = 0; i < _persisted.CustomItems.Count; i++)
+        {
+            string customLabel = _persisted.CustomItems[i];
+            string id = $"custom_{i}_{ComputeDeterministicHash32(customLabel):X8}";
+            bool manual = manualSet.Contains(id);
+            items.Add(new FlightChecklistItemSnapshot(
+                id,
+                customLabel,
+                IsAutoEvaluated: false,
+                AutoPassed: false,
+                ManualChecked: manual,
+                IsComplete: manual,
+                StatusDetail: "Custom Check"));
+        }
+
+        int completed = items.Count(static x => x.IsComplete);
+        int warnings = items.Count(static x => x.IsAutoEvaluated && !x.IsComplete);
+        string nextPending = items.FirstOrDefault(static x => !x.IsComplete)?.Label ?? "";
+        string summary = completed == items.Count
+            ? $"{profileName}: {completed}/{items.Count} Ready for launch"
+            : $"{profileName}: {completed}/{items.Count} · Next: {nextPending}";
+
+        return new FlightChecklistSnapshot(
+            profileId,
+            profileName,
+            completed,
+            items.Count,
+            warnings,
+            nextPending,
+            items,
+            summary);
+    }
+
+    private static bool SnapshotsEqual(FlightChecklistSnapshot a, FlightChecklistSnapshot b)
+    {
+        if (!string.Equals(a.ProfileId, b.ProfileId, StringComparison.Ordinal) ||
+            a.CompletedCount != b.CompletedCount ||
+            a.TotalCount != b.TotalCount ||
+            a.AutoWarningCount != b.AutoWarningCount ||
+            !string.Equals(a.StatusSummary, b.StatusSummary, StringComparison.Ordinal) ||
+            a.Items.Count != b.Items.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < a.Items.Count; i++)
+        {
+            if (a.Items[i] != b.Items[i])
+                return false;
+        }
+
+        return true;
+    }
+
+    private static uint ComputeDeterministicHash32(string value)
+    {
+        uint hash = 2166136261u;
+        foreach (char ch in value)
+        {
+            char upper = char.ToUpperInvariant(ch);
+            hash ^= (byte)(upper & 0xFF);
+            hash *= 16777619u;
+            hash ^= (byte)(upper >> 8);
+            hash *= 16777619u;
+        }
+        return hash;
     }
 
     private static IReadOnlyList<ChecklistDefinition> GetActiveDefinitions(string profileId, out string profileName)
@@ -410,23 +498,26 @@ public sealed class FlightChecklistService : IDisposable
                 if (s.FuelMax <= 0)
                     return (true, "No fuel telemetry");
                 double fuelPct = Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100);
-                return (fuelPct >= 95.0, $"{fuelPct:0.#}% ({s.FuelMain:0.0}/{s.FuelMax:0.0}t)");
+                return (fuelPct >= 95.0, $"{fuelPct.ToString("0.#", CultureInfo.InvariantCulture)}% ({s.FuelMain.ToString("0.0", CultureInfo.InvariantCulture)}/{s.FuelMax.ToString("0.0", CultureInfo.InvariantCulture)}t)");
 
             case "hull_ok":
                 if (!s.HasHullTelemetry)
                     return (true, "No hull telemetry");
-                return (s.HullHealth >= 95.0, $"{s.HullHealth:0.#}%");
+                return (s.HullHealth >= 95.0, $"{s.HullHealth.ToString("0.#", CultureInfo.InvariantCulture)}%");
 
             case "limpets_ok":
                 {
+                    if (s.ShipModules.Count == 0)
+                        return (true, "Pending Loadout");
                     bool hasController = s.ShipModules.Any(static m =>
                         m.Item.Contains("limpet", StringComparison.OrdinalIgnoreCase) ||
+                        m.Item.Contains("dronecontrol", StringComparison.OrdinalIgnoreCase) ||
                         m.Item.Contains("drone", StringComparison.OrdinalIgnoreCase));
                     int limpets = s.CargoInventory
                         .Where(static c => c.Name.Equals("drones", StringComparison.OrdinalIgnoreCase) ||
                                            c.DisplayName.Contains("limpet", StringComparison.OrdinalIgnoreCase))
                         .Sum(static c => c.Count);
-                    if (!hasController && s.ShipModules.Count > 0)
+                    if (!hasController)
                         return (true, "No controller fitted");
                     return (limpets > 0, limpets > 0 ? $"{limpets} limpets loaded" : "⚠ 0 limpets in cargo!");
                 }
@@ -435,15 +526,20 @@ public sealed class FlightChecklistService : IDisposable
                 if (s.ShipRebuyCost <= 0)
                     return (true, "Rebuy pending Loadout");
                 bool ok = s.Credits >= s.ShipRebuyCost * 2;
-                return (ok, $"{(double)s.Credits / s.ShipRebuyCost:0.1}x coverage");
+                double ratio = (double)s.Credits / s.ShipRebuyCost;
+                return (ok, $"{ratio.ToString("0.0", CultureInfo.InvariantCulture)}x coverage");
 
             case "mining_gear":
                 {
-                    bool hasRef = s.ShipModules.Any(static m => m.Item.Contains("refinery", StringComparison.OrdinalIgnoreCase));
-                    bool hasPros = s.ShipModules.Any(static m => m.Item.Contains("prospector", StringComparison.OrdinalIgnoreCase));
-                    bool hasDss = s.ShipModules.Any(static m => m.Item.Contains("surfacescanner", StringComparison.OrdinalIgnoreCase));
                     if (s.ShipModules.Count == 0)
                         return (true, "Pending Loadout");
+                    bool hasRef = s.ShipModules.Any(static m => m.Item.Contains("refinery", StringComparison.OrdinalIgnoreCase));
+                    bool hasPros = s.ShipModules.Any(static m =>
+                        m.Item.Contains("prospector", StringComparison.OrdinalIgnoreCase) ||
+                        m.Item.Contains("multidronecontrol_mining", StringComparison.OrdinalIgnoreCase) ||
+                        m.Item.Contains("multidronecontrol_operations", StringComparison.OrdinalIgnoreCase) ||
+                        m.Item.Contains("multidronecontrol_universal", StringComparison.OrdinalIgnoreCase));
+                    bool hasDss = s.ShipModules.Any(static m => m.Item.Contains("surfacescanner", StringComparison.OrdinalIgnoreCase));
                     var missing = new List<string>(3);
                     if (!hasRef) missing.Add("Refinery");
                     if (!hasPros) missing.Add("Prospector");
@@ -482,7 +578,9 @@ public sealed class FlightChecklistService : IDisposable
             case "weapons_ok":
                 if (s.ShipModules.Count == 0)
                     return (true, "Pending Loadout");
-                bool wep = s.ShipModules.Any(static m => m.Slot.Contains("Hardpoint", StringComparison.OrdinalIgnoreCase));
+                bool wep = s.ShipModules.Any(static m =>
+                    m.Slot.Contains("Hardpoint", StringComparison.OrdinalIgnoreCase) &&
+                    !m.Slot.StartsWith("TinyHardpoint", StringComparison.OrdinalIgnoreCase));
                 return (wep, wep ? "Hardpoints armed" : "No hardpoints detected");
 
             default:
@@ -514,14 +612,15 @@ public sealed class FlightChecklistService : IDisposable
         return new PersistedChecklistState();
     }
 
-    private void PersistLocked()
+    private string SerializeStateLocked() =>
+        JsonSerializer.Serialize(_persisted, StorageJsonOptions);
+
+    private void PersistJson(string path, string json)
     {
         try
         {
-            Directory.CreateDirectory(_storageDir);
-            string tmp = _filePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_persisted, StorageJsonOptions), Encoding.UTF8);
-            File.Move(tmp, _filePath, overwrite: true);
+            lock (_ioSync)
+                JournalEventHelpers.AtomicWriteUtf8File(path, json);
         }
         catch (Exception ex)
         {

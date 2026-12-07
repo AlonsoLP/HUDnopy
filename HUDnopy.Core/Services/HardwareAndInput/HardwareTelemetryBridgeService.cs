@@ -30,7 +30,8 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
     private readonly Lock _sendLock = new();
 
     private UdpClient? _udpClient;
-    private string _lastSentJson = "";
+    private AddressFamily _udpClientFamily;
+    private byte[] _lastSentPayload = [];
     private DateTimeOffset _lastSentUtc = DateTimeOffset.MinValue;
     private long _packetsSent;
     private int _disposed;
@@ -96,7 +97,13 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
 
     private void OnShipStateUpdated(ShipState state)
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableHardwareUdp)
+        if (Volatile.Read(ref _disposed) != 0 || _fileWatcher.IsReplayMode)
+            return;
+
+        bool enabled;
+        lock (ConfigService.StateSyncRoot)
+            enabled = _configService.Current.EnableHardwareUdp;
+        if (!enabled)
             return;
 
         TrySendSnapshot(state, force: false);
@@ -104,13 +111,26 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
 
     private bool TrySendSnapshot(ShipState state, bool force)
     {
-        var cfg = _configService.Current;
-        if (!IsAllowedLocalOrLanHost(cfg.HardwareUdpHost, out var ip) || ip is null)
+        string host;
+        int rawPort;
+        string themeAccentHex;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            host = cfg.HardwareUdpHost;
+            rawPort = cfg.HardwareUdpPort;
+            themeAccentHex = cfg.ThemeAccentHex;
+        }
+
+        if (!IsAllowedLocalOrLanHost(host, out var ip) || ip is null)
             return false;
 
-        int port = Math.Clamp(cfg.HardwareUdpPort, 1024, 65535);
-        var dto = HardwareTelemetrySnapshotBuilder.Build(state, cfg);
-        string json = JsonSerializer.Serialize(dto, HttpClientHeaderDefaults.CamelCaseJsonOptions);
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        int port = Math.Clamp(rawPort, 1024, 65535);
+        var dto = HardwareTelemetrySnapshotBuilder.Build(state, themeAccentHex);
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(dto, HttpClientHeaderDefaults.CamelCaseJsonOptions);
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
         lock (_sendLock)
@@ -123,16 +143,20 @@ public sealed class HardwareTelemetryBridgeService : IDisposable
                 double ms = (now - _lastSentUtc).TotalMilliseconds;
                 if (ms < 100.0)
                     return false;
-                if (string.Equals(json, _lastSentJson, StringComparison.Ordinal) && ms < 2000.0)
+                if (payload.AsSpan().SequenceEqual(_lastSentPayload) && ms < 2000.0)
                     return false;
             }
 
             try
             {
-                _udpClient ??= new UdpClient();
-                byte[] payload = Encoding.UTF8.GetBytes(json);
+                if (_udpClient is null || _udpClientFamily != ip.AddressFamily)
+                {
+                    try { _udpClient?.Dispose(); } catch { }
+                    _udpClient = new UdpClient(ip.AddressFamily);
+                    _udpClientFamily = ip.AddressFamily;
+                }
                 _udpClient.Send(payload, payload.Length, new IPEndPoint(ip, port));
-                _lastSentJson = json;
+                _lastSentPayload = payload;
                 _lastSentUtc = now;
                 Interlocked.Increment(ref _packetsSent);
                 return true;

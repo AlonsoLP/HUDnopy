@@ -53,7 +53,8 @@ public static class SurfaceNavigationService
         double sinDLon = Math.Sin(dLon / 2.0);
         double a = Math.Clamp(sinDLat * sinDLat + Math.Cos(lat1) * Math.Cos(lat2) * sinDLon * sinDLon, 0.0, 1.0);
         double c = 2.0 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1.0 - a));
-        return planetRadiusMeters * c;
+        double result = planetRadiusMeters * c;
+        return double.IsFinite(a) && double.IsFinite(result) ? result : 0;
     }
 
     /// <summary>
@@ -107,7 +108,7 @@ public static class SurfaceNavigationService
             _ => "▶▶"
         };
 
-        string tape = BuildCompassTape(safeHeading, bearing);
+        string tape = BuildCompassTape(safeHeading, bearing, delta);
         return new SurfaceNavigationSolution(bearing, delta, distanceMeters, arrow, tape);
     }
 
@@ -121,24 +122,20 @@ public static class SurfaceNavigationService
         return meters >= 1000.0 ? $"{meters / 1000.0:0.00} km" : $"{meters:0} m";
     }
 
-    private static string BuildCompassTape(double headingDeg, double targetBearingDeg)
+    private static string BuildCompassTape(double headingDeg, double targetBearingDeg, double delta)
     {
         const int slots = 21;
-        char[] chars = new char[slots];
-        for (int i = 0; i < slots; i++)
-            chars[i] = '·';
+        Span<char> chars = stackalloc char[slots];
+        chars.Fill('·');
 
         int center = slots / 2;
         chars[center] = '│';
 
-        double safeHeading = double.IsFinite(headingDeg) ? ((headingDeg % 360.0) + 360.0) % 360.0 : 0;
-        double safeBearing = double.IsFinite(targetBearingDeg) ? ((targetBearingDeg % 360.0) + 360.0) % 360.0 : 0;
-        double delta = (((safeBearing - safeHeading + 540.0) % 360.0) + 360.0) % 360.0 - 180.0;
         int offset = (int)Math.Round(Math.Clamp(delta / 9.0, -center, center));
         chars[center + offset] = '◆';
 
-        int hdgRounded = (((int)Math.Round(safeHeading) % 360) + 360) % 360;
-        int brgRounded = (((int)Math.Round(safeBearing) % 360) + 360) % 360;
+        int hdgRounded = (((int)Math.Round(headingDeg) % 360) + 360) % 360;
+        int brgRounded = (((int)Math.Round(targetBearingDeg) % 360) + 360) % 360;
         return $"[{new string(chars)}]  HDG {hdgRounded:000}°  ▸  BRG {brgRounded:000}°";
     }
 

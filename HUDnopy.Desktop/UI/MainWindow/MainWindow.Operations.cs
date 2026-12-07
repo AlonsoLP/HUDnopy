@@ -347,7 +347,7 @@ public partial class MainWindow
             if (sender is not FrameworkElement { Tag: string preset } || string.IsNullOrWhiteSpace(preset))
                 return;
 
-            string[] seq = PipAdvisorEngine.GetPresetSequence(preset);
+            IReadOnlyList<string> seq = PipAdvisorEngine.GetPresetSequence(preset);
             foreach (string step in seq)
             {
                 await _inputSimulator.ExecuteActionAsync(step);

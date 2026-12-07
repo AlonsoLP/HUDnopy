@@ -79,40 +79,17 @@ export function renderSpansh(view) {
     header.lang = state.sectionLanguage;
   });
 
-  const renderRows = (bodyId, items, fields, emptyText) => {
-    const body = document.getElementById(bodyId);
-    body.replaceChildren();
-    if (!items.length) {
-      const row = document.createElement('tr');
-      const cell = document.createElement('td');
-      cell.colSpan = fields.length;
-      cell.textContent = emptyText;
-      row.append(cell);
-      body.append(row);
-      return;
-    }
-
-    items.forEach(item => {
-      const row = document.createElement('tr');
-      fields.forEach(field => {
-        const cell = document.createElement('td');
-        const value = item[field];
-        cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
-        row.append(cell);
-      });
-      body.append(row);
-    });
-  };
-
   // Unified System Stations (Journal + Spansh + EDSM)
   const spanshSecEl = document.getElementById('spanshSection');
   if (unifiedStations) {
     if (unifiedStations.length > 0 && spanshSecEl) spanshSecEl.hidden = false;
-    renderRows('spanshStationsTableBody', unifiedStations,
-      ['DisplayName', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction', 'Economy', 'Services', 'DataSource'], view.EmptyStations);
+    renderTableRows('spanshStationsTableBody', unifiedStations,
+      ['DisplayName', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction', 'Economy', 'Services', 'DataSource'].map(f => row => row[f]),
+      view.EmptyStations);
   } else {
-    renderRows('spanshStationsTableBody', Array.isArray(view.Stations) ? view.Stations : [],
-      ['Name', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction'], view.EmptyStations);
+    renderTableRows('spanshStationsTableBody', Array.isArray(view.Stations) ? view.Stations : [],
+      ['Name', 'Type', 'BodyName', 'ArrivalDistance', 'ControllingFaction'].map(f => row => row[f]),
+      view.EmptyStations);
   }
 }
 
@@ -201,14 +178,28 @@ export function renderWebTimedMacros(payload) {
   if (stopBtn) stopBtn.disabled = !payload.isMacroRunning;
 
   const actionSel = document.getElementById('webMacroActionSelect');
-  if (actionSel && Array.isArray(payload.bindings)) {
-    const bSig = `${state.sectionLanguage}|${payload.bindings.length}`;
-    if (state.renderSigs.get('webMacroActions') !== bSig) {
-      state.renderSigs.set('webMacroActions', bSig);
-      const prev = actionSel.value;
-      const sorted = [...payload.bindings].sort((a, b) => (a.DisplayName || '').localeCompare(b.DisplayName || ''));
-      actionSel.innerHTML = sorted.map(b => `<option value="${escapeHtml(b.ActionId || '')}">${escapeHtml(b.DisplayName || b.ActionId || '')}</option>`).join('');
-      if (prev) actionSel.value = prev;
+  if (actionSel) {
+    let rawBindings = Array.isArray(payload.bindings) ? payload.bindings : [];
+    if (rawBindings.length === 0 && Array.isArray(payload.deckTabs)) {
+      const byId = new Map();
+      for (const tab of payload.deckTabs) {
+        for (const btn of (tab.Buttons || [])) {
+          if (btn.ActionId && !byId.has(btn.ActionId)) {
+            byId.set(btn.ActionId, { ActionId: btn.ActionId, DisplayName: btn.Label || btn.ActionId });
+          }
+        }
+      }
+      rawBindings = [...byId.values()];
+    }
+    if (rawBindings.length > 0) {
+      const bSig = `${state.sectionLanguage}|${rawBindings.length}`;
+      if (state.renderSigs.get('webMacroActions') !== bSig) {
+        state.renderSigs.set('webMacroActions', bSig);
+        const prev = actionSel.value;
+        const sorted = [...rawBindings].sort((a, b) => (a.DisplayName || '').localeCompare(b.DisplayName || ''));
+        actionSel.innerHTML = sorted.map(b => `<option value="${escapeHtml(b.ActionId || '')}">${escapeHtml(b.DisplayName || b.ActionId || '')}</option>`).join('');
+        if (prev) actionSel.value = prev;
+      }
     }
   }
 
@@ -248,8 +239,9 @@ export function renderWebLogbookAndScreenshots(payload) {
       else if (entries.length > 0) sel.value = entries[0].id ?? entries[0].Id ?? '';
     }
     const active = entries.find(e => (e.id ?? e.Id) === sel.value) || entries[0];
-    if (preview && document.activeElement !== preview) {
-      preview.value = active ? (active.markdown ?? active.Markdown ?? '') : '';
+    const nextMd = active ? (active.markdown ?? active.Markdown ?? '') : '';
+    if (preview && document.activeElement !== preview && preview.value !== nextMd) {
+      preview.value = nextMd;
     }
   }
 
@@ -500,6 +492,9 @@ function patchDeckButtonVisuals(button, b) {
   button._deckBtn = b;
   const confirmPending = (state.webDeckConfirmPending.get(b.Id) || 0) > Date.now();
   const safeAccent = isValidCssHexColor(b.AccentHex) ? b.AccentHex.trim() : '';
+  const visSig = `${confirmPending ? 1 : 0}|${b.IsActive ? 1 : 0}|${safeAccent}|${b.FormattedBind || ''}`;
+  if (button.dataset.deckVisSig === visSig) return;
+  button.dataset.deckVisSig = visSig;
   if (confirmPending) {
     button.style.borderColor = '#EF4444';
     button.style.background = '';

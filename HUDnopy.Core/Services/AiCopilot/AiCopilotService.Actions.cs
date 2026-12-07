@@ -336,7 +336,7 @@ public sealed partial class AiCopilotService
                 case "PIP_PRESET":
                     {
                         string preset = (param ?? "balanced").Trim().ToLowerInvariant();
-                        string[] seq = PipAdvisorEngine.GetPresetSequence(preset);
+                        IReadOnlyList<string> seq = PipAdvisorEngine.GetPresetSequence(preset);
                         bool allOk = true;
                         string? lastError = null;
                         foreach (string step in seq)

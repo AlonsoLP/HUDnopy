@@ -46,14 +46,14 @@ export async function sendCmd(actionId) {
 
 
 
-export function clearWsReconnectTimer() {
+function clearWsReconnectTimer() {
   if (state.wsReconnectTimer) {
     clearTimeout(state.wsReconnectTimer);
     state.wsReconnectTimer = null;
   }
 }
 
-export function setConnBadgeReconnectable(isReconnectable) {
+function setConnBadgeReconnectable(isReconnectable) {
   const badge = document.getElementById('connBadge');
   if (!badge) return;
   badge.classList.toggle('reconnectable', !!isReconnectable);
@@ -72,7 +72,7 @@ export function setConnBadgeReconnectable(isReconnectable) {
   }
 }
 
-export function markWebWsBlocked() {
+function markWebWsBlocked() {
   clearWsReconnectTimer();
   state.connectionKey = 'blocked';
   const badge = document.getElementById('connBadge');
@@ -83,7 +83,7 @@ export function markWebWsBlocked() {
   badge.style.borderColor = 'var(--hud-danger)';
 }
 
-export function scheduleWsReconnect() {
+function scheduleWsReconnect() {
   if (state.connectionKey === 'blocked') return;
   clearWsReconnectTimer();
   const delay = state.wsBackoffMs;

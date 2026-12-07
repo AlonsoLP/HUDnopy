@@ -9,30 +9,17 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Net.WebSockets;
-using System.Security.Cryptography.X509Certificates;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 using HUDnopy.Models;
 using HUDnopy.Localization;
-using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Services;
 
@@ -82,7 +69,7 @@ public partial class WebServerService
                             .OrderByDescending(static f => f.LastWriteTimeUtc)
                             .Take(30))
                         {
-                            files.Add(new { name = file.Name, label = $"{file.Name} ({file.LastWriteTime:dd/MM HH:mm})" });
+                            files.Add(new { name = file.Name, label = $"{file.Name} ({file.LastWriteTime.ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)})" });
                         }
                     }
                     catch
@@ -106,6 +93,8 @@ public partial class WebServerService
                 }
 
                 if (!string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal)
+                    || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                    || fileName.Contains(':', StringComparison.Ordinal)
                     || !fileName.StartsWith("Journal.", StringComparison.OrdinalIgnoreCase)
                     || !fileName.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
                 {
@@ -153,6 +142,9 @@ public partial class WebServerService
 
             app.MapPost("/api/mining/filter", async (HttpContext context) =>
             {
+                string? targets;
+                int? minPct;
+                string? cores;
                 using (var doc = await TryReadJsonBodyAsync(context))
                 {
                     if (doc is null)
@@ -161,30 +153,60 @@ public partial class WebServerService
                         await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
                         return;
                     }
-                    string? targets = JsonElementExtensions.GetStr(doc.RootElement, "targets");
+                    targets = JsonElementExtensions.GetStr(doc.RootElement, "targets");
+                    minPct = JsonElementExtensions.GetInt(doc.RootElement, "minPercent");
+                    cores = JsonElementExtensions.GetStr(doc.RootElement, "cores");
+                }
+
+                string savedTargets;
+                int savedMinPct;
+                string savedCores;
+                bool changed = false;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
                     if (targets is not null)
                     {
                         string trimmedTargets = targets.Trim();
-                        _configService.Current.MiningTargetMinerals = trimmedTargets.Length > 256 ? trimmedTargets[..256] : trimmedTargets;
+                        string nextTargets = trimmedTargets.Length > 256 ? trimmedTargets[..256] : trimmedTargets;
+                        if (!string.Equals(cfg.MiningTargetMinerals, nextTargets, StringComparison.Ordinal))
+                        {
+                            cfg.MiningTargetMinerals = nextTargets;
+                            changed = true;
+                        }
                     }
-                    int? minPct = JsonElementExtensions.GetInt(doc.RootElement, "minPercent");
-                    if (minPct is not null)
-                        _configService.Current.MiningMinPercent = Math.Clamp(minPct.Value, 1, 100);
-                    string? cores = JsonElementExtensions.GetStr(doc.RootElement, "cores");
+                    if (minPct is int pctVal)
+                    {
+                        int clamped = Math.Clamp(pctVal, 1, 100);
+                        if (cfg.MiningMinPercent != clamped)
+                        {
+                            cfg.MiningMinPercent = clamped;
+                            changed = true;
+                        }
+                    }
                     if (cores is not null)
                     {
                         string trimmedCores = cores.Trim();
-                        _configService.Current.MiningTargetCores = trimmedCores.Length > 256 ? trimmedCores[..256] : trimmedCores;
+                        string nextCores = trimmedCores.Length > 256 ? trimmedCores[..256] : trimmedCores;
+                        if (!string.Equals(cfg.MiningTargetCores, nextCores, StringComparison.Ordinal))
+                        {
+                            cfg.MiningTargetCores = nextCores;
+                            changed = true;
+                        }
                     }
-                    _configService.Save();
+                    savedTargets = cfg.MiningTargetMinerals;
+                    savedMinPct = cfg.MiningMinPercent;
+                    savedCores = cfg.MiningTargetCores;
                 }
-                _ = BroadcastStateAsync();
+
+                if (changed)
+                    _configService.Save();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    targets = _configService.Current.MiningTargetMinerals,
-                    minPercent = _configService.Current.MiningMinPercent,
-                    cores = _configService.Current.MiningTargetCores
+                    targets = savedTargets,
+                    minPercent = savedMinPct,
+                    cores = savedCores
                 });
             });
 
@@ -229,7 +251,6 @@ public partial class WebServerService
                 }
                 _configService.Save();
                 _fileWatcher.SyncMaterialsWishlist();
-                _ = BroadcastStateAsync();
                 await WriteJsonAsync(context, new { success = true });
             });
 
@@ -247,9 +268,15 @@ public partial class WebServerService
                     enabledOpt = parsed;
                 }
                 bool enabled = enabledOpt.Value;
-                _configService.Current.AutoContextDeck = enabled;
-                _configService.Save();
-                _ = BroadcastStateAsync();
+                bool changed;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    changed = _configService.Current.AutoContextDeck != enabled;
+                    if (changed)
+                        _configService.Current.AutoContextDeck = enabled;
+                }
+                if (changed)
+                    _configService.Save();
                 await WriteJsonAsync(context, new { success = true, enabled });
             });
 
@@ -294,7 +321,6 @@ public partial class WebServerService
                 }
                 if (wishlistChanged)
                     _configService.Save();
-                _ = BroadcastStateAsync();
                 var rows = EngineeringWishlistService.Evaluate(wishlistSnapshot, _fileWatcher.State);
                 await WriteJsonAsync(context, new { success = true, rows }, camelCase: true);
             });
@@ -390,17 +416,34 @@ public partial class WebServerService
             app.MapGet("/api/community-goals", async (HttpContext context) =>
             {
                 var s = _fileWatcher.State;
-                foreach (var g in s.CommunityGoals)
-                    g.ShipCargoCapacityHint = s.CargoCapacity;
-                await WriteJsonAsync(context, new { success = true, cargoCapacity = s.CargoCapacity, goals = s.CommunityGoals }, camelCase: true);
+                var goals = s.CommunityGoals.Select(g =>
+                {
+                    var clone = g.Snapshot();
+                    clone.ShipCargoCapacityHint = s.CargoCapacity;
+                    return clone;
+                }).ToArray();
+                await WriteJsonAsync(context, new { success = true, cargoCapacity = s.CargoCapacity, goals }, camelCase: true);
             });
 
             app.MapGet("/api/career/trophies", async (HttpContext context) =>
             {
-                var snap = await ExpeditionAnalyticsService
-                    .AnalyzeTrophiesAndHeatmapAsync(_configService.Current.JournalFolderPath, 300, context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid)
-                    .ConfigureAwait(false);
-                await WriteJsonAsync(context, new { success = true, trophies = snap }, camelCase: true);
+                if (Interlocked.CompareExchange(ref _trophiesAnalyzeBusy, 1, 0) != 0)
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    await WriteJsonAsync(context, new { success = false, message = "Career trophies analysis already in progress." }, camelCase: true);
+                    return;
+                }
+                try
+                {
+                    var snap = await ExpeditionAnalyticsService
+                        .AnalyzeTrophiesAndHeatmapAsync(_configService.Current.JournalFolderPath, 300, context.RequestAborted, commanderFidFilter: CommanderProfiles?.ActiveFid)
+                        .ConfigureAwait(false);
+                    await WriteJsonAsync(context, new { success = true, trophies = snap }, camelCase: true);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _trophiesAnalyzeBusy, 0);
+                }
             });
 
             app.MapGet("/api/carrier/analytics", async (HttpContext context) =>

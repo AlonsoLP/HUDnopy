@@ -30,7 +30,7 @@ public sealed class AntiXenoTacticalService : IDisposable
     private readonly EliteFileWatcherService _watcher;
     private readonly IGameEventSource _eventHub;
     private readonly ConfigService _configService;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
 
     private AntiXenoTacticalSnapshot _currentSnapshot = AntiXenoTacticalSnapshot.Empty;
     private bool _inThargoidEncounter;
@@ -168,7 +168,7 @@ public sealed class AntiXenoTacticalService : IDisposable
 
     private void OnStateUpdated(ShipState state)
     {
-        if (Volatile.Read(ref _disposed) != 0 || state is null)
+        if (Volatile.Read(ref _disposed) != 0 || _watcher.IsReplayMode || state is null)
             return;
 
         AntiXenoTacticalSnapshot? updated = null;
@@ -203,11 +203,13 @@ public sealed class AntiXenoTacticalService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay || _watcher.IsReplayMode)
             return;
 
-        bool isLiveOrReplay = !gameEvent.IsHistorical || gameEvent.IsReplay;
-        bool alertsEnabled = _configService.Current.EnableAxTacticalAlerts;
+        bool isLiveEvent = !gameEvent.IsHistorical;
+        bool alertsEnabled;
+        lock (ConfigService.StateSyncRoot)
+            alertsEnabled = _configService.Current.EnableAxTacticalAlerts;
 
         AntiXenoTacticalSnapshot? updated = null;
         string? alertTitle = null;
@@ -223,8 +225,11 @@ public sealed class AntiXenoTacticalService : IDisposable
             {
                 case "ReceiveText":
                 {
-                    string rawMsg = GetString(gameEvent.Data, "Message");
-                    string locMsg = GetString(gameEvent.Data, "Message_Localised");
+                    if (!isLiveEvent)
+                        break;
+
+                    string rawMsg = JsonElementExtensions.GetStr(gameEvent.Data, "Message") ?? "";
+                    string locMsg = JsonElementExtensions.GetStr(gameEvent.Data, "Message_Localised") ?? "";
                     string combined = $"{rawMsg} {locMsg}".Trim();
 
                     if (IsCausticMessage(combined))
@@ -234,7 +239,7 @@ public sealed class AntiXenoTacticalService : IDisposable
                         RefreshAlertCueLocked();
                         changed = true;
 
-                        if (isLiveOrReplay && alertsEnabled &&
+                        if (alertsEnabled &&
                             (DateTimeOffset.UtcNow - _lastCausticAlertUtc).TotalSeconds >= CausticAlertCooldownSeconds)
                         {
                             _lastCausticAlertUtc = DateTimeOffset.UtcNow;
@@ -251,7 +256,7 @@ public sealed class AntiXenoTacticalService : IDisposable
                         RefreshAlertCueLocked();
                         changed = true;
 
-                        if (isLiveOrReplay && alertsEnabled &&
+                        if (alertsEnabled &&
                             (DateTimeOffset.UtcNow - _lastShutdownAlertUtc).TotalSeconds >= ShutdownAlertCooldownSeconds)
                         {
                             _lastShutdownAlertUtc = DateTimeOffset.UtcNow;
@@ -265,7 +270,10 @@ public sealed class AntiXenoTacticalService : IDisposable
 
                 case "Music":
                 {
-                    string track = GetString(gameEvent.Data, "MusicTrack");
+                    if (!isLiveEvent)
+                        break;
+
+                    string track = JsonElementExtensions.GetStr(gameEvent.Data, "MusicTrack") ?? "";
                     if (track.Contains("Thargoid", StringComparison.OrdinalIgnoreCase))
                     {
                         if (!_inThargoidEncounter)
@@ -282,7 +290,7 @@ public sealed class AntiXenoTacticalService : IDisposable
                             RefreshAlertCueLocked();
                             changed = true;
 
-                            if (isLiveOrReplay && alertsEnabled &&
+                            if (alertsEnabled &&
                                 (DateTimeOffset.UtcNow - _lastShutdownAlertUtc).TotalSeconds >= ShutdownAlertCooldownSeconds)
                             {
                                 _lastShutdownAlertUtc = DateTimeOffset.UtcNow;
@@ -297,9 +305,9 @@ public sealed class AntiXenoTacticalService : IDisposable
 
                 case "FactionKillBond":
                 {
-                    string victim = GetString(gameEvent.Data, "VictimFaction");
-                    string awarding = GetString(gameEvent.Data, "AwardingFaction");
-                    long reward = GetLong(gameEvent.Data, "Reward");
+                    string victim = JsonElementExtensions.GetStr(gameEvent.Data, "VictimFaction") ?? "";
+                    string awarding = JsonElementExtensions.GetStr(gameEvent.Data, "AwardingFaction") ?? "";
+                    long reward = JsonElementExtensions.GetLong(gameEvent.Data, "Reward") ?? 0;
 
                     if (reward > 0 && IsAxFactionBond(victim, awarding))
                     {
@@ -479,24 +487,6 @@ public sealed class AntiXenoTacticalService : IDisposable
             try { handler(title, message, isCritical); }
             catch (Exception ex) { AppDiagnosticsLogger.Error("AntiXenoTactical", "Voice alert subscriber failed.", ex); }
         }
-    }
-
-    private static string GetString(JsonElement data, string propName)
-    {
-        if (data.ValueKind == JsonValueKind.Object &&
-            data.TryGetProperty(propName, out var el) &&
-            el.ValueKind == JsonValueKind.String)
-            return el.GetString() ?? "";
-        return "";
-    }
-
-    private static long GetLong(JsonElement data, string propName)
-    {
-        if (data.ValueKind == JsonValueKind.Object &&
-            data.TryGetProperty(propName, out var el) &&
-            el.TryGetInt64(out long val))
-            return val;
-        return 0;
     }
 
     /// <summary>Unsubscribes cleanly from telemetry feeds; safe against double-dispose.</summary>

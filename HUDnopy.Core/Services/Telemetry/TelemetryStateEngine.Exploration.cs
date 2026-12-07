@@ -342,12 +342,15 @@ internal sealed partial class TelemetryStateEngine
             }
         }
 
-        ExplorationValueEstimator.UpdateEstimate(body);
+        ExplorationValueEstimator.UpdateEstimate(body, updateInsights: isHistoryRestore);
         if (!isHistoryRestore)
         {
             var currentSysBodies = GetSystemBodies(systemName);
-            ExobiologyPredictor.UpdateBodyInsights(body, currentSysBodies);
-            var anomalyHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, currentSysBodies, _configService.Current, _configService.Current.InterfaceLanguage);
+            var anomalyHits = ExobiologyPredictor.UpdateBodyInsights(
+                body,
+                currentSysBodies,
+                _configService.Current,
+                _configService.Current.InterfaceLanguage);
             if (anomalyHits.Any(static h => h.IsHeliumRichBoxel))
                 _state.CurrentBoxelHeliumRich = true;
         }
@@ -1002,8 +1005,7 @@ internal sealed partial class TelemetryStateEngine
             var cfg = _configService.Current;
             foreach (var restoredBody in restoredSysBodies)
             {
-                ExobiologyPredictor.UpdateBodyInsights(restoredBody, restoredSysBodies);
-                var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(restoredBody, restoredSysBodies, cfg, lang);
+                var hits = ExobiologyPredictor.UpdateBodyInsights(restoredBody, restoredSysBodies, cfg, lang);
                 if (hits.Any(static h => h.IsHeliumRichBoxel))
                     _state.CurrentBoxelHeliumRich = true;
             }

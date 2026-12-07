@@ -12,6 +12,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Threading;
 
 namespace HUDnopy.Services;
 
@@ -21,9 +22,10 @@ namespace HUDnopy.Services;
 internal static class WebHttpsCertificate
 {
     private sealed record StoredCertificate(string Pfx, string[] Addresses);
-    private static readonly object CertCacheLock = new();
+    private static readonly Lock CertCacheLock = new();
     private static (X509Certificate2 Cert, string[] Addresses)? _inMemoryCachedCert;
     private static readonly List<X509Certificate2> RetiredCerts = new();
+    private static string? _resolvedCertificatePath;
 
     private static void CacheCertificateLocked(X509Certificate2 cert, string[] addresses)
     {
@@ -61,13 +63,21 @@ internal static class WebHttpsCertificate
 
     private static string ResolveCertificatePath()
     {
+        if (_resolvedCertificatePath is { } cached)
+            return cached;
+
         string basePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
-        if (ConfigService.IsDirectoryWritable(AppDomain.CurrentDomain.BaseDirectory))
+        if (File.Exists(basePath) || ConfigService.IsDirectoryWritable(AppDomain.CurrentDomain.BaseDirectory))
+        {
+            _resolvedCertificatePath = basePath;
             return basePath;
+        }
 
         string localDir = HttpClientHeaderDefaults.GetLocalDataPath();
         Directory.CreateDirectory(localDir);
-        return Path.Combine(localDir, "web-certificate.dat");
+        string resolved = Path.Combine(localDir, "web-certificate.dat");
+        _resolvedCertificatePath = resolved;
+        return resolved;
     }
 
     internal static bool HasSavedCertificate()
@@ -111,10 +121,9 @@ internal static class WebHttpsCertificate
                     byte[] pfx = Convert.FromBase64String(stored.Pfx);
                     try
                     {
-                        var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
+                        using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.EphemeralKeySet);
                         if (certificate.HasPrivateKey && certificate.NotAfter.ToUniversalTime() > DateTime.UtcNow.AddDays(7))
-                            return certificate;
-                        certificate.Dispose();
+                            return X509CertificateLoader.LoadCertificate(certificate.RawData);
                         return null;
                     }
                     finally

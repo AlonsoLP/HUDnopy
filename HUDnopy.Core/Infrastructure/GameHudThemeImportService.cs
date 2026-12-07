@@ -166,7 +166,7 @@ public static class GameHudThemeImportService
 
     private static string ReadBoundedTextFile(string path, int maxBytes)
     {
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         if (fs.Length > maxBytes)
             throw new IOException($"File exceeds maximum allowed size ({maxBytes} bytes).");
         using var sr = new StreamReader(fs, Encoding.UTF8);
@@ -281,16 +281,21 @@ public static class GameHudThemeImportService
         return EnsureMinimumLuminance(clR, clG, clB);
     }
 
+    private const int MaxSearchDepth = 32;
+
     private static string? FindHexByKeyHint(JsonElement el, params string[] hints)
     {
         int bestPriority = int.MaxValue;
         string? bestHex = null;
-        SearchBestHex(el, hints, ref bestPriority, ref bestHex);
+        SearchBestHex(el, hints, depth: 0, ref bestPriority, ref bestHex);
         return bestHex;
     }
 
-    private static void SearchBestHex(JsonElement el, string[] hints, ref int bestPriority, ref string? bestHex)
+    private static void SearchBestHex(JsonElement el, string[] hints, int depth, ref int bestPriority, ref string? bestHex)
     {
+        if (depth >= MaxSearchDepth)
+            return;
+
         if (el.ValueKind == JsonValueKind.Object)
         {
             foreach (var prop in el.EnumerateObject())
@@ -319,7 +324,7 @@ public static class GameHudThemeImportService
                 }
                 else if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 {
-                    SearchBestHex(prop.Value, hints, ref bestPriority, ref bestHex);
+                    SearchBestHex(prop.Value, hints, depth + 1, ref bestPriority, ref bestHex);
                     if (bestPriority == 0)
                         return;
                 }
@@ -329,7 +334,7 @@ public static class GameHudThemeImportService
         {
             foreach (var item in el.EnumerateArray())
             {
-                SearchBestHex(item, hints, ref bestPriority, ref bestHex);
+                SearchBestHex(item, hints, depth + 1, ref bestPriority, ref bestHex);
                 if (bestPriority == 0)
                     return;
             }
@@ -541,9 +546,20 @@ public static class GameHudThemeImportService
         {
             if (File.Exists(backupPath))
             {
-                string tmp = targetPath + ".tmp";
-                File.Copy(backupPath, tmp, overwrite: true);
-                File.Move(tmp, targetPath, overwrite: true);
+                string? targetDir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrWhiteSpace(targetDir))
+                    Directory.CreateDirectory(targetDir);
+
+                string tmp = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    File.Copy(backupPath, tmp, overwrite: true);
+                    File.Move(tmp, targetPath, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
                 message = "Restored original GraphicsConfigurationOverride.xml from backup.";
                 return true;
             }
@@ -573,17 +589,28 @@ public static class GameHudThemeImportService
 
     private static void WriteXmlAtomically(string targetPath, XDocument doc)
     {
-        string tmpPath = targetPath + ".tmp";
+        string? targetDir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrWhiteSpace(targetDir))
+            Directory.CreateDirectory(targetDir);
+
+        string tmpPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
         var settings = new XmlWriterSettings
         {
             Indent = true,
             Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
         };
-        using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var xw = XmlWriter.Create(fs, settings))
+        try
         {
-            doc.Save(xw);
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var xw = XmlWriter.Create(fs, settings))
+            {
+                doc.Save(xw);
+            }
+            File.Move(tmpPath, targetPath, overwrite: true);
         }
-        File.Move(tmpPath, targetPath, overwrite: true);
+        finally
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+        }
     }
 }

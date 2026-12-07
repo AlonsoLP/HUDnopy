@@ -67,6 +67,15 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
     private string _targetBuildName = "";
     private string _targetShipType = "";
     private string _lastAlertSignature = "";
+    private IReadOnlyList<ShipModuleItem>? _lastModulesRef;
+    private int _lastModulesCount = -1;
+    private IReadOnlyList<OutfittingItem>? _lastOutfittingItemsRef;
+    private int _lastOutfittingCount = -1;
+    private long? _lastMarketId;
+    private string _lastStationName = "";
+    private string _lastLang = "";
+    private int _targetVersion;
+    private int _evaluatedTargetVersion = -1;
     private int _disposed;
 
     public OutfittingComparatorSnapshot Current => Volatile.Read(ref _current);
@@ -233,7 +242,9 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         int edsyIdx = input.IndexOf("#/I=", StringComparison.OrdinalIgnoreCase);
         if (edsyIdx >= 0)
         {
-            encoded = input[(edsyIdx + 4)..];
+            string tail = input[(edsyIdx + 4)..];
+            int endIdx = tail.IndexOfAny(['&', ' ', '\t', '\r', '\n']);
+            encoded = endIdx >= 0 ? tail[..endIdx] : tail;
             sourceKind = "EDSY";
             return !string.IsNullOrWhiteSpace(encoded);
         }
@@ -398,6 +409,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
             _targetModules.Clear();
             _targetModules.AddRange(mods);
             _lastAlertSignature = "";
+            _targetVersion++;
         }
 
         lock (ConfigService.StateSyncRoot)
@@ -420,6 +432,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
             _targetShipType = "";
             _targetModules.Clear();
             _lastAlertSignature = "";
+            _targetVersion++;
         }
 
         lock (ConfigService.StateSyncRoot)
@@ -432,16 +445,44 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
         Reevaluate(emitAlertOnNewMatches: false);
     }
 
-    public OutfittingComparatorSnapshot Reevaluate(bool emitAlertOnNewMatches = true)
+    public OutfittingComparatorSnapshot Reevaluate(bool emitAlertOnNewMatches = true) =>
+        ReevaluateCore(emitAlertOnNewMatches, skipIfUnchanged: false);
+
+    private OutfittingComparatorSnapshot ReevaluateCore(bool emitAlertOnNewMatches, bool skipIfUnchanged)
     {
         var state = _fileWatcher.State;
-        string lang = _configService.Current.InterfaceLanguage;
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+            lang = _configService.Current.InterfaceLanguage;
 
         OutfittingComparatorSnapshot snap;
         bool shouldEmitMatchAlert = false;
 
         lock (_syncLock)
         {
+            string stationName = state.Outfitting.StationName ?? "";
+            if (skipIfUnchanged &&
+                _evaluatedTargetVersion == _targetVersion &&
+                ReferenceEquals(state.ShipModules, _lastModulesRef) &&
+                state.ShipModules.Count == _lastModulesCount &&
+                ReferenceEquals(state.Outfitting.Items, _lastOutfittingItemsRef) &&
+                state.Outfitting.Items.Count == _lastOutfittingCount &&
+                state.Outfitting.MarketId == _lastMarketId &&
+                string.Equals(stationName, _lastStationName, StringComparison.Ordinal) &&
+                string.Equals(lang, _lastLang, StringComparison.Ordinal))
+            {
+                return _current;
+            }
+
+            _evaluatedTargetVersion = _targetVersion;
+            _lastModulesRef = state.ShipModules;
+            _lastModulesCount = state.ShipModules.Count;
+            _lastOutfittingItemsRef = state.Outfitting.Items;
+            _lastOutfittingCount = state.Outfitting.Items.Count;
+            _lastMarketId = state.Outfitting.MarketId;
+            _lastStationName = stationName;
+            _lastLang = lang;
+
             snap = EvaluateLocked(state, lang);
             Volatile.Write(ref _current, snap);
 
@@ -558,7 +599,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                     if (!string.Equals(offerFamily, instFamily, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    bool betterSameSize = offerSize == instSize && offerClass > bestClass;
+                    bool betterSameSize = offerSize == bestSize && offerClass > bestClass;
                     bool betterLargerSize = offerSize > bestSize && offerSize <= maxSlotSize && offerClass >= instClass;
                     if (!betterSameSize && !betterLargerSize)
                         continue;
@@ -607,7 +648,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;
-        Reevaluate(emitAlertOnNewMatches: true);
+        ReevaluateCore(emitAlertOnNewMatches: !_fileWatcher.IsReplayMode, skipIfUnchanged: true);
     }
 
     public void Dispose()

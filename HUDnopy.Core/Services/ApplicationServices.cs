@@ -199,17 +199,27 @@ public sealed class ApplicationServices : IDisposable
             if (!string.IsNullOrEmpty(CommanderProfiles.ActiveFid))
             {
                 string initialCmdrDir = CommanderProfiles.GetCommanderDirectory(CommanderProfiles.ActiveFid);
+                SessionLedger.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
                 FieldNotes.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
                 SmugglingAndRareGoods.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
                 FlightChecklist.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
+                TacticalEncounters.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
             }
             _onActiveCommanderChanged = (_, cmdrDir, isInitialAdoption) =>
             {
+                SessionLedger.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 FieldNotes.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 SmugglingAndRareGoods.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 FlightChecklist.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
+                TacticalEncounters.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 if (!isInitialAdoption)
+                {
+                    CarrierAnalytics.ResetForCommanderSwitch();
                     CommunitySync.ResetForCommanderSwitch();
+                    AntiXenoTactical.ResetSession();
+                    GroundCz.ResetSession();
+                    PowerplayTactical.ResetForCommanderSwitch();
+                }
             };
             CommanderProfiles.ActiveCommanderChanged += _onActiveCommanderChanged;
             GalnetPlayer = new GalnetVoiceReaderService(Galnet, AlertSpeech);

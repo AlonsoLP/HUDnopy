@@ -9,29 +9,20 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
-using HUDnopy.Models;
 using HUDnopy.Localization;
-using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Services;
 
@@ -126,17 +117,22 @@ public partial class WebServerService
 
         _blockedIps[normalized] = 0;
         _accessControl?.RevokeTokensForIp(normalized);
-        var matching = _sockets
-            .Where(kv => string.Equals(kv.Value.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase))
-            .Select(kv => kv.Key)
-            .ToArray();
-        if (matching.Length > 0)
+        var closeTasks = new List<Task>();
+        foreach (var (id, client) in _sockets)
         {
-            var disconnectTasks = new List<Task>(matching.Length);
-            foreach (Guid id in matching)
-                disconnectTasks.Add(DisconnectClientAsync(id));
-            await Task.WhenAll(disconnectTasks).ConfigureAwait(false);
+            if (string.Equals(client.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase))
+                closeTasks.Add(DisconnectClientAsync(id));
         }
+        foreach (var (hwId, hwClient) in _hardwareSockets)
+        {
+            if (string.Equals(hwClient.RemoteAddress, normalized, StringComparison.OrdinalIgnoreCase) &&
+                _hardwareSockets.TryRemove(hwId, out var removedHw))
+            {
+                closeTasks.Add(CloseClientSafelyAsync(removedHw));
+            }
+        }
+        if (closeTasks.Count > 0)
+            await Task.WhenAll(closeTasks).ConfigureAwait(false);
 
         ServerStatusChanged?.Invoke();
         return true;
@@ -214,15 +210,23 @@ public partial class WebServerService
         _accessControl?.RevokeToken(revokedToken);
         var closeTasks = new List<Task> { CloseClientSafelyAsync(client) };
 
-        // Also close any sibling WebSocket connections sharing the same revoked session token.
+        // Also close any sibling WebSocket or hardware WebSocket connections sharing the same revoked session token.
         if (!string.IsNullOrEmpty(revokedToken))
         {
-            foreach (var (otherId, otherClient) in _sockets.ToArray())
+            foreach (var (otherId, otherClient) in _sockets)
             {
                 if (string.Equals(otherClient.SessionToken, revokedToken, StringComparison.Ordinal) &&
                     _sockets.TryRemove(otherId, out var removedSibling))
                 {
                     closeTasks.Add(CloseClientSafelyAsync(removedSibling));
+                }
+            }
+            foreach (var (hwId, hwClient) in _hardwareSockets)
+            {
+                if (string.Equals(hwClient.SessionToken, revokedToken, StringComparison.Ordinal) &&
+                    _hardwareSockets.TryRemove(hwId, out var removedHw))
+                {
+                    closeTasks.Add(CloseClientSafelyAsync(removedHw));
                 }
             }
         }
@@ -238,12 +242,16 @@ public partial class WebServerService
     public async Task<int> DisconnectAllClientsAsync()
     {
         _accessControl?.RevokeAllSessions();
-        var snapshot = _sockets.ToArray();
-        var closeTasks = new List<Task>(snapshot.Length);
-        foreach (var (id, _) in snapshot)
+        var closeTasks = new List<Task>(_sockets.Count + _hardwareSockets.Count);
+        foreach (var (id, _) in _sockets)
         {
             if (_sockets.TryRemove(id, out var removed))
                 closeTasks.Add(CloseClientSafelyAsync(removed));
+        }
+        foreach (var (hwId, _) in _hardwareSockets)
+        {
+            if (_hardwareSockets.TryRemove(hwId, out var removedHw))
+                closeTasks.Add(CloseClientSafelyAsync(removedHw));
         }
         if (closeTasks.Count > 0)
             await Task.WhenAll(closeTasks).ConfigureAwait(false);
@@ -259,6 +267,37 @@ public partial class WebServerService
             payload,
             camelCase ? CamelCaseJsonOptions : null,
             context.RequestAborted);
+    }
+
+    private static async Task<(bool IsValid, JsonDocument? Document)> TryReadOptionalJsonBodyAsync(HttpContext context)
+    {
+        try
+        {
+            using var ms = new MemoryStream();
+            await context.Request.Body.CopyToAsync(ms, context.RequestAborted).ConfigureAwait(false);
+            if (ms.Length == 0)
+                return (true, null);
+
+            var doc = JsonDocument.Parse(ms.GetBuffer().AsMemory(0, (int)ms.Length));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                doc.Dispose();
+                return (false, null);
+            }
+            return (true, doc);
+        }
+        catch (BadHttpRequestException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return (false, null);
+        }
     }
 
     private static async Task<JsonDocument?> TryReadJsonBodyAsync(HttpContext context)
@@ -341,14 +380,15 @@ public partial class WebServerService
                         return;
                     }
                 }
-                bool isHardwareLoopbackReadOnly = _configService.Current.EnableHardwareApi &&
+                var cfg = _configService.Current;
+                bool isHardwareLoopbackReadOnly = cfg.EnableHardwareApi &&
                     IsLoopbackIp(remoteIp) &&
                     HttpMethods.IsGet(context.Request.Method) &&
                     (context.Request.Path == "/api/hardware/state" ||
                      context.Request.Path.StartsWithSegments("/api/hardware/icon", StringComparison.OrdinalIgnoreCase) ||
                      context.Request.Path == "/ws/hardware");
-                bool isWingHostWs = _configService.Current.EnableWingSync &&
-                    string.Equals(_configService.Current.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase) &&
+                bool isWingHostWs = cfg.EnableWingSync &&
+                    string.Equals(cfg.WingSyncMode, "host", StringComparison.OrdinalIgnoreCase) &&
                     context.WebSockets.IsWebSocketRequest &&
                     context.Request.Path == "/ws/wing" &&
                     string.IsNullOrEmpty(context.Request.Headers.Origin.ToString());
@@ -366,7 +406,7 @@ public partial class WebServerService
                         return;
                     }
                 }
-                bool isObsLoopbackReadOnly = _configService.Current.EnableObsOverlay &&
+                bool isObsLoopbackReadOnly = cfg.EnableObsOverlay &&
                     IsLoopbackIp(remoteIp) &&
                     HttpMethods.IsGet(context.Request.Method) &&
                     (context.Request.Path == "/obs-overlay" ||
@@ -419,12 +459,13 @@ public partial class WebServerService
 
     private async Task WriteLoginPageAsync(HttpContext context, string? errorKey)
     {
-        var text = SettingsTranslations.ForLanguage(_configService.Current.InterfaceLanguage);
+        string language = _configService.Current.InterfaceLanguage;
+        var text = SettingsTranslations.ForLanguage(language);
         string Encode(string value) => HtmlEncoder.Default.Encode(value);
         string error = errorKey is null ? "" : $"<p role=\"alert\">{Encode(text[errorKey])}</p>";
         context.Response.ContentType = "text/html; charset=utf-8";
         await context.Response.WriteAsync($$"""
-            <!doctype html><html lang="{{Encode(_configService.Current.InterfaceLanguage)}}"><head><meta charset="utf-8">
+            <!doctype html><html lang="{{Encode(language)}}"><head><meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/favicon.ico" type="image/x-icon"><title>HUDnopy</title>
             <style>body{font:16px sans-serif;background:#090c10;color:#eee;display:grid;place-items:center;min-height:90vh}
             main{border:1px solid #ff7100;padding:24px;max-width:28rem}input,button{font:inherit;padding:10px;margin-top:12px}

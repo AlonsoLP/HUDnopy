@@ -60,12 +60,9 @@ public sealed record LandingPadInfo(
                        isPt ? $"às {ClockHour}h" :
                               $"at {ClockHour} o'clock";
 
-        return isEs ? $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}" :
-               isFr ? $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}" :
-               isDe ? $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}" :
-               isRu ? $"Площадка {PadNumber} ({PadSize}) — {clock}, {depth}" :
-               isPt ? $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}" :
-                      $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}";
+        return isRu
+            ? $"Площадка {PadNumber} ({PadSize}) — {clock}, {depth}"
+            : $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}";
     }
 
     /// <summary>

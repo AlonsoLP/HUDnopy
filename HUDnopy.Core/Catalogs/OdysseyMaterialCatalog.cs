@@ -12,7 +12,6 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Text;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -118,13 +117,14 @@ public static class OdysseyMaterialCatalog
         if (string.IsNullOrWhiteSpace(raw))
             return "";
 
-        var sb = new StringBuilder(raw.Length);
+        Span<char> buf = raw.Length <= 128 ? stackalloc char[raw.Length] : new char[raw.Length];
+        int len = 0;
         foreach (char c in raw)
         {
             if (char.IsLetterOrDigit(c))
-                sb.Append(char.ToLowerInvariant(c));
+                buf[len++] = char.ToLowerInvariant(c);
         }
-        return sb.ToString();
+        return len == 0 ? "" : new string(buf[..len]);
     }
 
     public static OdysseyItemDisposalInfo Classify(
@@ -137,6 +137,15 @@ public static class OdysseyMaterialCatalog
 
         if (activeWishlistMaterials is { Count: > 0 })
         {
+            if ((normInternal.Length > 0 && activeWishlistMaterials.Contains(normInternal)) ||
+                (normDisplay.Length > 0 && activeWishlistMaterials.Contains(normDisplay)))
+            {
+                return new OdysseyItemDisposalInfo(
+                    CategoryWishlist,
+                    "★ WISHLIST",
+                    "Needed by active Engineering Wishlist");
+            }
+
             foreach (string wish in activeWishlistMaterials)
             {
                 string normWish = NormalizeKey(wish);

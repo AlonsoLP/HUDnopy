@@ -129,7 +129,10 @@ public sealed partial class DeclarativePluginService : IDisposable
                 "HUDnopy",
                 "Plugins")
             : pluginsDir;
-        _webhookClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(8), allowAutoRedirect: false);
+        HttpMessageHandler? ssrfHandler = HttpClientHeaderDefaults.TestHttpHandlerFactory is null
+            ? CreateSsrfSafeWebhookHandler()
+            : null;
+        _webhookClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(8), handler: ssrfHandler, allowAutoRedirect: false);
 
         ReloadPlugins();
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
@@ -139,6 +142,9 @@ public sealed partial class DeclarativePluginService : IDisposable
 
     public void ReloadPlugins()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
         var loaded = new List<DeclarativePluginManifest>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -149,7 +155,7 @@ public sealed partial class DeclarativePluginService : IDisposable
                 try
                 {
                     var fi = new FileInfo(file);
-                    if (fi.Length > MaxPluginFileBytes)
+                    if ((fi.Attributes & FileAttributes.ReparsePoint) != 0 || fi.Length > MaxPluginFileBytes)
                         continue;
 
                     string json = File.ReadAllText(file, Encoding.UTF8);
@@ -345,12 +351,13 @@ public sealed partial class DeclarativePluginService : IDisposable
         if (string.IsNullOrWhiteSpace(rawUrl))
             return false;
         if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri) ||
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrEmpty(uri.UserInfo))
         {
             return false;
         }
 
-        string host = uri.DnsSafeHost;
+        string host = uri.DnsSafeHost.Trim('[', ']');
         if (string.IsNullOrWhiteSpace(host) ||
             host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
             host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
@@ -359,41 +366,97 @@ public sealed partial class DeclarativePluginService : IDisposable
         }
 
         if (IPAddress.TryParse(host, out var ip))
-            return !IsPrivateOrLoopbackIp(ip);
+            return IsPublicRoutableIp(ip);
 
         return true;
     }
 
-    private static bool IsPrivateOrLoopbackIp(IPAddress ip)
+    internal static bool IsPublicRoutableIp(IPAddress ip)
     {
-        if (IPAddress.IsLoopback(ip))
-            return true;
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        if (IPAddress.IsLoopback(ip) ||
+            ip.Equals(IPAddress.Any) ||
+            ip.Equals(IPAddress.IPv6Any) ||
+            ip.Equals(IPAddress.None) ||
+            ip.Equals(IPAddress.Broadcast))
+        {
+            return false;
+        }
+
         if (ip.AddressFamily == AddressFamily.InterNetwork)
         {
             byte[] b = ip.GetAddressBytes();
-            return b[0] == 10 ||
-                   (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-                   (b[0] == 192 && b[1] == 168) ||
-                   (b[0] == 169 && b[1] == 254) ||
-                   b[0] == 0;
+            if (b[0] is 0 or 10 or 127 ||
+                (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
+                (b[0] == 169 && b[1] == 254) ||
+                (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                (b[0] == 192 && (b[1] == 168 || (b[1] == 0 && (b[2] == 0 || b[2] == 2)))) ||
+                (b[0] == 198 && ((b[1] >= 18 && b[1] <= 19) || (b[1] == 51 && b[2] == 100))) ||
+                (b[0] == 203 && b[1] == 0 && b[2] == 113) ||
+                b[0] >= 224)
+            {
+                return false;
+            }
+            return true;
         }
+
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal)
-                return true;
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6Multicast || ip.IsIPv6Teredo)
+                return false;
             byte[] b = ip.GetAddressBytes();
             if ((b[0] & 0xFE) == 0xFC) // ULA fc00::/7
-                return true;
+                return false;
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) // 2001:db8::/32 documentation
+                return false;
+            if (b[0] == 0x20 && b[1] == 0x02) // 6to4 2002::/16
+                return false;
+            return true;
         }
+
         return false;
     }
 
+    private static SocketsHttpHandler CreateSsrfSafeWebhookHandler() => new()
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        ConnectCallback = async (ctx, ct) =>
+        {
+            string host = ctx.DnsEndPoint.Host;
+            IPAddress[] addresses = IPAddress.TryParse(host.Trim('[', ']'), out var literalIp)
+                ? [literalIp]
+                : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+
+            if (addresses.Length == 0 || !addresses.All(IsPublicRoutableIp))
+                throw new HttpRequestException($"Blocked plugin webhook connection to non-public host '{host}'.");
+
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(addresses, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+    };
+
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            gameEvent.IsHistorical ||
+            gameEvent.IsReplay ||
+            _fileWatcher.IsReplayMode)
+        {
             return;
-        if (gameEvent.IsHistorical && !gameEvent.IsReplay)
-            return;
+        }
 
         HashSet<string> enabledIds = GetEnabledIdSet();
         List<DeclarativePluginManifest> active;
@@ -408,7 +471,9 @@ public sealed partial class DeclarativePluginService : IDisposable
             return;
 
         var state = _fileWatcher.State;
-        bool allowWebhooks = _configService.Current.AllowPluginWebhooks && !gameEvent.IsReplay;
+        bool allowWebhooks;
+        lock (ConfigService.StateSyncRoot)
+            allowWebhooks = _configService.Current.AllowPluginWebhooks;
 
         foreach (var manifest in active)
         {
@@ -436,6 +501,14 @@ public sealed partial class DeclarativePluginService : IDisposable
                     bool shouldSend = false;
                     lock (_syncLock)
                     {
+                        if (_webhookCooldowns.Count >= 256)
+                        {
+                            foreach (string expiredKey in _webhookCooldowns.Where(kv => (now - kv.Value).TotalSeconds >= 60.0).Select(kv => kv.Key).ToList())
+                                _webhookCooldowns.Remove(expiredKey);
+                            if (_webhookCooldowns.Count >= 256)
+                                _webhookCooldowns.Clear();
+                        }
+
                         if (!_webhookCooldowns.TryGetValue(ruleKey, out var lastSent) || (now - lastSent).TotalSeconds >= 5.0)
                         {
                             _webhookCooldowns[ruleKey] = now;
@@ -471,6 +544,7 @@ public sealed partial class DeclarativePluginService : IDisposable
             using var resp = await _webhookClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _disposeCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Plugins", $"Plugin webhook error: {ex.Message}");
@@ -498,8 +572,12 @@ public sealed partial class DeclarativePluginService : IDisposable
 
     private static string RenderTemplate(string template, ShipState s, string lastEvent, JsonElement? eventData)
     {
-        int fuelPct = s.FuelMax > 0 ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100)) : 0;
-        int hullPct = s.HasHullTelemetry ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100)) : 0;
+        int fuelPct = double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
+            ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
+            : 0;
+        int hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
+            ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100))
+            : 0;
 
         string rendered = template
             .Replace("{CurrentSystem}", s.CurrentSystem ?? "---", StringComparison.Ordinal)

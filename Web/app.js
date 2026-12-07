@@ -171,6 +171,7 @@ import {
   deleteWebSurfaceBookmark,
   initAvionicsListeners,
   navigateWebBookmark,
+  renderWebRouteStarMap,
   saveWebSurfaceBookmark,
   targetWebLastExoSample,
   toggleWebSystemMap,
@@ -201,7 +202,13 @@ const CLICK_ACTIONS = {
   'toggle-wake-lock': () => toggleWebWakeLock(),
   'toggle-fullscreen': () => toggleWebFullscreen(),
   'dismiss-alert-banner': () => dismissActiveAlertBanner(),
-  'switch-tab': el => switchTab(el.dataset.arg || 'dashboard', el),
+  'switch-tab': el => {
+    const tab = el.dataset.arg || 'dashboard';
+    switchTab(tab, el);
+    if (tab === 'nav' && state.lastPayload) {
+      requestAnimationFrame(() => renderWebRouteStarMap(state.lastPayload));
+    }
+  },
   'reset-session-stats': () => resetWebSessionStats(),
   'refresh-galaxy-status': () => refreshWebGalaxyStatus(),
   'send-cmd': el => { if (el.dataset.arg) sendCmd(el.dataset.arg); },
@@ -305,7 +312,7 @@ const CLICK_ACTIONS = {
   'archive-session-ledger': () => archiveWebSessionLedger(),
   'export-session-ledger-csv': () => exportWebSessionLedgerCsv(),
   'recorder-toggle': () => toggleWebFlightRecording(),
-  'replay-pause-toggle': () => controlWebFlightReplay(state.lastPayload?.flightRecorder?.isPaused ? 'resume' : 'pause'),
+  'replay-pause-toggle': () => controlWebFlightReplay((state.lastPayload?.flightRecorder?.IsPaused ?? state.lastPayload?.flightRecorder?.isPaused) ? 'resume' : 'pause'),
   'replay-stop': () => controlWebFlightReplay('stop'),
   'import-target-build': () => importWebTargetBuild(),
   'clear-target-build': () => clearWebTargetBuild(),
@@ -375,7 +382,7 @@ const CHANGE_ACTIONS = {
 const INPUT_ACTIONS = {
   'ship-locker-filter': () => renderWebShipLockerFilter(),
   'preview-radio-volume': el => previewWebRadioVolume(el.value),
-  'cheatsheet-filter': () => refreshWebMaterialCheatsheet()
+  'cheatsheet-filter': () => refreshWebMaterialCheatsheet(150)
 };
 
 const ENTER_ACTIONS = {
@@ -454,6 +461,11 @@ function bindFilterListeners() {
   document.getElementById('deckSearch')?.addEventListener('input', () => {
     if (state.lastPayload && Array.isArray(state.lastPayload.deckTabs))
       renderCustomDeckTabs(state.lastPayload.deckTabs);
+  });
+  document.getElementById('sectionTabs')?.addEventListener('click', () => {
+    if (document.getElementById('tab-nav')?.classList.contains('active') && state.lastPayload) {
+      requestAnimationFrame(() => renderWebRouteStarMap(state.lastPayload));
+    }
   });
 }
 

@@ -106,13 +106,20 @@ public static class MaterialMetadataCatalog
         if (string.IsNullOrEmpty(name))
             return false;
 
-        FrozenDictionary<string, int>? dict = category?.ToLowerInvariant() switch
+        FrozenDictionary<string, int>? dict = null;
+        if (string.Equals(category, "raw", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(category, "elements", StringComparison.OrdinalIgnoreCase))
         {
-            "raw" or "elements" => RawGrades,
-            "encoded" => EncodedGrades,
-            "manufactured" => ManufacturedGrades,
-            _ => null
-        };
+            dict = RawGrades;
+        }
+        else if (string.Equals(category, "encoded", StringComparison.OrdinalIgnoreCase))
+        {
+            dict = EncodedGrades;
+        }
+        else if (string.Equals(category, "manufactured", StringComparison.OrdinalIgnoreCase))
+        {
+            dict = ManufacturedGrades;
+        }
         return dict is not null && dict.TryGetValue(name, out grade);
     }
 

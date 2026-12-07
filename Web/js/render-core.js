@@ -56,7 +56,7 @@ export function renderState(payload) {
       document.querySelectorAll('[data-operations-key]').forEach(element => {
         const value = state.operationsTranslations[element.dataset.operationsKey];
         if (typeof value !== 'string' || !value) {
-          console.error(`Falta la traducción de operaciones: ${element.dataset.operationsKey}`);
+          console.error(`Missing operations translation: ${element.dataset.operationsKey}`);
           return;
         }
         element.textContent = value;
@@ -80,7 +80,7 @@ export function renderState(payload) {
       document.querySelectorAll('[data-flight-key]').forEach(element => {
         const value = state.flightTranslations[element.dataset.flightKey];
         if (typeof value !== 'string' || !value) {
-          console.error(`Falta la traducción de vuelo: ${element.dataset.flightKey}`);
+          console.error(`Missing flight translation: ${element.dataset.flightKey}`);
           return;
         }
         element.textContent = value;
@@ -121,16 +121,16 @@ export function renderState(payload) {
         rarityFilter.options[index].textContent = index >= 1 && index <= 5
           ? `${state.materialTranslations[key]} (${index})` : state.materialTranslations[key];
       });
-      document.querySelectorAll('th:not([data-spansh-key]):not([data-carrier-key]):not([data-ui-key]):not([data-flight-key]):not([data-ops-key])').forEach(header => {
+      document.querySelectorAll('th:not([data-spansh-key]):not([data-carrier-key]):not([data-ui-key]):not([data-flight-key])').forEach(header => {
         if (!header.dataset.translationKey) {
           const original = header.textContent.trim();
           if (!original || original === '#' || original === 'ID') return;
-          console.error(`Falta la clave del encabezado de tabla: ${original}`);
+          console.error(`Missing table header key: ${original}`);
           return;
         }
         const value = payload.tableHeaders[header.dataset.translationKey];
         if (typeof value !== 'string' || !value) {
-          console.error(`Falta la traducción del encabezado: ${header.dataset.translationKey}`);
+          console.error(`Missing header translation: ${header.dataset.translationKey}`);
           return;
         }
         header.textContent = value;
@@ -153,7 +153,7 @@ export function renderState(payload) {
       document.querySelectorAll('[data-dashboard-key]').forEach(element => {
         const value = state.dashboardTranslations[element.dataset.dashboardKey];
         if (typeof value !== 'string' || !value) {
-          console.error(`Falta la traducción del panel: ${element.dataset.dashboardKey}`);
+          console.error(`Missing dashboard translation: ${element.dataset.dashboardKey}`);
           return;
         }
         element.textContent = value;
@@ -172,7 +172,7 @@ export function renderState(payload) {
       document.querySelectorAll('nav.tabs button[data-nav-key]').forEach(button => {
         const text = payload.navigationTranslations[button.dataset.navKey];
         if (!text || !text.label || !text.accessibleName || !text.tooltip) {
-          console.error(`Falta la traducción de navegación: ${button.dataset.navKey}`);
+          console.error(`Missing navigation translation: ${button.dataset.navKey}`);
           return;
         }
         button.querySelector('.nav-label').textContent = text.label;
@@ -201,7 +201,7 @@ export function renderState(payload) {
   const operations = state.operationsTranslations;
   const view = payload.operationsView;
   if (!view) {
-    console.error('Falta la presentación de operaciones recibida del servidor.');
+    console.error('Missing operations view payload from server.');
     return;
   }
   const formatOperation = (key, ...args) => formatText(operations[key], ...args);
@@ -218,15 +218,19 @@ export function renderState(payload) {
     const panelAltHex = pal.PanelAltHex || pal.panelAltHex;
     const textHex = pal.TextHex || pal.textHex;
     const mutedHex = pal.MutedHex || pal.mutedHex;
-    const palSig = `${mode}|${accent}|${secondary}|${okHex}|${dangerHex}|${bgHex}|${textHex}`;
-    if (palSig !== state.lastThemeAccent) {
-      state.lastThemeAccent = palSig;
+    const palSig = `${mode}|${accent}|${secondary}|${okHex}|${dangerHex}|${bgHex}|${panelHex}|${panelAltHex}|${textHex}|${mutedHex}`;
+    if (palSig !== state.lastThemePaletteSig) {
+      state.lastThemePaletteSig = palSig;
       const rootStyle = document.documentElement.style;
       document.documentElement.dataset.a11yMode = mode;
       if (isValidCssHexColor(accent)) {
-        rootStyle.setProperty('--hud-accent', accent.trim());
+        const clean = accent.trim();
+        state.lastThemeAccent = clean;
+        rootStyle.setProperty('--hud-accent', clean);
         const themeMeta = document.getElementById('pwaThemeColor');
-        if (themeMeta) themeMeta.setAttribute('content', accent.trim());
+        if (themeMeta) themeMeta.setAttribute('content', clean);
+      } else if (isValidCssHexColor(s.ThemeAccentHex)) {
+        state.lastThemeAccent = s.ThemeAccentHex.trim();
       }
       if (isValidCssHexColor(secondary)) rootStyle.setProperty('--hud-secondary', secondary.trim());
       if (isValidCssHexColor(okHex)) rootStyle.setProperty('--hud-ok', okHex.trim());
@@ -239,7 +243,8 @@ export function renderState(payload) {
     }
   } else if (isValidCssHexColor(s.ThemeAccentHex)) {
     const cleanAccent = s.ThemeAccentHex.trim();
-    if (cleanAccent !== state.lastThemeAccent) {
+    if (state.lastThemePaletteSig !== 'standard' || cleanAccent !== state.lastThemeAccent) {
+      state.lastThemePaletteSig = 'standard';
       state.lastThemeAccent = cleanAccent;
       document.documentElement.dataset.a11yMode = 'standard';
       document.documentElement.style.setProperty('--hud-accent', cleanAccent);
@@ -380,16 +385,20 @@ export function renderState(payload) {
   if (padBanner) {
     if (payload.landingPad) {
       const lp = payload.landingPad;
-      padBanner.innerHTML = '';
-      const title = document.createElement('div');
-      title.textContent = `🛬 ${(lp.station || 'STARPORT').toUpperCase()} — ${lp.guidance}`;
-      const bay = document.createElement('div');
-      bay.style.cssText = 'font-family:Consolas,monospace;color:var(--hud-secondary);font-size:0.84rem;margin-top:4px;';
-      bay.textContent = lp.bayIndicator || '';
-      padBanner.appendChild(title);
-      padBanner.appendChild(bay);
+      const padSig = `${lp.station || ''}|${lp.guidance || ''}|${lp.bayIndicator || ''}`;
       padBanner.hidden = false;
+      renderMemoized('webLandingPadBanner', padSig, () => {
+        padBanner.replaceChildren();
+        const title = document.createElement('div');
+        title.textContent = `🛬 ${(lp.station || 'STARPORT').toUpperCase()} — ${lp.guidance}`;
+        const bay = document.createElement('div');
+        bay.style.cssText = 'font-family:Consolas,monospace;color:var(--hud-secondary);font-size:0.84rem;margin-top:4px;';
+        bay.textContent = lp.bayIndicator || '';
+        padBanner.appendChild(title);
+        padBanner.appendChild(bay);
+      });
     } else {
+      state.renderSigs.delete('webLandingPadBanner');
       padBanner.hidden = true;
     }
   }
@@ -832,7 +841,7 @@ export function renderState(payload) {
   const sbChk = document.getElementById('webSoundboardToggle');
   if (sb && sbChk) sbChk.checked = !!(sb.Enabled ?? sb.enabled);
 
-  if (isValidCssHexColor(s.ThemeSecondaryHex)) {
+  if (!pal && isValidCssHexColor(s.ThemeSecondaryHex)) {
     document.documentElement.style.setProperty('--hud-secondary', s.ThemeSecondaryHex.trim());
   }
 
@@ -964,7 +973,7 @@ export function renderState(payload) {
     const badgeEl = document.getElementById('webTargetTacticalBadge');
     if (badgeEl) {
       const badges = [];
-      if (t.IsMassacreTarget) badges.push('🎯 MASSACRE');
+      if (target.IsMassacreTarget) badges.push('🎯 MASSACRE');
       const lk = payload.tacticalEncounters?.activeLookup;
       if (lk) {
         if (lk.WatchlistTag || lk.watchlistTag) badges.push(`🏷 ${String(lk.WatchlistTag || lk.watchlistTag).toUpperCase()}`);
@@ -1202,6 +1211,7 @@ export function renderState(payload) {
     const pWidgets = payload.pluginWidgets || [];
     const pwSig = `${langKey}|` + pWidgets.map(w => `${w.PluginId || w.pluginId}:${w.Title || w.title}:${w.Body || w.body}`).join('|');
     if (pWidgets.length === 0) {
+      state.renderSigs.delete('webPluginWidgetsHost');
       pwCard.hidden = true;
       pwHost.replaceChildren();
     } else {
@@ -1209,7 +1219,7 @@ export function renderState(payload) {
       renderMemoized('webPluginWidgetsHost', pwSig, () => {
         const nodes = pWidgets.map(w => {
           const box = document.createElement('div');
-          box.style.cssText = 'padding:6px 10px;border:1px solid #22FFFFFF;background:var(--hud-panel-alt);';
+          box.style.cssText = 'padding:6px 10px;border:1px solid var(--hud-border);background:var(--hud-panel-alt);';
           const ttl = document.createElement('div');
           ttl.style.cssText = 'color:var(--hud-secondary);font-weight:700;font-size:0.8rem;';
           ttl.textContent = w.Title || w.title || '';
@@ -1699,19 +1709,23 @@ export function renderState(payload) {
     const gInfo = payload.exobiologyGuide;
     if (guidePanel && guideSvg && gInfo && gInfo.svgPath) {
       const flT = state.flightTranslations || {};
-      guideSvg.replaceChildren();
-      const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      pathEl.setAttribute('d', gInfo.svgPath);
-      pathEl.setAttribute('fill', 'none');
-      pathEl.setAttribute('stroke', 'var(--hud-accent)');
-      pathEl.setAttribute('stroke-width', '2.4');
-      pathEl.setAttribute('stroke-linecap', 'round');
-      pathEl.setAttribute('stroke-linejoin', 'round');
-      guideSvg.appendChild(pathEl);
-      document.getElementById('webExoGuideTerrain').textContent = `${gInfo.genus} · ${flT[gInfo.terrainKey] || gInfo.terrainKey}`;
-      document.getElementById('webExoGuideTip').textContent = flT[gInfo.tipKey] || '';
+      const exoGuideSig = `${langKey}|${gInfo.genus}|${gInfo.terrainKey}|${gInfo.tipKey}|${gInfo.svgPath}`;
       guidePanel.hidden = false;
+      renderMemoized('webExoGuidePanel', exoGuideSig, () => {
+        guideSvg.replaceChildren();
+        const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        pathEl.setAttribute('d', gInfo.svgPath);
+        pathEl.setAttribute('fill', 'none');
+        pathEl.setAttribute('stroke', 'var(--hud-accent)');
+        pathEl.setAttribute('stroke-width', '2.4');
+        pathEl.setAttribute('stroke-linecap', 'round');
+        pathEl.setAttribute('stroke-linejoin', 'round');
+        guideSvg.appendChild(pathEl);
+        document.getElementById('webExoGuideTerrain').textContent = `${gInfo.genus} · ${flT[gInfo.terrainKey] || gInfo.terrainKey}`;
+        document.getElementById('webExoGuideTip').textContent = flT[gInfo.tipKey] || '';
+      });
     } else if (guidePanel) {
+      state.renderSigs.delete('webExoGuidePanel');
       guidePanel.hidden = true;
     }
   } else {

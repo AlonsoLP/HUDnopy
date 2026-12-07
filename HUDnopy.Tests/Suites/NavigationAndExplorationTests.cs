@@ -746,5 +746,40 @@ internal static partial class Program
 
         string nullLangPad = LandingPadLocatorService.Resolve(10, "Coriolis Starport").FormatGuidance(null);
         Assert(!string.IsNullOrWhiteSpace(nullLangPad), "FormatGuidance(null) must safely fall back to English.");
+
+        // 7. Block 5 regressions: ExobiologyPredictor SpeciesTokenOverrides & ExpeditionAnalyticsService FID/Touchdown guards
+        Assert(ExobiologyPredictor.EstimateSpeciesCredits("Bactérie Volu", firstFootfall: true) == 7_774_700 * 5 &&
+               ExobiologyPredictor.EstimateSpeciesCredits("Clypéus Lacrimam", firstFootfall: true) == 8_418_000 * 5 &&
+               ExobiologyPredictor.EstimateSpeciesCredits("Fumerola Nitris", firstFootfall: true) == 7_500_900 * 5 &&
+               ExobiologyPredictor.EstimateSpeciesCredits("Bactérie Tela", firstFootfall: true) == 1_949_000 * 5,
+            "Localized species must resolve via SpeciesTokenOverrides (Volu/Lacrimam/Nitris/Tela).");
+
+        using var b5FidScope = new TempTestDir("b5_fid_cap");
+        string cmdrAFile = Path.Combine(b5FidScope.Path, "Journal.2026-12-01T000000.01.log");
+        await File.WriteAllTextAsync(cmdrAFile,
+            """{"timestamp":"2026-12-01T00:00:00Z","event":"LoadGame","Commander":"CmdrA","FID":"F1111111"}""" + "\n" +
+            """{"timestamp":"2026-12-01T00:01:00Z","event":"FSDJump","StarSystem":"FidAlpha","JumpDist":42.5}""" + "\n" +
+            """{"timestamp":"2026-12-01T00:02:00Z","event":"Scan","BodyName":"FidAlpha 1","SurfaceGravity":49.03325}""" + "\n" +
+            """{"timestamp":"2026-12-01T00:02:30Z","event":"Touchdown","Body":"FidAlpha 1","PlayerControlled":false,"OnPlanet":true}""" + "\n" +
+            """{"timestamp":"2026-12-01T00:03:00Z","event":"Scan","BodyName":"FidAlpha 2","SurfaceGravity":19.6133}""" + "\n" +
+            """{"timestamp":"2026-12-01T00:03:30Z","event":"Touchdown","Body":"FidAlpha 2","PlayerControlled":true,"OnPlanet":true}""" + "\n");
+        string cmdrBFile = Path.Combine(b5FidScope.Path, "Journal.2026-12-07T000000.01.log");
+        await File.WriteAllTextAsync(cmdrBFile,
+            """{"timestamp":"2026-12-07T00:00:00Z","event":"LoadGame","Commander":"CmdrB","FID":"F2222222"}""" + "\n" +
+            """{"timestamp":"2026-12-07T00:01:00Z","event":"FSDJump","StarSystem":"FidBeta","JumpDist":99.0}""" + "\n");
+        File.SetLastWriteTimeUtc(cmdrAFile, DateTime.UtcNow.AddMinutes(-10));
+        File.SetLastWriteTimeUtc(cmdrBFile, DateTime.UtcNow);
+
+        var fidStats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(
+            b5FidScope.Path, maxFiles: 1, commanderFidFilter: "F1111111");
+        var fidTrophies = await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(
+            b5FidScope.Path, maxFiles: 1, commanderFidFilter: "F1111111");
+        var jumpTrophy = fidTrophies.Trophies.FirstOrDefault(static t => t.Title == "Longest Single Jump");
+        var tdTrophy = fidTrophies.Trophies.FirstOrDefault(static t => t.Title == "Max Gravity Touchdown");
+        Assert(fidStats.JournalsScanned == 1 &&
+               fidStats.TotalJumps == 1 &&
+               jumpTrophy is not null && jumpTrophy.ValueDisplay.Contains("42.50", StringComparison.Ordinal) &&
+               tdTrophy is not null && tdTrophy.LocationDisplay == "FidAlpha 2",
+            $"ExpeditionAnalyticsService must filter FID before maxFiles cap, ignore PlayerControlled=false Touchdown, and format longestJump :0.00 (got files={fidStats.JournalsScanned}, jumps={fidStats.TotalJumps}, jump='{jumpTrophy?.ValueDisplay}', td='{tdTrophy?.LocationDisplay}').");
     }
 }

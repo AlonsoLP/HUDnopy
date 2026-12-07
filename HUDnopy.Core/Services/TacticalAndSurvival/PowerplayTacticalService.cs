@@ -116,7 +116,8 @@ public sealed class PowerplayTacticalService : IDisposable
             return 3;
         if (totalMerits < 15_000)
             return 4;
-        return 5 + (int)((totalMerits - 15_000L) / 8_000L);
+        long tiersAbove5 = Math.Clamp((totalMerits - 15_000L) / 8_000L, 0L, int.MaxValue - 10);
+        return 5 + (int)tiersAbove5;
     }
 
     /// <summary>
@@ -279,6 +280,31 @@ public sealed class PowerplayTacticalService : IDisposable
         SnapshotUpdated?.Invoke(snapshot);
     }
 
+    /// <summary>
+    /// Clears commander-specific Powerplay progression when switching active commander profile.
+    /// </summary>
+    public void ResetForCommanderSwitch()
+    {
+        PowerplayTacticalSnapshot snapshot;
+        lock (_syncLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+            _pledgedPower = "";
+            _rank = 0;
+            _totalMerits = 0;
+            _timePledgedSeconds = 0;
+            _sessionMerits = 0;
+            _sessionStartedUtc = null;
+            _weeklyCycleMerits = 0;
+            _currentEconomy = "";
+            _currentSystem = PowerplaySystemStatus.Empty;
+            snapshot = BuildSnapshotLocked(DateTimeOffset.UtcNow);
+            Volatile.Write(ref _current, snapshot);
+        }
+        SnapshotUpdated?.Invoke(snapshot);
+    }
+
     public string BuildCopilotContextSummary()
     {
         var s = Current;
@@ -291,7 +317,7 @@ public sealed class PowerplayTacticalService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay || (_fileWatcher?.IsReplayMode ?? false))
             return;
 
         bool changed = false;
@@ -339,6 +365,9 @@ public sealed class PowerplayTacticalService : IDisposable
                         _rank = 0;
                         _totalMerits = 0;
                         _timePledgedSeconds = 0;
+                        _sessionMerits = 0;
+                        _weeklyCycleMerits = 0;
+                        _sessionStartedUtc = null;
                         changed = true;
                         break;
                     }
@@ -349,6 +378,10 @@ public sealed class PowerplayTacticalService : IDisposable
                             _pledgedPower = toPower;
                         _rank = JsonElementExtensions.GetInt(data, "Rank") ?? 1;
                         _totalMerits = JsonElementExtensions.GetLong(data, "Merits") ?? 0;
+                        _timePledgedSeconds = 0;
+                        _sessionMerits = 0;
+                        _weeklyCycleMerits = 0;
+                        _sessionStartedUtc = null;
                         changed = true;
                         break;
                     }
@@ -378,7 +411,7 @@ public sealed class PowerplayTacticalService : IDisposable
                         if (gained > 0 && evtUtc >= _activeCycleStartUtc && evtUtc < _activeCycleEndUtc)
                             _weeklyCycleMerits += gained;
 
-                        if (gained > 0 && (!gameEvent.IsHistorical || gameEvent.IsReplay))
+                        if (gained > 0 && !gameEvent.IsHistorical)
                         {
                             _sessionStartedUtc ??= evtUtc;
                             _sessionMerits += gained;
@@ -388,6 +421,7 @@ public sealed class PowerplayTacticalService : IDisposable
                     }
                 case "Location":
                 case "FSDJump":
+                case "CarrierJump":
                     {
                         string sysName = JsonElementExtensions.GetStr(data, "StarSystem")
                             ?? _fileWatcher?.State.CurrentSystem

@@ -34,11 +34,25 @@ public sealed record MiningEvaluationResult(
 /// </summary>
 public static class MiningProspectorEvaluator
 {
+    private sealed record RuleCacheEntry(string Raw, int Fallback, IReadOnlyList<MiningThresholdRule> Rules);
+    private sealed record CoreCacheEntry(string Raw, string[] Targets);
+
+    private static RuleCacheEntry? _ruleCache;
+    private static CoreCacheEntry? _coreCache;
+
     public static IReadOnlyList<MiningThresholdRule> ParseRules(string? rawTargets, int fallbackMinPercent)
     {
         int fallback = Math.Clamp(fallbackMinPercent, 1, 100);
         if (string.IsNullOrWhiteSpace(rawTargets))
             return Array.Empty<MiningThresholdRule>();
+
+        var cached = Volatile.Read(ref _ruleCache);
+        if (cached is not null &&
+            cached.Fallback == fallback &&
+            string.Equals(cached.Raw, rawTargets, StringComparison.Ordinal))
+        {
+            return cached.Rules;
+        }
 
         var rules = new List<MiningThresholdRule>();
         foreach (string token in rawTargets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -59,7 +73,24 @@ public static class MiningProspectorEvaluator
             if (!string.IsNullOrWhiteSpace(token))
                 rules.Add(new MiningThresholdRule(token, fallback));
         }
-        return rules;
+
+        var result = rules.AsReadOnly();
+        Volatile.Write(ref _ruleCache, new RuleCacheEntry(rawTargets, fallback, result));
+        return result;
+    }
+
+    private static string[] GetCoreTargets(string? rawCores)
+    {
+        string raw = rawCores ?? "";
+        var cached = Volatile.Read(ref _coreCache);
+        if (cached is not null && string.Equals(cached.Raw, raw, StringComparison.Ordinal))
+            return cached.Targets;
+
+        string[] parsed = string.IsNullOrWhiteSpace(raw)
+            ? Array.Empty<string>()
+            : raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Volatile.Write(ref _coreCache, new CoreCacheEntry(raw, parsed));
+        return parsed;
     }
 
     public static MiningEvaluationResult Evaluate(JsonElement data, AppConfig cfg)
@@ -72,8 +103,8 @@ public static class MiningProspectorEvaluator
             ? remVal
             : 100.0;
 
-        string? motherlode = JsonElementExtensions.GetStr(data, "MotherlodeMaterial_Localised")
-            ?? JsonElementExtensions.GetStr(data, "MotherlodeMaterial");
+        string? motherlodeRaw = JsonElementExtensions.GetStr(data, "MotherlodeMaterial");
+        string? motherlodeLocalised = JsonElementExtensions.GetStr(data, "MotherlodeMaterial_Localised");
 
         var materials = new List<(string RawName, string DisplayName, double Proportion)>();
         if (data.TryGetProperty("Materials", out var mats) && mats.ValueKind == JsonValueKind.Array)
@@ -93,7 +124,7 @@ public static class MiningProspectorEvaluator
             }
         }
 
-        return EvaluateCore(remaining, motherlode, materials, cfg);
+        return EvaluateCore(remaining, motherlodeRaw, motherlodeLocalised, materials, cfg);
     }
 
     public static MiningEvaluationResult Evaluate(ProspectedAsteroidState asteroid, AppConfig cfg)
@@ -104,28 +135,30 @@ public static class MiningProspectorEvaluator
         var materials = asteroid.Materials
             .Select(static m => (m.Name, m.Name, m.Proportion));
 
-        return EvaluateCore(asteroid.Remaining, asteroid.MotherlodeMaterial, materials, cfg);
+        return EvaluateCore(asteroid.Remaining, asteroid.MotherlodeMaterial, asteroid.MotherlodeMaterial, materials, cfg);
     }
 
     private static MiningEvaluationResult EvaluateCore(
         double remaining,
-        string? motherlode,
+        string? motherlodeRaw,
+        string? motherlodeLocalised,
         IEnumerable<(string RawName, string DisplayName, double Proportion)> materials,
         AppConfig cfg)
     {
         if (remaining <= 0.01)
             return new MiningEvaluationResult(false, true, null, Array.Empty<MiningMaterialMatch>(), "DEPLETED");
 
-        string? matchedCore = null;
-        if (!string.IsNullOrWhiteSpace(motherlode))
+        string? displayCore = string.IsNullOrWhiteSpace(motherlodeLocalised) ? motherlodeRaw : motherlodeLocalised;
+        if (!string.IsNullOrWhiteSpace(displayCore) || !string.IsNullOrWhiteSpace(motherlodeRaw))
         {
-            string[] coreTargets = (cfg.MiningTargetCores ?? "")
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string[] coreTargets = GetCoreTargets(cfg.MiningTargetCores);
             if (coreTargets.Length == 0 ||
-                coreTargets.Any(t => motherlode.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                coreTargets.Any(t =>
+                    (!string.IsNullOrWhiteSpace(motherlodeRaw) && motherlodeRaw.Contains(t, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(motherlodeLocalised) && motherlodeLocalised.Contains(t, StringComparison.OrdinalIgnoreCase))))
             {
-                matchedCore = motherlode.Trim();
-                return new MiningEvaluationResult(true, false, matchedCore, Array.Empty<MiningMaterialMatch>(), "CORE");
+                string core = (displayCore ?? motherlodeRaw)!.Trim();
+                return new MiningEvaluationResult(true, false, core, Array.Empty<MiningMaterialMatch>(), "CORE");
             }
         }
 
@@ -157,6 +190,6 @@ public static class MiningProspectorEvaluator
 
         matches.Sort(static (a, b) => b.Proportion.CompareTo(a.Proportion));
         bool jackpot = matches.Count > 0;
-        return new MiningEvaluationResult(jackpot, false, matchedCore, matches, jackpot ? "JACKPOT" : "SKIP");
+        return new MiningEvaluationResult(jackpot, false, null, matches, jackpot ? "JACKPOT" : "SKIP");
     }
 }

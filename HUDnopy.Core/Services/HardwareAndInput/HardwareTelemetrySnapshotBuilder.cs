@@ -93,10 +93,20 @@ public static class HardwareTelemetrySnapshotBuilder
     {
         ArgumentNullException.ThrowIfNull(s);
         ArgumentNullException.ThrowIfNull(cfg);
+        return Build(s, cfg.ThemeAccentHex);
+    }
 
-        int fuelPct = s.FuelMax > 0 ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100)) : -1;
-        int hullPct = s.HasHullTelemetry ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100)) : -1;
-        var led = ResolveLedState(s, cfg.ThemeAccentHex);
+    internal static HardwareTelemetrySnapshot Build(ShipState s, string? themeAccentHex)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+
+        int fuelPct = double.IsFinite(s.FuelMax) && s.FuelMax > 0 && double.IsFinite(s.FuelMain)
+            ? (int)Math.Round(Math.Clamp(s.FuelMain / s.FuelMax * 100.0, 0, 100))
+            : -1;
+        int hullPct = s.HasHullTelemetry && double.IsFinite(s.HullHealth)
+            ? (int)Math.Round(Math.Clamp(s.HullHealth, 0, 100))
+            : -1;
+        var led = ResolveLedState(s, themeAccentHex);
 
         return new HardwareTelemetrySnapshot(
             System: string.IsNullOrWhiteSpace(s.CurrentSystem) ? "---" : s.CurrentSystem,
@@ -143,7 +153,7 @@ public static class HardwareTelemetrySnapshotBuilder
 
         (string label, string val, string accent) = k switch
         {
-            "pips" => ("PIPS", $"{snap.PipsSys:0.#}/{snap.PipsEng:0.#}/{snap.PipsWep:0.#}", "#FF9E2C"),
+            "pips" => ("PIPS", string.Create(CultureInfo.InvariantCulture, $"{snap.PipsSys:0.#}/{snap.PipsEng:0.#}/{snap.PipsWep:0.#}"), "#FF9E2C"),
             "fuel" => ("FUEL", snap.FuelPct >= 0 ? $"{snap.FuelPct}%" : "---", snap.FuelPct is >= 0 and < 25 ? "#FF2A2A" : "#38BDF8"),
             "hull" => ("HULL", snap.HullPct >= 0 ? $"{snap.HullPct}%" : "---", snap.HullPct is >= 0 and < 40 ? "#FF2A2A" : "#34D399"),
             "gear" => ("GEAR", snap.LandingGear ? "DOWN" : "UP", snap.LandingGear ? "#FFB300" : "#64748B"),

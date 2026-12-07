@@ -31,7 +31,8 @@ public sealed class FieldNotesService
     private const int MaxNoteLength = 500;
 
     private readonly EliteFileWatcherService _watcher;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
+    private readonly Lock _ioSync = new();
 
     private string _storageDir;
     private string _filePath;
@@ -71,9 +72,9 @@ public sealed class FieldNotesService
         if (string.IsNullOrWhiteSpace(commanderDirectory))
             return;
 
-        string targetDir = commanderDirectory.Trim();
+        string targetDir = Path.GetFullPath(commanderDirectory.Trim());
         string targetPath = Path.Combine(targetDir, "field-notes.json");
-        string scope = Path.GetFileName(targetDir);
+        string scope = Path.GetFileName(targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         if (string.IsNullOrWhiteSpace(scope))
             scope = "default";
 
@@ -108,7 +109,7 @@ public sealed class FieldNotesService
         }
 
         if (migrateDto is not null)
-            SavePersistence(targetDir, targetPath, migrateDto);
+            SavePersistence(targetPath, migrateDto);
 
         PublishSnapshot(snap);
     }
@@ -146,7 +147,6 @@ public sealed class FieldNotesService
 
         FieldNotesSnapshot snap;
         FieldNotesPersistenceDto dto;
-        string dir;
         string path;
         lock (_sync)
         {
@@ -154,14 +154,13 @@ public sealed class FieldNotesService
             if (_notes.Count > MaxNotes)
                 _notes.RemoveRange(MaxNotes, _notes.Count - MaxNotes);
 
-            dir = _storageDir;
             path = _filePath;
             dto = SnapshotPersistenceLocked();
             snap = BuildSnapshotLocked();
             Volatile.Write(ref _current, snap);
         }
 
-        SavePersistence(dir, path, dto);
+        SavePersistence(path, dto);
         PublishSnapshot(snap);
 
         var createdItem = snap.Notes.FirstOrDefault(n => string.Equals(n.Id, entry.Id, StringComparison.Ordinal));
@@ -177,7 +176,6 @@ public sealed class FieldNotesService
 
         FieldNotesSnapshot snap;
         FieldNotesPersistenceDto dto;
-        string dir;
         string path;
         lock (_sync)
         {
@@ -185,37 +183,15 @@ public sealed class FieldNotesService
             if (removed == 0)
                 return false;
 
-            dir = _storageDir;
             path = _filePath;
             dto = SnapshotPersistenceLocked();
             snap = BuildSnapshotLocked();
             Volatile.Write(ref _current, snap);
         }
 
-        SavePersistence(dir, path, dto);
+        SavePersistence(path, dto);
         PublishSnapshot(snap);
         return true;
-    }
-
-    /// <summary>Removes all field notes for the active commander scope.</summary>
-    public void ClearNotes()
-    {
-        FieldNotesSnapshot snap;
-        FieldNotesPersistenceDto dto;
-        string dir;
-        string path;
-        lock (_sync)
-        {
-            _notes.Clear();
-            dir = _storageDir;
-            path = _filePath;
-            dto = SnapshotPersistenceLocked();
-            snap = BuildSnapshotLocked();
-            Volatile.Write(ref _current, snap);
-        }
-
-        SavePersistence(dir, path, dto);
-        PublishSnapshot(snap);
     }
 
     /// <summary>Builds a concise voice summary of recent pinned notes for COVAS queries.</summary>
@@ -306,14 +282,13 @@ public sealed class FieldNotesService
         }
     }
 
-    private static void SavePersistence(string dir, string path, FieldNotesPersistenceDto dto)
+    private void SavePersistence(string path, FieldNotesPersistenceDto dto)
     {
         try
         {
-            Directory.CreateDirectory(dir);
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(dto, CoreJsonContext.Default.FieldNotesPersistenceDto), Encoding.UTF8);
-            File.Move(tmp, path, overwrite: true);
+            string json = JsonSerializer.Serialize(dto, CoreJsonContext.Default.FieldNotesPersistenceDto);
+            lock (_ioSync)
+                JournalEventHelpers.AtomicWriteUtf8File(path, json);
         }
         catch (Exception ex)
         {

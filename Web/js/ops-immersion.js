@@ -8,10 +8,13 @@
 // -----------------------------------------------------------------------------
 
 import { state } from './state.js';
-import { copyWebQuickText, escapeHtml, formatCount, formatText, postWebJson, renderTableRows, safeHttpsUrl, safeReadJson, showToast } from './utils.js';
+import { copyWebQuickText, formatCount, postWebJson, renderTableRows, safeReadJson, showToast } from './utils.js';
 import { renderWebGalaxyHeatmap } from './avionics-maps.js';
 
 const _opsInFlight = new Set();
+let _cheatsheetTimer = null;
+let _cheatsheetAbort = null;
+let _cheatsheetSeq = 0;
 
 function getSelectedWebLogbookEntry() {
   const entries = Array.isArray(state.lastPayload?.logbookEntries) ? state.lastPayload.logbookEntries : [];
@@ -37,12 +40,11 @@ export async function generateWebLogbook(useAi) {
   if (btnAi) btnAi.disabled = true;
   try {
     const scope = document.getElementById('webLogbookScopeSelect')?.value || 'session';
-    const res = await postWebJson('/api/logbook/generate', { scope, useAi: !!useAi });
-    const data = await safeReadJson(res);
+    const data = await postWebJson('/api/logbook/generate', { scope, useAi: !!useAi });
     if (statusEl) {
-      statusEl.textContent = data?.message || (res.ok ? 'OK' : `HTTP ${res.status}`);
+      statusEl.textContent = data?.message || (data?.success ? 'OK' : 'Error');
     }
-    if (res.ok && data?.success && data.entry) {
+    if (data?.success && data.entry) {
       showToast(`✓ ${data.entry.title || 'Logbook'}`);
       const preview = document.getElementById('webLogbookPreview');
       if (preview) preview.value = data.entry.markdown || '';
@@ -90,8 +92,8 @@ export async function deleteWebLogbookEntry() {
   const entry = getSelectedWebLogbookEntry();
   if (!entry) return;
   try {
-    const res = await postWebJson('/api/logbook/delete', { id: entry.id ?? entry.Id });
-    if (res.ok) showToast('🗑 Logbook entry removed');
+    const data = await postWebJson('/api/logbook/delete', { id: entry.id ?? entry.Id });
+    if (data?.success) showToast('🗑 Logbook entry removed');
   } catch { /* ignore */ }
 }
 
@@ -103,7 +105,12 @@ export async function runWebTimedMacroSteps(steps) {
   try {
     const res = await fetch(`/api/command/${encodeURIComponent(cmd)}`, { method: 'POST', credentials: 'same-origin' });
     const data = await safeReadJson(res);
-    showToast(data?.message ? (data.success ? `✓ ${data.message}` : `⚠ ${data.message}`) : 'OK');
+    if (!data) {
+      if (!res.ok) showToast(`⚠ HTTP ${res.status}`);
+      return;
+    }
+    const ok = res.ok && data.success !== false && data.ok !== false;
+    showToast(data.message ? (ok ? `✓ ${data.message}` : `⚠ ${data.message}`) : (ok ? 'OK' : `⚠ HTTP ${res.status}`));
   } catch (err) {
     showToast(`⚠ ${err?.message || err}`);
   }
@@ -111,12 +118,12 @@ export async function runWebTimedMacroSteps(steps) {
 
 export async function cancelWebTimedMacro() {
   try {
-    const res = await postWebJson('/api/macro/cancel', {});
-    if (res.ok) showToast('⏹ Macro stopped');
+    const data = await postWebJson('/api/macro/cancel', {});
+    if (data?.success || data?.ok) showToast('⏹ Macro stopped');
   } catch { /* ignore */ }
 }
 
-export function appendWebMacroStep(token) {
+function appendWebMacroStep(token) {
   const input = document.getElementById('webMacroStepsInput');
   if (!input || !token) return;
   const cur = input.value.trim();
@@ -159,15 +166,14 @@ export async function saveWebTimedMacro() {
     return;
   }
   try {
-    const res = await postWebJson('/api/voice-macros', { action: 'add', triggerPhrase, steps, spokenConfirmation });
-    const data = await safeReadJson(res);
-    if (res.ok && data?.success) {
+    const data = await postWebJson('/api/voice-macros', { action: 'add', triggerPhrase, steps, spokenConfirmation });
+    if (data?.success) {
       document.getElementById('webMacroTriggerInput').value = '';
       document.getElementById('webMacroStepsInput').value = '';
       document.getElementById('webMacroConfirmInput').value = '';
       showToast(`✓ ${state.operationsTranslations?.webMacroSavedMsg || 'Saved'}`);
     } else {
-      showToast(`⚠ ${data?.message || `HTTP ${res.status}`}`);
+      showToast(`⚠ ${data?.message || 'Error saving macro'}`);
     }
   } catch (err) {
     showToast(`⚠ ${err?.message || err}`);
@@ -176,16 +182,15 @@ export async function saveWebTimedMacro() {
 
 export async function deleteWebTimedMacro(index) {
   try {
-    const res = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) });
-    const data = await safeReadJson(res);
-    showToast(res.ok ? '🗑 Macro removed' : `⚠ ${data?.message || res.status}`);
+    const data = await postWebJson('/api/voice-macros', { action: 'delete', index: Number(index) });
+    showToast(data?.success ? '🗑 Macro removed' : `⚠ ${data?.message || 'Error deleting macro'}`);
   } catch { /* ignore */ }
 }
 
 export async function resetWebTimedMacros() {
   try {
-    const res = await postWebJson('/api/voice-macros', { action: 'reset' });
-    if (res.ok) showToast('↺ Macros reset');
+    const data = await postWebJson('/api/voice-macros', { action: 'reset' });
+    if (data?.success) showToast('↺ Macros reset');
   } catch { /* ignore */ }
 }
 
@@ -230,8 +235,12 @@ export async function scanWebPioneerShop() {
 export async function copyWebPioneerFind(el) {
   const text = el?.dataset?.findText || '';
   if (!text) return;
+  if (!navigator.clipboard?.writeText) {
+    showToast('⚠ Clipboard unavailable');
+    return;
+  }
   try {
-    await navigator.clipboard?.writeText(text);
+    await navigator.clipboard.writeText(text);
     showToast(`📋 ${text.slice(0, 64)}`);
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
@@ -266,45 +275,50 @@ export function renderWebVisionCards(missionScan, pioneerFinds) {
     const missions = missionScan?.Missions || missionScan?.missions || [];
     const summary = missionScan?.Summary || missionScan?.summary || '';
     if (!missionScan || (!summary && missions.length === 0)) {
+      delete missionBody.dataset.sig;
       missionCard.hidden = true;
     } else {
       missionCard.hidden = false;
-      missionSummaryEl.textContent = summary;
-      missionBody.innerHTML = '';
-      for (const m of missions) {
-        const tr = document.createElement('tr');
-        const tdBadge = document.createElement('td');
-        const span = document.createElement('span');
-        const wishlist = m.IsWishlistMaterialMatch ?? m.isWishlistMaterialMatch;
-        const validStack = m.IsValidMassacreStack ?? m.isValidMassacreStack;
-        const overlap = m.OverlapsActiveMassacre ?? m.overlapsActiveMassacre;
-        const bgs = m.IsWatchedBgsFaction ?? m.isWatchedBgsFaction;
-        span.className = overlap
-          ? 'vision-badge vision-badge-warn'
-          : (wishlist || validStack ? 'vision-badge vision-badge-ok' : (bgs ? 'vision-badge vision-badge-bgs' : 'vision-badge'));
-        const tags = [];
-        if (wishlist) tags.push('MATS');
-        if (validStack) tags.push('STACK OK');
-        if (overlap) tags.push('OVERLAP');
-        if (bgs) tags.push('BGS');
-        span.textContent = tags.length ? tags.join(' · ') : 'STD';
-        tdBadge.appendChild(span);
+      const mSig = `${summary}|` + missions.map(m => `${m.Faction || m.faction || ''}:${m.Title || m.title || ''}:${m.RewardCredits ?? m.rewardCredits ?? 0}:${m.IsWishlistMaterialMatch ?? m.isWishlistMaterialMatch ? 1 : 0}:${m.IsValidMassacreStack ?? m.isValidMassacreStack ? 1 : 0}:${m.OverlapsActiveMassacre ?? m.overlapsActiveMassacre ? 1 : 0}`).join('|');
+      if (missionBody.dataset.sig !== mSig) {
+        missionBody.dataset.sig = mSig;
+        missionSummaryEl.textContent = summary;
+        missionBody.replaceChildren();
+        for (const m of missions) {
+          const tr = document.createElement('tr');
+          const tdBadge = document.createElement('td');
+          const span = document.createElement('span');
+          const wishlist = m.IsWishlistMaterialMatch ?? m.isWishlistMaterialMatch;
+          const validStack = m.IsValidMassacreStack ?? m.isValidMassacreStack;
+          const overlap = m.OverlapsActiveMassacre ?? m.overlapsActiveMassacre;
+          const bgs = m.IsWatchedBgsFaction ?? m.isWatchedBgsFaction;
+          span.className = overlap
+            ? 'vision-badge vision-badge-warn'
+            : (wishlist || validStack ? 'vision-badge vision-badge-ok' : (bgs ? 'vision-badge vision-badge-bgs' : 'vision-badge'));
+          const tags = [];
+          if (wishlist) tags.push('MATS');
+          if (validStack) tags.push('STACK OK');
+          if (overlap) tags.push('OVERLAP');
+          if (bgs) tags.push('BGS');
+          span.textContent = tags.length ? tags.join(' · ') : 'STD';
+          tdBadge.appendChild(span);
 
-        const tdFac = document.createElement('td');
-        tdFac.textContent = m.Faction || m.faction || '—';
-        const tdTitle = document.createElement('td');
-        tdTitle.textContent = m.Title || m.title || '—';
-        const tdMats = document.createElement('td');
-        tdMats.textContent = m.EngineeringMaterials || m.engineeringMaterials || '—';
-        const tdCr = document.createElement('td');
-        const cr = Number(m.RewardCredits ?? m.rewardCredits ?? 0);
-        tdCr.textContent = cr > 0 ? `${formatCount(cr)} CR` : '—';
-        const tdDist = document.createElement('td');
-        const dist = Number(m.DistanceLy ?? m.distanceLy ?? 0);
-        tdDist.textContent = dist > 0 ? `${dist.toFixed(1)} Ly` : '—';
+          const tdFac = document.createElement('td');
+          tdFac.textContent = m.Faction || m.faction || '—';
+          const tdTitle = document.createElement('td');
+          tdTitle.textContent = m.Title || m.title || '—';
+          const tdMats = document.createElement('td');
+          tdMats.textContent = m.EngineeringMaterials || m.engineeringMaterials || '—';
+          const tdCr = document.createElement('td');
+          const cr = Number(m.RewardCredits ?? m.rewardCredits ?? 0);
+          tdCr.textContent = cr > 0 ? `${formatCount(cr)} CR` : '—';
+          const tdDist = document.createElement('td');
+          const dist = Number(m.DistanceLy ?? m.distanceLy ?? 0);
+          tdDist.textContent = dist > 0 ? `${dist.toFixed(1)} Ly` : '—';
 
-        tr.append(tdBadge, tdFac, tdTitle, tdMats, tdCr, tdDist);
-        missionBody.appendChild(tr);
+          tr.append(tdBadge, tdFac, tdTitle, tdMats, tdCr, tdDist);
+          missionBody.appendChild(tr);
+        }
       }
     }
   }
@@ -316,55 +330,61 @@ export function renderWebVisionCards(missionScan, pioneerFinds) {
     const items = pioneerFinds?.items || pioneerFinds?.Items || [];
     const lastScan = pioneerFinds?.lastScan || pioneerFinds?.LastScan || null;
     if (!lastScan && items.length === 0) {
+      delete pioneerBody.dataset.sig;
       pioneerCard.hidden = true;
     } else {
       pioneerCard.hidden = false;
-      pioneerSummaryEl.textContent = lastScan?.Summary || lastScan?.summary || `${items.length} item(s)`;
-      pioneerBody.innerHTML = '';
-      for (const item of items) {
-        const tr = document.createElement('tr');
-        const id = item.Id || item.id || '';
-        const grade = Number(item.Grade ?? item.grade ?? 0);
-        const name = item.ItemName || item.itemName || '—';
-        const mods = item.Modifications || item.modifications || '';
-        const price = Number(item.PriceCredits ?? item.priceCredits ?? 0);
-        const sys = item.StarSystem || item.starSystem || '';
-        const stn = item.StationName || item.stationName || '';
-        const loc = stn ? `${sys} · ${stn}` : sys;
-        const shareText = `[${stn ? `${sys} — ${stn}` : sys}] ${grade > 0 ? `G${grade} ` : ''}${name}${mods ? ` (${mods})` : ''}${price > 0 ? ` · ${formatCount(price)} CR` : ''} · Spotted via HUDnopy`;
+      const sumTxt = lastScan?.Summary || lastScan?.summary || `${items.length} item(s)`;
+      const pSig = `${sumTxt}|` + items.map(it => `${it.Id || it.id || ''}:${it.ItemName || it.itemName || ''}:${it.Grade ?? it.grade ?? 0}:${it.PriceCredits ?? it.priceCredits ?? 0}`).join('|');
+      if (pioneerBody.dataset.sig !== pSig) {
+        pioneerBody.dataset.sig = pSig;
+        pioneerSummaryEl.textContent = sumTxt;
+        pioneerBody.replaceChildren();
+        for (const item of items) {
+          const tr = document.createElement('tr');
+          const id = item.Id || item.id || '';
+          const grade = Number(item.Grade ?? item.grade ?? 0);
+          const name = item.ItemName || item.itemName || '—';
+          const mods = item.Modifications || item.modifications || '';
+          const price = Number(item.PriceCredits ?? item.priceCredits ?? 0);
+          const sys = item.StarSystem || item.starSystem || '';
+          const stn = item.StationName || item.stationName || '';
+          const loc = stn ? `${sys} · ${stn}` : sys;
+          const shareText = `[${stn ? `${sys} — ${stn}` : sys}] ${grade > 0 ? `G${grade} ` : ''}${name}${mods ? ` (${mods})` : ''}${price > 0 ? ` · ${formatCount(price)} CR` : ''} · Spotted via HUDnopy`;
 
-        const tdGrade = document.createElement('td');
-        tdGrade.textContent = grade > 0 ? `G${grade}` : '—';
-        const tdName = document.createElement('td');
-        tdName.textContent = name;
-        const tdMods = document.createElement('td');
-        tdMods.textContent = mods || '—';
-        const tdPrice = document.createElement('td');
-        tdPrice.textContent = price > 0 ? `${formatCount(price)} CR` : '—';
-        const tdLoc = document.createElement('td');
-        tdLoc.textContent = loc || '—';
+          const tdGrade = document.createElement('td');
+          tdGrade.textContent = grade > 0 ? `G${grade}` : '—';
+          const tdName = document.createElement('td');
+          tdName.textContent = name;
+          const tdMods = document.createElement('td');
+          tdMods.textContent = mods || '—';
+          const tdPrice = document.createElement('td');
+          tdPrice.textContent = price > 0 ? `${formatCount(price)} CR` : '—';
+          const tdLoc = document.createElement('td');
+          tdLoc.textContent = loc || '—';
 
-        const tdAct = document.createElement('td');
-        tdAct.className = 'bookmark-actions-cell';
-        const btnCopy = document.createElement('button');
-        btnCopy.type = 'button';
-        btnCopy.className = 'hud-mini-btn';
-        btnCopy.style.minHeight = '38px';
-        btnCopy.dataset.action = 'copy-pioneer-find';
-        btnCopy.dataset.findText = shareText;
-        btnCopy.textContent = '📋';
+          const tdAct = document.createElement('td');
+          tdAct.className = 'bookmark-actions-cell';
+          const btnCopy = document.createElement('button');
+          btnCopy.type = 'button';
+          btnCopy.className = 'hud-mini-btn';
+          btnCopy.style.minHeight = '38px';
+          btnCopy.dataset.action = 'copy-pioneer-find';
+          btnCopy.dataset.findText = shareText;
+          btnCopy.textContent = '📋';
 
-        const btnDiscord = document.createElement('button');
-        btnDiscord.type = 'button';
-        btnDiscord.className = 'hud-mini-btn';
-        btnDiscord.style.minHeight = '38px';
-        btnDiscord.dataset.action = 'share-pioneer-discord';
-        btnDiscord.dataset.findId = id;
-        btnDiscord.textContent = '📣';
+          const btnDiscord = document.createElement('button');
+          btnDiscord.type = 'button';
+          btnDiscord.className = 'hud-mini-btn';
+          btnDiscord.style.minHeight = '38px';
+          btnDiscord.dataset.action = 'share-pioneer-discord';
+          btnDiscord.dataset.findId = id;
+          btnDiscord.textContent = '📣';
 
-        tdAct.append(btnCopy, btnDiscord);
-        tr.append(tdGrade, tdName, tdMods, tdPrice, tdLoc, tdAct);
-        pioneerBody.appendChild(tr);
+          tdAct.append(btnCopy, btnDiscord);
+          tr.append(tdGrade, tdName, tdMods, tdPrice, tdLoc, tdAct);
+          pioneerBody.appendChild(tr);
+        }
       }
     }
   }
@@ -376,8 +396,8 @@ export async function analyzeWebTrophies() {
   if (btn) btn.disabled = true;
   try {
     const resp = await fetch('/api/career/trophies');
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
+    const data = await safeReadJson(resp);
+    if (!resp.ok || !data) throw new Error(`HTTP ${resp.status}`);
     const snap = data?.trophies;
     if (card && snap) {
       card.hidden = false;
@@ -449,38 +469,55 @@ export async function toggleWebSoundboard(enabled) {
   catch (err) { showToast(`⚠ ${String(err)}`); }
 }
 
-export async function refreshWebMaterialCheatsheet() {
-  try {
-    const q = encodeURIComponent((document.getElementById('webCheatsheetSearch')?.value || '').trim());
-    const cat = encodeURIComponent(document.getElementById('webCheatsheetCategory')?.value || 'all');
-    const resp = await fetch(`/api/materials/cheatsheet?q=${q}&category=${cat}`);
-    if (!resp.ok) return;
-    const data = await resp.json();
-    const items = Array.isArray(data?.items) ? data.items : [];
-    const body = document.getElementById('webCheatsheetBody');
-    if (!body) return;
-    body.replaceChildren();
-    for (const item of items) {
-      const tr = document.createElement('tr');
-      const tdName = document.createElement('td'); tdName.textContent = item.displayName ?? item.DisplayName ?? '';
-      const tdCat = document.createElement('td'); tdCat.textContent = item.category ?? item.Category ?? '';
-      const tdMeth = document.createElement('td'); tdMeth.textContent = item.bestMethod ?? item.BestMethod ?? '';
-      const tdSys = document.createElement('td');
-      const sysName = item.referenceSystem ?? item.ReferenceSystem ?? '';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'deck-button';
-      btn.style.minHeight = '38px';
-      btn.style.padding = '4px 10px';
-      btn.dataset.action = 'copy-cheatsheet-system';
-      btn.dataset.arg = sysName;
-      btn.textContent = `📋 ${sysName}`;
-      tdSys.appendChild(btn);
-      const tdTip = document.createElement('td'); tdTip.textContent = item.proTip ?? item.ProTip ?? '';
-      tr.append(tdName, tdCat, tdMeth, tdSys, tdTip);
-      body.appendChild(tr);
+export function refreshWebMaterialCheatsheet(debounceMs = 0) {
+  if (_cheatsheetTimer) {
+    clearTimeout(_cheatsheetTimer);
+    _cheatsheetTimer = null;
+  }
+  const runFetch = async () => {
+    const seq = ++_cheatsheetSeq;
+    if (_cheatsheetAbort) {
+      try { _cheatsheetAbort.abort(); } catch { }
     }
-  } catch { }
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    _cheatsheetAbort = ac;
+    try {
+      const q = encodeURIComponent((document.getElementById('webCheatsheetSearch')?.value || '').trim());
+      const cat = encodeURIComponent(document.getElementById('webCheatsheetCategory')?.value || 'all');
+      const resp = await fetch(`/api/materials/cheatsheet?q=${q}&category=${cat}`, ac ? { signal: ac.signal } : undefined);
+      const data = await safeReadJson(resp);
+      if (!resp.ok || !data || seq !== _cheatsheetSeq) return;
+      const items = Array.isArray(data?.items) ? data.items : [];
+      const body = document.getElementById('webCheatsheetBody');
+      if (!body) return;
+      body.replaceChildren();
+      for (const item of items) {
+        const tr = document.createElement('tr');
+        const tdName = document.createElement('td'); tdName.textContent = item.displayName ?? item.DisplayName ?? '';
+        const tdCat = document.createElement('td'); tdCat.textContent = item.category ?? item.Category ?? '';
+        const tdMeth = document.createElement('td'); tdMeth.textContent = item.bestMethod ?? item.BestMethod ?? '';
+        const tdSys = document.createElement('td');
+        const sysName = item.referenceSystem ?? item.ReferenceSystem ?? '';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'deck-button';
+        btn.style.minHeight = '38px';
+        btn.style.padding = '4px 10px';
+        btn.dataset.action = 'copy-cheatsheet-system';
+        btn.dataset.arg = sysName;
+        btn.textContent = `📋 ${sysName}`;
+        tdSys.appendChild(btn);
+        const tdTip = document.createElement('td'); tdTip.textContent = item.proTip ?? item.ProTip ?? '';
+        tr.append(tdName, tdCat, tdMeth, tdSys, tdTip);
+        body.appendChild(tr);
+      }
+    } catch { }
+  };
+  if (debounceMs > 0) {
+    _cheatsheetTimer = setTimeout(runFetch, debounceMs);
+  } else {
+    void runFetch();
+  }
 }
 
 export function copyWebCheatsheetSystem(systemName) {

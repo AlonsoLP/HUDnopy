@@ -48,9 +48,11 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
     private readonly ArdentMarketService? _ardentMarket;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
+    private readonly CancellationTokenSource _disposeCts = new();
 
     private readonly Dictionary<string, TrackedOrderState> _orders = new(StringComparer.OrdinalIgnoreCase);
+    private bool _hasSeenCapiOrders;
     private bool _lowRunwayAlertSent;
     private int _disposed;
 
@@ -141,7 +143,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
 
         int depotJumps = 0;
         long simFuel = depotFuel;
-        while (simFuel > 0)
+        while (simFuel > 0 && depotJumps < 10_000)
         {
             long stepCost = (long)Math.Round(5.0 + (500.0 / 8.0) * (1.0 + (usedCargoMass + simFuel) / 25_000.0));
             if (stepCost <= 0 || simFuel < stepCost)
@@ -152,7 +154,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
 
         string runwayText = balance > 0
             ? $"{runwayWeeks.ToString("0.0", CultureInfo.InvariantCulture)} wk ({runwayMonths.ToString("0.0", CultureInfo.InvariantCulture)} mo · until {depletionUtc})"
-            : "Balance unknown";
+            : (carrier.Balance.HasValue ? "0.0 wk (0.0 mo · depleted)" : "Balance unknown");
         string summary = $"Upkeep {totalWeekly:N0} CR/wk · Runway {runwayText}" +
                          (potentialSavings > 0 ? $" · Suspend saves {potentialSavings:N0} CR/wk" : "");
 
@@ -201,7 +203,11 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Service disposed.");
 
-        if (_ardentMarket is null || !_configService.Current.EnableArdentMarketApi)
+        bool ardentEnabled;
+        lock (ConfigService.StateSyncRoot)
+            ardentEnabled = _configService.Current.EnableArdentMarketApi;
+
+        if (_ardentMarket is null || !ardentEnabled)
         {
             EvaluateNow();
             return (false, "Ardent Insight Market API is disabled (opt-in). Local docked market still checked.");
@@ -224,14 +230,17 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         if (string.IsNullOrWhiteSpace(refSys))
             refSys = _fileWatcher.State.CurrentSystem;
 
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        var effectiveCt = linkedCts.Token;
+
         int updatedCount = 0;
         foreach (var (key, commodity, orderType) in activeList)
         {
-            ct.ThrowIfCancellationRequested();
+            effectiveCt.ThrowIfCancellationRequested();
             // Carrier Buy order wants stations exporting cheaply ("buy"); Carrier Sell order wants stations importing high ("sell")
             string ardentMode = string.Equals(orderType, "Buy", StringComparison.OrdinalIgnoreCase) ? "buy" : "sell";
             var (ok, offers, _) = await _ardentMarket
-                .SearchCommodityAsync(commodity, ardentMode, refSys, includeCarriers: false, ct, updateShipState: false)
+                .SearchCommodityAsync(commodity, ardentMode, refSys, includeCarriers: false, effectiveCt, updateShipState: false)
                 .ConfigureAwait(false);
             if (!ok || offers.Count == 0)
                 continue;
@@ -255,15 +264,61 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         return (true, $"Checked Ardent spreads for {updatedCount}/{activeList.Count} carrier order(s).");
     }
 
-    private void OnShipStateUpdated(ShipState state) => EvaluateFromState(state);
+    /// <summary>
+    /// Clears tracked carrier orders and alert state when switching to a different commander.
+    /// </summary>
+    public void ResetForCommanderSwitch()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_sync)
+        {
+            _orders.Clear();
+            _hasSeenCapiOrders = false;
+            _lowRunwayAlertSent = false;
+            _upkeepForecast = CarrierUpkeepForecastSnapshot.Empty;
+            _marketMonitor = CarrierMarketMonitorSnapshot.Empty;
+        }
+
+        SnapshotUpdated?.Invoke();
+    }
+
+    private void OnShipStateUpdated(ShipState state)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || state is null || _fileWatcher.IsReplayMode)
+            return;
+        EvaluateFromState(state);
+    }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
     {
-        if (ev.IsHistorical || Volatile.Read(ref _disposed) != 0)
+        if (ev.IsHistorical ||
+            ev.IsReplay ||
+            _fileWatcher.IsReplayMode ||
+            Volatile.Read(ref _disposed) != 0)
+        {
             return;
+        }
 
         if (!string.Equals(ev.EventType, "CarrierTradeOrder", StringComparison.OrdinalIgnoreCase))
             return;
+
+        string? carrierType = JsonElementExtensions.GetStr(ev.Data, "CarrierType");
+        if (!string.IsNullOrWhiteSpace(carrierType) &&
+            !string.Equals(carrierType, "FleetCarrier", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (_fileWatcher.State.Carrier?.Id is long knownCarrierId &&
+            knownCarrierId > 0 &&
+            JsonElementExtensions.GetLong(ev.Data, "CarrierID") is long evCarrierId &&
+            evCarrierId > 0 &&
+            evCarrierId != knownCarrierId)
+        {
+            return;
+        }
 
         string rawName = JsonElementExtensions.GetStr(ev.Data, "Commodity_Localised")
                          ?? JsonElementExtensions.GetStr(ev.Data, "Commodity")
@@ -325,6 +380,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         var upkeep = ComputeUpkeepForecast(state.Carrier, state.CarrierServices, warnWeeks);
         var pendingAlerts = new List<(string Title, string Message, bool Critical)>();
         CarrierMarketMonitorSnapshot marketSnap;
+        bool snapshotChanged;
 
         lock (_sync)
         {
@@ -342,8 +398,9 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
             }
 
             // Reconcile cAPI CarrierMarketOrders against tracked orders
-            if (state.CarrierMarketOrders is { Count: > 0 } cApiOrders)
+            if (state.CarrierMarketOrders is { } cApiOrders && (cApiOrders.Count > 0 || _hasSeenCapiOrders))
             {
+                _hasSeenCapiOrders = true;
                 var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var o in cApiOrders)
                 {
@@ -376,6 +433,8 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                         {
                             tracked.WasPositive = true;
                             tracked.FilledAlertSent = false;
+                            if (o.Quantity > lowStockThreshold)
+                                tracked.LowStockAlertSent = false;
                         }
                     }
                 }
@@ -535,13 +594,63 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                 summary,
                 built);
 
+            snapshotChanged = !UpkeepEquals(_upkeepForecast, upkeep) || !MarketEquals(_marketMonitor, marketSnap);
             _upkeepForecast = upkeep;
             _marketMonitor = marketSnap;
         }
 
-        SnapshotUpdated?.Invoke();
+        if (snapshotChanged)
+            SnapshotUpdated?.Invoke();
         foreach (var (title, msg, critical) in pendingAlerts)
             CarrierAlertRaised?.Invoke(title, msg, critical);
+    }
+
+    private static bool UpkeepEquals(CarrierUpkeepForecastSnapshot a, CarrierUpkeepForecastSnapshot b)
+    {
+        if (a.HasCarrier != b.HasCarrier ||
+            a.BalanceCredits != b.BalanceCredits ||
+            a.AvailableCredits != b.AvailableCredits ||
+            a.ReserveCredits != b.ReserveCredits ||
+            a.TotalWeeklyUpkeep != b.TotalWeeklyUpkeep ||
+            a.PotentialWeeklySavingsIfSuspended != b.PotentialWeeklySavingsIfSuspended ||
+            a.SafetyThresholdWeeks != b.SafetyThresholdWeeks ||
+            a.IsLowRunwayWarning != b.IsLowRunwayWarning ||
+            a.TritiumPerMaxJumpTons != b.TritiumPerMaxJumpTons ||
+            a.MaxJumpsWithDepotFuel != b.MaxJumpsWithDepotFuel ||
+            !string.Equals(a.SummaryText, b.SummaryText, StringComparison.Ordinal) ||
+            a.Services.Count != b.Services.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < a.Services.Count; i++)
+        {
+            if (a.Services[i] != b.Services[i])
+                return false;
+        }
+        return true;
+    }
+
+    private static bool MarketEquals(CarrierMarketMonitorSnapshot a, CarrierMarketMonitorSnapshot b)
+    {
+        if (a.HasOrders != b.HasOrders ||
+            a.ActiveBuyOrders != b.ActiveBuyOrders ||
+            a.ActiveSellOrders != b.ActiveSellOrders ||
+            a.FilledAlertCount != b.FilledAlertCount ||
+            a.LowStockAlertCount != b.LowStockAlertCount ||
+            a.ArbitrageOpportunityCount != b.ArbitrageOpportunityCount ||
+            !string.Equals(a.SummaryText, b.SummaryText, StringComparison.Ordinal) ||
+            a.Orders.Count != b.Orders.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < a.Orders.Count; i++)
+        {
+            if (a.Orders[i] != b.Orders[i])
+                return false;
+        }
+        return true;
     }
 
     private static string MakeOrderKey(string commodity, string orderType) =>
@@ -554,5 +663,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
 
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        try { _disposeCts.Cancel(); } catch { }
+        _disposeCts.Dispose();
     }
 }

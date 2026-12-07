@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -27,18 +28,25 @@ public sealed record PipAdviceResult(
 /// </summary>
 public static class PipAdvisorEngine
 {
+    private static readonly string[] CombatSequence = ["ResetPowerDistribution", "IncreaseWeaponsPower", "IncreaseWeaponsPower", "IncreaseSystemsPower", "IncreaseWeaponsPower"];
+    private static readonly string[] TankSequence = ["ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseWeaponsPower", "IncreaseSystemsPower"];
+    private static readonly string[] EscapeSequence = ["ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseEnginesPower", "IncreaseEnginesPower"];
+    private static readonly string[] ExploreSequence = ["ResetPowerDistribution", "IncreaseEnginesPower", "IncreaseEnginesPower", "IncreaseSystemsPower", "IncreaseEnginesPower"];
+    private static readonly string[] MiningSequence = ["ResetPowerDistribution", "IncreaseWeaponsPower", "IncreaseWeaponsPower", "IncreaseEnginesPower", "IncreaseWeaponsPower"];
+    private static readonly string[] BalancedSequence = ["ResetPowerDistribution"];
+
     /// <summary>
     /// Shared allowlist mapping named PIP presets to Elite bind action sequences.
     /// </summary>
-    public static string[] GetPresetSequence(string? preset) =>
+    public static IReadOnlyList<string> GetPresetSequence(string? preset) =>
         (preset ?? "balanced").Trim().ToLowerInvariant() switch
         {
-            "combat" or "combate" or "attack" => ["ResetPowerDistribution", "IncreaseWeaponsPower", "IncreaseWeaponsPower", "IncreaseSystemsPower", "IncreaseWeaponsPower"],
-            "tank" or "shields" or "escudos" => ["ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseWeaponsPower", "IncreaseSystemsPower"],
-            "escape" or "huida" or "flee" => ["ResetPowerDistribution", "IncreaseSystemsPower", "IncreaseSystemsPower", "IncreaseEnginesPower", "IncreaseEnginesPower"],
-            "explore" or "exploracion" or "speed" => ["ResetPowerDistribution", "IncreaseEnginesPower", "IncreaseEnginesPower", "IncreaseSystemsPower", "IncreaseEnginesPower"],
-            "mining" or "mineria" => ["ResetPowerDistribution", "IncreaseWeaponsPower", "IncreaseWeaponsPower", "IncreaseEnginesPower", "IncreaseWeaponsPower"],
-            _ => ["ResetPowerDistribution"]
+            "combat" or "combate" or "attack" => CombatSequence,
+            "tank" or "shields" or "escudos" => TankSequence,
+            "escape" or "huida" or "flee" => EscapeSequence,
+            "explore" or "exploracion" or "speed" => ExploreSequence,
+            "mining" or "mineria" => MiningSequence,
+            _ => BalancedSequence
         };
 
     /// <summary>
@@ -53,8 +61,15 @@ public static class PipAdvisorEngine
 
         bool threatened = underAttackRecent || state.IsInDanger || state.BeingInterdicted;
 
-        if (threatened && !state.ShieldsUp && state.HullHealth < 60.0 && state.PipsEng < 3.0)
+        if (threatened &&
+            !state.ShieldsUp &&
+            state.HasHullTelemetry &&
+            double.IsFinite(state.HullHealth) &&
+            state.HullHealth < 60.0 &&
+            state.PipsEng < 3.0)
+        {
             return new PipAdviceResult("shields-down-flee", "escape", "pipAdviceEscape", Urgency: 3);
+        }
 
         if (threatened && state.ShieldsUp && state.PipsSys < 3.0)
             return new PipAdviceResult("under-fire-low-sys", "tank", "pipAdviceTank", Urgency: 2);

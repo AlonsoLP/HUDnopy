@@ -106,7 +106,7 @@ public static class ExplorationAnomalyEngine
         }
 
         // 3. Giant ring system
-        if (body.Rings.Any(static r => r.OuterRadiusMeters is double orad && orad >= 500_000_000))
+        if (body.Rings.Any(static r => r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad >= 500_000_000))
         {
             hits.Add(new BodyAnomalyHit(
                 "giant-ring",
@@ -166,28 +166,39 @@ public static class ExplorationAnomalyEngine
             ExplorationBodyItem? parent = ResolveDirectParentBody(body, systemBodies);
             if (parent is not null)
             {
-                double periapsis = sma * (1.0 - Math.Clamp(body.Eccentricity ?? 0.0, 0.0, 0.99));
-                if (checkShepherd && parent.Rings.Count > 0)
+                double safeEcc = body.Eccentricity is double eVal && double.IsFinite(eVal)
+                    ? Math.Clamp(eVal, 0.0, 0.99)
+                    : 0.0;
+                double periapsis = sma * (1.0 - safeEcc);
+                if (parent.Rings.Count > 0)
                 {
-                    bool insideOrShepherd = parent.Rings.Any(r =>
-                        r.InnerRadiusMeters is double ir && r.OuterRadiusMeters is double orad &&
-                        orad > ir && sma >= ir * 0.88 && sma <= orad * 1.15);
-                    if (insideOrShepherd)
+                    bool matchedShepherd = false;
+                    if (checkShepherd)
                     {
-                        hits.Add(new BodyAnomalyHit(
-                            "shepherd-moon",
-                            isEs ? "Luna pastora dentro/junto a anillo" : "Shepherd Moon Inside Ring",
-                            IsCritical: true));
+                        bool insideOrShepherd = parent.Rings.Any(r =>
+                            r.InnerRadiusMeters is double ir && double.IsFinite(ir) &&
+                            r.OuterRadiusMeters is double orad && double.IsFinite(orad) &&
+                            orad > ir && sma >= ir * 0.88 && sma <= orad * 1.15);
+                        if (insideOrShepherd)
+                        {
+                            matchedShepherd = true;
+                            hits.Add(new BodyAnomalyHit(
+                                "shepherd-moon",
+                                isEs ? "Luna pastora dentro/junto a anillo" : "Shepherd Moon Inside Ring",
+                                IsCritical: true));
+                        }
                     }
-                    else if (checkGrazing)
+
+                    if (!matchedShepherd && checkGrazing)
                     {
-                        double maxOuter = parent.Rings
-                            .Where(static r => r.OuterRadiusMeters.HasValue)
-                            .Select(static r => r.OuterRadiusMeters!.Value)
-                            .DefaultIfEmpty(0)
-                            .Max();
-                        if (maxOuter > 0 && periapsis <= maxOuter * 1.30 &&
-                            Math.Abs(body.OrbitalInclination ?? 0.0) <= 5.0)
+                        double maxOuter = 0;
+                        foreach (var r in parent.Rings)
+                        {
+                            if (r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > maxOuter)
+                                maxOuter = orad;
+                        }
+                        double incDeg = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
+                        if (maxOuter > 0 && periapsis <= maxOuter * 1.30 && Math.Abs(incDeg) <= 5.0)
                         {
                             hits.Add(new BodyAnomalyHit(
                                 "ring-grazing",
@@ -196,7 +207,7 @@ public static class ExplorationAnomalyEngine
                         }
                     }
                 }
-                else if (checkGrazing && parent.RadiusMeters is double pRad && pRad > 0 && periapsis <= pRad * 2.5)
+                else if (checkGrazing && parent.RadiusMeters is double pRad && double.IsFinite(pRad) && pRad > 0 && periapsis <= pRad * 2.5)
                 {
                     hits.Add(new BodyAnomalyHit(
                         "close-parent-orbit",
@@ -215,7 +226,7 @@ public static class ExplorationAnomalyEngine
                                    a.Name.Equals("Helio", StringComparison.OrdinalIgnoreCase))
                 .Select(static a => a.Percent)
                 .FirstOrDefault();
-            if (hePct >= HeliumRichBoxelThresholdPercent)
+            if (double.IsFinite(hePct) && hePct >= HeliumRichBoxelThresholdPercent)
             {
                 hits.Add(new BodyAnomalyHit(
                     "helium-rich-boxel",
@@ -260,7 +271,8 @@ public static class ExplorationAnomalyEngine
             mat = "Pharmaceutical Isolators";
         else if (st.Contains("War", StringComparison.OrdinalIgnoreCase))
             mat = "Military Grade Alloys / Military Supercapacitors";
-        else if (st.Contains("Civil Unrest", StringComparison.OrdinalIgnoreCase))
+        else if (st.Contains("Civil Unrest", StringComparison.OrdinalIgnoreCase) ||
+                 st.Contains("CivilUnrest", StringComparison.OrdinalIgnoreCase))
             mat = "Improvised Components";
         else if (st.Contains("Boom", StringComparison.OrdinalIgnoreCase) ||
                  st.Contains("Expansion", StringComparison.OrdinalIgnoreCase) ||

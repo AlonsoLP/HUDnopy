@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
 // Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Web/js/obs-overlay.js
+// File:        Web/obs-overlay.js
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -52,12 +52,13 @@ function applySnapshot(d) {
   if (isValidHex(d.accentHex)) rootStyle.setProperty('--obs-accent', d.accentHex);
   if (isValidHex(d.secondaryHex)) rootStyle.setProperty('--obs-secondary', d.secondaryHex);
 
+  const cleanShipType = (d.shipType || '').trim();
   const shipTitle = d.shipName && d.shipName !== 'SIN SEÑAL'
-    ? `${d.shipName} (${d.shipType || ''})`
-    : (d.shipType || '---');
+    ? (cleanShipType ? `${d.shipName} (${cleanShipType})` : d.shipName)
+    : (cleanShipType || '---');
   setText('obsShipMain', shipTitle);
-  const hull = d.hullPercent >= 0 ? `${d.hullPercent}%` : '---';
-  const fuel = d.fuelPercent >= 0 ? `${d.fuelPercent}%` : '---';
+  const hull = typeof d.hullPercent === 'number' && Number.isFinite(d.hullPercent) && d.hullPercent >= 0 ? `${d.hullPercent}%` : '---';
+  const fuel = typeof d.fuelPercent === 'number' && Number.isFinite(d.fuelPercent) && d.fuelPercent >= 0 ? `${d.fuelPercent}%` : '---';
   setText('obsShipSub', `HULL ${hull} · FUEL ${fuel} · SHD ${d.shieldsUp ? 'UP' : 'DOWN'}`);
 
   setText('obsSystemMain', d.currentSystem || '---');
@@ -85,8 +86,10 @@ function setText(id, text) {
 
 let pollDelayMs = 1500;
 async function pollLoop() {
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeout = ac ? window.setTimeout(() => ac.abort(), 4000) : null;
   try {
-    const res = await fetch('/api/obs-state', { cache: 'no-store' });
+    const res = await fetch('/api/obs-state', { cache: 'no-store', signal: ac ? ac.signal : undefined });
     if (res.ok) {
       const data = await res.json();
       applySnapshot(data);
@@ -96,6 +99,8 @@ async function pollLoop() {
     }
   } catch {
     pollDelayMs = Math.min(6000, pollDelayMs * 2);
+  } finally {
+    if (timeout !== null) window.clearTimeout(timeout);
   }
   window.setTimeout(pollLoop, pollDelayMs);
 }

@@ -9,13 +9,13 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace HUDnopy.Services;
 
@@ -54,14 +54,11 @@ public static class ProfileBundleService
         if (!string.IsNullOrEmpty(outDir))
             Directory.CreateDirectory(outDir);
 
-        string tempZip = destinationZipPath + ".tmp";
+        string tempZip = $"{destinationZipPath}.{Guid.NewGuid():N}.tmp";
         int fileCount = 0;
 
         try
         {
-            if (File.Exists(tempZip))
-                File.Delete(tempZip);
-
             using (var archive = ZipFile.Open(tempZip, ZipArchiveMode.Create))
             {
                 string portableJson = configService.SerializePortableConfigJson();
@@ -108,7 +105,7 @@ public static class ProfileBundleService
                     secretsIncluded = false,
                     companions = includedCompanions,
                     pluginFiles = pluginCount
-                }, new JsonSerializerOptions { WriteIndented = true });
+                }, HttpClientHeaderDefaults.IndentedJsonOptions);
                 WriteUtf8Entry(archive, "bundle-manifest.json", manifestJson);
                 fileCount++;
             }
@@ -118,8 +115,11 @@ public static class ProfileBundleService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or JsonException)
         {
-            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
             return (false, $"Bundle export failed: {ex.Message}", 0);
+        }
+        finally
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
 
@@ -134,6 +134,7 @@ public static class ProfileBundleService
 
         string dataRoot = string.IsNullOrWhiteSpace(appDataDir) ? DefaultAppDataDir : appDataDir;
         string fullDataRoot = Path.GetFullPath(dataRoot);
+        string dataRootPrefix = Path.TrimEndingDirectorySeparator(fullDataRoot) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(fullDataRoot);
 
         try
@@ -156,39 +157,46 @@ public static class ProfileBundleService
                 if (relPath.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(relPath))
                     return (false, $"Rejected unsafe archive path: {entry.FullName}", 0);
 
-                long limit = relPath.StartsWith("Plugins/", StringComparison.OrdinalIgnoreCase)
-                    ? MaxPluginFileBytes
-                    : MaxSingleFileBytes;
-                string content = ReadBoundedEntryUtf8(entry, limit, ref totalBytes);
-
                 if (relPath.Equals("bundle-manifest.json", StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                if (relPath.Equals("config.portable.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    configJson = content;
+                bool isConfig = relPath.Equals("config.portable.json", StringComparison.OrdinalIgnoreCase);
+                bool isCompanion = !isConfig && CompanionFiles.Contains(relPath, StringComparer.OrdinalIgnoreCase);
+                bool isPlugin = !isConfig && !isCompanion &&
+                                relPath.StartsWith("Plugins/", StringComparison.OrdinalIgnoreCase) &&
+                                relPath.EndsWith(".plugin.json", StringComparison.OrdinalIgnoreCase);
+
+                if (!isConfig && !isCompanion && !isPlugin)
                     continue;
+
+                string? pluginFileName = null;
+                if (isPlugin)
+                {
+                    pluginFileName = Path.GetFileName(relPath);
+                    if (!string.Equals("Plugins/" + pluginFileName, relPath, StringComparison.OrdinalIgnoreCase) ||
+                        pluginFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                    {
+                        return (false, $"Rejected invalid plugin entry name: {relPath}", 0);
+                    }
                 }
 
-                if (CompanionFiles.Contains(relPath, StringComparer.OrdinalIgnoreCase))
+                long limit = isPlugin ? MaxPluginFileBytes : MaxSingleFileBytes;
+                string content = ReadBoundedEntryUtf8(entry, limit, ref totalBytes);
+
+                if (isConfig)
+                {
+                    configJson = content;
+                }
+                else if (isCompanion)
                 {
                     // Verify JSON syntax before touching local data
                     using var doc = JsonDocument.Parse(content);
                     companionPayloads[relPath] = content;
-                    continue;
                 }
-
-                if (relPath.StartsWith("Plugins/", StringComparison.OrdinalIgnoreCase) &&
-                    relPath.EndsWith(".plugin.json", StringComparison.OrdinalIgnoreCase))
+                else if (isPlugin && pluginFileName is not null)
                 {
-                    string fileName = Path.GetFileName(relPath);
-                    if (!string.Equals("Plugins/" + fileName, relPath, StringComparison.OrdinalIgnoreCase) ||
-                        fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                    {
-                        return (false, $"Rejected invalid plugin entry name: {relPath}", 0);
-                    }
                     using var doc = JsonDocument.Parse(content);
-                    pluginPayloads[fileName] = content;
+                    pluginPayloads[pluginFileName] = content;
                 }
             }
 
@@ -202,7 +210,7 @@ public static class ProfileBundleService
             foreach (var (name, content) in companionPayloads)
             {
                 string target = Path.GetFullPath(Path.Combine(fullDataRoot, name));
-                if (!target.StartsWith(fullDataRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                if (!target.StartsWith(dataRootPrefix, StringComparison.OrdinalIgnoreCase))
                     continue;
                 JournalEventHelpers.AtomicWriteUtf8File(target, content);
                 imported++;
@@ -211,13 +219,14 @@ public static class ProfileBundleService
             if (pluginPayloads.Count > 0)
             {
                 string pluginsRoot = Path.GetFullPath(Path.Combine(fullDataRoot, "Plugins"));
-                if (pluginsRoot.StartsWith(fullDataRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                string pluginsPrefix = Path.TrimEndingDirectorySeparator(pluginsRoot) + Path.DirectorySeparatorChar;
+                if (pluginsRoot.StartsWith(dataRootPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     Directory.CreateDirectory(pluginsRoot);
                     foreach (var (name, content) in pluginPayloads)
                     {
                         string target = Path.GetFullPath(Path.Combine(pluginsRoot, name));
-                        if (!target.StartsWith(pluginsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                        if (!target.StartsWith(pluginsPrefix, StringComparison.OrdinalIgnoreCase))
                             continue;
                         JournalEventHelpers.AtomicWriteUtf8File(target, content);
                         imported++;
@@ -240,18 +249,27 @@ public static class ProfileBundleService
 
         using var stream = entry.Open();
         using var ms = new MemoryStream();
-        byte[] buffer = new byte[16384];
-        long entryRead = 0;
-        int read;
-        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(16384);
+        try
         {
-            entryRead += read;
-            totalRunningBytes += read;
-            if (entryRead > maxFileBytes || totalRunningBytes > MaxTotalUncompressedBytes)
-                throw new InvalidDataException("Archive uncompressed content exceeds safety size limit.");
-            ms.Write(buffer, 0, read);
+            long entryRead = 0;
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                entryRead += read;
+                totalRunningBytes += read;
+                if (entryRead > maxFileBytes || totalRunningBytes > MaxTotalUncompressedBytes)
+                    throw new InvalidDataException("Archive uncompressed content exceeds safety size limit.");
+                ms.Write(buffer, 0, read);
+            }
+            return ms.TryGetBuffer(out ArraySegment<byte> seg)
+                ? Encoding.UTF8.GetString(seg.AsSpan())
+                : Encoding.UTF8.GetString(ms.ToArray());
         }
-        return Encoding.UTF8.GetString(ms.ToArray());
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static void WriteUtf8Entry(ZipArchive archive, string entryName, string content)

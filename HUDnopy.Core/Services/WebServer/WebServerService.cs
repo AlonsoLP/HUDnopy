@@ -8,7 +8,6 @@
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Generic;
@@ -22,7 +21,6 @@ using System.Net.WebSockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -98,10 +96,11 @@ public partial class WebServerService : IDisposable
     private sealed class WebSocketClient(WebSocket socket, string remoteAddress, string deviceLabel, string? sessionToken)
     {
         private byte[]? _pendingState;
-        private byte[]? _pendingSpectrum;
+        private byte[]? _pendingRadioSpectrum;
+        private byte[]? _pendingAiSpectrum;
         private int _wakeSignaled;
         private int _outboundCompleted;
-        private readonly SemaphoreSlim _outboundSignal = new(0);
+        private readonly SemaphoreSlim _outboundSignal = new(0, 1);
 
         public WebSocket Socket { get; } = socket;
         public SemaphoreSlim SendLock { get; } = new(1, 1);
@@ -118,24 +117,33 @@ public partial class WebServerService : IDisposable
             SignalWake();
         }
 
-        public void EnqueueSpectrum(byte[] bytes)
+        public void EnqueueRadioSpectrum(byte[] bytes)
         {
             if (Volatile.Read(ref _outboundCompleted) != 0)
                 return;
-            Interlocked.Exchange(ref _pendingSpectrum, bytes);
+            Interlocked.Exchange(ref _pendingRadioSpectrum, bytes);
+            SignalWake();
+        }
+
+        public void EnqueueAiSpectrum(byte[] bytes)
+        {
+            if (Volatile.Read(ref _outboundCompleted) != 0)
+                return;
+            Interlocked.Exchange(ref _pendingAiSpectrum, bytes);
             SignalWake();
         }
 
         public byte[]? TakeNextOutbound() =>
             Interlocked.Exchange(ref _pendingState, null)
-            ?? Interlocked.Exchange(ref _pendingSpectrum, null);
+            ?? Interlocked.Exchange(ref _pendingRadioSpectrum, null)
+            ?? Interlocked.Exchange(ref _pendingAiSpectrum, null);
 
         public bool IsOutboundCompleted => Volatile.Read(ref _outboundCompleted) != 0;
 
-        public bool PrepareToWait()
+        public void PrepareToWait()
         {
+            while (_outboundSignal.Wait(0)) { }
             Interlocked.Exchange(ref _wakeSignaled, 0);
-            return false;
         }
 
         public Task WaitForOutboundAsync(CancellationToken ct) => _outboundSignal.WaitAsync(ct);
@@ -145,10 +153,12 @@ public partial class WebServerService : IDisposable
             if (Interlocked.Exchange(ref _outboundCompleted, 1) == 0)
             {
                 Interlocked.Exchange(ref _pendingState, null);
-                Interlocked.Exchange(ref _pendingSpectrum, null);
+                Interlocked.Exchange(ref _pendingRadioSpectrum, null);
+                Interlocked.Exchange(ref _pendingAiSpectrum, null);
                 if (Interlocked.Exchange(ref _wakeSignaled, 1) == 0)
                 {
-                    try { _outboundSignal.Release(); } catch { }
+                    try { _outboundSignal.Release(); }
+                    catch (Exception ex) when (ex is SemaphoreFullException or ObjectDisposedException) { }
                 }
             }
         }
@@ -159,7 +169,8 @@ public partial class WebServerService : IDisposable
                 return;
             if (Interlocked.CompareExchange(ref _wakeSignaled, 1, 0) == 0)
             {
-                try { _outboundSignal.Release(); } catch { }
+                try { _outboundSignal.Release(); }
+                catch (Exception ex) when (ex is SemaphoreFullException or ObjectDisposedException) { }
             }
         }
     }
@@ -253,26 +264,33 @@ public partial class WebServerService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(acceptHeader))
             return false;
-        foreach (string segment in acceptHeader.Split(','))
+        ReadOnlySpan<char> span = acceptHeader.AsSpan();
+        while (!span.IsEmpty)
         {
-            string trimmed = segment.Trim();
-            if (trimmed.Length == 0)
+            int comma = span.IndexOf(',');
+            ReadOnlySpan<char> segment = (comma >= 0 ? span[..comma] : span).Trim();
+            span = comma >= 0 ? span[(comma + 1)..] : ReadOnlySpan<char>.Empty;
+            if (segment.IsEmpty)
                 continue;
-            int semi = trimmed.IndexOf(';');
-            string name = (semi >= 0 ? trimmed[..semi] : trimmed).Trim();
-            if (!string.Equals(name, encoding, StringComparison.OrdinalIgnoreCase))
+            int semi = segment.IndexOf(';');
+            ReadOnlySpan<char> name = (semi >= 0 ? segment[..semi] : segment).Trim();
+            if (!name.Equals(encoding.AsSpan(), StringComparison.OrdinalIgnoreCase))
                 continue;
             if (semi < 0)
                 return true;
             bool rejected = false;
-            foreach (string param in trimmed[(semi + 1)..].Split(';'))
+            ReadOnlySpan<char> parameters = segment[(semi + 1)..];
+            while (!parameters.IsEmpty)
             {
+                int nextSemi = parameters.IndexOf(';');
+                ReadOnlySpan<char> param = (nextSemi >= 0 ? parameters[..nextSemi] : parameters).Trim();
+                parameters = nextSemi >= 0 ? parameters[(nextSemi + 1)..] : ReadOnlySpan<char>.Empty;
                 int eq = param.IndexOf('=');
                 if (eq <= 0)
                     continue;
-                string key = param[..eq].Trim();
-                string val = param[(eq + 1)..].Trim();
-                if (string.Equals(key, "q", StringComparison.OrdinalIgnoreCase) &&
+                ReadOnlySpan<char> key = param[..eq].Trim();
+                ReadOnlySpan<char> val = param[(eq + 1)..].Trim();
+                if (key.Equals("q".AsSpan(), StringComparison.OrdinalIgnoreCase) &&
                     double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double q) &&
                     q <= 0.0)
                 {
@@ -333,6 +351,12 @@ public partial class WebServerService : IDisposable
     private sealed record UnifiedOnFootCache(IReadOnlyList<BackpackItem>? Backpack, IReadOnlyList<BackpackItem>? Locker, string[] Blueprints, List<UnifiedOnFootItem> Rows);
     private sealed record UnifiedCarrierCache(IReadOnlyList<CarrierCargoItem>? Cargo, IReadOnlyList<CarrierMarketOrderItem>? Orders, List<UnifiedCarrierItem> Rows);
     private sealed record ResolvedDeckCache(long Revision, bool UseCustom, bool HideUnassigned, string Language, int ActiveMask, int TabCount, List<ResolvedDeckTab> Tabs);
+    private sealed record BoxelViewCache(string System, bool HeliumRich, int RecentCount, object? View);
+    private sealed record BindingsProjectionCache(IReadOnlyList<GameBinding>? Source, long Revision, object[] Items);
+    private sealed record VoiceMacrosCache(long Revision, int Count, VoiceMacroDefinition[] Macros);
+    private sealed record BannerAlertIdsCache(long Revision, int Count, string[] Ids);
+    private sealed record BlueprintsCache(long Revision, int Count, string[] Items);
+    private sealed record SurfaceBookmarksCache(long Revision, int Count, SurfaceBookmarkItem[] Items);
     private sealed record LanguageBundleCache(
         string Language,
         IReadOnlyDictionary<string, string> DeckTranslations,
@@ -386,9 +410,10 @@ public partial class WebServerService : IDisposable
     }
 
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
-    private readonly object _wsSlotLock = new();
+    private readonly Lock _wsSlotLock = new();
     private readonly Dictionary<string, int> _wsCountByIp = new(StringComparer.OrdinalIgnoreCase);
     private int _wsActiveCount;
+    private int _hwActiveCount;
     private int _disposed;
     private WebApplication? _app;
     private CancellationTokenSource? _cts;
@@ -416,12 +441,20 @@ public partial class WebServerService : IDisposable
     private UnifiedCarrierCache? _cachedUnifiedCarrier;
     private ResolvedDeckCache? _cachedResolvedDeck;
     private LanguageBundleCache? _cachedLanguageBundle;
-    private (string System, bool HeliumRich, int RecentCount, object? View)? _cachedBoxelView;
+    private BoxelViewCache? _cachedBoxelView;
+    private int _boxelScanInFlight;
+    private BindingsProjectionCache? _cachedBindingsProjection;
+    private VoiceMacrosCache? _cachedVoiceMacros;
+    private BannerAlertIdsCache? _cachedBannerAlertIds;
+    private BlueprintsCache? _cachedBlueprints;
+    private SurfaceBookmarksCache? _cachedSurfaceBookmarks;
     private long _deckConfigRevision;
     private int _servicesRefreshBusy;
     private int _expeditionAnalyzeBusy;
+    private int _boxelCheckBusy;
+    private int _trophiesAnalyzeBusy;
+    private readonly SemaphoreSlim _pipPresetLock = new(1, 1);
     private GalpediaService? _galpedia;
-    private SpanshFactionsDumpService? _spanshFactionsDump;
     private CommanderLogbookService? _commanderLogbook;
     private ScreenshotManagerService? _screenshotManager;
     private RavenColonialService? _ravenColonial;
@@ -439,7 +472,6 @@ public partial class WebServerService : IDisposable
     private FlightChecklistService? _flightChecklist;
     private HeadTrackingService? _headTracking;
     private SpecializedVisionService? _specializedVision;
-    private BindsProfileLauncherService? _bindsLauncher;
     private SystemHealthMonitorService? _systemHealth;
     private PlanetaryNavigationAssistService? _planetaryNav;
     private RouteFeederService? _routeFeeder;
@@ -557,20 +589,7 @@ public partial class WebServerService : IDisposable
         }
     }
 
-    public BindsProfileLauncherService? BindsLauncher
-    {
-        get => _bindsLauncher;
-        set
-        {
-            if (ReferenceEquals(_bindsLauncher, value))
-                return;
-            if (_bindsLauncher is not null)
-                _bindsLauncher.SnapshotUpdated -= OnBindsLauncherSnapshotUpdated;
-            _bindsLauncher = value;
-            if (_bindsLauncher is not null && Volatile.Read(ref _disposed) == 0)
-                _bindsLauncher.SnapshotUpdated += OnBindsLauncherSnapshotUpdated;
-        }
-    }
+    public BindsProfileLauncherService? BindsLauncher { get; set; }
 
     public SystemHealthMonitorService? SystemHealth
     {
@@ -863,7 +882,6 @@ public partial class WebServerService : IDisposable
     private void OnGroundCzUpdated(GroundConflictZoneSnapshot _) => OnBroadcastRequested();
     private void OnFlightChecklistUpdated(FlightChecklistSnapshot _) => OnBroadcastRequested();
     private void OnHeadTrackingStateChanged(HeadTrackingOverlayState _) => OnBroadcastRequested();
-    private void OnBindsLauncherSnapshotUpdated(BindsLauncherSnapshot _) => OnBroadcastRequested();
     private void OnSystemHealthUpdated(ProcessNetworkHealthSnapshot _) => OnBroadcastRequested();
     private void OnPlanetaryNavUpdated(PlanetaryNavigationSnapshot _) => OnBroadcastRequested();
     private void OnRouteFeederUpdated(RouteFeederSnapshot _) => OnBroadcastRequested();
@@ -902,20 +920,7 @@ public partial class WebServerService : IDisposable
     /// <summary>
     /// Optional opt-in Spansh factions dump service for offline faction lookup and BGS fallback.
     /// </summary>
-    public SpanshFactionsDumpService? SpanshFactionsDump
-    {
-        get => _spanshFactionsDump;
-        set
-        {
-            if (ReferenceEquals(_spanshFactionsDump, value))
-                return;
-            if (_spanshFactionsDump is not null)
-                _spanshFactionsDump.StatusChanged -= OnSpanshFactionsStatusChanged;
-            _spanshFactionsDump = value;
-            if (_spanshFactionsDump is not null && Volatile.Read(ref _disposed) == 0)
-                _spanshFactionsDump.StatusChanged += OnSpanshFactionsStatusChanged;
-        }
-    }
+    public SpanshFactionsDumpService? SpanshFactionsDump { get; set; }
 
     /// <summary>
     /// Optional Commander Logbook service for live Web HUD entry synchronization.
@@ -952,7 +957,7 @@ public partial class WebServerService : IDisposable
                 _screenshotManager.ScreenshotProcessed += OnScreenshotProcessed;
         }
     }
-    private readonly object _radioEventLock = new();
+    private readonly Lock _radioEventLock = new();
     private bool _radioSubscribed;
     private System.Threading.Timer? _radioSpectrumTimer;
     private int _spectrumBroadcastBusy;
@@ -973,7 +978,6 @@ public partial class WebServerService : IDisposable
     }
     public int CurrentPort { get; private set; }
     public string StatusMessage { get; private set; } = "Detenido";
-    public int ConnectedClientsCount => _sockets.Count;
     public string? SessionCode => _accessControl?.Code;
     public string? CertificateFingerprint
     {
@@ -1073,7 +1077,6 @@ public partial class WebServerService : IDisposable
         OnBroadcastRequested();
     }
     private void OnSpanshStateChanged(SpanshSystemDataState state) => OnBroadcastRequested();
-    private void OnSpanshFactionsStatusChanged(SpanshFactionsDumpStatus _) => OnBroadcastRequested();
     private void OnScreenshotProcessed(ProcessedScreenshotItem _) => OnBroadcastRequested();
     private void OnMacroRunningChanged(bool _) => OnBroadcastRequested();
     private void OnConfigChanged(AppConfig config)
@@ -1103,7 +1106,8 @@ public partial class WebServerService : IDisposable
         if (IsRunning || Volatile.Read(ref _disposed) != 0)
             return;
 
-        int port = _configService.Current.WebServerPort;
+        var cfg = _configService.Current;
+        int port = cfg.WebServerPort;
         CurrentPort = port;
         var cts = new CancellationTokenSource();
         Interlocked.Exchange(ref _cts, cts)?.Dispose();
@@ -1114,18 +1118,20 @@ public partial class WebServerService : IDisposable
             var webUiHtml = assets.Html;
             var webUiCss = assets.Css;
             var webUiJs = assets.Js;
-            string mode = _configService.Current.WebAccessMode;
+            string mode = cfg.WebAccessMode;
             if (mode is not ("local" or "open" or "code" or "vpn"))
                 throw new InvalidOperationException("Modo de acceso web no válido.");
             var interfaces = GetNetworkInterfaces();
+            string vpnInterfaceId = cfg.WebVpnInterfaceId;
             var selectedInterface = mode == "vpn"
-                ? interfaces.FirstOrDefault(item => item.Id == _configService.Current.WebVpnInterfaceId)
+                ? interfaces.FirstOrDefault(item => item.Id == vpnInterfaceId)
                 : null;
             if (mode == "vpn" && selectedInterface is null)
                 throw new InvalidOperationException("La interfaz VPN seleccionada no está disponible.");
 
             var allAddresses = interfaces.SelectMany(item => item.Addresses).Distinct().ToArray();
-            _certificate = WebHttpsCertificate.LoadOrCreate(allAddresses);
+            var cert = WebHttpsCertificate.LoadOrCreate(allAddresses);
+            _certificate = cert;
             _accessControl = mode == "code" ? new WebAccessControl() : null;
             var access = _accessControl;
             var urls = new List<string> { $"https://localhost:{port}" };
@@ -1143,13 +1149,13 @@ public partial class WebServerService : IDisposable
                 options.Limits.MaxConcurrentConnections = 64;
                 options.Limits.MaxConcurrentUpgradedConnections = 32;
                 if (mode is "open" or "code")
-                    options.ListenAnyIP(port, endpoint => endpoint.UseHttps(_certificate));
+                    options.ListenAnyIP(port, endpoint => endpoint.UseHttps(cert));
                 else
                 {
-                    options.ListenLocalhost(port, endpoint => endpoint.UseHttps(_certificate));
+                    options.ListenLocalhost(port, endpoint => endpoint.UseHttps(cert));
                     if (selectedInterface is not null)
                         foreach (var address in selectedInterface.Addresses.Distinct())
-                            options.Listen(address, port, endpoint => endpoint.UseHttps(_certificate));
+                            options.Listen(address, port, endpoint => endpoint.UseHttps(cert));
                 }
             });
 
@@ -1167,6 +1173,10 @@ public partial class WebServerService : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
             {
                 _app = null;
+                _certificate = null;
+                _accessControl = null;
+                _activeUrls = [];
+                try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
                 try { await app.DisposeAsync(); } catch { }
                 return;
             }
@@ -1175,6 +1185,10 @@ public partial class WebServerService : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
             {
                 _app = null;
+                _certificate = null;
+                _accessControl = null;
+                _activeUrls = [];
+                try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
                 using var stopTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
                 try { await app.StopAsync(stopTimeout.Token); } catch { }
                 try { await app.DisposeAsync(); } catch { }
@@ -1185,13 +1199,14 @@ public partial class WebServerService : IDisposable
             string? preferredWingBase = _activeUrls.FirstOrDefault(static u =>
                 !u.StartsWith("https://localhost:", StringComparison.OrdinalIgnoreCase) &&
                 !u.StartsWith("https://127.0.0.1:", StringComparison.OrdinalIgnoreCase)) ?? _activeUrls.FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(preferredWingBase))
+            if (Volatile.Read(ref _disposed) == 0 && !string.IsNullOrWhiteSpace(preferredWingBase))
             {
                 string wsUrl = preferredWingBase.Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase).TrimEnd('/') + "/ws/wing";
-                string fp = _certificate?.GetCertHashString(HashAlgorithmName.SHA256) ?? "";
+                string fp = cert.GetCertHashString(HashAlgorithmName.SHA256);
                 _wingSync?.SetHostEndpointInfo(wsUrl, fp);
             }
-            StartRadioSpectrumTimer();
+            if (Volatile.Read(ref _disposed) == 0)
+                StartRadioSpectrumTimer();
             StatusMessage = $"Activo en puerto {port}";
             ServerStatusChanged?.Invoke();
         }
@@ -1245,22 +1260,23 @@ public partial class WebServerService : IDisposable
         try
         {
             // Close active WebSockets cleanly before cancelling _cts so CloseOutputAsync can finish the handshake.
-            var snapshot = _sockets.ToArray();
-            var hwSnapshot = _hardwareSockets.ToArray();
-            if (snapshot.Length > 0 || hwSnapshot.Length > 0)
+            if (!_sockets.IsEmpty || !_hardwareSockets.IsEmpty)
             {
-                var closeTasks = new List<Task>(snapshot.Length + hwSnapshot.Length);
-                foreach (var (id, _) in snapshot)
+                var closeTasks = new List<Task>(_sockets.Count + _hardwareSockets.Count);
+                foreach (var (id, _) in _sockets)
                 {
                     if (_sockets.TryRemove(id, out var removed))
                         closeTasks.Add(CloseClientSafelyAsync(removed, WebSocketCloseStatus.NormalClosure, "Server stopping"));
                 }
-                foreach (var (id, _) in hwSnapshot)
+                foreach (var (id, _) in _hardwareSockets)
                 {
                     if (_hardwareSockets.TryRemove(id, out var removedHw))
                         closeTasks.Add(CloseClientSafelyAsync(removedHw, WebSocketCloseStatus.NormalClosure, "Server stopping"));
                 }
-                try { await Task.WhenAll(closeTasks); } catch { }
+                if (closeTasks.Count > 0)
+                {
+                    try { await Task.WhenAll(closeTasks); } catch { }
+                }
             }
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             Volatile.Write(ref _lastBroadcastBytes, null);
@@ -1369,8 +1385,6 @@ public partial class WebServerService : IDisposable
         _galnetService.ArticlesUpdated -= OnBroadcastRequested;
         if (_galpedia is not null)
             _galpedia.EntryUpdated -= OnBroadcastRequested;
-        if (_spanshFactionsDump is not null)
-            _spanshFactionsDump.StatusChanged -= OnSpanshFactionsStatusChanged;
         if (_commanderLogbook is not null)
             _commanderLogbook.EntriesChanged -= OnBroadcastRequested;
         if (_screenshotManager is not null)
@@ -1405,8 +1419,6 @@ public partial class WebServerService : IDisposable
             _headTracking.StateChanged -= OnHeadTrackingStateChanged;
         if (_specializedVision is not null)
             _specializedVision.StateChanged -= OnBroadcastRequested;
-        if (_bindsLauncher is not null)
-            _bindsLauncher.SnapshotUpdated -= OnBindsLauncherSnapshotUpdated;
         if (_systemHealth is not null)
             _systemHealth.HealthUpdated -= OnSystemHealthUpdated;
         if (_planetaryNav is not null)
@@ -1453,9 +1465,14 @@ public partial class WebServerService : IDisposable
         try
         {
             locked = _lifecycleLock.Wait(TimeSpan.FromMilliseconds(1500));
+            StopRadioSpectrumTimer();
+            _wingSync?.SetHostEndpointInfo("", "");
+            IsRunning = false;
+            _accessControl = null;
+            _activeUrls = [];
             var ctsToCancel = _cts;
             try { ctsToCancel?.Cancel(); } catch (ObjectDisposedException) { }
-            foreach (var (id, _) in _sockets.ToArray())
+            foreach (var (id, _) in _sockets)
             {
                 if (_sockets.TryRemove(id, out var removed))
                 {
@@ -1463,7 +1480,7 @@ public partial class WebServerService : IDisposable
                     try { removed.Socket.Abort(); } catch { }
                 }
             }
-            foreach (var (id, _) in _hardwareSockets.ToArray())
+            foreach (var (id, _) in _hardwareSockets)
             {
                 if (_hardwareSockets.TryRemove(id, out var removedHw))
                 {
@@ -1488,10 +1505,10 @@ public partial class WebServerService : IDisposable
         }
         finally
         {
-            _certificate = null;
-            try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
             if (locked)
             {
+                _certificate = null;
+                try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
                 try { _lifecycleLock.Release(); } catch { }
             }
         }

@@ -29,7 +29,16 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
     private readonly IGameEventSource _eventHub;
     private readonly ConfigService _configService;
     private string _persistencePath;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
+    private readonly Lock _ioSync = new();
+    private long _saveVersion;
+
+    private IReadOnlyList<CargoItem>? _lastCargoRef;
+    private int _lastCargoCount = -1;
+    private IReadOnlyList<PassengerItem>? _lastPaxRef;
+    private int _lastPaxCount = -1;
+    private IReadOnlyList<ShipModuleItem>? _lastModulesRef;
+    private int _lastModulesCount = -1;
 
     private readonly List<RareGoodPersistedLot> _rareLots = new();
 
@@ -105,15 +114,19 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
         RareGoodsSnapshot snap;
         RareGoodsPersistenceDto dto;
+        string path;
+        long version;
         lock (_sync)
         {
             _rareLots.Clear();
+            path = _persistencePath;
+            version = ++_saveVersion;
             dto = SnapshotPersistenceLocked();
             snap = BuildRareGoodsSnapshotLocked();
             Volatile.Write(ref _currentRareGoods, snap);
         }
 
-        SavePersistedLots(dto);
+        SavePersistedLots(path, version, dto);
         PublishRareGoodsSnapshot(snap);
     }
 
@@ -125,9 +138,11 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
             return;
 
-        string targetPath = Path.Combine(commanderDirectory.Trim(), "rare-goods.json");
+        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "rare-goods.json");
+        SmugglingProtocolSnapshot? smuggleSnap = null;
         RareGoodsSnapshot snap;
         RareGoodsPersistenceDto? dtoToSave = null;
+        long saveVersion = 0;
 
         lock (_sync)
         {
@@ -158,6 +173,7 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
             }
             else if (isInitialAdoption && _rareLots.Count > 0)
             {
+                saveVersion = ++_saveVersion;
                 dtoToSave = SnapshotPersistenceLocked();
             }
             else
@@ -165,13 +181,40 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                 _rareLots.Clear();
             }
 
+            if (!isInitialAdoption)
+            {
+                _currentSystem = "";
+                _hasStarPos = false;
+                Array.Clear(_currentStarPos);
+                _stolenTons = 0;
+                _wantedPassengers = 0;
+                _heatsinkAmmoRemaining = 0;
+                _currentSecurity = "";
+                _destinationSystem = "";
+                _destinationSecurity = "";
+                _atStationApproach = false;
+                _stationAlertFiredForCurrentApproach = false;
+                _lastWarnedJumpSystem = "";
+                _docked = false;
+                _lastCargoRef = null;
+                _lastCargoCount = -1;
+                _lastPaxRef = null;
+                _lastPaxCount = -1;
+                _lastModulesRef = null;
+                _lastModulesCount = -1;
+                smuggleSnap = BuildSmugglingSnapshotLocked();
+                Volatile.Write(ref _currentSmuggling, smuggleSnap);
+            }
+
             snap = BuildRareGoodsSnapshotLocked();
             Volatile.Write(ref _currentRareGoods, snap);
         }
 
         if (dtoToSave is not null)
-            SavePersistedLots(dtoToSave);
+            SavePersistedLots(targetPath, saveVersion, dtoToSave);
 
+        if (smuggleSnap is not null)
+            PublishSmugglingSnapshot(smuggleSnap);
         PublishRareGoodsSnapshot(snap);
     }
 
@@ -206,23 +249,29 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
     private void OnStateUpdated(ShipState state)
     {
-        if (Volatile.Read(ref _disposed) != 0 || state is null)
+        if (Volatile.Read(ref _disposed) != 0 || state is null || _watcher.IsReplayMode)
             return;
 
         SmugglingProtocolSnapshot? smuggleSnap = null;
         RareGoodsSnapshot? rareSnap = null;
         RareGoodsPersistenceDto? dtoToSave = null;
+        string savePath = "";
+        long saveVersion = 0;
         List<(string Title, string Message, bool Critical)>? alerts = null;
 
         lock (_sync)
         {
             ApplyShipStateLocked(state, isLiveOrReplay: true, out smuggleSnap, out rareSnap, out alerts);
             if (rareSnap is not null && alerts is { Count: > 0 })
+            {
+                savePath = _persistencePath;
+                saveVersion = ++_saveVersion;
                 dtoToSave = SnapshotPersistenceLocked();
+            }
         }
 
         if (dtoToSave is not null)
-            SavePersistedLots(dtoToSave);
+            SavePersistedLots(savePath, saveVersion, dtoToSave);
 
         if (smuggleSnap is not null)
             PublishSmugglingSnapshot(smuggleSnap);
@@ -235,15 +284,19 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsReplay || _watcher.IsReplayMode)
             return;
 
-        bool isLiveOrReplay = !gameEvent.IsHistorical || gameEvent.IsReplay;
-        bool alertsEnabled = _configService.Current.EnableSmugglingProtocolAlerts;
+        bool isLive = !gameEvent.IsHistorical;
+        bool alertsEnabled;
+        lock (ConfigService.StateSyncRoot)
+            alertsEnabled = _configService.Current.EnableSmugglingProtocolAlerts;
 
         SmugglingProtocolSnapshot? smuggleSnap = null;
         RareGoodsSnapshot? rareSnap = null;
         RareGoodsPersistenceDto? dtoToSave = null;
+        string savePath = "";
+        long saveVersion = 0;
         List<(string Title, string Message, bool Critical)>? alerts = null;
 
         lock (_sync)
@@ -258,13 +311,19 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                 case "FSDJump":
                 case "CarrierJump":
                 {
-                    string sys = GetString(gameEvent.Data, "StarSystem");
+                    string sys = JsonElementExtensions.GetStr(gameEvent.Data, "StarSystem") ?? "";
                     if (!string.IsNullOrWhiteSpace(sys))
                         _currentSystem = sys;
+                    if (!string.IsNullOrEmpty(_destinationSystem) || !string.IsNullOrEmpty(_destinationSecurity))
+                    {
+                        _destinationSystem = "";
+                        _destinationSecurity = "";
+                        smuggleChanged = true;
+                    }
 
-                    string sec = GetString(gameEvent.Data, "SystemSecurity_Localised");
+                    string sec = JsonElementExtensions.GetStr(gameEvent.Data, "SystemSecurity_Localised") ?? "";
                     if (string.IsNullOrWhiteSpace(sec))
-                        sec = GetString(gameEvent.Data, "SystemSecurity");
+                        sec = JsonElementExtensions.GetStr(gameEvent.Data, "SystemSecurity") ?? "";
                     if (!string.IsNullOrWhiteSpace(sec))
                     {
                         _currentSecurity = CleanSecurityLabel(sec);
@@ -273,11 +332,13 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
                     if (TryReadStarPos(gameEvent.Data, out double sx, out double sy, out double sz))
                     {
-                        _currentStarPos = [sx, sy, sz];
+                        _currentStarPos[0] = sx;
+                        _currentStarPos[1] = sy;
+                        _currentStarPos[2] = sz;
                         _hasStarPos = true;
                         rareChanged = true;
 
-                        if (CheckOptimalRareAlertsLocked(isLiveOrReplay, out alerts))
+                        if (CheckOptimalRareAlertsLocked(isLive, out alerts))
                             saveNeeded = true;
                     }
 
@@ -294,25 +355,25 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                 case "FSDTarget":
                 case "StartJump":
                 {
-                    string targetSys = GetString(gameEvent.Data, "StarSystem");
+                    string targetSys = JsonElementExtensions.GetStr(gameEvent.Data, "StarSystem") ?? "";
                     if (string.IsNullOrWhiteSpace(targetSys))
-                        targetSys = GetString(gameEvent.Data, "Name");
+                        targetSys = JsonElementExtensions.GetStr(gameEvent.Data, "Name") ?? "";
                     if (!string.IsNullOrWhiteSpace(targetSys))
                     {
                         _destinationSystem = targetSys;
                         smuggleChanged = true;
                     }
 
-                    string targetSec = GetString(gameEvent.Data, "SystemSecurity_Localised");
+                    string targetSec = JsonElementExtensions.GetStr(gameEvent.Data, "SystemSecurity_Localised") ?? "";
                     if (string.IsNullOrWhiteSpace(targetSec))
-                        targetSec = GetString(gameEvent.Data, "SystemSecurity");
+                        targetSec = JsonElementExtensions.GetStr(gameEvent.Data, "SystemSecurity") ?? "";
                     if (!string.IsNullOrWhiteSpace(targetSec))
                     {
                         _destinationSecurity = CleanSecurityLabel(targetSec);
                         smuggleChanged = true;
                     }
 
-                    if (isLiveOrReplay && alertsEnabled &&
+                    if (isLive && alertsEnabled &&
                         (_stolenTons > 0 || _wantedPassengers > 0) &&
                         IsMediumOrHighSecurity(_destinationSecurity) &&
                         !string.IsNullOrWhiteSpace(_destinationSystem) &&
@@ -330,8 +391,8 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
                 case "SupercruiseExit":
                 {
-                    string bodyType = GetString(gameEvent.Data, "BodyType");
-                    string bodyName = GetString(gameEvent.Data, "Body");
+                    string bodyType = JsonElementExtensions.GetStr(gameEvent.Data, "BodyType") ?? "";
+                    string bodyName = JsonElementExtensions.GetStr(gameEvent.Data, "Body") ?? "";
                     if (string.Equals(bodyType, "Station", StringComparison.OrdinalIgnoreCase) && !_docked)
                     {
                         _atStationApproach = true;
@@ -339,7 +400,7 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                             _destinationSystem = bodyName;
                         smuggleChanged = true;
 
-                        if (isLiveOrReplay && alertsEnabled &&
+                        if (isLive && alertsEnabled &&
                             (_stolenTons > 0 || _wantedPassengers > 0) &&
                             !_stationAlertFiredForCurrentApproach)
                         {
@@ -375,17 +436,24 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
                 case "MarketBuy":
                 {
-                    string type = GetString(gameEvent.Data, "Type");
-                    string loc = GetString(gameEvent.Data, "Type_Localised");
-                    int count = GetInt(gameEvent.Data, "Count");
-                    long buyPrice = GetLong(gameEvent.Data, "BuyPrice");
+                    string type = JsonElementExtensions.GetStr(gameEvent.Data, "Type") ?? "";
+                    string loc = JsonElementExtensions.GetStr(gameEvent.Data, "Type_Localised") ?? "";
+                    int count = JsonElementExtensions.GetInt(gameEvent.Data, "Count") ?? 0;
+                    long buyPrice = JsonElementExtensions.GetLong(gameEvent.Data, "BuyPrice") ?? 0;
 
                     if (count > 0 && RareGoodsCatalog.TryGetDisplayName(type, loc, out string key, out string displayName))
                     {
                         EnsureOriginCoordsLocked();
-                        var existing = _rareLots.FirstOrDefault(l =>
-                            string.Equals(l.CommodityKey, key, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(l.OriginSystem, _currentSystem, StringComparison.OrdinalIgnoreCase));
+                        string originSystem = string.IsNullOrWhiteSpace(_currentSystem) || _currentSystem == "---"
+                            ? "Unknown"
+                            : _currentSystem;
+                        bool canMerge = !string.Equals(originSystem, "Unknown", StringComparison.OrdinalIgnoreCase) && _hasStarPos;
+                        var existing = canMerge
+                            ? _rareLots.FirstOrDefault(l =>
+                                l.HasOriginCoords &&
+                                string.Equals(l.CommodityKey, key, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(l.OriginSystem, originSystem, StringComparison.OrdinalIgnoreCase))
+                            : null;
 
                         if (existing is not null)
                         {
@@ -402,10 +470,11 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                                 CommodityName = displayName,
                                 Quantity = count,
                                 UnitBuyPrice = buyPrice,
-                                OriginSystem = string.IsNullOrWhiteSpace(_currentSystem) ? "Unknown" : _currentSystem,
+                                OriginSystem = originSystem,
                                 OriginX = _hasStarPos ? _currentStarPos[0] : 0,
                                 OriginY = _hasStarPos ? _currentStarPos[1] : 0,
                                 OriginZ = _hasStarPos ? _currentStarPos[2] : 0,
+                                HasOriginCoords = _hasStarPos,
                                 AlertFired = false
                             });
                         }
@@ -419,9 +488,9 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                 case "MarketSell":
                 case "EjectCargo":
                 {
-                    string type = GetString(gameEvent.Data, "Type");
-                    string loc = GetString(gameEvent.Data, "Type_Localised");
-                    int count = GetInt(gameEvent.Data, "Count");
+                    string type = JsonElementExtensions.GetStr(gameEvent.Data, "Type") ?? "";
+                    string loc = JsonElementExtensions.GetStr(gameEvent.Data, "Type_Localised") ?? "";
+                    int count = JsonElementExtensions.GetInt(gameEvent.Data, "Count") ?? 0;
                     if (count <= 0)
                         count = 1;
 
@@ -458,12 +527,16 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                 rareSnap = BuildRareGoodsSnapshotLocked();
                 Volatile.Write(ref _currentRareGoods, rareSnap);
                 if (saveNeeded)
+                {
+                    savePath = _persistencePath;
+                    saveVersion = ++_saveVersion;
                     dtoToSave = SnapshotPersistenceLocked();
+                }
             }
         }
 
         if (dtoToSave is not null)
-            SavePersistedLots(dtoToSave);
+            SavePersistedLots(savePath, saveVersion, dtoToSave);
 
         if (smuggleSnap is not null)
             PublishSmugglingSnapshot(smuggleSnap);
@@ -485,32 +558,53 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
         rareSnap = null;
         alerts = null;
 
-        int stolen = 0;
-        if (state.CargoInventory is not null)
+        int stolen = _stolenTons;
+        if (!ReferenceEquals(state.CargoInventory, _lastCargoRef) ||
+            (state.CargoInventory?.Count ?? -1) != _lastCargoCount)
         {
-            foreach (var item in state.CargoInventory)
-                stolen += Math.Max(0, item.Stolen);
-        }
-
-        int wanted = 0;
-        if (state.PassengerManifest is not null)
-        {
-            foreach (var pax in state.PassengerManifest)
+            _lastCargoRef = state.CargoInventory;
+            _lastCargoCount = state.CargoInventory?.Count ?? -1;
+            stolen = 0;
+            if (state.CargoInventory is not null)
             {
-                if (pax.Wanted)
-                    wanted += Math.Max(1, pax.Count ?? 1);
+                foreach (var item in state.CargoInventory)
+                    stolen += Math.Max(0, item.Stolen);
             }
         }
 
-        int heatsinkAmmo = 0;
-        if (state.ShipModules is not null)
+        int wanted = _wantedPassengers;
+        if (!ReferenceEquals(state.PassengerManifest, _lastPaxRef) ||
+            (state.PassengerManifest?.Count ?? -1) != _lastPaxCount)
         {
-            foreach (var mod in state.ShipModules)
+            _lastPaxRef = state.PassengerManifest;
+            _lastPaxCount = state.PassengerManifest?.Count ?? -1;
+            wanted = 0;
+            if (state.PassengerManifest is not null)
             {
-                if (mod.Item.Contains("heatsink", StringComparison.OrdinalIgnoreCase) ||
-                    mod.DisplayName.Contains("heatsink", StringComparison.OrdinalIgnoreCase))
+                foreach (var pax in state.PassengerManifest)
                 {
-                    heatsinkAmmo += Math.Max(0, mod.AmmoInClip ?? 0) + Math.Max(0, mod.AmmoInHopper ?? 0);
+                    if (pax.Wanted)
+                        wanted += Math.Max(1, pax.Count ?? 1);
+                }
+            }
+        }
+
+        int heatsinkAmmo = _heatsinkAmmoRemaining;
+        if (!ReferenceEquals(state.ShipModules, _lastModulesRef) ||
+            (state.ShipModules?.Count ?? -1) != _lastModulesCount)
+        {
+            _lastModulesRef = state.ShipModules;
+            _lastModulesCount = state.ShipModules?.Count ?? -1;
+            heatsinkAmmo = 0;
+            if (state.ShipModules is not null)
+            {
+                foreach (var mod in state.ShipModules)
+                {
+                    if (mod.Item.Contains("heatsink", StringComparison.OrdinalIgnoreCase) ||
+                        mod.DisplayName.Contains("heatsink", StringComparison.OrdinalIgnoreCase))
+                    {
+                        heatsinkAmmo += Math.Max(0, mod.AmmoInClip ?? 0) + Math.Max(0, mod.AmmoInHopper ?? 0);
+                    }
                 }
             }
         }
@@ -544,7 +638,9 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                 Math.Abs(_currentStarPos[1] - pos[1]) > 0.001 ||
                 Math.Abs(_currentStarPos[2] - pos[2]) > 0.001;
 
-            _currentStarPos = [pos[0], pos[1], pos[2]];
+            _currentStarPos[0] = pos[0];
+            _currentStarPos[1] = pos[1];
+            _currentStarPos[2] = pos[2];
             _hasStarPos = true;
 
             if (moved && _rareLots.Count > 0)
@@ -582,7 +678,9 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
         if (st.StarPos is { Length: >= 3 } pos &&
             double.IsFinite(pos[0]) && double.IsFinite(pos[1]) && double.IsFinite(pos[2]))
         {
-            _currentStarPos = [pos[0], pos[1], pos[2]];
+            _currentStarPos[0] = pos[0];
+            _currentStarPos[1] = pos[1];
+            _currentStarPos[2] = pos[2];
             _hasStarPos = true;
         }
     }
@@ -619,7 +717,7 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
     private double ComputeDistanceLyLocked(RareGoodPersistedLot lot)
     {
-        if (!_hasStarPos)
+        if (!_hasStarPos || !lot.HasOriginCoords)
             return 0;
 
         double dx = _currentStarPos[0] - lot.OriginX;
@@ -742,6 +840,7 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
             OriginX = l.OriginX,
             OriginY = l.OriginY,
             OriginZ = l.OriginZ,
+            HasOriginCoords = l.HasOriginCoords,
             AlertFired = l.AlertFired
         }).ToList()
     };
@@ -777,18 +876,21 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
         }
     }
 
-    private void SavePersistedLots(RareGoodsPersistenceDto dto)
+    private void SavePersistedLots(string path, long version, RareGoodsPersistenceDto dto)
     {
         try
         {
-            string? dir = Path.GetDirectoryName(_persistencePath);
-            if (!string.IsNullOrWhiteSpace(dir))
-                Directory.CreateDirectory(dir);
-
-            string tmp = _persistencePath + ".tmp";
             string json = JsonSerializer.Serialize(dto, CoreJsonContext.Default.RareGoodsPersistenceDto);
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, _persistencePath, overwrite: true);
+            lock (_ioSync)
+            {
+                if (version != Volatile.Read(ref _saveVersion) &&
+                    string.Equals(path, _persistencePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                JournalEventHelpers.AtomicWriteUtf8File(path, json);
+            }
         }
         catch (Exception ex)
         {
@@ -832,6 +934,9 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
             data.TryGetProperty("StarPos", out var arr) &&
             arr.ValueKind == JsonValueKind.Array &&
             arr.GetArrayLength() >= 3 &&
+            arr[0].ValueKind == JsonValueKind.Number &&
+            arr[1].ValueKind == JsonValueKind.Number &&
+            arr[2].ValueKind == JsonValueKind.Number &&
             arr[0].TryGetDouble(out x) &&
             arr[1].TryGetDouble(out y) &&
             arr[2].TryGetDouble(out z) &&
@@ -840,33 +945,6 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
             return true;
         }
         return false;
-    }
-
-    private static string GetString(JsonElement data, string propName)
-    {
-        if (data.ValueKind == JsonValueKind.Object &&
-            data.TryGetProperty(propName, out var el) &&
-            el.ValueKind == JsonValueKind.String)
-            return el.GetString() ?? "";
-        return "";
-    }
-
-    private static int GetInt(JsonElement data, string propName)
-    {
-        if (data.ValueKind == JsonValueKind.Object &&
-            data.TryGetProperty(propName, out var el) &&
-            el.TryGetInt32(out int val))
-            return val;
-        return 0;
-    }
-
-    private static long GetLong(JsonElement data, string propName)
-    {
-        if (data.ValueKind == JsonValueKind.Object &&
-            data.TryGetProperty(propName, out var el) &&
-            el.TryGetInt64(out long val))
-            return val;
-        return 0;
     }
 
     private void PublishSmugglingSnapshot(SmugglingProtocolSnapshot snapshot)

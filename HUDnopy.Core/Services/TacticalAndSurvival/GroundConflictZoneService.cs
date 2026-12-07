@@ -57,7 +57,7 @@ public sealed class GroundConflictZoneService : IDisposable
 
     private void OnJournalEventReceived(GameJournalEvent ev)
     {
-        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
             return;
 
         var state = _fileWatcher.State;
@@ -65,8 +65,8 @@ public sealed class GroundConflictZoneService : IDisposable
 
         if (string.Equals(ev.EventType, "DropshipDeploy", StringComparison.OrdinalIgnoreCase))
         {
-            string sys = ReadJsonString(ev.Data, "StarSystem");
-            string body = ReadJsonString(ev.Data, "Body");
+            string sys = JsonElementExtensions.GetStr(ev.Data, "StarSystem")?.Trim() ?? "";
+            string body = JsonElementExtensions.GetStr(ev.Data, "Body")?.Trim() ?? "";
             lock (_sync)
             {
                 _active = true;
@@ -81,7 +81,7 @@ public sealed class GroundConflictZoneService : IDisposable
         }
         else if (string.Equals(ev.EventType, "FactionKillBond", StringComparison.OrdinalIgnoreCase))
         {
-            long reward = ev.Data.TryGetProperty("Reward", out var rp) && rp.TryGetInt64(out long r) ? Math.Max(0, r) : 0;
+            long reward = Math.Max(0, JsonElementExtensions.GetLong(ev.Data, "Reward") ?? 0);
             bool likelyOnFoot = state.OnFoot || (_active && !state.InSRV && !state.Supercruise && !state.Docked);
             if (likelyOnFoot && reward > 0)
             {
@@ -106,7 +106,7 @@ public sealed class GroundConflictZoneService : IDisposable
                 }
             }
         }
-        else if (ev.EventType is "BookDropship" or "Embark")
+        else if (ev.EventType is "BookDropship" or "Embark" or "Died" or "FSDJump" or "SupercruiseEntry" or "LoadGame")
         {
             lock (_sync)
             {
@@ -197,10 +197,10 @@ public sealed class GroundConflictZoneService : IDisposable
 
             string status = _active
                 ? (_relogReminder
-                    ? $"GCZ {_settlement} · {_roundKills} kills ({_roundBonds:N0} CR) · Ready for Dropship / Relog"
-                    : $"GCZ ACTIVE: {_settlement} · Round {_roundKills} kills ({_roundBonds:N0} CR)")
+                    ? string.Create(CultureInfo.InvariantCulture, $"GCZ {_settlement} · {_roundKills} kills ({_roundBonds:N0} CR) · Ready for Dropship / Relog")
+                    : string.Create(CultureInfo.InvariantCulture, $"GCZ ACTIVE: {_settlement} · Round {_roundKills} kills ({_roundBonds:N0} CR)"))
                 : (_rounds > 0 || _sessionBonds > 0
-                    ? $"Standby · {_wins}W/{_losses}L · {_sessionBonds:N0} CR ({crPerHour:N0} CR/h)"
+                    ? string.Create(CultureInfo.InvariantCulture, $"Standby · {_wins}W/{_losses}L · {_sessionBonds:N0} CR ({crPerHour:N0} CR/h)")
                     : "Standby");
 
             snap = new GroundConflictZoneSnapshot(
@@ -221,13 +221,9 @@ public sealed class GroundConflictZoneService : IDisposable
             Volatile.Write(ref _current, snap);
         }
 
-        SnapshotUpdated?.Invoke(snap);
+        if (Volatile.Read(ref _disposed) == 0)
+            SnapshotUpdated?.Invoke(snap);
     }
-
-    private static string ReadJsonString(JsonElement obj, string prop) =>
-        obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String
-            ? (el.GetString() ?? "").Trim()
-            : "";
 
     public void Dispose()
     {

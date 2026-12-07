@@ -56,6 +56,7 @@ internal static partial class Program
             {
                 IsGameDetected = true,
                 HasStatusTelemetry = true,
+                HasHullTelemetry = true,
                 RawFlags = (uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.IsInDanger),
                 HullHealth = 42.0,
                 PipsSys = 2.0,
@@ -99,6 +100,18 @@ internal static partial class Program
                    PipAdvisorEngine.Evaluate(wepState, false) is { AdviceCode: "hardpoints-no-wep", RecommendedPreset: "combat", Urgency: 1 },
                 "PipAdvisorEngine must accurately evaluate all 4 tactical rules.");
 
+            var uninitializedHullFleeState = new ShipState
+            {
+                IsGameDetected = true,
+                HasStatusTelemetry = true,
+                HasHullTelemetry = false,
+                RawFlags = (uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.IsInDanger),
+                HullHealth = 0.0,
+                PipsEng = 0.0
+            };
+            Assert(PipAdvisorEngine.Evaluate(uninitializedHullFleeState, false) is null,
+                "PipAdvisorEngine must not trigger shields-down-flee when HasHullTelemetry is false.");
+
             var bindings = new BindingsService(cfg);
             using var inputSim = new InputSimulatorService(bindings, cfg);
             var hub = new GameEventHub();
@@ -141,6 +154,12 @@ internal static partial class Program
                        !MiningProspectorEvaluator.Evaluate(coreSkipDoc.RootElement, cfg.Current).IsJackpot &&
                        MiningProspectorEvaluator.Evaluate(depletedDoc.RootElement, cfg.Current) is { IsDepleted: true, VerdictCode: "DEPLETED" },
                     "Core allowlist and depleted asteroid check must evaluate accurately.");
+            }
+            using (var locCoreDoc = JsonDocument.Parse("""{"Remaining":100,"MotherlodeMaterial":"alexandrite","MotherlodeMaterial_Localised":"Александрит","Materials":[]}"""))
+            {
+                var locCoreEval = MiningProspectorEvaluator.Evaluate(locCoreDoc.RootElement, cfg.Current);
+                Assert(locCoreEval.IsJackpot && locCoreEval.VerdictCode == "CORE" && locCoreEval.MatchedCore == "Александрит",
+                    $"MiningProspectorEvaluator must match raw MotherlodeMaterial against English config tokens even when localised (got {locCoreEval.VerdictCode}/{locCoreEval.MatchedCore}).");
             }
 
             using (var prospDoc = JsonDocument.Parse("""{"timestamp":"2026-12-06T12:00:00Z","event":"ProspectedAsteroid","Remaining":100,"Materials":[{"Name":"Osmium","Proportion":21.0}]}"""))
@@ -257,6 +276,28 @@ internal static partial class Program
                 string mfJson = await mfRes.Content.ReadAsStringAsync();
                 Assert(mfRes.StatusCode == HttpStatusCode.OK && mfJson.Contains("Alexandrite", StringComparison.Ordinal),
                     $"POST /api/mining/filter with cores failed: {mfJson}");
+            }
+
+            // 6. Block 5 ledger hardening: >int.MaxValue GetLong payouts & Died clearing refined tons
+            using (var docWhaleBounty = JsonDocument.Parse("""{"TotalReward":3000000000}"""))
+            using (var docPainiteRef = JsonDocument.Parse("""{"Type":"painite"}"""))
+            using (var docDied = JsonDocument.Parse("""{"KillerName":"Pirate"}"""))
+            using (var docPainiteSell = JsonDocument.Parse("""{"Type":"painite","Count":1,"TotalSale":250000}"""))
+            {
+                ledger.RecordEvent("Bounty", docWhaleBounty.RootElement, DateTimeOffset.UtcNow);
+                var bigSnap = ledger.GetSnapshot();
+                Assert(bigSnap.TotalNetCredits >= 3_000_000_000L,
+                    $"SessionLedger must read >int.MaxValue payouts with GetLong (got {bigSnap.TotalNetCredits}).");
+
+                long miningBeforeDeath = bigSnap.Activities.First(static a => a.ActivityKey == "mining").NetCredits;
+                long tradeBeforeDeath = bigSnap.Activities.First(static a => a.ActivityKey == "trade").NetCredits;
+                ledger.RecordEvent("MiningRefined", docPainiteRef.RootElement, DateTimeOffset.UtcNow);
+                ledger.RecordEvent("Died", docDied.RootElement, DateTimeOffset.UtcNow);
+                ledger.RecordEvent("MarketSell", docPainiteSell.RootElement, DateTimeOffset.UtcNow);
+                var postDeathSnap = ledger.GetSnapshot();
+                Assert(postDeathSnap.Activities.First(static a => a.ActivityKey == "mining").NetCredits == miningBeforeDeath &&
+                       postDeathSnap.Activities.First(static a => a.ActivityKey == "trade").NetCredits == tradeBeforeDeath + 250_000,
+                    "Died must clear refined commodity inventory so subsequent MarketSell counts as trade.");
             }
 
             using (var encRes = await webScope.Http.GetAsync($"{webScope.BaseUrl}/api/tactical/encounters"))
@@ -425,6 +466,23 @@ internal static partial class Program
             byte[] staleFrame = WingSyncCrypto.EncryptEnvelope(psk, "alpha-wing", """{"commander":"CMDR Stale"}""", DateTimeOffset.UtcNow.AddMinutes(-5));
             Assert(!WingSyncCrypto.TryDecryptEnvelope(psk, "alpha-wing", staleFrame, out _, out _, out _),
                 "Stale timestamp envelope must be rejected.");
+
+            // Outer JSON ts tampering must fail AES-GCM AAD verification
+            using (var envDoc = JsonDocument.Parse(cipherFrame))
+            {
+                var root = envDoc.RootElement;
+                byte[] tsTampered = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    v = root.GetProperty("v").GetInt32(),
+                    room = root.GetProperty("room").GetString(),
+                    ts = root.GetProperty("ts").GetInt64() + 1,
+                    nonce = root.GetProperty("nonce").GetString(),
+                    ct = root.GetProperty("ct").GetString(),
+                    tag = root.GetProperty("tag").GetString()
+                });
+                Assert(!WingSyncCrypto.TryDecryptEnvelope(psk, "alpha-wing", tsTampered, out _, out _, out _),
+                    "Tampered outer envelope timestamp must fail AES-GCM AAD authentication.");
+            }
 
             Assert(WingSyncService.IsAllowedWingEndpointUrl("ws://127.0.0.1:8080/ws/wing", out bool priv1, out _) && priv1, "Loopback ws:// should be allowed.");
             Assert(WingSyncService.IsAllowedWingEndpointUrl("ws://192.168.10.20:8080/ws/wing", out bool priv2, out _) && priv2, "RFC1918 LAN ws:// should be allowed.");
@@ -754,8 +812,16 @@ internal static partial class Program
             await canopy.RefreshNearestRepairStationAsync();
             Assert(spanshRepairCalls == 1 &&
                    canopy.Current.NearestRepairSystem == "Shinrarta Dezhra" &&
-                   canopy.Current.NearestRepairStation == "Jameson Memorial",
-                $"Spansh repair lookup mismatch: sys='{canopy.Current.NearestRepairSystem}', stn='{canopy.Current.NearestRepairStation}'.");
+                   canopy.Current.NearestRepairStation == "Jameson Memorial" &&
+                   canopy.Current.GuidanceText.Contains("9.4 Ly", StringComparison.Ordinal),
+                $"Spansh repair lookup / distance formatting mismatch: guidance='{canopy.Current.GuidanceText}'.");
+
+            hub.Publish(new GameJournalEvent("SelfDestruct", DateTimeOffset.UtcNow, ParseJson("""{"event":"SelfDestruct"}"""), IsHistorical: false));
+            Assert(!canopy.Current.Active, "SelfDestruct must deactivate Canopy Breach protocol.");
+
+            hub.Publish(new GameJournalEvent("CockpitBreached", DateTimeOffset.UtcNow, ParseJson("""{"event":"CockpitBreached"}"""), IsHistorical: false, IsReplay: true));
+            Assert(!canopy.Current.Active && spanshRepairCalls == 1,
+                "Replay CockpitBreached event must not activate breach protocol or trigger Spansh lookups.");
 
             hub.Publish(new GameJournalEvent("Docked", DateTimeOffset.UtcNow, ParseJson("""{"StationName":"Jameson Memorial"}"""), IsHistorical: false));
             Assert(!canopy.Current.Active, "Docked must deactivate Canopy Breach protocol.");
@@ -896,6 +962,18 @@ internal static partial class Program
             Assert(!axSvc.CurrentSnapshot.CausticActive && !axSvc.CurrentSnapshot.ShutdownFieldWarning,
                 "ClearCaustic() should clear both caustic and shutdown warnings.");
 
+            int axAlertsBeforeReplay = axAlerts.Count;
+            using (var repAxCaustic = JsonDocument.Parse("""{"timestamp":"2026-12-06T22:01:30Z","event":"ReceiveText","From":"Ship","Message":"$AX_CausticDamage;"}"""))
+            using (var repAxKill = JsonDocument.Parse("""{"timestamp":"2026-12-06T22:01:31Z","event":"FactionKillBond","Reward":80000,"AwardingFaction":"PilotsFederation","VictimFaction":"$faction_Thargoid;"}"""))
+            {
+                hub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, repAxCaustic.RootElement.Clone(), IsHistorical: false, IsReplay: true));
+                hub.Publish(new GameJournalEvent("FactionKillBond", DateTimeOffset.UtcNow, repAxKill.RootElement.Clone(), IsHistorical: false, IsReplay: true));
+            }
+            Assert(!axSvc.CurrentSnapshot.CausticActive &&
+                   axSvc.CurrentSnapshot.TotalKills == 5 &&
+                   axAlerts.Count == axAlertsBeforeReplay,
+                "Replay AX events must not increment live AX kills or raise live caustic alerts.");
+
             // 2. Preventive Smuggling & Illicit Cargo Protocol
             watcher.InjectReplayFrame("Cargo",
                 """{"timestamp":"2026-12-06T22:02:00Z","event":"Cargo","Vessel":"Ship","Count":4,"Inventory":[{"Name":"onionhead","Name_Localised":"Onionhead","Count":4,"Stolen":4}]}""");
@@ -935,6 +1013,8 @@ internal static partial class Program
             smAlerts.Clear();
             EmitLiveJournal(
                 """{"timestamp":"2026-12-06T22:04:00Z","event":"FSDJump","StarSystem":"Witchhaul","StarPos":[165.0,0.0,0.0]}""");
+            Assert(smuggleSvc.CurrentSmugglingSnapshot.RiskLevel == "CAUTION",
+                $"Jumping without security telemetry should clear stale Sol High destination security (got {smuggleSvc.CurrentSmugglingSnapshot.RiskLevel}).");
             var rgOptimal = smuggleSvc.CurrentRareGoodsSnapshot;
             int rareAlertCountAfterFirstJump = smAlerts.Count(a => a.Title.Contains("Rare Goods", StringComparison.Ordinal));
             Assert(rgOptimal.OptimalReadyCount == 1 &&
@@ -945,7 +1025,7 @@ internal static partial class Program
 
             // Second jump beyond 160 Ly must NOT duplicate the one-shot optimal range alert
             EmitLiveJournal(
-                """{"timestamp":"2026-12-06T22:05:00Z","event":"FSDJump","StarSystem":"Fujin","StarPos":[170.0,0.0,0.0]}""");
+                """{"timestamp":"2026-12-06T22:05:00Z","event":"FSDJump","StarSystem":"Fujin","StarPos":[170.0,0.0,0.0],"SystemSecurity_Localised":"High"}""");
             Assert(smAlerts.Count(a => a.Title.Contains("Rare Goods", StringComparison.Ordinal)) == 1,
                 "Rare goods optimal distance alert should fire only once per lot.");
 
@@ -991,6 +1071,28 @@ internal static partial class Program
                 """{"timestamp":"2026-12-06T22:06:00Z","event":"MarketSell","Type":"lavianbrandy","Count":12,"SellPrice":18500,"TotalSale":222000}""");
             Assert(smuggleSvc.CurrentRareGoodsSnapshot.ActiveLots == 0,
                 "MarketSell of all 12t Lavian Brandy should remove the tracked lot.");
+
+            // 5. Block 5 regressions: MarketBuy without coordinates (HasOriginCoords=false) & Unknown non-merge
+            using var isolatedScope = new TempTestDir("b5_smuggle_iso");
+            var isolatedCfg = new ConfigService(isolatedScope.Combine("cfg.json"));
+            using var isolatedWatcher = new EliteFileWatcherService(isolatedCfg, inputSim, new GameEventHub(), autoStart: false);
+            var isolatedHub = new GameEventHub();
+            using var isolatedRare = new SmugglingAndRareGoodsService(isolatedWatcher, isolatedHub, isolatedCfg, isolatedScope.Combine("rare.json"));
+            isolatedHub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow,
+                JsonDocument.Parse("""{"Type":"lavianbrandy","Type_Localised":"Lavian Brandy","Count":2,"BuyPrice":3500}""").RootElement.Clone(),
+                IsHistorical: false));
+            isolatedHub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow,
+                JsonDocument.Parse("""{"Type":"lavianbrandy","Type_Localised":"Lavian Brandy","Count":3,"BuyPrice":3600}""").RootElement.Clone(),
+                IsHistorical: false));
+            isolatedHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow,
+                JsonDocument.Parse("""{"StarSystem":"Sol","StarPos":[0.0,0.0,0.0]}""").RootElement.Clone(),
+                IsHistorical: false));
+            isolatedHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow,
+                JsonDocument.Parse("""{"StarSystem":"Colonia","StarPos":[20000.0,0.0,0.0]}""").RootElement.Clone(),
+                IsHistorical: false));
+            Assert(isolatedRare.CurrentRareGoodsSnapshot.ActiveLots == 2 &&
+                   isolatedRare.CurrentRareGoodsSnapshot.MaxDistanceLy == 0,
+                $"Rare goods bought without coordinates in Unknown system must not merge or compute distance from (0,0,0) (lots={isolatedRare.CurrentRareGoodsSnapshot.ActiveLots}, maxDist={isolatedRare.CurrentRareGoodsSnapshot.MaxDistanceLy}).");
 
             axSvc.Dispose();
             axSvc.Dispose();

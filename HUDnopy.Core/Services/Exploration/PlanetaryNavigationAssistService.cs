@@ -131,10 +131,10 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                 : delta > 0
                     ? $"turn right {Math.Round(delta):0} degrees"
                     : $"turn left {Math.Round(Math.Abs(delta)):0} degrees";
-            return $"Target bearing {Math.Round(brg):0} degrees, distance {snap.DistanceDisplay}, {turnCue}. {snap.GlideAdvice}";
+            return $"Target bearing {WrapHeadingDegrees(brg).ToString(CultureInfo.InvariantCulture)} degrees, distance {snap.DistanceDisplay}, {turnCue}. {snap.GlideAdvice}";
         }
 
-        return $"{snap.GlideAdvice} Vertical speed {snap.VerticalSpeedMps:0} meters per second.";
+        return $"{snap.GlideAdvice} Vertical speed {Math.Round(snap.VerticalSpeedMps).ToString(CultureInfo.InvariantCulture)} meters per second.";
     }
 
     public PlanetaryNavigationSnapshot EvaluateState(ShipState state)
@@ -181,6 +181,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             string distDisplay = "—";
             double? reqAngleDeg = null;
 
+            double safeAlt = double.IsFinite(state.Altitude) ? state.Altitude : 0;
             if (hasTarget && hasSurface)
             {
                 var sol = SurfaceNavigationService.Compute(
@@ -198,14 +199,14 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                 tape = sol.CompassTape;
                 distDisplay = SurfaceNavigationService.FormatDistance(sol.DistanceMeters);
 
-                if (sol.DistanceMeters > 200 && state.Altitude > 500)
+                if (sol.DistanceMeters > 200 && safeAlt > 500)
                 {
-                    double req = Math.Atan2(state.Altitude, sol.DistanceMeters) * (180.0 / Math.PI);
+                    double req = Math.Atan2(safeAlt, sol.DistanceMeters) * (180.0 / Math.PI);
                     if (double.IsFinite(req))
                         reqAngleDeg = Math.Round(Math.Clamp(req, 0.0, 89.0), 1);
                 }
 
-                if (voiceEnabled && !state.Landed)
+                if (voiceEnabled && !state.Landed && !state.Docked)
                     voiceMessage = TryBuildVoiceCalloutLocked(sol, distDisplay, now);
             }
 
@@ -218,13 +219,13 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                     state.Supercruise,
                     state.GlideMode,
                     state.Landed,
-                    state.Altitude,
+                    safeAlt,
                     vertMps,
                     flightPathDeg,
                     reqAngleDeg)
                 : ("idle", "off", "No surface telemetry");
 
-            if (glideAudioEnabled && hasSurface)
+            if (glideAudioEnabled && hasSurface && !state.Docked)
                 toneCue = TrySelectGlideToneLocked(glideStatus, state.GlideMode, now);
             else
                 _wasGliding = state.GlideMode;
@@ -235,7 +236,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
 
             string summary = hasTarget
                 ? (bearing.HasValue
-                    ? $"{targetName}: BRG {Math.Round(bearing.Value):0}° · {distDisplay}"
+                    ? $"{targetName}: BRG {WrapHeadingDegrees(bearing.Value).ToString(CultureInfo.InvariantCulture)}° · {distDisplay}"
                     : $"Target locked: {targetName}")
                 : (hasSurface ? glideAdvice : "No surface target");
 
@@ -328,16 +329,23 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             ? state.PlanetRadius
             : 1_500_000.0;
 
+        double safeAlt = double.IsFinite(state.Altitude) ? state.Altitude : 0;
+
         if (_prevSampleUtc != default && string.Equals(_prevBody, bodyKey, StringComparison.OrdinalIgnoreCase))
         {
             double dt = (now - _prevSampleUtc).TotalSeconds;
+            if (dt is >= 0 and < 0.15)
+            {
+                // Preserve anchor sample so sub-150ms bursts accumulate a measurable delta.
+                return;
+            }
             if (dt is >= 0.15 and <= 6.0)
             {
                 double distStep = SurfaceNavigationService.CalculateDistanceMeters(
                     _prevLat, _prevLon, state.Latitude, state.Longitude,
                     _prevRadius > 1000 ? _prevRadius : radius);
                 double rawHoriz = distStep / dt;
-                double rawVert = (state.Altitude - _prevAlt) / dt;
+                double rawVert = (safeAlt - _prevAlt) / dt;
 
                 if (double.IsFinite(rawHoriz) && rawHoriz < 300_000 &&
                     double.IsFinite(rawVert) && Math.Abs(rawVert) < 300_000)
@@ -347,7 +355,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
                     _emaVerticalMps = _emaVerticalMps == 0 ? rawVert : (_emaVerticalMps * (1.0 - alpha) + rawVert * alpha);
                 }
             }
-            else if (dt > 6.0)
+            else
             {
                 _emaHorizontalMps = 0;
                 _emaVerticalMps = 0;
@@ -362,7 +370,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         _prevBody = bodyKey;
         _prevLat = state.Latitude;
         _prevLon = state.Longitude;
-        _prevAlt = state.Altitude;
+        _prevAlt = safeAlt;
         _prevRadius = radius;
         _prevSampleUtc = now;
     }
@@ -374,14 +382,17 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         _emaVerticalMps = 0;
     }
 
+    private static int WrapHeadingDegrees(double degrees) =>
+        double.IsFinite(degrees) ? (((int)Math.Round(degrees) % 360) + 360) % 360 : 0;
+
     private string? TryBuildVoiceCalloutLocked(SurfaceNavigationSolution sol, string distDisplay, DateTimeOffset now)
     {
-        int brg = (int)Math.Round(sol.BearingDegrees);
+        int brg = WrapHeadingDegrees(sol.BearingDegrees);
         string steer = Math.Abs(sol.TurnDeltaDegrees) <= 6
             ? "on bearing"
             : sol.TurnDeltaDegrees > 0
-                ? $"right {Math.Round(sol.TurnDeltaDegrees):0}"
-                : $"left {Math.Round(Math.Abs(sol.TurnDeltaDegrees)):0}";
+                ? $"right {Math.Round(sol.TurnDeltaDegrees).ToString(CultureInfo.InvariantCulture)}"
+                : $"left {Math.Round(Math.Abs(sol.TurnDeltaDegrees)).ToString(CultureInfo.InvariantCulture)}";
 
         if (sol.DistanceMeters <= 150.0)
         {

@@ -32,10 +32,12 @@ public sealed class TacticalEncounterService : IDisposable
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly GameEventHub _gameEvents;
     private readonly EliteFileWatcherService _fileWatcher;
-    private readonly string _storagePath;
     private readonly Lock _syncLock = new();
+    private readonly Lock _ioLock = new();
     private readonly Dictionary<string, TacticalEncounterRecord> _records = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Timer _saveTimer;
 
+    private string _storagePath;
     private string _activeTargetPilotKey = "";
     private string _lastLockedPilotKey = "";
     private DateTimeOffset _lastLockedUtc = DateTimeOffset.MinValue;
@@ -57,9 +59,78 @@ public sealed class TacticalEncounterService : IDisposable
                 "HUDnopy",
                 "tactical-encounters.json")
             : storageFilePath;
+        _saveTimer = new Timer(_ => FlushPendingSave(), null, Timeout.Infinite, Timeout.Infinite);
 
         LoadFromDisk();
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    /// <summary>
+    /// Isolates tactical encounter history and watchlist to a specific commander profile directory.
+    /// </summary>
+    public void SwitchCommanderDirectory(string? commanderDirectory, bool isInitialAdoption = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
+            return;
+
+        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "tactical-encounters.json");
+        string? currentPath;
+        lock (_syncLock)
+            currentPath = _storagePath;
+
+        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        FlushPendingSave();
+
+        string? jsonToAdopt = null;
+        lock (_ioLock)
+        {
+            List<TacticalEncounterRecord>? loaded = File.Exists(targetPath) ? ReadFromDiskFile(targetPath) : null;
+            lock (_syncLock)
+            {
+                _storagePath = targetPath;
+                _activeTargetPilotKey = "";
+                _lastLockedPilotKey = "";
+                _lastLockedUtc = DateTimeOffset.MinValue;
+                _dirty = false;
+
+                if (loaded is not null)
+                {
+                    _records.Clear();
+                    foreach (var rec in loaded.Take(MaxEntries))
+                    {
+                        string key = NormalizePilotKey(rec.PilotName);
+                        if (!string.IsNullOrEmpty(key))
+                            _records[key] = rec;
+                    }
+                }
+                else if (isInitialAdoption && _records.Count > 0)
+                {
+                    var snapshot = _records.Values.OrderByDescending(static r => r.LastSeenUtc).Select(static r => r.Snapshot()).ToList();
+                    jsonToAdopt = JsonSerializer.Serialize(snapshot, JsonOptions);
+                }
+                else if (!isInitialAdoption)
+                {
+                    _records.Clear();
+                }
+            }
+
+            if (jsonToAdopt is not null)
+            {
+                try
+                {
+                    JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt);
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed adopting encounter store for CMDR profile: {ex.Message}");
+                }
+            }
+        }
+
+        if (Volatile.Read(ref _disposed) == 0)
+            EncountersChanged?.Invoke();
     }
 
     public int Count
@@ -106,6 +177,9 @@ public sealed class TacticalEncounterService : IDisposable
 
     public bool SetWatchlistTag(string? pilotName, string? tag, string? notes = null)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return false;
+
         string cleanName = (pilotName ?? "").Trim();
         string key = NormalizePilotKey(cleanName);
         if (string.IsNullOrEmpty(key))
@@ -136,15 +210,19 @@ public sealed class TacticalEncounterService : IDisposable
                 rec.WatchlistNotes = cleanNotes;
             rec.LastSeenUtc = now;
             _dirty = true;
-            SaveLocked();
         }
 
-        EncountersChanged?.Invoke();
+        FlushPendingSave();
+        if (Volatile.Read(ref _disposed) == 0)
+            EncountersChanged?.Invoke();
         return true;
     }
 
     public bool RemoveEntry(string? pilotName)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return false;
+
         string key = NormalizePilotKey(pilotName);
         if (string.IsNullOrEmpty(key))
             return false;
@@ -154,14 +232,15 @@ public sealed class TacticalEncounterService : IDisposable
         {
             removed = _records.Remove(key);
             if (removed)
-            {
                 _dirty = true;
-                SaveLocked();
-            }
         }
 
         if (removed)
-            EncountersChanged?.Invoke();
+        {
+            FlushPendingSave();
+            if (Volatile.Read(ref _disposed) == 0)
+                EncountersChanged?.Invoke();
+        }
         return removed;
     }
 
@@ -197,7 +276,7 @@ public sealed class TacticalEncounterService : IDisposable
 
     public int ImportWatchlistCsv(string csvText)
     {
-        if (string.IsNullOrWhiteSpace(csvText))
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(csvText))
             return 0;
 
         int imported = 0;
@@ -252,21 +331,27 @@ public sealed class TacticalEncounterService : IDisposable
             }
 
             if (imported > 0)
-            {
                 _dirty = true;
-                SaveLocked();
-            }
         }
 
         if (imported > 0)
-            EncountersChanged?.Invoke();
+        {
+            FlushPendingSave();
+            if (Volatile.Read(ref _disposed) == 0)
+                EncountersChanged?.Invoke();
+        }
         return imported;
     }
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
-        if (Volatile.Read(ref _disposed) != 0 || gameEvent.IsHistorical)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            gameEvent.IsHistorical ||
+            gameEvent.IsReplay ||
+            _fileWatcher.IsReplayMode)
+        {
             return;
+        }
 
         bool changed = false;
         var data = gameEvent.Data;
@@ -331,7 +416,6 @@ public sealed class TacticalEncounterService : IDisposable
                         if (newLock) rec.TimesSeen++;
                         rec.LastSeenUtc = ts;
                         _dirty = true;
-                        SaveLocked();
                         changed = true;
                     }
                     break;
@@ -364,7 +448,6 @@ public sealed class TacticalEncounterService : IDisposable
                         if (!string.IsNullOrWhiteSpace(system) && system != "---") rec.LastSystem = system;
                         rec.LastSeenUtc = ts;
                         _dirty = true;
-                        SaveLocked();
                         changed = true;
                     }
                     break;
@@ -381,8 +464,10 @@ public sealed class TacticalEncounterService : IDisposable
                         {
                             rec.KillsOfPilot++;
                             rec.LastSeenUtc = ts;
+                            // Consume the last-locked target so multi-bounty or wing payouts do not double-count kills.
+                            _lastLockedPilotKey = "";
+                            _lastLockedUtc = DateTimeOffset.MinValue;
                             _dirty = true;
-                            SaveLocked();
                             changed = true;
                         }
                     }
@@ -391,7 +476,11 @@ public sealed class TacticalEncounterService : IDisposable
         }
 
         if (changed)
-            EncountersChanged?.Invoke();
+        {
+            ScheduleSave();
+            if (Volatile.Read(ref _disposed) == 0)
+                EncountersChanged?.Invoke();
+        }
     }
 
     private void EnforceCapacityLocked()
@@ -419,50 +508,77 @@ public sealed class TacticalEncounterService : IDisposable
 
     private void LoadFromDisk()
     {
+        var list = ReadFromDiskFile(_storagePath);
+        if (list is null)
+            return;
+
+        lock (_syncLock)
+        {
+            _records.Clear();
+            foreach (var rec in list.Take(MaxEntries))
+            {
+                if (rec is null)
+                    continue;
+                string key = NormalizePilotKey(rec.PilotName);
+                if (!string.IsNullOrEmpty(key))
+                    _records[key] = rec;
+            }
+        }
+    }
+
+    private static List<TacticalEncounterRecord>? ReadFromDiskFile(string path)
+    {
         try
         {
-            if (!File.Exists(_storagePath))
-                return;
+            if (!File.Exists(path))
+                return null;
 
-            string json = File.ReadAllText(_storagePath, Encoding.UTF8);
-            var list = JsonSerializer.Deserialize<List<TacticalEncounterRecord>>(json, JsonOptions);
-            if (list is null)
-                return;
-
-            lock (_syncLock)
-            {
-                _records.Clear();
-                foreach (var rec in list.Take(MaxEntries))
-                {
-                    string key = NormalizePilotKey(rec.PilotName);
-                    if (!string.IsNullOrEmpty(key))
-                        _records[key] = rec;
-                }
-            }
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            return JsonSerializer.Deserialize<List<TacticalEncounterRecord>>(json, JsonOptions);
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed loading encounter store: {ex.Message}");
+            return null;
         }
     }
 
-    private void SaveLocked()
+    private void ScheduleSave()
     {
-        if (!_dirty)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
+        try { _saveTimer.Change(350, Timeout.Infinite); } catch (ObjectDisposedException) { }
+    }
 
-        try
+    private void FlushPendingSave()
+    {
+        lock (_ioLock)
         {
-            var list = _records.Values
-                .OrderByDescending(static r => r.LastSeenUtc)
-                .ToList();
-            string json = JsonSerializer.Serialize(list, JsonOptions);
-            JournalEventHelpers.AtomicWriteUtf8File(_storagePath, json);
-            _dirty = false;
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed saving encounter store: {ex.Message}");
+            string targetPath;
+            List<TacticalEncounterRecord>? snapshot;
+            lock (_syncLock)
+            {
+                if (!_dirty)
+                    return;
+                targetPath = _storagePath;
+                snapshot = _records.Values
+                    .OrderByDescending(static r => r.LastSeenUtc)
+                    .Select(static r => r.Snapshot())
+                    .ToList();
+                _dirty = false;
+            }
+
+            try
+            {
+                string json = JsonSerializer.Serialize(snapshot, JsonOptions);
+                JournalEventHelpers.AtomicWriteUtf8File(targetPath, json);
+            }
+            catch (Exception ex)
+            {
+                lock (_syncLock)
+                    _dirty = true;
+                AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed saving encounter store: {ex.Message}");
+            }
         }
     }
 
@@ -541,10 +657,7 @@ public sealed class TacticalEncounterService : IDisposable
             return;
 
         _gameEvents.JournalEventReceived -= OnJournalEventReceived;
-        lock (_syncLock)
-        {
-            if (_dirty)
-                SaveLocked();
-        }
+        try { _saveTimer.Dispose(); } catch { }
+        FlushPendingSave();
     }
 }

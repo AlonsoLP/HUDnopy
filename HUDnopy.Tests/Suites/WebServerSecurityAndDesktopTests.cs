@@ -823,6 +823,35 @@ internal static partial class Program
                    importedTabs[0].Buttons[0].SizeScale == DeckLayoutService.SizeScalePresets[^1],
                 "DeckLayoutService.TryImportTabsJson must enforce string bounds, AutoContext, AccentHex, and non-empty ActionId.");
 
+            string importContextsJson = JsonSerializer.Serialize(new[]
+            {
+                new DeckTabDefinition
+                {
+                    Id = "t_mining", Name = "Mining", AutoContext = "mining",
+                    Buttons = new List<CustomDeckButtonItem> { new() { Id = "bm1", ActionId = "LandingGearToggle", Label = "Gear" } }
+                },
+                new DeckTabDefinition
+                {
+                    Id = "t_explore", Name = "Explore", AutoContext = "exploration",
+                    Buttons = new List<CustomDeckButtonItem> { new() { Id = "be1", ActionId = "PlayerHUDModeToggle", Label = "HUD" } }
+                }
+            });
+            Assert(DeckLayoutService.TryImportTabsJson(importContextsJson, out var ctxTabs, out _) &&
+                   ctxTabs.Count == 2 &&
+                   ctxTabs[0].AutoContext == "mining" &&
+                   ctxTabs[1].AutoContext == "exploration",
+                "DeckLayoutService.TryImportTabsJson must preserve 'mining' and 'exploration' AutoContext values.");
+
+            Assert(HttpClientHeaderDefaults.CleanCommanderName("  CMDR Alpha CMDR Beta  ") == "Alpha CMDR Beta",
+                "CleanCommanderName must strip only leading 'CMDR ' prefixes.");
+
+            for (int logIdx = 0; logIdx < 36; logIdx++)
+                AppDiagnosticsLogger.Info("Block6DedupTest", $"Unique rapid diagnostic message #{logIdx}");
+            var dedupField = typeof(AppDiagnosticsLogger).GetField("RecentDedupKeys", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var dedupDict = dedupField?.GetValue(null) as System.Collections.ICollection;
+            Assert(dedupDict is not null && dedupDict.Count <= 16,
+                $"AppDiagnosticsLogger RecentDedupKeys must stay bounded <= 16 (got {dedupDict?.Count}).");
+
             // 5. WebAccessControl: locked-out IP eviction immunity & IPv4-mapped IPv6 normalization
             var access = new WebAccessControl();
             for (int ipIdx = 0; ipIdx < 256; ipIdx++)
@@ -1080,13 +1109,30 @@ internal static partial class Program
 
             // 2. Live WebServerService: headers, q=0 Accept-Encoding, non-object JSON 400, oversized /login 413 & lifecycle idempotency
             var cfgSvc = CreateIsolatedConfig(tempDir);
+            cfgSvc.Current.EnableObsOverlay = true;
             cfgSvc.Current.EnableSpanshSystemData = false;
             cfgSvc.Current.EnableEdsmSync = false;
             cfgSvc.Current.EnableInaraSync = false;
             cfgSvc.Current.EnableEddnUpload = false;
 
-            using var webScope = await TestWebServerScope.StartAsync(cfgSvc, accessMode: "code");
+            using var testRadio = new CockpitRadioService(cfgSvc);
+            using var webScope = await TestWebServerScope.StartAsync(
+                cfgSvc,
+                accessMode: "code",
+                attach: s => s.CockpitRadio = testRadio);
             var webServer = webScope.Server;
+            using var testRouteFeeder = new RouteFeederService(
+                cfgSvc,
+                webScope.Stack.Watcher,
+                webScope.Stack.Hub,
+                Path.Combine(tempDir, "route-feeder-b7.json"));
+            using var testPlugins = new DeclarativePluginService(
+                cfgSvc,
+                webScope.Stack.Watcher,
+                webScope.Stack.Hub,
+                Path.Combine(tempDir, "plugins-b7"));
+            webServer.RouteFeeder = testRouteFeeder;
+            webServer.DeclarativePlugins = testPlugins;
             string? sessionCode = webServer.SessionCode;
             Assert(!string.IsNullOrWhiteSpace(sessionCode), "Expected active SessionCode after StartAsync.");
             string baseUrl = webScope.BaseUrl;
@@ -1122,6 +1168,11 @@ internal static partial class Program
                 "Expected X-Frame-Options: DENY.");
             Assert(stateRes.Content.Headers.ContentEncoding.Count == 0,
                 $"Expected uncompressed response when br;q=0, gzip;q=0 sent, got [{string.Join(",", stateRes.Content.Headers.ContentEncoding)}].");
+            string stateJson = await stateRes.Content.ReadAsStringAsync();
+            Assert(stateJson.Contains("\"bindings\":", StringComparison.Ordinal) &&
+                   !stateJson.Contains("\"bindsVault\":", StringComparison.Ordinal) &&
+                   !stateJson.Contains("\"spanshFactionsStatus\":", StringComparison.Ordinal),
+                "GET /api/state must expose 'bindings' projection and omit removed desktop-only fields.");
 
             // Non-object JSON payloads ([], "str") on object-required mutating endpoints must return 400 and keep state untouched
             bool beforeAutoDeck = cfgSvc.Current.AutoContextDeck;
@@ -1152,6 +1203,94 @@ internal static partial class Program
             var bigLoginRes = await client.SendAsync(bigLoginReq);
             Assert(bigLoginRes.StatusCode == HttpStatusCode.RequestEntityTooLarge,
                 $"Expected 413 RequestEntityTooLarge on oversized /login POST, got {(int)bigLoginRes.StatusCode}.");
+
+            // Block 7 HTTP validation & cap regressions
+            foreach (var badRadio in new[] { """{"action":"unknown"}""", """{"action":"volume"}""", """{"action":"sleep"}""" })
+            {
+                var radioReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/radio")
+                {
+                    Content = new StringContent(badRadio, Encoding.UTF8, "application/json")
+                };
+                radioReq.Headers.Add("Origin", baseUrl);
+                var radioRes = await client.SendAsync(radioReq);
+                Assert(radioRes.StatusCode == HttpStatusCode.BadRequest,
+                    $"Expected 400 BadRequest on invalid /api/radio payload {badRadio}, got {(int)radioRes.StatusCode}.");
+            }
+
+            var badPipsReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/pips/preset")
+            {
+                Content = new StringContent("{bad", Encoding.UTF8, "application/json")
+            };
+            badPipsReq.Headers.Add("Origin", baseUrl);
+            var badPipsRes = await client.SendAsync(badPipsReq);
+            Assert(badPipsRes.StatusCode == HttpStatusCode.BadRequest,
+                $"Expected 400 BadRequest on malformed JSON for /api/pips/preset, got {(int)badPipsRes.StatusCode}.");
+
+            foreach (var badToggle in new[] { """{"id":"sample"}""", """{"id":"sample","enabled":"yes"}""" })
+            {
+                var plgReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/plugins/toggle")
+                {
+                    Content = new StringContent(badToggle, Encoding.UTF8, "application/json")
+                };
+                plgReq.Headers.Add("Origin", baseUrl);
+                var plgRes = await client.SendAsync(plgReq);
+                Assert(plgRes.StatusCode == HttpStatusCode.BadRequest,
+                    $"Expected 400 BadRequest on non-boolean /api/plugins/toggle {badToggle}, got {(int)plgRes.StatusCode}.");
+            }
+
+            // /api/route-feeder/import accepts payloads > 4 KB (e.g. ~12 KB CSV) without 413 and RouteFeederService caps waypoints at MaxRouteWaypoints
+            var csvLines = new StringBuilder("System Name,Distance\n");
+            for (int i = 0; i < 320; i++)
+                csvLines.Append("Col 285 Sector TestSystem-").Append(i).Append(",12.5\n");
+            string largeCsvJson = JsonSerializer.Serialize(new { text = csvLines.ToString(), sourceName = "B7LargeCsv" });
+            Assert(largeCsvJson.Length > 8192, $"Expected test CSV payload > 8 KB, got {largeCsvJson.Length} bytes.");
+            var importReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/route-feeder/import")
+            {
+                Content = new StringContent(largeCsvJson, Encoding.UTF8, "application/json")
+            };
+            importReq.Headers.Add("Origin", baseUrl);
+            var importRes = await client.SendAsync(importReq);
+            Assert(importRes.StatusCode == HttpStatusCode.OK,
+                $"Expected 200 OK on >4 KB /api/route-feeder/import, got {(int)importRes.StatusCode}.");
+            var cappedRoutes = RouteFeederService.ParseRouteText(
+                string.Join("\n", Enumerable.Range(0, RouteFeederService.MaxRouteWaypoints + 60).Select(i => $"B7-System-{i}")));
+            Assert(cappedRoutes.Count == RouteFeederService.MaxRouteWaypoints,
+                $"Expected RouteFeederService.ParseRouteText to cap at {RouteFeederService.MaxRouteWaypoints}, got {cappedRoutes.Count}.");
+
+            // /api/obs-state handles NaN hull/fuel safely and /api/journal/events blocks invalid filename characters (NTFS ADS ':')
+            var watcherState = webScope.Stack.Watcher.State;
+            bool prevHasHull = watcherState.HasHullTelemetry;
+            double prevHull = watcherState.HullHealth;
+            double prevFuelMain = watcherState.FuelMain;
+            double prevFuelMax = watcherState.FuelMax;
+            try
+            {
+                watcherState.HasHullTelemetry = true;
+                watcherState.HullHealth = double.NaN;
+                watcherState.FuelMain = double.NaN;
+                watcherState.FuelMax = 32;
+                var obsRes = await client.GetAsync($"{baseUrl}/api/obs-state");
+                string obsJson = await obsRes.Content.ReadAsStringAsync();
+                Assert(obsRes.StatusCode == HttpStatusCode.OK &&
+                       obsJson.Contains("\"hullPercent\":-1", StringComparison.Ordinal) &&
+                       obsJson.Contains("\"fuelPercent\":-1", StringComparison.Ordinal),
+                    $"Expected finite -1 fallback in /api/obs-state for NaN telemetry, got {obsJson}.");
+            }
+            finally
+            {
+                watcherState.HasHullTelemetry = prevHasHull;
+                watcherState.HullHealth = prevHull;
+                watcherState.FuelMain = prevFuelMain;
+                watcherState.FuelMax = prevFuelMax;
+            }
+
+            var adsJournalRes = await client.GetAsync($"{baseUrl}/api/journal/events?file={Uri.EscapeDataString("Journal.2026:ads.log")}");
+            Assert(adsJournalRes.StatusCode == HttpStatusCode.BadRequest,
+                $"Expected 400 BadRequest for /api/journal/events with ':' ADS character, got {(int)adsJournalRes.StatusCode}.");
+
+            webServer.CockpitRadio = null;
+            webServer.RouteFeeder = null;
+            webServer.DeclarativePlugins = null;
 
             // Lifecycle idempotency: StartAsync (already started) -> RestartAsync -> StopAsync -> StopAsync -> Dispose -> Dispose
             await webServer.StartAsync();
@@ -1192,6 +1331,25 @@ internal static partial class Program
                    allWebJs.Contains("function safeHttpsUrl(", StringComparison.Ordinal) &&
                    allWebJs.Contains("function safeCsvCell(", StringComparison.Ordinal),
                 "Web HUD JS modules must define hardened safeStorage*, markWebWsBlocked, safeHttpsUrl, and safeCsvCell helpers.");
+
+            string renderCoreJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "render-core.js"));
+            Assert(!renderCoreJs.Contains("(t.IsMassacreTarget", StringComparison.Ordinal) &&
+                   renderCoreJs.Contains("if (target.IsMassacreTarget)", StringComparison.Ordinal),
+                "Web/js/render-core.js must read target.IsMassacreTarget instead of undefined t.IsMassacreTarget.");
+
+            string opsImmersionJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-immersion.js"));
+            Assert(!opsImmersionJs.Contains("safeReadJson(res)", StringComparison.Ordinal) ||
+                   !opsImmersionJs.Contains("postWebJson('/api/logbook/generate'", StringComparison.Ordinal) ||
+                   opsImmersionJs.Contains("const data = await postWebJson('/api/logbook/generate'", StringComparison.Ordinal),
+                "Web/js/ops-immersion.js must not double-parse postWebJson output via safeReadJson.");
+
+            string appJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"));
+            Assert(appJs.Contains("IsPaused", StringComparison.Ordinal),
+                "Web/app.js must check flightRecorder.IsPaused in replay-pause-toggle.");
+
+            string avionicsMapsJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "avionics-maps.js"));
+            Assert(avionicsMapsJs.Contains("wp.X ?? wp.x", StringComparison.Ordinal),
+                "Web/js/avionics-maps.js must accept PascalCase and camelCase Spansh route coordinates.");
         }
     }
 

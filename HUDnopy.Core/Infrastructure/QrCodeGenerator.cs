@@ -304,7 +304,9 @@ internal static class QrCodeGenerator
         {
             for (int x = 0; x <= n - 11; x++)
             {
-                if (IsFinderLikeRow(m, x, y) || IsFinderLikeCol(m, y, x))
+                if (IsFinderLikeRow(m, x, y))
+                    penalty += 40;
+                if (IsFinderLikeCol(m, y, x))
                     penalty += 40;
             }
         }

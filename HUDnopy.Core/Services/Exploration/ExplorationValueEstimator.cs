@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using HUDnopy.Models;
 
 namespace HUDnopy.Services;
@@ -19,11 +20,17 @@ internal static class ExplorationValueEstimator
 {
     private const double PlanetMassFactor = 0.56591828;
 
-    public static void UpdateEstimate(ExplorationBodyItem body)
+    public static void UpdateEstimate(
+        ExplorationBodyItem body,
+        IReadOnlyList<ExplorationBodyItem>? systemBodies = null,
+        AppConfig? cfg = null,
+        string? language = null,
+        bool updateInsights = true)
     {
         body.EstimatedCredits = null;
         body.RewardEstimateBasis = "";
-        ExobiologyPredictor.UpdateBodyInsights(body);
+        if (updateInsights)
+            ExobiologyPredictor.UpdateBodyInsights(body, systemBodies, cfg, language);
 
         if (!TryGetBaseValue(body, out double baseValue))
             return;
@@ -91,7 +98,7 @@ internal static class ExplorationValueEstimator
         value = 0;
         if (!string.IsNullOrWhiteSpace(body.StarType))
         {
-            if (!body.StellarMass.HasValue || body.StellarMass <= 0)
+            if (body.StellarMass is not double sMass || !double.IsFinite(sMass) || sMass <= 0)
                 return false;
 
             double k = body.StarType.ToUpperInvariant() switch
@@ -101,11 +108,14 @@ internal static class ExplorationValueEstimator
                     "DBV" or "DO" or "DOV" or "DQ" or "DC" or "DCV" or "DX" => 14057,
                 _ => 1200
             };
-            value = k + (body.StellarMass.Value * k / 66.25);
-            return true;
+            value = k + (sMass * k / 66.25);
+            return double.IsFinite(value);
         }
 
-        if (string.IsNullOrWhiteSpace(body.PlanetClass) || !body.MassEarth.HasValue || body.MassEarth <= 0)
+        if (string.IsNullOrWhiteSpace(body.PlanetClass) ||
+            body.MassEarth is not double mEarth ||
+            !double.IsFinite(mEarth) ||
+            mEarth <= 0)
             return false;
 
         string planetClass = body.PlanetClass.Replace('_', ' ').Replace('-', ' ').ToLowerInvariant();
@@ -134,7 +144,7 @@ internal static class ExplorationValueEstimator
         if (kPlanet == 0)
             return false;
 
-        value = kPlanet + (kPlanet * Math.Pow(body.MassEarth.Value, 0.2) * PlanetMassFactor);
+        value = kPlanet + (kPlanet * Math.Pow(mEarth, 0.2) * PlanetMassFactor);
         return double.IsFinite(value);
     }
 }

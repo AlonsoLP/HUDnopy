@@ -159,10 +159,17 @@ internal static class ExobiologyPredictor
         ("Margaritus", 11_873_200),
         ("Flammasis", 10_326_000),
         ("Informem", 8_418_000),
+        ("Lacrimam", 8_418_000),
+        ("Volu", 7_774_700),
+        ("Nitris", 7_500_900),
+        ("Radialem", 6_284_600),
+        ("Pluma", 6_284_600),
+        ("Carbosis", 6_284_600),
         ("Laminamus", 2_788_300),
         ("Frigus", 2_637_500),
         ("Araneamus", 2_448_900),
         ("Excutitus", 2_448_900),
+        ("Tela", 1_949_000),
         ("Limaxus", 1_362_000),
         ("Paleas", 1_362_000)
     };
@@ -219,18 +226,23 @@ internal static class ExobiologyPredictor
     }
 
     public static void UpdateBodyInsights(ExplorationBodyItem body) =>
-        UpdateBodyInsights(body, systemBodies: null);
+        UpdateBodyInsights(body, systemBodies: null, cfg: null, language: null);
 
-    public static void UpdateBodyInsights(ExplorationBodyItem body, IReadOnlyList<ExplorationBodyItem>? systemBodies)
+    public static List<BodyAnomalyHit> UpdateBodyInsights(
+        ExplorationBodyItem body,
+        IReadOnlyList<ExplorationBodyItem>? systemBodies = null,
+        AppConfig? cfg = null,
+        string? language = null)
     {
-        body.Anomalies = DetectAnomalies(body, systemBodies);
+        var hits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(
+            body,
+            systemBodies,
+            cfg,
+            string.IsNullOrWhiteSpace(language) ? "en-GB" : language);
+        body.Anomalies = hits.Select(static h => h.DisplayText).ToList();
         UpdateExobiologyPrediction(body);
+        return hits;
     }
-
-    private static List<string> DetectAnomalies(ExplorationBodyItem body, IReadOnlyList<ExplorationBodyItem>? systemBodies = null) =>
-        ExplorationAnomalyEngine.EvaluateBodyAnomalies(body, systemBodies, cfg: null, language: "es-ES")
-            .Select(static hit => hit.DisplayText)
-            .ToList();
 
     private static void UpdateExobiologyPrediction(ExplorationBodyItem body)
     {
@@ -247,7 +259,7 @@ internal static class ExobiologyPredictor
         string atmo = (body.AtmosphereType + " " + body.Atmosphere).ToLowerInvariant();
         string planet = body.PlanetClass.ToLowerInvariant();
         double? tempOpt = body.SurfaceTemperatureKelvin is double tv && double.IsFinite(tv) && tv > 0 ? tv : null;
-        double? gravG = body.SurfaceGravity.HasValue ? body.SurfaceGravity.Value / 9.80665 : null;
+        double? gravG = body.SurfaceGravity is double gravVal && double.IsFinite(gravVal) ? gravVal / 9.80665 : null;
 
         bool isHmc = planet.Contains("high metal content");
         bool isIcy = planet.Contains("icy") || planet.Contains("rocky ice");
@@ -263,8 +275,12 @@ internal static class ExobiologyPredictor
             var labels = new List<string>();
             var coveredGenera = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (string species in body.AnalysedSpecies.Where(static s => !string.IsNullOrWhiteSpace(s)))
+            var seenSpecies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rawSpecies in body.AnalysedSpecies)
             {
+                string species = (rawSpecies ?? "").Trim();
+                if (species.Length == 0 || !seenSpecies.Add(species))
+                    continue;
                 total += EstimateSpeciesCredits(species, firstFootfall);
                 labels.Add(species);
                 int spaceIdx = species.IndexOf(' ');

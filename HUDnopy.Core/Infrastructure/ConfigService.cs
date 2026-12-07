@@ -47,6 +47,7 @@ public class ConfigService
     public static readonly object StateSyncRoot = new();
 
     private readonly string _configPath;
+    private readonly Lock _themeApplyLock = new();
     private readonly Dictionary<string, (string Plaintext, string Cipher)> _secretProtectionCache = new(StringComparer.Ordinal);
     private volatile AppConfig _current = null!;
     private IHudThemeApplier? _lastAppliedThemeApplier;
@@ -154,6 +155,8 @@ public class ConfigService
     {
         lock (_writeLock)
         {
+            _secretProtectionCache.Clear();
+
             // Try the main file first, then the automatic backup written by WriteConfig.
             foreach (string path in new[] { _configPath, _configPath + ".bak" })
             {
@@ -270,6 +273,13 @@ public class ConfigService
         cfg.HeadTrackingPitchThresholdDeg = Math.Clamp(cfg.HeadTrackingPitchThresholdDeg, 8, 60);
         cfg.HeadTrackingDimOpacityPercent = Math.Clamp(cfg.HeadTrackingDimOpacityPercent, 5, 80);
         cfg.AiDynamicEventCooldownSeconds = Math.Clamp(cfg.AiDynamicEventCooldownSeconds, 5, 600);
+        cfg.WebServerPort = Math.Clamp(cfg.WebServerPort, 1024, 65535);
+        cfg.MaxBindsBackupSnapshots = Math.Clamp(cfg.MaxBindsBackupSnapshots, 5, 100);
+        cfg.CarrierUpkeepWarningWeeks = Math.Clamp(cfg.CarrierUpkeepWarningWeeks, 1, 104);
+        cfg.CarrierLowStockThresholdTons = Math.Clamp(cfg.CarrierLowStockThresholdTons, 5, 5000);
+        cfg.RareGoodsOptimalDistanceLy = Math.Clamp(cfg.RareGoodsOptimalDistanceLy, 80, 250);
+        cfg.ScreenshotJpegQuality = Math.Clamp(cfg.ScreenshotJpegQuality, 50, 100);
+        cfg.MiningMinPercent = Math.Clamp(cfg.MiningMinPercent, 1, 100);
         if (cfg.FuelLowThresholdPercent < 2)
             cfg.FuelLowThresholdPercent = 2;
         if (cfg.FuelCriticalThresholdPercent >= cfg.FuelLowThresholdPercent)
@@ -500,15 +510,20 @@ public class ConfigService
 
         lock (_writeLock)
         {
-            string previous = Current.InterfaceLanguage;
-            Current.InterfaceLanguage = normalized;
+            string previous;
+            lock (StateSyncRoot)
+            {
+                previous = Current.InterfaceLanguage;
+                Current.InterfaceLanguage = normalized;
+            }
             try
             {
                 WriteConfig();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
-                Current.InterfaceLanguage = previous;
+                lock (StateSyncRoot)
+                    Current.InterfaceLanguage = previous;
                 throw;
             }
         }
@@ -527,15 +542,20 @@ public class ConfigService
 
         lock (_writeLock)
         {
-            var previous = Current.HeaderModules;
-            Current.HeaderModules = selected;
+            List<string> previous;
+            lock (StateSyncRoot)
+            {
+                previous = Current.HeaderModules;
+                Current.HeaderModules = selected;
+            }
             try
             {
                 WriteConfig();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
-                Current.HeaderModules = previous;
+                lock (StateSyncRoot)
+                    Current.HeaderModules = previous;
                 throw;
             }
         }
@@ -549,15 +569,20 @@ public class ConfigService
 
         lock (_writeLock)
         {
-            int previous = Current.SpeechRate;
-            Current.SpeechRate = rate;
+            int previous;
+            lock (StateSyncRoot)
+            {
+                previous = Current.SpeechRate;
+                Current.SpeechRate = rate;
+            }
             try
             {
                 WriteConfig();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
-                Current.SpeechRate = previous;
+                lock (StateSyncRoot)
+                    Current.SpeechRate = previous;
                 throw;
             }
         }
@@ -568,17 +593,22 @@ public class ConfigService
     {
         lock (_writeLock)
         {
-            var previous = (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile);
-            Current.JournalFolderPath = journalFolder;
-            Current.BindingsFolderPath = bindingsFolder;
-            Current.SelectedBindsFile = selectedBindsFile;
+            (string JournalFolderPath, string BindingsFolderPath, string SelectedBindsFile) previous;
+            lock (StateSyncRoot)
+            {
+                previous = (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile);
+                Current.JournalFolderPath = journalFolder;
+                Current.BindingsFolderPath = bindingsFolder;
+                Current.SelectedBindsFile = selectedBindsFile;
+            }
             try
             {
                 WriteConfig();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
-                (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile) = previous;
+                lock (StateSyncRoot)
+                    (Current.JournalFolderPath, Current.BindingsFolderPath, Current.SelectedBindsFile) = previous;
                 throw;
             }
         }
@@ -596,17 +626,22 @@ public class ConfigService
 
         lock (_writeLock)
         {
-            var previous = (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId);
-            Current.WebServerPort = port;
-            Current.WebAccessMode = mode;
-            Current.WebVpnInterfaceId = vpnInterfaceId;
+            (int WebServerPort, string WebAccessMode, string WebVpnInterfaceId) previous;
+            lock (StateSyncRoot)
+            {
+                previous = (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId);
+                Current.WebServerPort = port;
+                Current.WebAccessMode = mode;
+                Current.WebVpnInterfaceId = vpnInterfaceId;
+            }
             try
             {
                 WriteConfig();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
-                (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId) = previous;
+                lock (StateSyncRoot)
+                    (Current.WebServerPort, Current.WebAccessMode, Current.WebVpnInterfaceId) = previous;
                 throw;
             }
         }
@@ -617,15 +652,20 @@ public class ConfigService
     {
         lock (_writeLock)
         {
-            bool previous = Current.AutoStartWebServer;
-            Current.AutoStartWebServer = enabled;
+            bool previous;
+            lock (StateSyncRoot)
+            {
+                previous = Current.AutoStartWebServer;
+                Current.AutoStartWebServer = enabled;
+            }
             try
             {
                 WriteConfig();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
-                Current.AutoStartWebServer = previous;
+                lock (StateSyncRoot)
+                    Current.AutoStartWebServer = previous;
                 throw;
             }
         }
@@ -637,15 +677,20 @@ public class ConfigService
         var selected = directories.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         lock (_writeLock)
         {
-            var previous = Current.AlertSoundDirectories;
-            Current.AlertSoundDirectories = selected;
+            List<string> previous;
+            lock (StateSyncRoot)
+            {
+                previous = Current.AlertSoundDirectories;
+                Current.AlertSoundDirectories = selected;
+            }
             try
             {
                 WriteConfig();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException)
             {
-                Current.AlertSoundDirectories = previous;
+                lock (StateSyncRoot)
+                    Current.AlertSoundDirectories = previous;
                 throw;
             }
         }
@@ -680,6 +725,10 @@ public class ConfigService
             }
 
             string jsonToWrite = ProtectSerializedSecrets(rawJson);
+            string? parentDir = Path.GetDirectoryName(_configPath);
+            if (!string.IsNullOrWhiteSpace(parentDir))
+                Directory.CreateDirectory(parentDir);
+
             string tempPath = $"{_configPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
             {
@@ -758,8 +807,11 @@ public class ConfigService
     /// </summary>
     public HudColorPalette ResolveActiveColorPalette()
     {
-        var cfg = Current;
-        return ColorAccessibilityCatalog.Resolve(cfg.ColorAccessibilityMode, cfg.ThemeAccentHex, cfg.ThemeSecondaryHex);
+        lock (StateSyncRoot)
+        {
+            var cfg = Current;
+            return ColorAccessibilityCatalog.Resolve(cfg.ColorAccessibilityMode, cfg.ThemeAccentHex, cfg.ThemeSecondaryHex);
+        }
     }
 
     public void ApplyThemeToApplication()
@@ -769,19 +821,22 @@ public class ConfigService
             return;
 
         var palette = ResolveActiveColorPalette();
-        if (ReferenceEquals(_lastAppliedThemeApplier, applier) &&
-            string.Equals(_lastAppliedAccentHex, palette.AccentHex, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(_lastAppliedSecondaryHex, palette.SecondaryHex, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(_lastAppliedAccessibilityMode, palette.Mode, StringComparison.Ordinal))
+        lock (_themeApplyLock)
         {
-            return;
-        }
+            if (ReferenceEquals(_lastAppliedThemeApplier, applier) &&
+                string.Equals(_lastAppliedAccentHex, palette.AccentHex, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_lastAppliedSecondaryHex, palette.SecondaryHex, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_lastAppliedAccessibilityMode, palette.Mode, StringComparison.Ordinal))
+            {
+                return;
+            }
 
-        applier.ApplyPalette(palette);
-        _lastAppliedThemeApplier = applier;
-        _lastAppliedAccentHex = palette.AccentHex;
-        _lastAppliedSecondaryHex = palette.SecondaryHex;
-        _lastAppliedAccessibilityMode = palette.Mode;
+            applier.ApplyPalette(palette);
+            _lastAppliedThemeApplier = applier;
+            _lastAppliedAccentHex = palette.AccentHex;
+            _lastAppliedSecondaryHex = palette.SecondaryHex;
+            _lastAppliedAccessibilityMode = palette.Mode;
+        }
     }
 
     /// <summary>

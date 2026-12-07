@@ -149,6 +149,7 @@ public sealed class RareGoodPersistedLot
     public double OriginX { get; set; }
     public double OriginY { get; set; }
     public double OriginZ { get; set; }
+    public bool HasOriginCoords { get; set; } = true;
     public bool AlertFired { get; set; }
 }
 

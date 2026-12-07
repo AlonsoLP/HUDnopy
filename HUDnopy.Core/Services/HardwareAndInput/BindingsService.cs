@@ -248,8 +248,13 @@ public class BindingsService
     private List<(string FilePath, BindsSlotScope Scope)> ResolveActiveBindsFiles()
     {
         var result = new List<(string FilePath, BindsSlotScope Scope)>();
-        string folder = _configService.Current.BindingsFolderPath;
-        string? selected = _configService.Current.SelectedBindsFile;
+        string folder;
+        string? selected;
+        lock (ConfigService.StateSyncRoot)
+        {
+            folder = _configService.Current.BindingsFolderPath;
+            selected = _configService.Current.SelectedBindsFile;
+        }
         if (!string.IsNullOrWhiteSpace(selected) &&
             selected.Trim().EndsWith(".binds", StringComparison.OrdinalIgnoreCase))
         {
@@ -349,7 +354,7 @@ public class BindingsService
 
                 if (orderedFiles.Count > 0)
                 {
-                    bool singleFile = orderedFiles.Count == 1;
+                    bool singleFile = orderedFiles.Count == 1 && !isMultiPreset;
                     foreach (string filePath in orderedFiles)
                         result.Add((filePath, singleFile ? BindsSlotScope.All : aggregatedScopes[filePath]));
                     return result;
@@ -374,7 +379,7 @@ public class BindingsService
     private static List<string> ReadLinesShared(string path, bool preserveEmptyLines = false)
     {
         var lines = new List<string>();
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
         while (reader.ReadLine() is { } line)
         {
@@ -465,8 +470,13 @@ public class BindingsService
         presetName = "";
         try
         {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 10_000_000
+            });
             var doc = XDocument.Load(reader);
             var root = doc.Root;
             if (root == null) return false;

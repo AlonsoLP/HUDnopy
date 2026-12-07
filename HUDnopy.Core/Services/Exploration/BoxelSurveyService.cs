@@ -52,7 +52,7 @@ public sealed record BoxelCandidateItem(
 /// </summary>
 public static partial class BoxelSurveyService
 {
-    [GeneratedRegex(@"^(?<sector>.+?)\s+(?<c1>[A-Za-z]{2}-[A-Za-z])\s+(?<mass>[a-h])(?<boxel>\d+)?-(?<num>\d+)\s*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?<sector>.+?)\s+(?<c1>[A-Za-z]{2}-[A-Za-z])\s+(?<mass>[a-hA-H])(?<boxel>\d+)?-(?<num>\d+)\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex ProceduralSystemRegex();
 
     private static readonly SearchValues<string> JumpMarkers =
@@ -99,14 +99,20 @@ public static partial class BoxelSurveyService
         {
             string head = clean[..lastSpace].Trim();
             string tail = clean[(lastSpace + 1)..].Trim();
-            if (tail.Length >= 2 && tail[0] is >= 'a' and <= 'h' && int.TryParse(tail[1..], out int soloNum))
+            if (tail.Length >= 2 &&
+                char.ToLowerInvariant(tail[0]) is >= 'a' and <= 'h' &&
+                int.TryParse(tail[1..], out int soloNum))
             {
                 int secSplit = head.LastIndexOf(' ');
                 if (secSplit > 0)
                 {
                     string sector = head[..secSplit].Trim();
                     string code3 = head[(secSplit + 1)..].Trim();
-                    if (code3.Length == 4 && code3[2] == '-')
+                    if (code3.Length == 4 &&
+                        char.IsAsciiLetter(code3[0]) &&
+                        char.IsAsciiLetter(code3[1]) &&
+                        code3[2] == '-' &&
+                        char.IsAsciiLetter(code3[3]))
                     {
                         char mass = char.ToLowerInvariant(tail[0]);
                         string prefix = $"{sector} {code3.ToUpperInvariant()} {mass}{soloNum}-";
@@ -183,14 +189,27 @@ public static partial class BoxelSurveyService
 
         try
         {
-            var files = new DirectoryInfo(journalFolder)
+            int limit = Math.Clamp(maxFiles, 1, 150);
+            string targetFid = state is not null ? CommanderProfileService.SanitizeFid(state.CommanderFid) : "";
+            var ordered = new DirectoryInfo(journalFolder)
                 .EnumerateFiles("Journal.*.log")
-                .OrderByDescending(static f => f.LastWriteTimeUtc)
-                .Take(Math.Clamp(maxFiles, 1, 150));
+                .OrderByDescending(static f => f.LastWriteTimeUtc);
 
-            foreach (var file in files)
+            int matchedCount = 0;
+            foreach (var file in ordered)
             {
-                using var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (matchedCount >= limit)
+                    break;
+                if (!string.IsNullOrEmpty(targetFid) &&
+                    EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, file.FullName, out string fileFid) &&
+                    !string.IsNullOrEmpty(fileFid) &&
+                    !string.Equals(fileFid, targetFid, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                matchedCount++;
+
+                using var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(fs);
                 string? line;
                 while ((line = reader.ReadLine()) is not null)

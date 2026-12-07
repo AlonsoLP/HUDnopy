@@ -188,19 +188,32 @@ public sealed class ShipAutonomyService : IDisposable
     /// </summary>
     public FuelAutonomySnapshot UpdateFromState(ShipState s, DateTimeOffset nowUtc)
     {
+        if (s is null)
+            return Current;
+
         FuelAutonomySnapshot snapshot;
+        bool snapshotChanged;
         lock (_syncLock)
         {
-            double totalFuel = Math.Round(Math.Max(0, s.FuelMain) + Math.Max(0, s.FuelReservoir), 3);
-            bool inFlight = s.HasFuelTelemetry && !s.Docked && !s.Landed && !s.ScoopingFuel && !s.FsdJump && !s.OnFoot;
+            double safeMain = double.IsFinite(s.FuelMain) ? Math.Max(0, s.FuelMain) : 0;
+            double safeRes = double.IsFinite(s.FuelReservoir) ? Math.Max(0, s.FuelReservoir) : 0;
+            double totalFuel = Math.Round(safeMain + safeRes, 3);
+            bool isReplay = _fileWatcher.IsReplayMode;
+            bool inFlight = !isReplay && s.HasFuelTelemetry && !s.Docked && !s.Landed && !s.ScoopingFuel && !s.FsdJump && !s.OnFoot;
+            bool updateBaseline = true;
 
             if (inFlight && _prevTotalFuelTons.HasValue && _prevSampleUtc.HasValue)
             {
                 double dtSec = (nowUtc - _prevSampleUtc.Value).TotalSeconds;
                 double dFuel = _prevTotalFuelTons.Value - totalFuel;
-                // Only ingest steady continuous consumption (ignore refueling increases & large FSD jump tank drops).
-                if (dtSec >= 0.5 && dtSec <= 30.0 && dFuel >= 0 && dFuel <= 0.5)
+                if (dtSec >= 0 && dtSec < 0.5)
                 {
+                    // Preserve anchor sample so sub-500ms telemetry bursts accumulate into a valid delta.
+                    updateBaseline = false;
+                }
+                else if (dtSec >= 0.5 && dtSec <= 30.0 && dFuel >= 0 && dFuel <= 0.5)
+                {
+                    // Only ingest steady continuous consumption (ignore refueling increases & large FSD jump tank drops).
                     if (dFuel > 0)
                     {
                         double instTph = dFuel / dtSec * 3600.0;
@@ -224,11 +237,15 @@ public sealed class ShipAutonomyService : IDisposable
                 _accumulatedBurnSeconds = 0;
             }
 
-            _prevTotalFuelTons = s.HasFuelTelemetry ? totalFuel : null;
-            _prevSampleUtc = s.HasFuelTelemetry ? nowUtc : null;
+            if (updateBaseline)
+            {
+                _prevTotalFuelTons = s.HasFuelTelemetry && !isReplay ? totalFuel : null;
+                _prevSampleUtc = s.HasFuelTelemetry && !isReplay ? nowUtc : null;
+            }
 
-            double activeMw = Math.Round(s.ShipModules.Where(static m => m.On && m.PowerDrawMw > 0).Sum(static m => m.PowerDrawMw), 2);
-            bool isMeasured = _accumulatedBurnSeconds >= 10.0 && _ewmaBurnRateTph > 0.01;
+            double rawMw = s.ShipModules.Where(static m => m.On && m.PowerDrawMw > 0 && double.IsFinite(m.PowerDrawMw)).Sum(static m => m.PowerDrawMw);
+            double activeMw = double.IsFinite(rawMw) ? Math.Round(rawMw, 2) : 0;
+            bool isMeasured = _accumulatedBurnSeconds >= 10.0 && double.IsFinite(_ewmaBurnRateTph) && _ewmaBurnRateTph > 0.01;
             double effectiveTph = isMeasured
                 ? Math.Round(_ewmaBurnRateTph, 2)
                 : Math.Round(Math.Max(activeMw > 0 ? activeMw * 0.055 : 0.8, 0.2), 2);
@@ -238,13 +255,13 @@ public sealed class ShipAutonomyService : IDisposable
                 : null;
 
             var (jumpsLeft, totalRangeLy, currentRangeLy) = CalculateRemainingJumpsAndRange(
-                s.UnladenMassTons,
-                s.MaxJumpRangeLy,
-                s.FuelMain,
-                s.FuelReservoir,
-                s.FsdMaxFuelPerJumpTons,
+                double.IsFinite(s.UnladenMassTons) ? s.UnladenMassTons : 0,
+                double.IsFinite(s.MaxJumpRangeLy) ? s.MaxJumpRangeLy : 0,
+                safeMain,
+                safeRes,
+                double.IsFinite(s.FsdMaxFuelPerJumpTons) ? s.FsdMaxFuelPerJumpTons : 0,
                 Math.Max(0, s.CargoUsed),
-                s.FsdBoosterRangeBonusLy);
+                double.IsFinite(s.FsdBoosterRangeBonusLy) ? s.FsdBoosterRangeBonusLy : 0);
 
             string thermalState = s.OverHeating ? "Overheating"
                 : s.SilentRunning ? "Silent Running"
@@ -253,24 +270,27 @@ public sealed class ShipAutonomyService : IDisposable
                 : s.ScoopingFuel ? "Fuel Scooping"
                 : "Nominal";
 
+            var prev = _current;
             snapshot = new FuelAutonomySnapshot(
                 Math.Round(totalFuel, 2),
                 s.HasFuelTelemetry ? effectiveTph : 0,
                 isMeasured,
                 remMinutes,
                 FormatAutonomyDuration(remMinutes),
-                currentRangeLy,
+                double.IsFinite(currentRangeLy) ? currentRangeLy : 0,
                 jumpsLeft,
-                totalRangeLy,
+                double.IsFinite(totalRangeLy) ? totalRangeLy : 0,
                 activeMw,
                 thermalState,
                 s.ScoopingFuel,
                 nowUtc);
 
-            Volatile.Write(ref _current, snapshot);
+            snapshotChanged = (snapshot with { UpdatedAtUtc = prev.UpdatedAtUtc }) != prev;
+            if (snapshotChanged)
+                Volatile.Write(ref _current, snapshot);
         }
 
-        if (Volatile.Read(ref _disposed) == 0)
+        if (snapshotChanged && Volatile.Read(ref _disposed) == 0)
             SnapshotUpdated?.Invoke(snapshot);
         return snapshot;
     }

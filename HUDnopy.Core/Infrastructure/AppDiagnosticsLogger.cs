@@ -58,7 +58,7 @@ public static partial class AppDiagnosticsLogger
     private static readonly Queue<string> Breadcrumbs = new(MaxBreadcrumbs);
     private static readonly List<DiagnosticIssueEntry> RecentIssues = new(MaxRecentIssues);
     private static readonly Dictionary<string, (DateTimeOffset LastSeenUtc, int LastIssueIndex)> RecentDedupKeys = new(StringComparer.Ordinal);
-    private static readonly Queue<string> RecentDedupOrder = new();
+    private static readonly Queue<(string Key, DateTimeOffset EnqueuedUtc)> RecentDedupOrder = new();
     private static Exception? _lastRecordedException;
     private static string _lastRecordedExceptionSource = "HUDnopy";
     private static DateOnly _lastPrunedDayUtc = DateOnly.MinValue;
@@ -117,7 +117,11 @@ public static partial class AppDiagnosticsLogger
     /// </summary>
     public static string LogsDirectory
     {
-        get => field;
+        get
+        {
+            lock (MemoryLock)
+                return field;
+        }
         internal set
         {
             lock (MemoryLock)
@@ -271,6 +275,73 @@ public static partial class AppDiagnosticsLogger
         lock (MemoryLock)
             crumbsSnapshot = [.. Breadcrumbs];
 
+        string envSummary;
+        List<DeckTabDefinition> deckSnapshot;
+        object technicalConfig;
+        lock (ConfigService.StateSyncRoot)
+        {
+            envSummary = BuildEnvironmentSummary(cfg);
+            deckSnapshot = DeckLayoutService.SnapshotDeckTabs(cfg);
+            technicalConfig = new
+            {
+                cfg.InterfaceLanguage,
+                cfg.WebServerPort,
+                cfg.AutoStartWebServer,
+                cfg.WebAccessMode,
+                HasVpnInterfaceSelected = !string.IsNullOrWhiteSpace(cfg.WebVpnInterfaceId),
+                cfg.DesktopFontScalePercent,
+                cfg.StartMinimizedToTray,
+                cfg.NavigationMenuPosition,
+                cfg.FocusGameWindowOnInput,
+                cfg.HideUnassignedBindings,
+                cfg.HideNavigationMenuText,
+                cfg.SpeechEngine,
+                cfg.PiperVoiceId,
+                cfg.SpeechRate,
+                cfg.SpeechQueueMode,
+                cfg.AlertSoundVolumePercent,
+                cfg.CaptureUnhandledEvents,
+                cfg.EnableSpanshSystemData,
+                cfg.EnableEddnUpload,
+                cfg.EnableEdsmSync,
+                HasEdsmCredentials = !string.IsNullOrWhiteSpace(cfg.EdsmApiKey),
+                cfg.EnableInaraSync,
+                HasInaraCredentials = !string.IsNullOrWhiteSpace(cfg.InaraApiKey),
+                cfg.EnableFrontierCapi,
+                HasFrontierClientId = !string.IsNullOrWhiteSpace(HUDnopy.Services.FrontierCapiService.DefaultClientId),
+                cfg.EnableEliteBgsWatchlist,
+                cfg.EnableArdentMarketApi,
+                cfg.EnableEdastroDssa,
+                cfg.EnableCanonnUpload,
+                cfg.EnableDiscord,
+                HasDiscordWebhook = !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl),
+                cfg.EnableAiCopilot,
+                cfg.AiActiveProvider,
+                cfg.AiOllamaModel,
+                cfg.AiGeminiModel,
+                cfg.AiOpenAiModel,
+                cfg.AiPersonality,
+                cfg.AiVerbosity,
+                cfg.AiThinkingMode,
+                cfg.AiSpeakReplies,
+                cfg.AiAllowActions,
+                cfg.AiDynamicEvents,
+                cfg.AiRequireWakeWord,
+                cfg.AiVoiceMacrosEnabled,
+                cfg.AiSttEngine,
+                cfg.WhisperModelId,
+                cfg.UseCustomDeckLayout,
+                CustomDeckTabCount = deckSnapshot.Count,
+                DeckFavoritesCount = deckSnapshot.Sum(static t => t.Buttons?.Count(static b => b.IsFavorite) ?? 0),
+                cfg.RadioAutoDuckEnabled,
+                cfg.RadioVolumePercent,
+                cfg.OverlayClickThrough,
+                cfg.OverlayOpacity,
+                cfg.EnableAutoUpdateCheck,
+                cfg.HasCompletedFirstRunWizard
+            };
+        }
+
         string tempZip = $"{fullTargetZip}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {
@@ -279,7 +350,7 @@ public static partial class AppDiagnosticsLogger
 
         // 1. Environment & recent breadcrumbs
         var envSb = new StringBuilder();
-        envSb.AppendLine(BuildEnvironmentSummary(cfg));
+        envSb.AppendLine(envSummary);
         string techState = TryGetTechnicalStateSnapshot();
         if (!string.IsNullOrWhiteSpace(techState))
             envSb.AppendLine($"TelemetryState: {techState}");
@@ -298,65 +369,6 @@ public static partial class AppDiagnosticsLogger
             WriteZipTextEntry(archive, "crash-report.txt", RedactSecrets(crashReportText));
 
         // 2. Strict allowlist technical config snapshot (zero API keys, tokens, commander names, notes, memories, bookmarks, or personal paths)
-        var deckSnapshot = DeckLayoutService.SnapshotDeckTabs(cfg);
-        var technicalConfig = new
-        {
-            cfg.InterfaceLanguage,
-            cfg.WebServerPort,
-            cfg.AutoStartWebServer,
-            cfg.WebAccessMode,
-            HasVpnInterfaceSelected = !string.IsNullOrWhiteSpace(cfg.WebVpnInterfaceId),
-            cfg.DesktopFontScalePercent,
-            cfg.StartMinimizedToTray,
-            cfg.NavigationMenuPosition,
-            cfg.FocusGameWindowOnInput,
-            cfg.HideUnassignedBindings,
-            cfg.HideNavigationMenuText,
-            cfg.SpeechEngine,
-            cfg.PiperVoiceId,
-            cfg.SpeechRate,
-            cfg.SpeechQueueMode,
-            cfg.AlertSoundVolumePercent,
-            cfg.CaptureUnhandledEvents,
-            cfg.EnableSpanshSystemData,
-            cfg.EnableEddnUpload,
-            cfg.EnableEdsmSync,
-            HasEdsmCredentials = !string.IsNullOrWhiteSpace(cfg.EdsmApiKey),
-            cfg.EnableInaraSync,
-            HasInaraCredentials = !string.IsNullOrWhiteSpace(cfg.InaraApiKey),
-            cfg.EnableFrontierCapi,
-            HasFrontierClientId = !string.IsNullOrWhiteSpace(HUDnopy.Services.FrontierCapiService.DefaultClientId),
-            cfg.EnableEliteBgsWatchlist,
-            cfg.EnableArdentMarketApi,
-            cfg.EnableEdastroDssa,
-            cfg.EnableCanonnUpload,
-            cfg.EnableDiscord,
-            HasDiscordWebhook = !string.IsNullOrWhiteSpace(cfg.DiscordWebhookUrl),
-            cfg.EnableAiCopilot,
-            cfg.AiActiveProvider,
-            cfg.AiOllamaModel,
-            cfg.AiGeminiModel,
-            cfg.AiOpenAiModel,
-            cfg.AiPersonality,
-            cfg.AiVerbosity,
-            cfg.AiThinkingMode,
-            cfg.AiSpeakReplies,
-            cfg.AiAllowActions,
-            cfg.AiDynamicEvents,
-            cfg.AiRequireWakeWord,
-            cfg.AiVoiceMacrosEnabled,
-            cfg.AiSttEngine,
-            cfg.WhisperModelId,
-            cfg.UseCustomDeckLayout,
-            CustomDeckTabCount = deckSnapshot.Count,
-            DeckFavoritesCount = deckSnapshot.Sum(static t => t.Buttons?.Count(static b => b.IsFavorite) ?? 0),
-            cfg.RadioAutoDuckEnabled,
-            cfg.RadioVolumePercent,
-            cfg.OverlayClickThrough,
-            cfg.OverlayOpacity,
-            cfg.EnableAutoUpdateCheck,
-            cfg.HasCompletedFirstRunWizard
-        };
         string safeCfg = JsonSerializer.Serialize(technicalConfig, HttpClientHeaderDefaults.IndentedJsonOptions);
         WriteZipTextEntry(archive, "config.sanitized.json", safeCfg);
 
@@ -616,12 +628,17 @@ public static partial class AppDiagnosticsLogger
                 }
 
                 RecentDedupKeys[dedupKey] = (nowUtc, recordedIdx);
-                RecentDedupOrder.Enqueue(dedupKey);
-                while (RecentDedupOrder.Count > MaxDedupEntries)
+                RecentDedupOrder.Enqueue((dedupKey, nowUtc));
+                while (RecentDedupOrder.Count > MaxDedupEntries || RecentDedupKeys.Count > MaxDedupEntries)
                 {
-                    string oldest = RecentDedupOrder.Dequeue();
-                    if (RecentDedupKeys.TryGetValue(oldest, out var val) && (nowUtc - val.LastSeenUtc) >= DedupWindow)
-                        RecentDedupKeys.Remove(oldest);
+                    if (RecentDedupOrder.Count == 0)
+                        break;
+                    var (oldestKey, enqueuedUtc) = RecentDedupOrder.Dequeue();
+                    if (RecentDedupKeys.TryGetValue(oldestKey, out var val) &&
+                        (val.LastSeenUtc == enqueuedUtc || (nowUtc - val.LastSeenUtc) >= DedupWindow || RecentDedupKeys.Count > MaxDedupEntries))
+                    {
+                        RecentDedupKeys.Remove(oldestKey);
+                    }
                 }
             }
 

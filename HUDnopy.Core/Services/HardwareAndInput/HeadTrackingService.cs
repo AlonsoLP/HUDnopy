@@ -31,7 +31,8 @@ public sealed class HeadTrackingService : IDisposable
 
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
+    private readonly Timer _signalExpiryTimer;
 
     private CancellationTokenSource? _listenerCts;
     private UdpClient? _udpClient;
@@ -53,6 +54,11 @@ public sealed class HeadTrackingService : IDisposable
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
+        _signalExpiryTimer = new Timer(_ =>
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+                ReevaluateState(DateTimeOffset.UtcNow);
+        }, null, Timeout.Infinite, Timeout.Infinite);
         _fileWatcher.StateUpdated += OnShipStateUpdated;
         ConfigureFromConfig();
     }
@@ -119,9 +125,14 @@ public sealed class HeadTrackingService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        var cfg = _configService.Current;
-        bool wantUdp = cfg.EnableHeadTrackingUdp;
-        int wantPort = Math.Clamp(cfg.HeadTrackingUdpPort, 1024, 65535);
+        bool wantUdp;
+        int wantPort;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            wantUdp = cfg.EnableHeadTrackingUdp;
+            wantPort = Math.Clamp(cfg.HeadTrackingUdpPort, 1024, 65535);
+        }
 
         CancellationTokenSource? oldCts = null;
         UdpClient? oldUdp = null;
@@ -250,20 +261,42 @@ public sealed class HeadTrackingService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        var cfg = _configService.Current;
+        bool udpEnabled;
+        bool overlayDimOnGuiFocus;
+        int yawThresholdDeg;
+        int pitchThresholdDeg;
+        int dimOpacityPercent;
+        bool collapseWhenDimmed;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            udpEnabled = cfg.EnableHeadTrackingUdp;
+            overlayDimOnGuiFocus = cfg.OverlayDimOnGuiFocus;
+            yawThresholdDeg = cfg.HeadTrackingYawThresholdDeg;
+            pitchThresholdDeg = cfg.HeadTrackingPitchThresholdDeg;
+            dimOpacityPercent = cfg.HeadTrackingDimOpacityPercent;
+            collapseWhenDimmed = cfg.HeadTrackingCollapseContextWhenDimmed;
+        }
+
         var ship = _fileWatcher.State;
-        bool guiPanelOpen = cfg.OverlayDimOnGuiFocus && ship.GuiFocus != 0;
+        bool guiPanelOpen = overlayDimOnGuiFocus && ship.GuiFocus != 0;
 
         HeadTrackingOverlayState next;
         bool shouldPublish = false;
+        int nextExpiryDelayMs = Timeout.Infinite;
 
         lock (_sync)
         {
-            bool udpEnabled = cfg.EnableHeadTrackingUdp;
             var sample = _latestSample;
+            TimeSpan age = sample is not null ? (utcNow - sample.ReceivedAtUtc) : TimeSpan.MaxValue;
             bool signalActive = udpEnabled &&
                                 sample is not null &&
-                                (utcNow - sample.ReceivedAtUtc) <= SignalTimeout;
+                                age <= SignalTimeout;
+            if (signalActive)
+            {
+                double remMs = (SignalTimeout - age).TotalMilliseconds + 200.0;
+                nextExpiryDelayMs = Math.Clamp((int)Math.Ceiling(remMs), 200, 10_000);
+            }
 
             double yaw = signalActive ? sample!.Yaw : 0;
             double pitch = signalActive ? sample!.Pitch : 0;
@@ -273,21 +306,21 @@ public sealed class HeadTrackingService : IDisposable
                                       EvaluateLookingAway(
                                           yaw,
                                           pitch,
-                                          cfg.HeadTrackingYawThresholdDeg,
-                                          cfg.HeadTrackingPitchThresholdDeg,
+                                          yawThresholdDeg,
+                                          pitchThresholdDeg,
                                           _wasLookingAway);
             _wasLookingAway = lookingAtSidePanel;
 
             bool dimmed = lookingAtSidePanel || guiPanelOpen;
             double opacityFactor = dimmed
-                ? Math.Clamp(cfg.HeadTrackingDimOpacityPercent, 5, 80) / 100.0
+                ? Math.Clamp(dimOpacityPercent, 5, 80) / 100.0
                 : 1.0;
-            bool collapseContext = dimmed && cfg.HeadTrackingCollapseContextWhenDimmed;
+            bool collapseContext = dimmed && collapseWhenDimmed;
 
             string statusText;
             if (!udpEnabled)
             {
-                statusText = guiPanelOpen ? $"GuiFocus #{ship.GuiFocus} · Dim {cfg.HeadTrackingDimOpacityPercent}%" : "Off";
+                statusText = guiPanelOpen ? $"GuiFocus #{ship.GuiFocus} · Dim {dimOpacityPercent}%" : "Off";
             }
             else if (!signalActive)
             {
@@ -321,6 +354,8 @@ public sealed class HeadTrackingService : IDisposable
             bool significantAngleDelta =
                 Math.Abs(next.Yaw - prev.Yaw) >= 1.5 ||
                 Math.Abs(next.Pitch - prev.Pitch) >= 1.5;
+            bool statusChanged = !string.Equals(next.StatusText, prev.StatusText, StringComparison.Ordinal) &&
+                                 (next.GuiPanelOpen || !next.SignalActive);
 
             if (next.Enabled != prev.Enabled ||
                 next.SignalActive != prev.SignalActive ||
@@ -328,11 +363,17 @@ public sealed class HeadTrackingService : IDisposable
                 next.GuiPanelOpen != prev.GuiPanelOpen ||
                 Math.Abs(next.TargetOpacityFactor - prev.TargetOpacityFactor) > 0.001 ||
                 next.CollapseSecondaryContext != prev.CollapseSecondaryContext ||
-                significantAngleDelta)
+                significantAngleDelta ||
+                statusChanged)
             {
                 _lastPublishedState = next;
                 shouldPublish = true;
             }
+        }
+
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            try { _signalExpiryTimer.Change(nextExpiryDelayMs, Timeout.Infinite); } catch (ObjectDisposedException) { }
         }
 
         if (shouldPublish)
@@ -353,6 +394,7 @@ public sealed class HeadTrackingService : IDisposable
             return;
 
         _fileWatcher.StateUpdated -= OnShipStateUpdated;
+        try { _signalExpiryTimer.Dispose(); } catch { }
 
         CancellationTokenSource? cts;
         UdpClient? udp;

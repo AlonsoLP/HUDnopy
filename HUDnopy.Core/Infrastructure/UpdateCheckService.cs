@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -151,7 +152,10 @@ public static class UpdateCheckService
                 if (score <= bestScore)
                     continue;
 
-                long size = asset.TryGetProperty("size", out var asp) && asp.TryGetInt64(out long parsedSize) && parsedSize > 0
+                long size = asset.TryGetProperty("size", out var asp) &&
+                            asp.ValueKind == JsonValueKind.Number &&
+                            asp.TryGetInt64(out long parsedSize) &&
+                            parsedSize > 0
                     ? parsedSize
                     : 0;
                 string digest = asset.TryGetProperty("digest", out var adig) && adig.ValueKind == JsonValueKind.String
@@ -217,7 +221,8 @@ public static class UpdateCheckService
             rawFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
             !rawFileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
-            rawFileName = $"HUDnopy-Setup-{release.LatestVersion}.exe";
+            string safeVer = SanitizeFileNameToken(release.LatestVersion);
+            rawFileName = $"HUDnopy-Setup-{safeVer}.exe";
         }
 
         string destFile = Path.GetFullPath(Path.Combine(destDirFull, rawFileName));
@@ -225,7 +230,7 @@ public static class UpdateCheckService
         if (!destFile.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
             return new(false, "", "", 0, "Resolved destination escapes updates directory.");
 
-        string partialFile = destFile + ".partial";
+        string partialFile = $"{destFile}.{Guid.NewGuid():N}.partial";
         TryDeleteFile(partialFile);
 
         using HttpClient http = customHandler is not null
@@ -252,26 +257,33 @@ public static class UpdateCheckService
             await using (var fs = new FileStream(partialFile, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
             using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
-                byte[] buffer = new byte[65536];
-                int read;
-                while ((read = await remoteStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+                try
                 {
-                    totalRead += read;
-                    if (totalRead > MaxInstallerBytes)
-                        throw new InvalidOperationException("Installer download exceeded 250 MB safety cap.");
-
-                    if (magicRead < 2)
+                    int read;
+                    while ((read = await remoteStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
                     {
-                        int take = Math.Min(2 - magicRead, read);
-                        Array.Copy(buffer, 0, magicHeader, magicRead, take);
-                        magicRead += take;
+                        totalRead += read;
+                        if (totalRead > MaxInstallerBytes)
+                            throw new InvalidOperationException("Installer download exceeded 250 MB safety cap.");
+
+                        if (magicRead < 2)
+                        {
+                            int take = Math.Min(2 - magicRead, read);
+                            Array.Copy(buffer, 0, magicHeader, magicRead, take);
+                            magicRead += take;
+                        }
+
+                        sha.AppendData(buffer, 0, read);
+                        await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+
+                        if (expectedTotal > 0)
+                            progress?.Report(Math.Clamp((double)totalRead / expectedTotal, 0.0, 1.0));
                     }
-
-                    sha.AppendData(buffer, 0, read);
-                    await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-
-                    if (expectedTotal > 0)
-                        progress?.Report(Math.Clamp((double)totalRead / expectedTotal, 0.0, 1.0));
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
                 }
 
                 await fs.FlushAsync(ct).ConfigureAwait(false);
@@ -295,19 +307,38 @@ public static class UpdateCheckService
 
             File.Move(partialFile, destFile, overwrite: true);
             progress?.Report(1.0);
-            return new(true, destFile, computedSha, totalRead, $"Verified download ({totalRead:N0} bytes).");
+            return new(true, destFile, computedSha, totalRead, string.Create(CultureInfo.InvariantCulture, $"Verified download ({totalRead:N0} bytes)."));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            TryDeleteFile(partialFile);
             throw;
         }
         catch (Exception ex)
         {
-            TryDeleteFile(partialFile);
             AppDiagnosticsLogger.ExternalFailure("UpdateCheck", "Installer download failed", ex);
             return new(false, "", "", 0, ex.Message);
         }
+        finally
+        {
+            TryDeleteFile(partialFile);
+        }
+    }
+
+    private static string SanitizeFileNameToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "latest";
+        char[] invalid = Path.GetInvalidFileNameChars();
+        var sb = new System.Text.StringBuilder(raw.Length);
+        foreach (char ch in raw.Trim())
+        {
+            if (ch is '/' or '\\' || Array.IndexOf(invalid, ch) >= 0)
+                sb.Append('-');
+            else
+                sb.Append(ch);
+        }
+        string cleaned = sb.ToString().Trim('.', '-');
+        return string.IsNullOrWhiteSpace(cleaned) ? "latest" : cleaned;
     }
 
     /// <summary>

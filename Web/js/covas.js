@@ -15,7 +15,7 @@ export async function refreshWebGalnet() {
   return postWebJson('/api/galnet/refresh', {});
 }
 
-function setWebAiControlsBusy(busy) {
+export function setWebAiControlsBusy(busy) {
   state.webAiBusy = !!busy;
   const sendBtn = document.getElementById('btnWebAiSend');
   const visionBtn = document.getElementById('btnWebAiVision');
@@ -166,15 +166,19 @@ export function refreshWebMicButtonsState() {
   if (disableForNoMic) {
     if (state.webAiHandsFreeActive) {
       state.webAiHandsFreeActive = false;
+      hfConsecutiveErrors = 0;
       if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
-      detachWebAiRecognition();
-      setWebAiVisualizerListening(false);
       if (hfBtn) {
         hfBtn.textContent = '🎙';
         hfBtn.style.background = '';
         hfBtn.style.color = '';
       }
       hooks.onCovasBusyChange?.();
+    }
+    if (state.webAiRecognition) {
+      detachWebAiRecognition();
+      if (micBtn) micBtn.textContent = '🎤';
+      setWebAiVisualizerListening(false);
     }
     if (micBtn) { micBtn.disabled = true; micBtn.title = noMicTip; }
     if (hfBtn) { hfBtn.disabled = true; hfBtn.title = noMicTip; }
@@ -224,11 +228,16 @@ export function initMicrophoneDeviceListener() {
   });
   window.addEventListener('pagehide', () => {
     if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
-    detachWebAiRecognition();
+    if (state.webAiRecognition) {
+      detachWebAiRecognition();
+      const micBtn = document.getElementById('btnWebAiMic');
+      if (micBtn) micBtn.textContent = '🎤';
+      setWebAiVisualizerListening(false);
+    }
   });
 }
 
-export function detachWebAiRecognition() {
+function detachWebAiRecognition() {
   const prev = state.webAiRecognition;
   state.webAiRecognition = null;
   if (!prev) return;
@@ -248,6 +257,7 @@ export function toggleWebAiHandsFree() {
   const micBtn = document.getElementById('btnWebAiMic');
   if (state.webAiHandsFreeActive) {
     state.webAiHandsFreeActive = false;
+    hfConsecutiveErrors = 0;
     if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
     detachWebAiRecognition();
     if (btn) {
@@ -257,7 +267,7 @@ export function toggleWebAiHandsFree() {
       btn.title = state.operationsTranslations?.aiHandsFreeBtn || 'Hands-free';
     }
     hooks.onCovasBusyChange?.();
-    if (typeof setWebAiVisualizerListening === 'function') setWebAiVisualizerListening(false);
+    setWebAiVisualizerListening(false);
     return;
   }
   detachWebAiRecognition();
@@ -270,13 +280,13 @@ export function toggleWebAiHandsFree() {
     btn.title = state.operationsTranslations?.aiHandsFreeListening || 'Listening...';
   }
   hooks.onCovasBusyChange?.();
-  if (typeof setWebAiVisualizerListening === 'function') setWebAiVisualizerListening(true);
+  setWebAiVisualizerListening(true);
   startWebAiHandsFreeLoop();
 }
 
 
 
-export function scheduleWebAiHandsFreeRestart(delayMs) {
+function scheduleWebAiHandsFreeRestart(delayMs) {
   if (!state.webAiHandsFreeActive) return;
   if (state.webAiHandsFreeRestartTimer) clearTimeout(state.webAiHandsFreeRestartTimer);
   state.webAiHandsFreeRestartTimer = setTimeout(() => {
@@ -287,7 +297,7 @@ export function scheduleWebAiHandsFreeRestart(delayMs) {
 
 let hfConsecutiveErrors = 0;
 
-export function startWebAiHandsFreeLoop() {
+function startWebAiHandsFreeLoop() {
   if (!state.webAiHandsFreeActive || state.webAiRecognition || document.hidden) return;
   if (state.webAiHandsFreeRestartTimer) { clearTimeout(state.webAiHandsFreeRestartTimer); state.webAiHandsFreeRestartTimer = null; }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -337,6 +347,13 @@ export function startWebAiHandsFreeLoop() {
     if (state.webAiRecognition !== rec) return;
     state.webAiRecognition = null;
     const errCode = ev && ev.error ? String(ev.error) : '';
+    if (errCode === 'no-speech' || errCode === 'aborted') {
+      if (state.webAiHandsFreeActive && !document.hidden) {
+        hadRecoverableError = true;
+        scheduleWebAiHandsFreeRestart(400);
+      }
+      return;
+    }
     if (errCode === 'not-allowed' || errCode === 'service-not-allowed' || errCode === 'audio-capture' || errCode === 'language-not-supported') {
       hfConsecutiveErrors = 0;
       if (state.webAiHandsFreeActive) toggleWebAiHandsFree();
@@ -365,7 +382,7 @@ export function startWebAiHandsFreeLoop() {
   }
 }
 
-export function setWebAiVisualizerListening(active) {
+function setWebAiVisualizerListening(active) {
   const aiBox = document.getElementById('webAiVisualizer');
   const aiBeacon = document.getElementById('webAiVizBeacon');
   const aiSub = document.getElementById('webAiVizSub');
@@ -509,9 +526,11 @@ export async function applyAllWebCovasProposals() {
   setWebCovasProposalButtonsDisabled(true);
   try {
     const res = await postWebJson('/api/ai/config-proposal/apply-all', {});
-    triggerWebHaptic(res.success ? 'confirm' : 'warn');
-    showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
-    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] }, true);
+    triggerWebHaptic(res?.success ? 'confirm' : 'warn');
+    showToast(res?.success ? `✓ ${res.message || ''}` : `⚠ ${res?.message || 'Error'}`);
+    if (Array.isArray(res?.pendingAiProposals)) {
+      renderWebCovasProposalPopup({ pendingAiProposals: res.pendingAiProposals }, true);
+    }
   } catch (err) {
     showToast(`⚠ ${err}`);
   } finally {
@@ -527,9 +546,11 @@ export async function applyWebCovasProposalPopup() {
   setWebCovasProposalButtonsDisabled(true);
   try {
     const res = await postWebJson('/api/ai/config-proposal/apply', { id });
-    triggerWebHaptic(res.success ? 'confirm' : 'warn');
-    showToast(res.success ? `✓ ${res.message || ''}` : `⚠ ${res.message || 'Error'}`);
-    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] }, true);
+    triggerWebHaptic(res?.success ? 'confirm' : 'warn');
+    showToast(res?.success ? `✓ ${res.message || ''}` : `⚠ ${res?.message || 'Error'}`);
+    if (Array.isArray(res?.pendingAiProposals)) {
+      renderWebCovasProposalPopup({ pendingAiProposals: res.pendingAiProposals }, true);
+    }
   } catch (err) {
     showToast(`⚠ ${err}`);
   } finally {
@@ -549,7 +570,11 @@ export async function dismissWebCovasProposalPopup() {
   setWebCovasProposalButtonsDisabled(true);
   try {
     const res = await postWebJson('/api/ai/config-proposal/dismiss', { id });
-    renderWebCovasProposalPopup({ pendingAiProposals: Array.isArray(res.pendingAiProposals) ? res.pendingAiProposals : [] }, true);
+    if (Array.isArray(res?.pendingAiProposals)) {
+      renderWebCovasProposalPopup({ pendingAiProposals: res.pendingAiProposals }, true);
+    } else if (res && res.success === false && res.message) {
+      showToast(`⚠ ${res.message}`);
+    }
   } catch (err) {
     showToast(`⚠ ${err}`);
   } finally {
