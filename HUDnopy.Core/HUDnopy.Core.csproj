@@ -16,7 +16,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="NAudio" Version="3.3.0" />
-    <PackageReference Include="System.Speech" Version="10.0.15" />
+    <PackageReference Include="System.Speech" Version="10.0.16" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
   </ItemGroup>
 
