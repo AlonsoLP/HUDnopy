@@ -25,6 +25,8 @@ function updateReleaseBadge() {
   if (latestReleaseTag) {
     const tpl = dict.releaseBadge || 'RELEASE {tag} AVAILABLE · WINDOWS x64';
     badge.textContent = tpl.replace('{tag}', latestReleaseTag.toUpperCase());
+  } else {
+    badge.textContent = dict.releaseBadgeFallback || 'WINDOWS x64 · .NET 10 WPF + WEB MFD';
   }
 }
 
@@ -46,6 +48,7 @@ function switchMfd(index, btn, manual) {
     const active = btn ? b === btn : i === mfdCurrentIndex;
     b.classList.toggle('active', active);
     b.setAttribute('aria-selected', active ? 'true' : 'false');
+    b.setAttribute('tabindex', active ? '0' : '-1');
   });
   updateMfdStatusMessage();
   restartMfdProgressBar();
@@ -93,10 +96,23 @@ function scheduleNextMfd() {
     langSel.addEventListener('change', () => setLang(langSel.value));
   }
 
-  document.querySelectorAll('.mfd-tab[data-mfd-index]').forEach(btn => {
+  const mfdTabs = Array.from(document.querySelectorAll('.mfd-tab[data-mfd-index]'));
+  mfdTabs.forEach((btn, idx) => {
+    btn.setAttribute('tabindex', btn.classList.contains('active') ? '0' : '-1');
     btn.addEventListener('click', () => {
-      const idx = Number(btn.getAttribute('data-mfd-index'));
-      if (Number.isInteger(idx)) switchMfd(idx, btn, true);
+      const targetIdx = Number(btn.getAttribute('data-mfd-index'));
+      if (Number.isInteger(targetIdx)) switchMfd(targetIdx, btn, true);
+    });
+    btn.addEventListener('keydown', e => {
+      let nextIdx = idx;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % mfdTabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + mfdTabs.length) % mfdTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = mfdTabs.length - 1;
+      else return;
+      e.preventDefault();
+      switchMfd(nextIdx, mfdTabs[nextIdx], true);
+      mfdTabs[nextIdx].focus();
     });
   });
 })();
@@ -196,21 +212,23 @@ function setLang(lang, persist = true) {
   setLang(lang, false);
 })();
 
-// Dynamic GitHub Release Link Resolver
-fetch('https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest')
-  .then(r => r.ok ? r.json() : null)
-  .then(rel => {
-    if (!rel || typeof rel.tag_name !== 'string' || !/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rel.tag_name)) return;
+// Dynamic GitHub Release Link Resolver (sessionStorage cached 15 min + 5 s timeout)
+(function initReleaseResolver() {
+  const RELEASE_CACHE_KEY = 'hudnopy_latest_release_v1';
+  const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
+  const allowedPrefix = 'https://github.com/AlonsoLP/HUDnopy/releases/download/';
+
+  function applyReleaseData(rel) {
+    if (!rel || typeof rel.tag_name !== 'string' || !/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rel.tag_name)) return false;
     latestReleaseTag = rel.tag_name;
     updateReleaseBadge();
-    const allowedPrefix = 'https://github.com/AlonsoLP/HUDnopy/releases/download/';
     const btnBottom = document.getElementById('btnDownloadBottom');
     if (btnBottom && typeof rel.html_url === 'string' && rel.html_url.startsWith('https://github.com/AlonsoLP/HUDnopy/releases/')) {
       btnBottom.href = rel.html_url;
     }
     if (Array.isArray(rel.assets)) {
-      const exe = rel.assets.find(a => a.name && a.name.endsWith('-Setup.exe'));
-      const zip = rel.assets.find(a => a.name && a.name.endsWith('-portable.zip'));
+      const exe = rel.assets.find(a => a && a.name && a.name.endsWith('-Setup.exe'));
+      const zip = rel.assets.find(a => a && a.name && a.name.endsWith('-portable.zip'));
       const btnSetup = document.getElementById('btnDownloadSetup');
       const btnZip = document.getElementById('btnDownloadZip');
       if (btnSetup && exe && typeof exe.browser_download_url === 'string' && exe.browser_download_url.startsWith(allowedPrefix)) {
@@ -220,8 +238,31 @@ fetch('https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest')
         btnZip.href = zip.browser_download_url;
       }
     }
-  })
-  .catch(() => {});
+    return true;
+  }
+
+  try {
+    const raw = sessionStorage.getItem(RELEASE_CACHE_KEY);
+    if (raw) {
+      const cached = JSON.parse(raw);
+      if (cached && typeof cached.ts === 'number' && (Date.now() - cached.ts) < RELEASE_CACHE_TTL_MS && applyReleaseData(cached.rel)) {
+        return;
+      }
+    }
+  } catch (_) {}
+
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timerId = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+  fetch('https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest', ctrl ? { signal: ctrl.signal } : undefined)
+    .then(r => r.ok ? r.json() : null)
+    .then(rel => {
+      if (applyReleaseData(rel)) {
+        try { sessionStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ ts: Date.now(), rel })); } catch (_) {}
+      }
+    })
+    .catch(() => {})
+    .finally(() => { if (timerId !== null) clearTimeout(timerId); });
+})();
 
 // Lightweight Cockpit Starfield Canvas
 (function initStarfield() {
@@ -230,16 +271,18 @@ fetch('https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest')
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let cssW = window.innerWidth;
+  let cssH = window.innerHeight;
   let stars = [];
   let rafId = null;
+  let resizeTimerId = null;
 
   function renderFrame(step) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, cssW, cssH);
     for (const st of stars) {
       if (step) {
         st.y -= st.s;
-        if (st.y < 0) st.y = canvas.height;
+        if (st.y < 0) st.y = cssH;
       }
       ctx.fillStyle = `rgba(242, 245, 250, ${st.a})`;
       ctx.beginPath();
@@ -249,11 +292,15 @@ fetch('https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest')
   }
 
   function resize() {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    cssW = Math.max(1, window.innerWidth);
+    cssH = Math.max(1, window.innerHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     stars = Array.from({ length: 90 }, () => ({
-      x: Math.random() * canvas.width,
-      y: Math.random() * canvas.height,
+      x: Math.random() * cssW,
+      y: Math.random() * cssH,
       r: Math.random() * 1.4 + 0.3,
       a: Math.random() * 0.7 + 0.2,
       s: Math.random() * 0.25 + 0.05
@@ -261,10 +308,16 @@ fetch('https://api.github.com/repos/AlonsoLP/HUDnopy/releases/latest')
     renderFrame(false);
   }
 
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => {
+    if (resizeTimerId !== null) clearTimeout(resizeTimerId);
+    resizeTimerId = setTimeout(() => {
+      resizeTimerId = null;
+      resize();
+    }, 120);
+  });
   resize();
 
-  if (reducedMotion) return;
+  if (prefersReducedMotion) return;
 
   function draw() {
     if (document.hidden) {

@@ -11,15 +11,16 @@ HUDnopy runs a unified **NAudio 3.3 WASAPI** shared-mode audio pipeline (`AudioP
 | **Master** | `0–100%` + Mute | Scales **COVAS Voice**, **Alerts/SFX**, and **Cockpit Radio** simultaneously; setting any channel to `0%` auto-locks it muted cleanly |
 | **COVAS Voice** | `0–100%` + Mute | Dedicated **WASAPI output device** + **Voice DSP** (`Natural` direct, `Ship COVAS` cockpit bandpass + soft saturation + subtle echo, `EVA Helmet` tight radio bandpass) + toggleable **Roger Beep** |
 | **Alerts / SFX** | `0–100%` + Mute | Dedicated **WASAPI output device** + toggleable **Control Deck Click SFX** (`PlayDeckClickSfx`) + **8 custom audio extensions** (`.wav`, `.mp3`, `.aif`, `.aiff`, `.m4a`, `.aac`, `.wma`, `.flac`) |
-| **Cockpit Radio** | `0–100%` + Mute | Synchronized bidirectionally between Desktop **Settings → Voice & Audio**, **Activity → Cockpit Radio**, and Web HUD **Activity → Audio Mixer** |
+| **Cockpit Radio** | `0–100%` + Mute | Dedicated **WASAPI output device** (`AudioRadioOutputDeviceId`) + synchronized bidirectionally between Desktop **Settings → Voice & Audio**, **Activity → Cockpit Radio**, and Web HUD **Activity → Audio Mixer** |
 
-- **Thread-Safe NAudio Hardware Lifecycle:** Output devices (`MMDevice` COM handles) are disposed immediately after opening `WasapiOut`, playback gates protect `Init`/`Play` cancellation cleanly, and `float.IsFinite` checks guard both Voice and Radio DSP `BiQuadFilter` chains against `NaN` spikes.
+- **Thread-Safe NAudio Hardware Lifecycle & Seqlock Spectrum:** Output devices (`MMDevice` COM handles) are disposed immediately after opening `WasapiOut`, strict per-role device routing respects selected **Voice/Alerts**, **Radio**, and **Haptics** devices cleanly, `VoiceDspSampleProvider` and `RadioDspSampleProvider` publish lock-free **seqlock spectrum snapshots** with IIR denormal flushing (`float.IsFinite`), and opt-in **Subspace Comms DSP (`AiChatterUseCommsDsp`)** routes COVAS event chatter and authority/scan text (`ReceiveText`).
 
 ---
 
 ## Subspace Cockpit Radio (**Activity → Cockpit Radio**)
 
-### 21 Built-In Curated Stations (`101.4 – 169.4 MHz`)
+### 21 Built-In Curated Stations (`101.4 – 169.4 MHz`) + GalNet Voice Player
+Streaming radio uses hardened URL validation (`MapToIPv4()`, IPv6 ULA blocking, DNS `ConnectCallback` check) and pooled `ArrayPool<byte>` ICY buffers, alongside the sequential **GalNet Voice Player** (`GalnetVoiceReaderService`: *Play / Pause / Next / Previous / Stop*):
 
 | Freq (MHz) | Station ID | Name & Genre | Default Preset |
 | --- | --- | --- | :---: |
@@ -60,3 +61,25 @@ Every mode clamps `BiQuadFilter` cutoffs strictly below `0.45 × sampleRate` (pr
 - **Sleep Timer:** Desktop (`CmbRadioSleepTimer`) & Web (`#webRadioSleepTimer`) dropdowns offer **`Off`, `15 min`, `30 min`, `60 min`** (API accepts `0–240 min`); timer state persists cleanly across station switches.
 - **Control Deck Integration (`5` Virtual Actions):** Bind **`RadioPlayStop`**, **`RadioNextStation`**, **`RadioPrevStation`**, **`RadioVolumeUp`**, or **`RadioVolumeDown`** directly onto any Control Deck tab.
 - **Web HUD Browser Audio Mirror (`#webLocalRadioAudio`):** Streams active **HTTPS** stations directly on your tablet/phone (`CSP media-src 'self' https:;`) honoring `radioMuted`/`masterMuted` and `0%`, and pausing/clearing `src` cleanly whenever stopped or tuned to non-HTTPS streams.
+
+---
+
+## Bass Shaker Haptics & Cockpit Acoustic Soundboard
+
+### Bass Shaker Haptics (`HapticTelemetryService`)
+Opt-in sub-bass NAudio 3.3 PCM16 WAV synthesizer (**`22–58 Hz`** at `44.1 kHz`, capped at `2` concurrent pulses, configurable `HapticOutputDeviceId` & `HapticGainPercent` `0–100%`, default `75%`) built for ButtKicker / tactile transducers:
+- **5 Distinct Waveform Profiles:**
+  - `Impact` (`34 → 22 Hz`, `180 ms`): hull hits, shield collapse (`ShieldsUp == false` debounced), `UnderAttack` / `HullDamage`.
+  - `FsdJump` (`26 → 48 → 22 Hz`, `520 ms`): `StartJump` / `FSDJump` hyperspace ignition & exit surge.
+  - `Touchdown` (`28 → 24 Hz`, `160 ms`): planetary landing & station docking clamps.
+  - `HeatPulse` (`52 Hz`, `260 ms`): sustained `HeatDamage` warning thump.
+  - `Mechanical`: tactile gear, cargo scoop, and hardpoints deployment feedback.
+- **Zero-Idle Overhead & Offline Testing:** Performs zero audio I/O or cooldown stamping while `EnableHaptics` is disabled, caches unity-gain PCM waves, and supports instant per-pulse auditioning in **Settings → Audio & Voice**.
+
+### Cockpit Acoustic Soundboard (`TelemetrySoundboardService`)
+Opt-in discrete non-verbal acoustic telemetry cues (`EnableCockpitSoundboard`, `CockpitSoundboardGainPercent` `0–100%`, Web HUD `/api/audio/soundboard/*`) with cue prioritization, initial baseline suppression, and automatic suppression during Flight Recorder replay (`IsReplay`):
+1. `fuel_scoop_full` — Main tank reaches `100%` while scooping
+2. `hull_critical_30` — Hull drops to `<= 30%`
+3. `high_value_scan` — Valuable FSS `Scan` or Odyssey `ScanOrganic` bio sample
+4. `fsd_ready` — Frame Shift Drive finishes cooldown cleanly
+5. `docking_granted` — Station assigns a landing pad (`DockingGranted`)

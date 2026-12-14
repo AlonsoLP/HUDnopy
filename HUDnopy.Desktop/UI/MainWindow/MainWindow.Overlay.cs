@@ -81,6 +81,20 @@ public partial class MainWindow
         if (_overlayWindow is null || _isExplicitExit || Dispatcher.HasShutdownStarted)
             return;
         _overlayWindow.SetClickThrough(!_overlayWindow.IsClickThrough);
+        if (_settingsView is { } sv)
+        {
+            bool prev = _suppressEvents;
+            _suppressEvents = true;
+            try
+            {
+                if (sv.ChkOverlayClickThrough is not null)
+                    sv.ChkOverlayClickThrough.IsChecked = _overlayWindow.IsClickThrough;
+            }
+            finally
+            {
+                _suppressEvents = prev;
+            }
+        }
         TrySaveConfig("Overlay Hotkey Toggle");
         var st = SettingsTranslations.ForLanguage(_uiLanguage);
         SetStatusBarMessage(_overlayWindow.IsClickThrough
@@ -123,8 +137,9 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null) return;
         _configService.Current.OverlayOpacity = opPct / 100.0;
         _configService.Current.OverlayFontScalePercent = scalePct;
-        TrySaveConfig("Overlay Visual Scale");
-        RefreshOverlayFromSettings();
+        ScheduleDebouncedConfigSave("Overlay Visual Scale");
+        if (_overlayWindow is not null && !_isExplicitExit && !Dispatcher.HasShutdownStarted)
+            _overlayWindow.ApplyVisualPreferences();
     }
 
     internal void BtnToggleOverlayFromSettings_Click(object sender, RoutedEventArgs e) =>

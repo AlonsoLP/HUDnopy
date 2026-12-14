@@ -126,14 +126,30 @@ public sealed class AlertSoundService : IDisposable
                 errors.Add($"{directory}: {ex.Message}");
             }
         }
-        var options = _library.Profiles
-            .OrderBy(profile => profile.Id == "Auto" ? 0 : 1)
-            .ThenBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(profile => new AlertSoundProfileOption(profile.Id, profile.Name))
-            .Concat(files.OrderBy(pair => pair.Value, StringComparer.CurrentCultureIgnoreCase)
-                .Select(pair => new AlertSoundProfileOption(pair.Key, $"{Path.GetFileName(pair.Value)} — {Path.GetDirectoryName(pair.Value)}")))
-            .ToArray();
+        var options = BuildLocalizedProfileOptions(_configService.Current.InterfaceLanguage, files);
         _soundCatalog = new SoundCatalog(options, files, errors);
+    }
+
+    /// <summary>
+    /// Returns built-in and custom alert sound profiles formatted and sorted for the requested UI language.
+    /// </summary>
+    public IReadOnlyList<AlertSoundProfileOption> GetProfilesForLanguage(string? language) =>
+        BuildLocalizedProfileOptions(language, _soundCatalog.Files);
+
+    private AlertSoundProfileOption[] BuildLocalizedProfileOptions(string? language, IReadOnlyDictionary<string, string> files)
+    {
+        string resolved = LanguageCatalog.ResolveOrDefault(language);
+        var comparer = StringComparer.Create(LanguageCatalog.GetCulture(resolved), ignoreCase: true);
+        return _library.Profiles
+            .Select(profile => new AlertSoundProfileOption(
+                profile.Id,
+                SoundProfileTranslations.Name(profile.Id, profile.Name, resolved)))
+            .OrderBy(option => string.Equals(option.Id, "Auto", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(option => option.Name, comparer)
+            .Concat(files
+                .Select(pair => new AlertSoundProfileOption(pair.Key, $"{Path.GetFileName(pair.Value)} — {Path.GetDirectoryName(pair.Value)}"))
+                .OrderBy(option => option.Name, comparer))
+            .ToArray();
     }
 
     public void PlayPreview(string alertId, string profileId) =>
@@ -154,10 +170,16 @@ public sealed class AlertSoundService : IDisposable
         if (volume <= 0.001)
             return;
 
-        string key = $"tone:{Math.Round(safeFreq):0}:{safeDuration}";
+        double quantizedFreq = Math.Round(safeFreq / 5.0) * 5.0;
+        string key = $"tone:{quantizedFreq:0}:{safeDuration}";
         StartBackgroundPlayback($"Instrument {Math.Round(safeFreq):0}Hz", volume, () =>
         {
-            byte[] wav = _synthesizedWaveCache.GetOrAdd(key, _ => SynthesizeInstrumentToneBytes(safeFreq, safeDuration));
+            if (!_synthesizedWaveCache.TryGetValue(key, out byte[]? wav))
+            {
+                wav = SynthesizeInstrumentToneBytes(quantizedFreq, safeDuration);
+                if (_synthesizedWaveCache.Count < 128)
+                    _synthesizedWaveCache.TryAdd(key, wav);
+            }
             var ms = new MemoryStream(wav, writable: false);
             return (ms, new WaveFileReader(ms));
         });

@@ -4,7 +4,7 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: Regression tests for opt-in community integrations (EDDN, EDSM, Inara, Spansh, BGS, Ardent, Canonn, Discord, Galpedia).
+// Description: Regression tests for opt-in community integrations (EDDN, EDSM, Inara, Spansh,
 //              BGS, Ardent, EDAstro/Canonn, Discord, Galpedia, GalNet, UpdateCheck) and Block E.
 // -----------------------------------------------------------------------------
 
@@ -227,8 +227,6 @@ internal static partial class Program
                     Content = new StringContent("""{"header":{"eventStatus":200},"events":[{"eventStatus":200,"eventData":{"commanderName":"TestCmdr"}}]}""", Encoding.UTF8, "application/json")
                 };
             }
-            if (url.Contains("edsm.net/api-logs-v1/get-position", StringComparison.OrdinalIgnoreCase))
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"msgnum":100,"msg":"OK","system":"Sol"}""", Encoding.UTF8, "application/json") };
 
             // 3. Ardent Insight 404 on stripped name -> 200 on raw fallback
             if (url.Contains("ardent-insight.com", StringComparison.OrdinalIgnoreCase))
@@ -341,7 +339,8 @@ internal static partial class Program
             using var getResp = await retryClient.GetAsync("https://transient-get.test/ping");
             Assert(getResp.StatusCode == HttpStatusCode.OK && transientGetAttempts == 2,
                 $"Expected GET to recover from transient 503 on attempt 2, got {getResp.StatusCode} ({transientGetAttempts} attempts).");
-            using var postResp = await retryClient.PostAsync("https://non-idempotent-post.test/upload", new StringContent("{}"));
+            using var emptyPostBody = new StringContent("{}");
+            using var postResp = await retryClient.PostAsync("https://non-idempotent-post.test/upload", emptyPostBody);
             Assert(postResp.StatusCode == HttpStatusCode.ServiceUnavailable && post503Attempts == 1,
                 $"Expected POST not to retry on 503 (1 attempt), got {post503Attempts} attempts.");
         }
@@ -635,17 +634,25 @@ internal static partial class Program
             {
                 Carrier = new CarrierState { Id = 0, Name = "HMS Vanguard", Callsign = "X1Y-2Z3", Fuel = 820, Balance = 1200000000, Capacity = 25000 }
             };
-            using (var sqDoc = JsonDocument.Parse("""{"timestamp":"2026-11-28T16:00:00Z","event":"CarrierLocation","CarrierType":"SquadronCarrier","CarrierID":999999999,"StarSystem":"Colonia"}"""))
+            CarrierJournal.Reset();
+            try
             {
-                CarrierJournal.Apply(carrierTestState, "CarrierLocation", sqDoc.RootElement);
-                Assert(carrierTestState.Carrier?.Name == "HMS Vanguard" && carrierTestState.Carrier?.Fuel == 820,
-                    "SquadronCarrier CarrierLocation must never overwrite personal Fleet Carrier data");
+                using (var sqDoc = JsonDocument.Parse("""{"timestamp":"2026-11-28T16:00:00Z","event":"CarrierLocation","CarrierType":"SquadronCarrier","CarrierID":999999999,"StarSystem":"Colonia"}"""))
+                {
+                    CarrierJournal.Apply(carrierTestState, "CarrierLocation", sqDoc.RootElement);
+                    Assert(carrierTestState.Carrier?.Name == "HMS Vanguard" && carrierTestState.Carrier?.Fuel == 820,
+                        "SquadronCarrier CarrierLocation must never overwrite personal Fleet Carrier data");
+                }
+                using (var fcDoc = JsonDocument.Parse("""{"timestamp":"2026-11-28T16:01:00Z","event":"CarrierLocation","CarrierType":"FleetCarrier","CarrierID":3705123456,"StarSystem":"Sol"}"""))
+                {
+                    CarrierJournal.Apply(carrierTestState, "CarrierLocation", fcDoc.RootElement);
+                    Assert(carrierTestState.Carrier?.Id == 3705123456 && carrierTestState.Carrier?.Name == "HMS Vanguard" && carrierTestState.Carrier?.Fuel == 820 && carrierTestState.Carrier?.System == "Sol",
+                        "FleetCarrier CarrierLocation must backfill CarrierID and StarSystem without wiping cAPI fields");
+                }
             }
-            using (var fcDoc = JsonDocument.Parse("""{"timestamp":"2026-11-28T16:01:00Z","event":"CarrierLocation","CarrierType":"FleetCarrier","CarrierID":3705123456,"StarSystem":"Sol"}"""))
+            finally
             {
-                CarrierJournal.Apply(carrierTestState, "CarrierLocation", fcDoc.RootElement);
-                Assert(carrierTestState.Carrier?.Id == 3705123456 && carrierTestState.Carrier?.Name == "HMS Vanguard" && carrierTestState.Carrier?.Fuel == 820 && carrierTestState.Carrier?.System == "Sol",
-                    "FleetCarrier CarrierLocation must backfill CarrierID and StarSystem without wiping cAPI fields");
+                CarrierJournal.Reset();
             }
         }
     }
@@ -660,7 +667,6 @@ internal static partial class Program
         Assert(GalpediaService.ExtractSubjectName("Jameson Memorial") == "Jameson Memorial", "Curated lore title should stay intact.");
 
         using var tempScope = new TempTestDir("galpedia");
-        string tempDir = tempScope.Path;
         string tmpCache = tempScope.Combine("galpedia_cache.json");
         int httpCalls = 0;
         using var handler = new DelegateHttpMessageHandler((req, _) =>
@@ -826,7 +832,7 @@ internal static partial class Program
                 Assert(!shortRes.Found, "Short-token Galpedia subject must not vacuously match unrelated Wikipedia titles.");
             }
 
-            // 4. EdastroCanonnService: skip missing/non-finite DSSA coords + NaN SortByDistance resilience
+            // 4. EdastroCanonnService: skip missing/non-finite DSSA coords + NaN SortByDistance resilience + edsmPOI.csv parsing
             string dssaJson = """[{"callsign":"NO-COORDS","name":"Missing","system":"S1"},{"callsign":"NAN-01","name":"Bad","system":"S2","x":"NaN","y":1,"z":2},{"callsign":"OK-01","name":"Good","system":"Sol","x":3,"y":4,"z":0}]""";
             var parsedDssa = EdastroCanonnService.ParseDssaJson(dssaJson);
             Assert(parsedDssa.Count == 1 && parsedDssa[0].Callsign == "OK-01",
@@ -835,6 +841,52 @@ internal static partial class Program
                 new[] { new DssaCarrierItem("BAD", "B", "S", "R", "Op", 0, double.NaN, 0, 0), parsedDssa[0] }, 0, 0, 0, 10);
             Assert(sortedNaN.Count == 1 && sortedNaN[0].Callsign == "OK-01" && sortedNaN[0].DistanceLy == 5.0,
                 "SortByDistance must filter non-finite carrier coordinates cleanly.");
+
+            string samplePoiCsv = string.Join("\n",
+                "POI Type,ID,Name,X,Y,Z,Reference System,Notes",
+                "nebula,POI1,\"Orion Nebula\",0,0,1000,PMD2009 48,\"Regular POI\"",
+                "DSSAcarrier,DSSA1,\"DSSA Sleeper Service [TFF-34Z] #01.01.001 (Galactic Centre)\",3,4,0,Oorb Broae DF-A e6,\"Repair, UC\"",
+                "DSSAundeploy,DSSA7,\"NECFC Muninn [H2X-6XV] #04.02.001 (Odin's Hold)\",-10,0,0,Scaulou SZ-M d8-911,\"Refuel, Repair\"",
+                "DSSAtmp,DSSA9,\"Temp Carrier [TMP-01A] (Perseus Arm)\",100,0,0,Pha Flaae ZA-L d9-10,\"Temporary\"",
+                "DSSAunknown,DSSA99,\"Unknown [UNK-00A] (The Void)\",0,0,0,Unknown Sys,\"Skip\"",
+                "DSSAcarrier,DSSA100,\"Bad Coords [BAD-01A] (The Abyss)\",NaN,0,0,Cho Thua NL-C b40-0,\"Skip\"");
+            var csvParsed = EdastroCanonnService.ParseDssaPoiCsv(samplePoiCsv);
+            Assert(csvParsed.Count == 3 &&
+                   csvParsed[0].Callsign == "TFF-34Z" &&
+                   csvParsed[0].Name == "DSSA Sleeper Service" &&
+                   csvParsed[0].Region == "Galactic Centre" &&
+                   csvParsed[0].Status == "Operational" &&
+                   csvParsed[0].SystemName == "Oorb Broae DF-A e6" &&
+                   csvParsed[1].Status == "Undeployed" &&
+                   csvParsed[2].Status == "Temporary",
+                $"ParseDssaPoiCsv parsed unexpected carriers: count={csvParsed.Count}.");
+
+            var dssaCfg = CreateIsolatedConfig(tempDir, "cfg_dssa_csv.json");
+            dssaCfg.Current.EnableEdastroDssa = true;
+            var dssaBindings = new BindingsService(dssaCfg);
+            using var dssaInput = new InputSimulatorService(dssaBindings, dssaCfg);
+            var dssaHub = new GameEventHub();
+            using var dssaWatcher = new EliteFileWatcherService(dssaCfg, dssaInput, dssaHub, autoStart: false);
+            string? requestedUri = null;
+            using (var dssaHttp = new MockHttpScope(req =>
+            {
+                requestedUri = req.RequestUri?.AbsoluteUri;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(samplePoiCsv, Encoding.UTF8, "text/csv")
+                };
+            }))
+            using (var dssaSvc = new EdastroCanonnService(dssaCfg, dssaWatcher, dssaHub))
+            {
+                var (dssaOk, carriers, dssaMsg) = await dssaSvc.GetNearestDssaCarriersAsync([0, 0, 0], limit: 5);
+                Assert(dssaOk &&
+                       string.Equals(requestedUri, "https://edastro.com/mapcharts/files/edsmPOI.csv", StringComparison.Ordinal) &&
+                       carriers.Count == 3 &&
+                       carriers[0].Callsign == "TFF-34Z" &&
+                       carriers[0].DistanceLy == 5.0 &&
+                       dssaMsg.StartsWith("DSSA:", StringComparison.Ordinal),
+                    $"Expected edsmPOI.csv DSSA lookup success, got ok={dssaOk}, uri={requestedUri}, msg={dssaMsg}.");
+            }
 
             // 5. ArdentMarketService: path traversal guard + malformed JSON does not overwrite offers + non-finite distance guard
             Assert(!ArdentMarketService.TryParseOffers("Platinum", "sell", "NOT JSON", out _),
@@ -879,7 +931,7 @@ internal static partial class Program
 
                 cfg.Current.EnableEliteBgsWatchlist = true;
                 cfg.Current.EliteBgsWatchedFactions = "Sirius Corp";
-                using (var bgs = new EliteBgsWatchlistService(cfg, watcher))
+                using (var bgs = new EliteBgsWatchlistService(cfg, watcher, historyFilePath: Path.Combine(tempDir, "bgs-retry.json")))
                 {
                     bgs.ConflictDetected += _ => Interlocked.Increment(ref bgsConflictEvents);
                     var (ok1, items1, _) = await bgs.RefreshAsync();
@@ -1147,7 +1199,9 @@ internal static partial class Program
             var lookupTask = gal.LookupStationAsync("Kepler Orbital", "en-GB");
             await slowHandler.EnteredSend.WaitAsync(TimeSpan.FromSeconds(5));
             gal.Dispose();
-            try { await lookupTask; } catch { }
+            try { await lookupTask; }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             Assert(!gal.IsLoading, "GalpediaService.IsLoading must be false after mid-flight Dispose().");
 
             // 9. EliteBgsWatchlistService: conflict dedup key + token-based state shift detection ("War" after "CivilWar")
@@ -1222,7 +1276,7 @@ internal static partial class Program
             {
                 int projectGetCalls = 0;
                 bool failProjectGet = true;
-                string lastContribUrl = "";
+                var contribUrlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var ravenScope = new MockHttpScope(req =>
                 {
                     string u = req.RequestUri!.AbsoluteUri;
@@ -1230,13 +1284,13 @@ internal static partial class Program
                         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("\"stamp-1\"", Encoding.UTF8, "application/json") };
                     if (u.Contains("/contribute/", StringComparison.Ordinal))
                     {
-                        lastContribUrl = u;
+                        contribUrlTcs.TrySetResult(u);
                         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                     }
                     if (u.Contains("/api/project/", StringComparison.Ordinal))
                     {
                         Interlocked.Increment(ref projectGetCalls);
-                        if (failProjectGet)
+                        if (Volatile.Read(ref failProjectGet))
                             return new HttpResponseMessage(HttpStatusCode.InternalServerError);
                         return new HttpResponseMessage(HttpStatusCode.OK)
                         {
@@ -1258,15 +1312,14 @@ internal static partial class Program
                 using var rcSvc = new RavenColonialService(rcCfg, rcWatcher, rcHub);
 
                 var sync1 = await rcSvc.SyncProjectAsync(force: false);
-                failProjectGet = false;
+                Volatile.Write(ref failProjectGet, false);
                 var sync2 = await rcSvc.SyncProjectAsync(force: false);
                 Assert(!sync1.Success && sync2.Success && Volatile.Read(ref projectGetCalls) == 2,
                     $"Failed Raven project GET must not freeze /last stamp (calls={projectGetCalls}, sync2={sync2.Success}).");
 
                 using var contribDoc2 = JsonDocument.Parse("""{"event":"ColonisationContribution","Contributions":[{"Name":"Steel","Amount":4}]}""");
                 rcHub.Publish(new GameJournalEvent("ColonisationContribution", DateTimeOffset.UtcNow, contribDoc2.RootElement.Clone(), IsHistorical: false));
-                for (int i = 0; i < 40 && string.IsNullOrEmpty(lastContribUrl); i++)
-                    await Task.Delay(15);
+                string lastContribUrl = await contribUrlTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert(lastContribUrl.EndsWith("/contribute/explorertwo", StringComparison.OrdinalIgnoreCase),
                     $"Raven contribution must strip 'CMDR ' prefix cleanly, got '{lastContribUrl}'.");
             }
@@ -1291,20 +1344,21 @@ internal static partial class Program
                 Assert(dumpSvc.SearchFactions("Pilot", 5).Count == 0 && !File.Exists(dumpIndex),
                     "ClearIndex must purge in-memory index and remove cached index file.");
 
-                // Overwrite local index with >128 MiB gzipped whitespace payload to verify decompressed size cap
+                // Overwrite local index with >64 KiB gzipped whitespace payload under test cap override to verify decompressed size cap fast
+                dumpSvc.MaxLocalIndexDecompressedBytesOverride = 64 * 1024;
                 await using (var fs = new FileStream(dumpIndex, FileMode.Create, FileAccess.Write))
                 await using (var gz = new GZipStream(fs, CompressionLevel.Fastest))
                 {
-                    byte[] spaces = new byte[1024 * 1024];
+                    byte[] spaces = new byte[1024];
                     Array.Fill(spaces, (byte)' ');
                     spaces[0] = (byte)'[';
                     await gz.WriteAsync(spaces);
                     spaces[0] = (byte)' ';
-                    for (int m = 0; m < 129; m++)
+                    for (int m = 0; m < 80; m++)
                         await gz.WriteAsync(spaces);
                 }
                 Assert(dumpSvc.SearchFactions("Pilot", 5).Count == 0,
-                    "SpanshFactionsDumpService must reject local index files exceeding the 128 MiB decompressed cap.");
+                    "SpanshFactionsDumpService must reject local index files exceeding the decompressed size cap.");
             }
 
             {
@@ -1340,7 +1394,7 @@ internal static partial class Program
                 var sHub = new GameEventHub();
                 using var sWatcher = new EliteFileWatcherService(sCfg, sInput, sHub, autoStart: false);
 
-                using var spSvc = new SpanshSystemDataService(sCfg, sWatcher);
+                using var spSvc = new SpanshSystemDataService(sCfg, sWatcher, cacheDirectory: Path.Combine(tempDir, "spansh-clear-test"));
                 var spTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 spSvc.StateChanged += st => { if (st.Snapshot is not null) spTcs.TrySetResult(); };
                 sWatcher.ApplyCapiEnrichment(s => { s.CurrentSystem = "Sol"; s.SystemAddress = "10477373803"; });
@@ -1549,7 +1603,6 @@ internal static partial class Program
         int factionsDownloadCalls = 0;
         int factions304Calls = 0;
         bool simulateCrossHostRedirect = false;
-        bool forceEliteBgs503 = true;
 
         static byte[] BuildGzipJsonBytes(string json)
         {
@@ -1638,7 +1691,7 @@ internal static partial class Program
             }
             if (url.StartsWith("https://elitebgs.app/", StringComparison.OrdinalIgnoreCase))
             {
-                return Task.FromResult(new HttpResponseMessage(forceEliteBgs503 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }, instantRetries: true);
@@ -1717,7 +1770,6 @@ internal static partial class Program
                 Assert(!dOk && !dStatus.Enabled && Volatile.Read(ref factionsDownloadCalls) == 0 &&
                        disabledDump.SearchFactions("Sirius").Count == 0,
                     "SpanshFactionsDumpService must make 0 HTTP calls and return empty results when disabled.");
-                disabledDump.Dispose();
             }
 
             cfg.Current.EnableSpanshFactionsDump = true;
@@ -1749,7 +1801,7 @@ internal static partial class Program
 
             cfg.Current.EnableEliteBgsWatchlist = true;
             cfg.Current.EliteBgsWatchedFactions = "Sirius Corporation";
-            using var bgs = new EliteBgsWatchlistService(cfg, watcher, dumpSvc);
+            using var bgs = new EliteBgsWatchlistService(cfg, watcher, dumpSvc, historyFilePath: Path.Combine(tempDir, "bgs-v080-test.json"));
             var (bgsOk, bgsItems, bgsMsg) = await bgs.RefreshAsync();
             Assert(bgsOk && bgsItems.Count == 2 && bgsItems.All(static i => i.DataSource == "Spansh Dump") && bgsMsg.Contains("Spansh", StringComparison.OrdinalIgnoreCase),
                 $"EliteBGS 503 must fall back to Spansh dump items, got ok={bgsOk}, count={bgsItems.Count}, msg='{bgsMsg}'.");
@@ -1757,7 +1809,7 @@ internal static partial class Program
             // 3. Block 3: COVAS Prompt Pruning + Zero-LLM Lead-in Expansion + Compound Rejection + Savings Metrics
             var stub = new StubAiProviderClient { OnText = (_, _, _, _, _) => (true, "LLM fallback reply") };
             using var galnet = new GalnetService();
-            using var galStatus = new GalaxyStatusService();
+            using var galStatus = new GalaxyStatusService(autoStart: false);
             using var comm = new CommunitySyncService(cfg, watcher, hub);
             using var alerts = new AlertService(cfg, watcher, hub);
             using var piper = new PiperTtsService();
@@ -1817,22 +1869,6 @@ internal static partial class Program
 
             dumpSvc.ClearIndex();
             Assert(!dumpSvc.GetStatus().HasIndex, "ClearIndex() must remove factions dump files and reset HasIndex.");
-        }
-    }
-
-    private sealed class FakeScreenshotConverter : IScreenshotImageConverter
-    {
-        public int ConvertCalls { get; private set; }
-        public ScreenshotMetadata? LastMetadata { get; private set; }
-
-        public bool ConvertBmp(string sourceBmpPath, string targetPath, string format, int jpegQuality, ScreenshotMetadata metadata, out string errorMessage)
-        {
-            ConvertCalls++;
-            LastMetadata = metadata;
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            File.WriteAllBytes(targetPath, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-            errorMessage = "";
-            return true;
         }
     }
 
@@ -2059,9 +2095,9 @@ internal static partial class Program
                 $"Unexpected contribution upload URL: {contribUrl}");
 
             // 7. Kestrel /api/surface/tactical-sites & /api/colonisation/raven-sync
-            using var webScope = await TestWebServerScope.StartAsync(cfg, attach: s => s.RavenColonial = raven);
+            using var lease = await SharedRestWebHost.LeaseAsync(s => s.RavenColonial = raven);
 
-            using (var sitesRes = await webScope.Http.GetAsync($"{webScope.BaseUrl}/api/surface/tactical-sites"))
+            using (var sitesRes = await lease.Http.GetAsync($"{lease.BaseUrl}/api/surface/tactical-sites"))
             {
                 string sitesJson = await sitesRes.Content.ReadAsStringAsync();
                 Assert(sitesRes.StatusCode == HttpStatusCode.OK &&
@@ -2070,11 +2106,11 @@ internal static partial class Program
                     $"GET /api/surface/tactical-sites failed: {sitesJson}");
             }
 
-            using (var syncReq = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/colonisation/raven-sync"))
+            using (var syncReq = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/colonisation/raven-sync"))
             {
-                syncReq.Headers.Add("Origin", webScope.BaseUrl);
+                syncReq.Headers.Add("Origin", lease.BaseUrl);
                 syncReq.Content = new StringContent("""{"force":true}""", Encoding.UTF8, "application/json");
-                using var syncRes = await webScope.Http.SendAsync(syncReq);
+                using var syncRes = await lease.Http.SendAsync(syncReq);
                 string syncJson = await syncRes.Content.ReadAsStringAsync();
                 Assert(syncRes.StatusCode == HttpStatusCode.OK &&
                        syncJson.Contains("\"success\":true", StringComparison.Ordinal),

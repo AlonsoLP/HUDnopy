@@ -1,6 +1,6 @@
 # COVAS AI Copilot & Voice Pipeline
 
-HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilotService.cs` + `HUDnopy.Core/Services/AiCopilot/*`) unifies local/cloud LLM streaming with zero-token cockpit analytics, multimodal screen vision, Level 3 safe self-configuration, offline Whisper STT, and a RAM-resident Piper Neural TTS daemon.
+HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilot/AiCopilotService.cs` + `HUDnopy.Core/Services/AiCopilot/*`) unifies local/cloud LLM streaming with zero-token cockpit analytics, multimodal screen vision (including Mission Board & Pioneer/Bartender OCR), Ship COVAS Profiles, Approach Briefings, Level 3 safe self-configuration, offline Whisper STT, and a RAM-resident Piper Neural TTS daemon.
 
 ---
 
@@ -8,39 +8,42 @@ HUDnopy's modular AI Copilot (`HUDnopy.Core/Services/AiCopilotService.cs` + `HUD
 
 ### 3 Supported Providers
 1. **Ollama / LM Studio *(Local, Free, Private)*:** Connects to loopback endpoints (e.g., `http://localhost:11434`), fetches installed models automatically, and supports local vision models (`llava`, `qwen2.5-vl`, `gemma3`).
-2. **Google Gemini *(Default: `gemini-flash-lite-latest`)*:** DPAPI-encrypted API key transmitted strictly via **`x-goog-api-key` HTTP header** (never in query URLs). Supports real-time **SSE streaming**, direct native audio input, Screen Vision, and configurable **Thinking Mode** (`off` / `auto` / `on` — internal `thought:true` parts stripped cleanly).
+2. **Google Gemini *(Default: `gemini-flash-lite-latest`)*:** DPAPI-encrypted API key transmitted strictly via **`x-goog-api-key` HTTP header** (never in query URLs). Supports real-time **SSE streaming** (bounded `4 MB` / `45 s` idle timeout), direct native audio input, Screen Vision, and configurable **Thinking Mode** (`off` / `auto` / `on` mapped to `"no"` / `"auto"` / `"yes"` — `<thinking>` / `thought:true` parts stripped cleanly).
 3. **OpenAI / Groq / OpenRouter:** Supports OpenAI-compatible SSE streaming, model discovery, and Screen Vision (`TryBuildAiEndpointUri` blocks plain non-loopback `http://` URLs whenever an API key is supplied).
 
-### WhatsApp-Style Chat Bubbles & Pinned 18-Band Mic Equalizer
-- **WhatsApp-Style Bubbles (Desktop & Web Parity):** **CMDR** bubbles align right (`#182232`), **COVAS** bubbles align left (`#10151E`) with live token streaming inside the active bubble, read-only `Ctrl+C` selection, **double-click / double-tap anywhere on a bubble to copy**, **150-bubble** UI cap on Desktop / **200-bubble** UI cap on Web HUD, and a clean 4-button toolbar (**`⏹ Stop Voice`**, **`📋 Copy Chat`**, **`📝 Export Chat`**, **`🧹 Clear Chat`**).
+### WhatsApp-Style Chat Bubbles, Token Savings & Pinned 18-Band Mic Equalizer
+- **WhatsApp-Style Bubbles (Desktop & Web Parity):** **CMDR** bubbles align right (`#182232`), **COVAS** bubbles align left (`#10151E`) with live token streaming inside the active bubble (`SentenceStreamSpeaker` + in-flight `[[CALLSIGN:...]]` tag stripping), read-only `Ctrl+C` selection, **double-click / double-tap anywhere on a bubble to copy**, **150-bubble** UI cap on Desktop / **200-bubble** UI cap on Web HUD, and a clean 4-button toolbar (**`⏹ Stop Voice`**, **`📋 Copy Chat`**, **`📝 Export Chat`**, **`🧹 Clear Chat`**).
+- **Prompt Caching & Token Optimization (`AiPromptBuilder`):** Dynamically prunes disabled integration `[[QUERY:...]]` / `[[ACTION:...]]` clauses and omits action/proposal sections on read-only turns while preserving LLM prompt prefix/KV caching, pre-injects ready **Spansh** / **Powerplay** / offline faction summaries, and tracks real-time **`ZeroTokenResponses` vs `LlmTurns`** savings (`TxtAiSavingsBadge` in Desktop, `aiMetrics` + `#webAiSavingsBadge` in Web HUD).
 - **Pinned 18-Band Goertzel Spectrum (`AiAudioVisualizer`):** Pinned above the chat log on Desktop & Web so it stays visible while chatting, animating real-time PCM16 microphone capture during Push-To-Talk / Hands-Free VAD as well as COVAS speech playback.
-- **Screen Vision (`👁`), Commander Memory & Voice Timers:** Analyze a compressed snapshot of *Elite Dangerous*, store up to **20** persistent commander notes (`AiCommanderMemory`), and run spoken timers (`0–180 min`).
+- **Screen Vision (`👁`), Commander Memory & Voice Timers:** Analyze a compressed snapshot of *Elite Dangerous*, store up to **20** persistent commander notes (`AiCommanderMemory`), and run spoken timers (`0–180 min`, firing optional mobile push + alert upon expiry).
+
+### Ship COVAS Profiles, Approach Briefing & Specialized Vision
+- **Ship COVAS Profiles (`ShipCovasProfileResolver`):**
+  - Automatically classifies the active loadout across **5 ship roles** (`combat`, `exploration`, `mining`, `trade`, `carrier`) or applies per-ship custom overrides.
+  - Dynamically overrides COVAS **Personality**, **Verbosity** (tuning LLM `maxTokensOverride` & thinking budget), **Voice DSP** (`natural`, `covas`, `eva`), and **Piper Neural TTS voice** (safely falling back to installed voices if an override is not yet downloaded), showing active profile badges in Desktop (`TxtAiActiveProfileBadge`) and Web (`#webAiProfileBadge`).
+- **Approach Briefing & Low-Fuel / Comms Cues (`AiApproachBriefing`, `AiChatterUseCommsDsp`):**
+  - Opt-in spoken settlement/station briefing on `ApproachSettlement` and `SupercruiseExit` (with 3-minute deduplication), subspace Comms DSP chatter (`ReceiveText` authority & scan narration), and a proactive warning cue when jumping (`StartJump`) to a **non-scoopable star below `30%` fuel**.
+- **Specialized Screen Vision (`SpecializedVisionService`):**
+  - Runs high-legibility stateless capture (`1600 px`, JPEG quality `85`, `maxTokensOverride: 1600`) triggered from UI buttons, REST (`/api/vision/mission-board`, `/api/vision/pioneer`, `/api/vision/pioneer-finds`), or 6-language voice triggers:
+    - **Mission Board Analyzer:** Evaluates visible offers against missing `EngineeringWishlistService` materials, overlapping vs non-overlapping **Massacre Stacks**, and watched **BGS** factions.
+    - **Pioneer Supplies / Bartender OCR:** Detects G2/G3 pre-engineered weapons & suits, persists verified finds atomically to `pioneer-finds.json`, formats *Sharing is Caring* clipboard posts, and supports explicit opt-in Discord sharing.
 
 ---
 
-## Zero-LLM Instant Queries, 47 `[[QUERY]]` & 45 `[[ACTION]]` Handlers
+## Zero-LLM Instant Telemetry, 48 `[[QUERY]]` & 46 `[[ACTION]]` Handlers
 
-### 11 Zero-LLM Instant Telemetry Queries (`0 ms`, 0 Tokens, All 6 Languages)
-Short voice/text commands (`<= 6 words`) answer directly from live `ShipState` with zero LLM call:
-1. **Fuel level** *(fuel / combustible / carburant / treibstoff / топливо / combustivel)*
-2. **Hull & shields** *(hull / casco / coque / hulle / корпус)*
-3. **Assigned landing pad** *(landing pad / plataforma / aire d atterrissage / landeplatz / площадка / onde pouso)*
-4. **Remaining route jumps** *(jumps left / saltos / sauts / sprunge / прыжки / quantos saltos)*
-5. **Credit balance** *(credits / balance / creditos / кредиты)*
-6. **Current system & location** *(where am i / donde estoy / ou suis je / wo bin ich / где я / onde estou)*
-7. **Cargo hold** *(cargo / carga / soute / fracht / груз / porao)*
-8. **Limpets count** *(limpets / drones / drohnen / дроны)*
-9. **Unsold exploration & exobiology value** *(unsold exploration / valor sin vender / donnees non vendues / unverkaufte daten / непроданные данные / dados nao vendidos)*
-10. **Current locked target** *(target / objetivo / cible / ziel / цель / alvo)*
-11. **Next jump star scoopable?** *(next star / siguiente estrella / prochaine etoile / nachster stern / следующая звезда / proxima estrela)*
+### >20 Zero-LLM Instant Telemetry & Command Categories (`0 ms`, 0 Tokens, All 6 Languages)
+Short voice/text commands answer directly from live `ShipState` and local services with zero LLM tokens:
+- **Core Cockpit & Vitals:** Fuel level, hull & shields, assigned landing pad, remaining route jumps, credit balance, current system/location, cargo hold, limpets count, unsold exploration/exobiology value, locked target, next jump star scoopability, UTC time, active commander FID, and Mission Board / Pioneer vision voice triggers (`SpecializedVisionService`).
+- **Tactical, Exploration & Economy Commands:** Pre-flight checklists, surface navigation coordinates, Persistent Route Feeder (`next jump`), Carrier upkeep & arbitrage, Anti-Xeno posture, smuggling/rare goods tracking, Voice-to-Pin Field Notes (`save note: ...`), GalNet Voice Player (`read galnet`, `next galnet`), Material Farming Cheatsheet (`how to farm ...`), and offline Spansh Faction lookup.
 
-### 47 Read-Only `[[QUERY:...]]` Analytics (Up to 3 Per Turn)
-- **30 Local/Telemetry Queries:** `MATERIAL`, `EXPLORATION`, `MISSIONS`, `REPORT`, `PROFILE`, `FLEET`, `CARGO_PROFIT`, `WISHLIST`, `SURFACE`, `PASSENGERS`, `SERVER`, `ALERTS`, `LANDING_PAD`, `FUEL_EMERGENCY`, `EXPEDITION`, `WEB_HUD`, `SPANSH_SYSTEM`, `LOGBOOK`, `CAPI_JOURNAL`, `STATION`, `SYNTHESIS`, `ODYSSEY_GEAR`, `EXOBIO_VALUE`, `RECENT_EVENTS`, `GALPEDIA`, `LOADOUT`, `TARGET`, `SERVICES_HEALTH`, `RADIO`, `BOOKMARKS`.
+### 48 Read-Only `[[QUERY:...]]` Analytics (Up to 3 Per Turn)
+- **Local & Cached System/Faction Queries:** `MATERIAL`, `EXPLORATION`, `MISSIONS`, `REPORT`, `PROFILE`, `FLEET`, `CARGO_PROFIT`, `WISHLIST`, `SURFACE`, `PASSENGERS`, `SERVER`, `ALERTS`, `LANDING_PAD`, `FUEL_EMERGENCY`, `EXPEDITION`, `WEB_HUD`, `SPANSH_SYSTEM`, `LOGBOOK`, `CAPI_JOURNAL`, `STATION`, `SYNTHESIS`, `ODYSSEY_GEAR`, `EXOBIO_VALUE`, `RECENT_EVENTS`, `GALPEDIA`, `LOADOUT`, `TARGET`, `SERVICES_HEALTH`, `RADIO`, `BOOKMARKS`, `FACTION` (queries Spansh offline factions dump + EliteBGS fallback).
 - **17 Remote Cached Queries *(60-second TTL)*:** `SYSTEM`, `EDSM_TRAFFIC`, `EDSM_DISTANCE`, `EDSM_DISCOVERY`, `EDSM_STATIONS`, `EDSM_NEARBY`, `SPANSH`, `SPANSH_BODIES`, `SPANSH_CARRIERS`, `SPANSH_TRADE`, `SPANSH_MINING`, `ARDENT`, `CARGO_BEST_SELL`, `DSSA`, `BGS`, `INARA`, `COMMUNITY_GOALS`.
 
-### 45 Embedded `[[ACTION:...]]` Handlers (Up to 8 Per Reply)
+### 46 Embedded `[[ACTION:...]]` Handlers (Up to 8 Per Reply)
 - **Flight, Navigation & Deck:** `BIND`, `HUD_MODE`, `PIP_PRESET` (`combat`, `tank`, `escape`, `explore`, `mining`, `balanced`), `SURFACE_TARGET`, `BOOKMARK`, `NAV_BOOKMARK`, `COPY`, `UI`, `DELAY` (`100–5000 ms`), `ALERTS_CLEAR`, `RESET_SESSION` (`combat`|`mining`), `MINING_FILTER`.
-- **Spansh, Exports & Comms:** `SPANSH`, `SPANSH_ROUTE`, `SPANSH_ITEM`, `SPANSH_TRADE`, `SPANSH_MINING`, `COLONISATION_SUPPLIER`, `EXPORT_SHIP` (`edsy`|`coriolis`), `TRITIUM_CALC` (`0–100,000 LY`), `GALNET_READ`, `WISHLIST_ADD`, `WISHLIST_CLEAR`, `REMEMBER`, `FORGET`, `TIMER` (`0–180 min`), `NOTE`, `INARA_OPEN`.
+- **Spansh, Logbook, Exports & Comms:** `SPANSH`, `SPANSH_ROUTE`, `SPANSH_ITEM`, `SPANSH_TRADE`, `SPANSH_MINING`, `COLONISATION_SUPPLIER`, `EXPORT_SHIP` (`edsy`|`coriolis`), `TRITIUM_CALC` (`0–100,000 LY`), `GALNET_READ`, `LOGBOOK_GENERATE`, `WISHLIST_ADD`, `WISHLIST_CLEAR`, `REMEMBER`, `FORGET`, `TIMER` (`0–180 min`), `NOTE`, `INARA_OPEN`.
 - **Discord & Community Sync:** `DISCORD`, `DISCORD_SUMMARY` (`session`|`ship`), `DISCORD_EXPEDITION`, `DISCORD_SCREENSHOT`, `DISCORD_CARRIER`, `DISCORD_BUILD`, `CAPI_SYNC`, `CAPI_JOURNAL`, `BGS_REFRESH`, `DSSA_FIND`, `ARDENT_SEARCH`, `GALAXY_REFRESH`.
 - **Config-Proposal Routed & Radio:** `RADIO` (`play` / `stop` / station / `volume:0..100` → Level 3), `VOICE_RATE` (→ Level 3), `BGS_WATCH_ADD` / `BGS_WATCH_REMOVE` (→ Level 3), `TOGGLE_INTEGRATION` (→ Level 3).
 
@@ -78,8 +81,8 @@ Runs `whisper-server.exe` on loopback HTTP (`~120–250 ms`, Elite vocabulary `-
 - **`tiny`** (`ggml-tiny.bin`, **~75 MB**) — Fastest inference, multilingual
 - **`base`** (`ggml-base.bin`, **~142 MB**) — Balanced accuracy, multilingual
 
-### Warm Piper Neural TTS Daemon (`PiperTtsService.Catalog` — 11 Voices Across 6 Languages)
-Kept warm in RAM with parallel next-sentence pre-synthesis (`~100–150 ms`; engine ~20 MB, ~60 MB per voice; ★ = included in the **6-Language Pack** download):
+### Warm Piper Neural TTS Daemon (`PiperTtsService.Catalog` — 14 Voices Across 6 Languages)
+Kept warm in RAM with parallel next-sentence pre-synthesis (`~100–150 ms`; engine ~20 MB, ~60 MB per voice; ★ = included in the **6-Language Pack** download; also configurable per ship role via **Ship COVAS Profiles**):
 
 | Language | Voice ID | Quality | Pack★ | Notes |
 | --- | --- | --- | :---: | --- |
@@ -90,7 +93,10 @@ Kept warm in RAM with parallel next-sentence pre-synthesis (`~100–150 ms`; eng
 | `en-GB` | `en_GB-northern_english_male-medium` | Medium | — | British Male |
 | `en-GB` | `en_US-lessac-medium` | Medium | — | Clear Neutral US English |
 | `fr-FR` | `fr_FR-siwis-medium` | Medium | ★ | French Female |
+| `fr-FR` | `fr_FR-tom-medium` | Medium | — | French Male |
 | `de-DE` | `de_DE-thorsten-medium` | Medium | ★ | German Male |
+| `de-DE` | `de_DE-kerstin-low` | Low | — | German Female |
 | `ru-RU` | `ru_RU-dmitri-medium` | Medium | ★ | Russian Male |
 | `ru-RU` | `ru_RU-irina-medium` | Medium | — | Russian Female |
 | `pt-BR` | `pt_BR-faber-medium` | Medium | ★ | Brazilian Portuguese Male |
+| `pt-BR` | `pt_BR-edresson-low` | Low | — | Brazilian Portuguese Alt |

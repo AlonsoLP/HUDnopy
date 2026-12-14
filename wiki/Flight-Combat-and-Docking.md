@@ -23,12 +23,48 @@ When `DockingGranted` arrives at a rotational starport (`Coriolis`, `Orbis`, or 
 
 ---
 
-## Combat, Target Scan & Massacre Stack Tracker (**Flight → Combat**)
+## Combat, Tactical Systems, Wingman Sync & Survival (**Flight → Combat**)
 
-Unlike external overlays, Combat telemetry lives directly inside **`Flight → Combat`** across Desktop and Web HUD:
-- **Live Target Telemetry (`ShipTargeted`):** Pilot name, combat rank, ship hull model, legal status (*Wanted* / *Clean*, triggering `wanted-target` alert if bounty `>= 200,000 CR`), active shield & hull integrity %, and targeted subsystem — resets cleanly between targets so stale bounties never leak.
-- **Combat Session Stats:** Kill counter, combat bonds, bounties earned, and session duration (resettable anytime from UI — with 2-tap confirmation on Web HUD — or COVAS `[[ACTION:RESET_SESSION|combat]]`).
-- **Massacre Stack Tracker:** Aggregates active pirate/faction massacre missions per target faction so you can stack wing/solo missions cleanly without over-committing kills to one faction.
+Unlike external overlays, Combat, Powerplay, Wing Sync, and Emergency Survival live directly inside **`Flight → Combat`** across Desktop WPF and the Web HUD:
+
+- **Live Target Telemetry (`ShipTargeted`):** Pilot name, combat rank, ship hull model, legal status (*Wanted* / *Clean*, firing `wanted-target` if bounty `>= 200,000 CR`), `target-massacre` and `target-known-pilot` tactical alerts, active shield & hull integrity %, and targeted subsystem — resets cleanly between targets so stale bounties never leak.
+- **Combat Session Stats:** Tracks kills, claimed bounty credits, credits/hour, and Combat Zone bonds with **2-tap confirmation reset** in the Web HUD.
+
+### Zero-LLM PIP Advisor (`PipAdvisorEngine`)
+Purely advisory (never injects unprompted keypresses) with 4 deterministic vital rules (`pip-advisor` alerts, `15 s` under-attack window) and **6 1-tap quick presets** (`combat`, `tank`, `escape`, `explore`, `mining`, `balanced` via Desktop or `POST /api/pips/preset`):
+1. **`shields-down-flee` (Urgency 3):** Threatened, shields down, hull `< 60%`, `ENG < 3` → recommends `escape` (`0-4-2` / `2-4-0`).
+2. **`under-fire-low-sys` (Urgency 2):** Threatened, shields up, `SYS < 3` → recommends `tank` (`4-1-1`).
+3. **`overheat-high-wep` (Urgency 2):** Overheating with `WEP >= 3` → recommends `balanced` (`2-2-2`).
+4. **`hardpoints-no-wep` (Urgency 1):** Hardpoints deployed, `WEP < 1`, not overheating → recommends `combat` (`2-0-4`).
+
+### Tactical Encounters & Pilot Watchlist (`TacticalEncounterService`)
+- Persists an atomic JSON LRU store (max **`5,000` entries** in `%AppData%\HUDnopy\tactical-encounters.json`, zero native SQLite dependency) logging `ShipTargeted` per-lock sightings, `Interdicted` attackers, and confirmed kills.
+- Assign local Watchlist tags (**`Hostile`**, **`Ganker`**, **`Ally`**) + custom notes (`POST /api/tactical/watchlist`), cross-matching **Massacre Stack targets** automatically (`IsMassacreTarget` + `target-massacre` / `target-known-pilot` alerts).
+- Supports CSV import (capped at `2,000` rows) and CWE-1236 formula-safe CSV export (`GET /api/tactical/encounters/export`).
+
+### Powerplay 2.0 Tactical (`PowerplayTacticalService`)
+- Tracks Powerplay 2.0 cumulative rank thresholds (`15,000 + (rank - 5) × 8,000` for rank `>= 5`), live merits/hour, **Thursday `07:00 UTC`** weekly cycle tallies, system tactical role (**`reinforce`** / **`undermine`** / **`acquire`**), and deterministic activity recommendations.
+- Injected dynamically into COVAS context and exposed at `GET /api/powerplay/tactical`.
+
+### Encrypted Wingman Sync (`WingSyncService`)
+Opt-in squad telemetry sharing (**ship vitals**, **combat target**, and live **`ScanOrganic` Exobiology sightings**) secured end-to-end:
+- **Cryptography:** `HKDF-SHA256` key derivation + **`AES-256-GCM`** with envelope version (`v`) and timestamp (`ts`) bound into AAD, `4,096 B` max frame size, **`±90 s` clock-skew** tolerance, and a **`256`-nonce anti-replay cache**. Room secret key (`WingSyncSecretKey`) is stored DPAPI-encrypted.
+- **Modes & Transport Security:**
+  - **Host (`WS /ws/wing`):** Embedded Kestrel WebSocket server supporting up to `MaxHostPeers = 8`, `30 s` idle timeout, `4 s` heartbeat, and `SHA-256` certificate pinning.
+  - **Client / Relay:** Connects to a Host or relay (`wss://`, or private loopback/RFC1918/Tailscale `ws://`), enforcing TLS `WingSyncCertFingerprint` verification when pinned (`GET /api/wing/status`).
+
+### Anti-Xeno (AX) Tactical Assistant (`AntiXenoTacticalService`)
+- Tracks kills across **7 payout-calibrated Thargoid variants** (`Scout`, `Hunter`, `Cyclops`, `Basilisk`, `Medusa`, `Orthrus`, `Hydra`).
+- Emits priority caustic damage alerts (`12 s` cooldown, auto-cleared on overheat decontamination, docking, or repair) and **Shutdown Field / EMP surge** banners (`12 s` expiry, `8 s` cooldown) when `EnableAxTacticalAlerts` is enabled, plus zero-LLM voice `ax status` and `/api/tactical/ax*`.
+
+### Canopy Breach Protocol, Emergency Rescue & Ground Conflict Zones
+- **Canopy Breach Protocol (`CanopyBreachProtocolService`):** Calibrates remaining emergency O₂ countdown strictly to equipped Life Support grade (**A: `25:00` · B: `15:00` · C: `10:00` · D: `07:30` · E: `05:00`**), counts available **`2 Iron + 1 Nickel`** synthesis charges (auto-resetting timer on `Synthesis` *"Life Support"*), protects the critical banner + Mini-HUD overlay timer, and queries opt-in nearest **Spansh `"repair"` docks** with single-jump reachability (`/api/emergency/*`).
+- **Emergency Rescue (`EmergencyRescueService`):** Generates ready-to-paste **Fuel Rats** and **Hull Seals** distress templates (CMDR, system, nearest body, game mode, Hull/Fuel %) with automatic **Code Red** O₂ main-menu log-out guidance.
+- **Ground Conflict Zone Tracker (`GroundConflictZoneService`):** Monitors Frontline Solutions `DropshipDeploy`, on-foot `FactionKillBond` credits/hour, win/loss rounds, and `90 s` idle dropship/relog reminders (`/api/gcz/*`).
+
+### Community Goals Evolution & Career Trophies
+- **Community Goals (`CommunityGoalItem`):** Displays `PlayerPercentileBand`, `PlayerInTopRank`, `TierReached` / `TopTierName`, `NumContributors`, live `RemainingDisplay`, and cargo-aware `HaulEstimateDisplay` (`GET /api/community-goals`).
+- **Career Trophies & 2D Milky Way Heatmap (`ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync`):** Scans historical Journal logs (cached cleanly per file) to award 5 personal trophies (*Farthest from Sol*, *Max Gravity Landed*, *Largest Single Payout*, *Longest Jump*, *Most Visited System*) alongside an interactive **`1,000 × 1,000 Ly` 2D Galaxy Heatmap** (`GET /api/career/trophies`).
 
 ---
 
@@ -52,4 +88,4 @@ When approaching or landing on a planet (`HasLatLong` in `Status.json`):
 
 - **Multi-Part Journal Rollover Continuity:** Drains trailing events seamlessly across `Journal.*.01.log` → `Journal.*.02.log` rollovers without losing session profit, materials, or system state, while ignoring stale snapshots on folder switches.
 - **Journal History Viewer & Safe Export:** Searchable per-session log viewer supporting **JSON** and **CSV** export — both Desktop and Web neutralize leading spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r` prefixed with `'` before quoting, protecting against **CWE-1236**).
-- **Historical Expedition Analytics (`ExpeditionAnalyticsService`):** Analyzes your entire Journal folder for total systems visited, light-years jumped, best jump, bodies scanned/mapped, organic species sold (`BioData[].Value + Bonus`), trading net, and system logbook searches — with **1-click Markdown Expedition Report export**.
+- **Historical Expedition Analytics & Career Trophy Heatmap (`ExpeditionAnalyticsService`):** Analyzes your entire Journal folder (scoped cleanly by **Multi-CMDR `FID`**) for total systems visited, light-years jumped, best jump, bodies scanned/mapped, organic species sold (`BioData[].Value + Bonus`), trading net, galactic exploration **Career Trophies & 2D Heatmap**, and system logbook searches — with **1-click Markdown Expedition Report export**.

@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,8 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.UI.Views;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -50,7 +47,11 @@ public partial class MainWindow
         TrySaveConfig("Toggle AI Copilot");
         if (!enabled)
         {
+            Interlocked.Increment(ref _chatGeneration);
             try { _activeAiTurnCts?.Cancel(); } catch { }
+            _aiCopilot.CancelAllActiveRequests();
+            _aiStreamUiFlushTimer?.Stop();
+            _aiStreamUiDirty = false;
             StopAiHandsFree();
             CleanupAiVoiceRecorder();
             UnregisterGlobalPttHotkey();
@@ -143,7 +144,7 @@ public partial class MainWindow
             sv.TxtAiWakeWordFollowUpValue.Text = $"{secs} s";
         if (_suppressEvents || _configService is null) return;
         _configService.Current.AiWakeWordFollowUpSeconds = secs;
-        TrySaveConfig("AI Wake Follow-Up Seconds");
+        ScheduleDebouncedConfigSave("AI Wake Follow-Up Seconds");
         if (_webServer is not null)
             ObserveBackgroundTask("AI Follow-Up Secs Broadcast", _webServer.BroadcastStateAsync());
     }
@@ -857,6 +858,7 @@ public partial class MainWindow
     }
 
     private long _chatGeneration;
+    private long _activeStreamChatGen;
     private long _voiceTurnChatGen;
     private System.Threading.CancellationTokenSource? _activeAiTurnCts;
     private System.Windows.Threading.DispatcherTimer? _aiStreamUiFlushTimer;
@@ -902,6 +904,7 @@ public partial class MainWindow
             return;
         long turnGen = SetAiBusy(true);
         long chatGen = Volatile.Read(ref _chatGeneration);
+        Volatile.Write(ref _activeStreamChatGen, chatGen);
         _aiStreamLineOpen = false;
         _aiStreamReceivedChunkThisTurn = false;
         _pendingVoiceCmdrBubble = false;
@@ -914,6 +917,8 @@ public partial class MainWindow
             if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
             await FlushPendingAiStreamChunksAsync();
+            if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             FinishAiStreamOrAppend(replySpeaker, reply);
             UpdateAiLatencyStatusBar();
         }
@@ -939,6 +944,7 @@ public partial class MainWindow
     {
         Interlocked.Increment(ref _chatGeneration);
         try { _activeAiTurnCts?.Cancel(); } catch { }
+        _aiCopilot.CancelAllActiveRequests();
         _aiCopilot.ClearHistory();
         _aiStreamUiFlushTimer?.Stop();
         _aiStreamUiDirty = false;
@@ -950,6 +956,7 @@ public partial class MainWindow
         _activeStreamBubble = null;
         _activeStreamTextBox = null;
         _activeStreamBuffer.Clear();
+        _activeStreamFlushedLength = 0;
         _pendingVoiceCmdrBubble = false;
         _aiChatExportLines.Clear();
         ViewActivity.AiChatMessagesPanel?.Children.Clear();
@@ -966,6 +973,7 @@ public partial class MainWindow
         ViewActivity.TxtAiPrompt.Clear();
         long turnGen = SetAiBusy(true);
         long chatGen = Volatile.Read(ref _chatGeneration);
+        Volatile.Write(ref _activeStreamChatGen, chatGen);
         _aiStreamLineOpen = false;
         _aiStreamReceivedChunkThisTurn = false;
         _pendingVoiceCmdrBubble = false;
@@ -977,6 +985,8 @@ public partial class MainWindow
             if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
             await FlushPendingAiStreamChunksAsync();
+            if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             if (!string.IsNullOrWhiteSpace(reply))
             {
                 FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
@@ -1219,8 +1229,20 @@ public partial class MainWindow
                 long pttGen = Interlocked.Increment(ref _pttSessionGeneration);
                 var format = new NAudio.Wave.WaveFormat(16000, 16, 1);
                 var stream = new MemoryStream();
-                var writer = new NAudio.Wave.WaveFileWriter(stream, format);
-                var recorder = new NAudio.Wave.WaveIn { WaveFormat = format, BufferMilliseconds = 80 };
+                NAudio.Wave.WaveFileWriter? writer = null;
+                NAudio.Wave.WaveIn? recorder = null;
+                try
+                {
+                    writer = new NAudio.Wave.WaveFileWriter(stream, format);
+                    recorder = new NAudio.Wave.WaveIn { WaveFormat = format, BufferMilliseconds = 80 };
+                }
+                catch
+                {
+                    try { recorder?.Dispose(); } catch { }
+                    try { writer?.Dispose(); } catch { }
+                    try { stream.Dispose(); } catch { }
+                    throw;
+                }
                 double initialNoiseFloor;
                 lock (_vadLock)
                     initialNoiseFloor = _vadNoiseFloor;
@@ -1362,6 +1384,7 @@ public partial class MainWindow
 
         long turnGen = SetAiBusy(true);
         long chatGen = Volatile.Read(ref _chatGeneration);
+        Volatile.Write(ref _activeStreamChatGen, chatGen);
         Interlocked.Exchange(ref _voiceTurnChatGen, chatGen);
         _aiStreamLineOpen = false;
         _aiStreamReceivedChunkThisTurn = false;
@@ -1384,6 +1407,8 @@ public partial class MainWindow
             if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
             await FlushPendingAiStreamChunksAsync();
+            if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             _pendingVoiceCmdrBubble = false;
             if (!string.IsNullOrWhiteSpace(reply))
             {
@@ -1483,19 +1508,25 @@ public partial class MainWindow
             return;
         }
 
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        if (IsDesktopVoiceDisabledByNoMic)
+        {
+            SetStatusBarMessage(ops["aiNoMicStatus"]);
+            return;
+        }
+
         if (_isRecordingAiVoice)
             CleanupAiVoiceRecorder();
 
-        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
         try
         {
             StartVadRecorderInstance();
-            SubscribeAudioDeviceNotifications();
+            StartMicrophonePresenceMonitor();
             _aiHandsFreeActive = true;
             if (_webServer is not null)
             {
                 _webServer.IsDesktopAiHandsFreeActive = true;
-                _ = _webServer.BroadcastStateAsync();
+                ObserveBackgroundTask("COVAS Hands-Free Broadcast", _webServer.BroadcastStateAsync());
             }
             RefreshRowDetailCovasButtonState();
             UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
@@ -1529,6 +1560,7 @@ public partial class MainWindow
     {
         DisposeVadRecorder();
         ResetVadBufferState();
+        _aiHandsFreeProcessing = false;
         Interlocked.Increment(ref _vadSessionGeneration);
 
         var format = new NAudio.Wave.WaveFormat(16000, 16, 1);
@@ -1546,16 +1578,6 @@ public partial class MainWindow
             throw;
         }
         _aiVadRecorder = nextRecorder;
-    }
-
-    private void SubscribeAudioDeviceNotifications()
-    {
-        StartMicrophonePresenceMonitor();
-    }
-
-    private void UnsubscribeAudioDeviceNotifications()
-    {
-        // Kept alive for permanent hot-plug microphone presence monitoring; disposed in StopMicrophonePresenceMonitor().
     }
 
     private void OnDefaultAudioDeviceChanged(object? sender, NAudio.CoreAudioApi.DefaultDeviceChangedEventArgs e)
@@ -1579,7 +1601,6 @@ public partial class MainWindow
         }
         RefreshRowDetailCovasButtonState();
         UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
-        UnsubscribeAudioDeviceNotifications();
         DisposeVadRecorder();
         ResetVadBufferState();
 
@@ -1793,6 +1814,7 @@ public partial class MainWindow
                 return;
 
             turnGen = SetAiBusy(true);
+            Volatile.Write(ref _activeStreamChatGen, chatGen);
             Interlocked.Exchange(ref _voiceTurnChatGen, chatGen);
             _aiStreamLineOpen = false;
             _aiStreamReceivedChunkThisTurn = false;
@@ -1823,6 +1845,10 @@ public partial class MainWindow
                 return;
 
             await FlushPendingAiStreamChunksAsync();
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                sessionGen != Volatile.Read(ref _vadSessionGeneration) ||
+                chatGen != Volatile.Read(ref _chatGeneration))
+                return;
             _pendingVoiceCmdrBubble = false;
             if (!string.IsNullOrWhiteSpace(reply))
             {
@@ -1859,12 +1885,15 @@ public partial class MainWindow
             _pendingVoiceCmdrBubble = false;
             if (turnGen > 0 && _aiTurnGeneration == turnGen)
                 SetAiBusy(false);
-            _aiHandsFreeProcessing = false;
-            if (_aiHandsFreeActive && !_isExplicitExit && ViewActivity.BtnAiHandsFree is not null)
+            if (sessionGen == Volatile.Read(ref _vadSessionGeneration))
             {
-                ViewActivity.BtnAiHandsFree.Content = "🟢";
-                ViewActivity.BtnAiHandsFree.ToolTip = ops["aiHandsFreeListening"];
-                System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, ops["aiHandsFreeListening"]);
+                _aiHandsFreeProcessing = false;
+                if (_aiHandsFreeActive && !_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnAiHandsFree is not null)
+                {
+                    ViewActivity.BtnAiHandsFree.Content = "🟢";
+                    ViewActivity.BtnAiHandsFree.ToolTip = ops["aiHandsFreeListening"];
+                    System.Windows.Automation.AutomationProperties.SetName(ViewActivity.BtnAiHandsFree, ops["aiHandsFreeListening"]);
+                }
             }
         }
     }
@@ -1956,7 +1985,7 @@ public partial class MainWindow
             ? $" ({string.Format(ops["aiFirstWord"], (_aiCopilot.LastFirstTokenLatencyMs / 1000.0).ToString("0.0", UiCulture))})"
             : "";
         string thinkTag = string.Equals(_configService.Current.AiThinkingMode, "auto", StringComparison.OrdinalIgnoreCase)
-            ? (_aiCopilot.LastThinkingUsed ? " · 🧠 Thinking" : $" · {ops["aiFastMode"]}")
+            ? (_aiCopilot.LastThinkingUsed ? $" · {ops["aiThinkingModeTag"]}" : $" · {ops["aiFastMode"]}")
             : "";
         SetStatusBarMessage($"COVAS: {(_aiCopilot.LastResponseLatencyMs / 1000.0).ToString("0.0", UiCulture)} s{ttft}{thinkTag} · {_aiCopilot.GetActiveProviderSummary()}");
     }
@@ -1970,8 +1999,12 @@ public partial class MainWindow
             return;
         }
         _aiStreamUiDirty = false;
-        if (_activeStreamTextBox is not null)
-            _activeStreamTextBox.Text = _activeStreamBuffer.ToString();
+        if (_activeStreamTextBox is not null && _activeStreamBuffer.Length > _activeStreamFlushedLength)
+        {
+            string delta = _activeStreamBuffer.ToString(_activeStreamFlushedLength, _activeStreamBuffer.Length - _activeStreamFlushedLength);
+            _activeStreamTextBox.AppendText(delta);
+            _activeStreamFlushedLength = _activeStreamBuffer.Length;
+        }
         ViewActivity.AiChatScrollViewer?.ScrollToEnd();
     }
 
@@ -1996,6 +2029,7 @@ public partial class MainWindow
     private System.Windows.Controls.Border? _activeStreamBubble;
     private System.Windows.Controls.TextBox? _activeStreamTextBox;
     private readonly System.Text.StringBuilder _activeStreamBuffer = new();
+    private int _activeStreamFlushedLength;
     private string _activeStreamSpeaker = "COVAS";
     private DateTime _activeStreamTimestamp;
 
@@ -2106,8 +2140,16 @@ public partial class MainWindow
 
     private void AppendAiStreamChunk(string chunk)
     {
-        if (_isExplicitExit || Dispatcher.HasShutdownStarted || string.IsNullOrEmpty(chunk) || ViewActivity.AiChatMessagesPanel is null)
+        if (_isExplicitExit ||
+            Dispatcher.HasShutdownStarted ||
+            !_isAiBusy ||
+            !_configService.Current.EnableAiCopilot ||
+            Volatile.Read(ref _activeStreamChatGen) != Volatile.Read(ref _chatGeneration) ||
+            string.IsNullOrEmpty(chunk) ||
+            ViewActivity.AiChatMessagesPanel is null)
+        {
             return;
+        }
         if (_pendingVoiceCmdrBubble)
         {
             _pendingVoiceCmdrBubble = false;
@@ -2121,6 +2163,7 @@ public partial class MainWindow
             _activeStreamSpeaker = GetCovasSpeakerLabel();
             _activeStreamTimestamp = DateTime.Now;
             _activeStreamBuffer.Clear();
+            _activeStreamFlushedLength = 0;
             var created = AddAiChatBubble(_activeStreamSpeaker, "", _activeStreamTimestamp);
             _activeStreamTextBox = created?.Body;
             _activeStreamBubble = created?.Bubble;
@@ -2155,6 +2198,7 @@ public partial class MainWindow
         _activeStreamBubble = null;
         _activeStreamTextBox = null;
         _activeStreamBuffer.Clear();
+        _activeStreamFlushedLength = 0;
         ViewActivity.AiChatScrollViewer?.ScrollToEnd();
     }
 
@@ -2168,6 +2212,7 @@ public partial class MainWindow
                 _activeStreamBuffer.Clear();
                 _activeStreamBuffer.Append(trimmedFinal);
                 _activeStreamTextBox.Text = trimmedFinal;
+                _activeStreamFlushedLength = trimmedFinal.Length;
             }
             CloseAiStreamLine();
             return;
@@ -2240,11 +2285,6 @@ public partial class MainWindow
     }
 
     private string _activePopupProposalId = "";
-
-    private void ShowCovasProposalPopup(AiConfigProposal _)
-    {
-        RefreshCovasProposalPopup();
-    }
 
     private void RefreshCovasProposalPopup()
     {
@@ -2464,7 +2504,7 @@ public partial class MainWindow
                 }
             }
             if (changed)
-                _configService.Save();
+                TrySaveConfig("COVAS Wishlist Clear");
             _lastWishlistSignature = null;
             UpdateEngineeringWishlistUi(_fileWatcher.State);
             return;
@@ -2488,7 +2528,7 @@ public partial class MainWindow
         }
         if (added)
         {
-            _configService.Save();
+            TrySaveConfig("COVAS Wishlist Add");
             _lastWishlistSignature = null;
             UpdateEngineeringWishlistUi(_fileWatcher.State);
         }
@@ -2726,10 +2766,13 @@ public partial class MainWindow
             }
             finally
             {
-                sv.BtnInstallWhisper.IsEnabled = true;
-                if (sv.CmbWhisperModel is not null)
-                    sv.CmbWhisperModel.IsEnabled = true;
-                RefreshWhisperStatusUi();
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                {
+                    sv.BtnInstallWhisper.IsEnabled = true;
+                    if (sv.CmbWhisperModel is not null)
+                        sv.CmbWhisperModel.IsEnabled = true;
+                    RefreshWhisperStatusUi();
+                }
             }
         });
 
@@ -2789,32 +2832,33 @@ public partial class MainWindow
     {
         var entry = GetSelectedLogbookEntry();
         if (entry is not null && TrySetClipboardText(entry.Markdown))
-            SetStatusBarMessage("✓ Markdown copied to clipboard.");
+            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["logbookMdCopied"]);
     }
 
     internal void BtnCopyLogbookInara_Click(object sender, RoutedEventArgs e)
     {
         var entry = GetSelectedLogbookEntry();
         if (entry is not null && TrySetClipboardText(entry.InaraBbCode))
-            SetStatusBarMessage("✓ Inara BBCode copied to clipboard.");
+            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["logbookInaraCopied"]);
     }
 
-    internal void BtnExportLogbookMd_Click(object sender, RoutedEventArgs e)
-    {
-        var entry = GetSelectedLogbookEntry();
-        if (entry is null) return;
-        var dlg = new Microsoft.Win32.SaveFileDialog
+    internal void BtnExportLogbookMd_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Export Logbook Markdown", () =>
         {
-            Title = OperationsTranslations.ForLanguage(_uiLanguage)["logbookExportMdBtn"],
-            Filter = "Markdown (*.md)|*.md|Text (*.txt)|*.txt",
-            FileName = $"Logbook_{entry.CreatedUtc:yyyy-MM-dd_HH-mm-ss}_{entry.Scope}.md"
-        };
-        if (dlg.ShowDialog(this) == true)
-        {
-            _commanderLogbook.ExportEntryToMarkdownFile(entry, dlg.FileName);
-            SetStatusBarMessage($"✓ {Path.GetFileName(dlg.FileName)}");
-        }
-    }
+            var entry = GetSelectedLogbookEntry();
+            if (entry is null) return;
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = OperationsTranslations.ForLanguage(_uiLanguage)["logbookExportMdBtn"],
+                Filter = "Markdown (*.md)|*.md|Text (*.txt)|*.txt",
+                FileName = $"Logbook_{entry.CreatedUtc:yyyy-MM-dd_HH-mm-ss}_{entry.Scope}.md"
+            };
+            if (dlg.ShowDialog(this) == true)
+            {
+                _commanderLogbook.ExportEntryToMarkdownFile(entry, dlg.FileName);
+                SetStatusBarMessage($"✓ {Path.GetFileName(dlg.FileName)}");
+            }
+        });
 
     internal void BtnOpenInaraLogbook_Click(object sender, RoutedEventArgs e)
     {
@@ -2983,7 +3027,7 @@ public partial class MainWindow
             sv.TxtScreenshotJpegQualityVal.Text = $"{q}%";
         if (_suppressEvents || _configService is null) return;
         _configService.Current.ScreenshotJpegQuality = q;
-        TrySaveConfig("Screenshot JPEG Quality");
+        ScheduleDebouncedConfigSave("Screenshot JPEG Quality");
     }
 
     private static void UpdateScreenshotManagerVisibility(SettingsView sv)
@@ -3001,7 +3045,7 @@ public partial class MainWindow
         if (_isAiBusy)
             return;
         ObserveBackgroundTask("COVAS Mission Board Vision", RunAiQuickActionAsync(
-            "🎯 Mission Board Vision",
+            OperationsTranslations.ForLanguage(_uiLanguage)["aiScanMissionBoardTitle"],
             GetCovasSpeakerLabel(),
             async ct =>
             {
@@ -3015,7 +3059,7 @@ public partial class MainWindow
         if (_isAiBusy)
             return;
         ObserveBackgroundTask("COVAS Pioneer Vision", RunAiQuickActionAsync(
-            "🛒 Pioneer / Bartender Vision",
+            OperationsTranslations.ForLanguage(_uiLanguage)["aiScanPioneerShopTitle"],
             GetCovasSpeakerLabel(),
             async ct =>
             {
@@ -3031,8 +3075,8 @@ public partial class MainWindow
                 ?? _specializedVision.SavedPioneerFinds.FirstOrDefault();
             if (selected is null)
                 return;
-            System.Windows.Clipboard.SetText(SpecializedVisionService.FormatSharingIsCaringText(selected));
-            SetStatusBarMessage($"📋 {selected.GradeDisplay} {selected.ItemName}");
+            if (TrySetClipboardText(SpecializedVisionService.FormatSharingIsCaringText(selected)))
+                SetStatusBarMessage($"📋 {selected.GradeDisplay} {selected.ItemName}");
         });
 
     internal void BtnSharePioneerDiscord_Click(object sender, RoutedEventArgs e)

@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -28,6 +29,8 @@ public partial class MainWindow
     private string _currentRowDetailArdentCommodity = "";
     private string _lastDetailCovasPrompt = "";
     private string _lastDetailCovasReply = "";
+    private long _rowDetailOverlaySeq;
+    private bool _rowDetailBackdropMouseDown;
     private System.Threading.CancellationTokenSource? _routeDetailEnrichCts;
     private System.Windows.Controls.DataGrid? _currentRowDetailGrid;
     private int _currentRowDetailIndex = -1;
@@ -85,27 +88,10 @@ public partial class MainWindow
         if (item is null || RowDetailOverlay is null || RowDetailFieldsPanel is null)
             return;
 
-        _currentRowDetailGrid = grid;
         int totalItems = grid.Items.Count;
-        _currentRowDetailIndex = itemIndex >= 0 ? itemIndex : grid.Items.IndexOf(item);
-        if (_currentRowDetailIndex < 0)
-            _currentRowDetailIndex = 0;
-
-        if (TxtRowDetailCounter is not null)
-        {
-            TxtRowDetailCounter.Visibility = Visibility.Visible;
-            TxtRowDetailCounter.Text = totalItems > 0 ? $"{_currentRowDetailIndex + 1} / {totalItems}" : "1 / 1";
-        }
-        if (BtnPrevRowDetail is not null)
-        {
-            BtnPrevRowDetail.Visibility = Visibility.Visible;
-            BtnPrevRowDetail.IsEnabled = _currentRowDetailIndex > 0;
-        }
-        if (BtnNextRowDetail is not null)
-        {
-            BtnNextRowDetail.Visibility = Visibility.Visible;
-            BtnNextRowDetail.IsEnabled = _currentRowDetailIndex + 1 < totalItems;
-        }
+        int resolvedIndex = itemIndex >= 0 ? itemIndex : grid.Items.IndexOf(item);
+        if (resolvedIndex < 0)
+            resolvedIndex = 0;
 
         var fields = new List<(string Label, string Value)>();
         foreach (var col in grid.Columns)
@@ -134,7 +120,12 @@ public partial class MainWindow
         if (EvaluatePropertyPath(item, "Body") is string bodyText && !string.IsNullOrWhiteSpace(bodyText))
         {
             AddFieldIfNew(dp["content"], bodyText);
-            string speakPayload = $"{fields[0].Value}. {bodyText.Trim()}";
+            string? spokenHeader = item is GalnetArticle galnetArticle && !string.IsNullOrWhiteSpace(galnetArticle.Title)
+                ? galnetArticle.Title.Trim()
+                : fields.FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Value) && !string.Equals(f.Value, bodyText.Trim(), StringComparison.Ordinal)).Value;
+            string speakPayload = !string.IsNullOrWhiteSpace(spokenHeader)
+                ? $"{spokenHeader}. {bodyText.Trim()}"
+                : bodyText.Trim();
             contextActions.Add((dp["readAloud"], () => _alertSpeechService.SpeakCustomText(speakPayload)));
         }
         if (item is DiagnosticIssueEntry diagIssue)
@@ -258,10 +249,6 @@ public partial class MainWindow
             if (!string.IsNullOrWhiteSpace(spoken))
                 contextActions.Add(($"🗣 {dp["readAloud"]}", () => _alertSpeechService.SpeakCustomText(spoken)));
         }
-        _routeDetailEnrichCts?.Cancel();
-        _routeDetailEnrichCts?.Dispose();
-        _routeDetailEnrichCts = null;
-
         RouteWaypoint? activeRouteWp = null;
         List<string>? routeSources = null;
         List<(string Label, string Value)>? routeBaseFields = null;
@@ -288,6 +275,34 @@ public partial class MainWindow
                 fields.Add((dp["externalIntelLabel"], dp["externalIntelLoading"]));
             fields.Add((dp["source"], string.Join(" + ", localSources)));
         }
+
+        if (fields.Count == 0)
+            return;
+
+        _routeDetailEnrichCts?.Cancel();
+        _routeDetailEnrichCts?.Dispose();
+        _routeDetailEnrichCts = null;
+
+        long overlaySeq = Interlocked.Increment(ref _rowDetailOverlaySeq);
+        _currentRowDetailGrid = grid;
+        _currentRowDetailIndex = resolvedIndex;
+
+        if (TxtRowDetailCounter is not null)
+        {
+            TxtRowDetailCounter.Visibility = Visibility.Visible;
+            TxtRowDetailCounter.Text = totalItems > 0 ? $"{_currentRowDetailIndex + 1} / {totalItems}" : "1 / 1";
+        }
+        if (BtnPrevRowDetail is not null)
+        {
+            BtnPrevRowDetail.Visibility = Visibility.Visible;
+            BtnPrevRowDetail.IsEnabled = _currentRowDetailIndex > 0;
+        }
+        if (BtnNextRowDetail is not null)
+        {
+            BtnNextRowDetail.Visibility = Visibility.Visible;
+            BtnNextRowDetail.IsEnabled = _currentRowDetailIndex + 1 < totalItems;
+        }
+
         _currentRowDetailArdentCommodity = "";
         if (BtnRowDetailArdent is not null)
         {
@@ -308,9 +323,6 @@ public partial class MainWindow
             }
         }
 
-        if (fields.Count == 0)
-            return;
-
         // Pick primary title (skip purely numeric '#' index column if there's a second column)
         string title = fields[0].Value;
         if (fields.Count > 1 && (fields[0].Label == "#" || int.TryParse(fields[0].Value, out _)))
@@ -320,9 +332,8 @@ public partial class MainWindow
             ? TxtActiveSectionTitle.Text.ToUpper(UiCulture)
             : dp["recordDetailCategory"];
 
-        var renderedFields = fields is List<(string Label, string Value)> list ? list : fields.ToList();
         string covasKind = ResolveCovasPromptKind(item, grid);
-        _currentRowDetailCovasPrompt = BuildCovasDetailPrompt(covasKind, category, title, renderedFields);
+        _currentRowDetailCovasPrompt = BuildCovasDetailPrompt(covasKind, category, title, fields);
         if (RowDetailCovasBox is not null)
         {
             if (string.Equals(_lastDetailCovasPrompt, _currentRowDetailCovasPrompt, StringComparison.Ordinal) &&
@@ -339,16 +350,17 @@ public partial class MainWindow
             }
         }
 
-        RenderRowDetailFields(category, title, renderedFields);
+        RenderRowDetailFields(category, title, fields);
         RenderRowDetailContextActions(contextActions);
         RowDetailOverlay.Visibility = Visibility.Visible;
+        FocusRowDetailOverlay();
 
         if (activeRouteWp is not null && routeBaseFields is not null && routeSources is not null &&
             (_configService.Current.EnableSpanshSystemData || _configService.Current.EnableEdsmSync))
         {
             var cts = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(_windowLifetimeCts.Token);
             _routeDetailEnrichCts = cts;
-            ObserveBackgroundTask("Route Row Enrich", EnrichRouteRowDetailAsync(activeRouteWp.StarSystem, category, title, routeBaseFields, routeSources, cts.Token));
+            ObserveBackgroundTask("Route Row Enrich", EnrichRouteRowDetailAsync(activeRouteWp.StarSystem, category, title, routeBaseFields, routeSources, overlaySeq, cts.Token));
         }
     }
 
@@ -407,6 +419,7 @@ public partial class MainWindow
         string title,
         List<(string Label, string Value)> baseFields,
         List<string> baseSources,
+        long overlaySeq,
         System.Threading.CancellationToken ct)
     {
         var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
@@ -432,8 +445,12 @@ public partial class MainWindow
 
             BeginUiDispatch(() =>
             {
-                if (ct.IsCancellationRequested || RowDetailOverlay?.Visibility != Visibility.Visible)
+                if (ct.IsCancellationRequested ||
+                    RowDetailOverlay?.Visibility != Visibility.Visible ||
+                    Volatile.Read(ref _rowDetailOverlaySeq) != overlaySeq)
+                {
                     return;
+                }
                 RenderRowDetailFields(category, title, mergedFields);
                 _currentRowDetailCovasPrompt = BuildCovasDetailPrompt("system", category, title, mergedFields);
                 RefreshRowDetailCovasButtonState();
@@ -530,20 +547,38 @@ public partial class MainWindow
         return "";
     }
 
+    private static readonly ConcurrentDictionary<(Type Type, string Path), System.Reflection.PropertyInfo[]> PropertyPathCache = new();
+
     private static object? EvaluatePropertyPath(object? target, string? path)
     {
         if (target is null || string.IsNullOrWhiteSpace(path))
             return null;
 
         object? current = target;
-        foreach (string part in path.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        Type rootType = target.GetType();
+        if (!path.Contains('.', StringComparison.Ordinal))
+        {
+            var singleProps = PropertyPathCache.GetOrAdd((rootType, path), static key =>
+            {
+                var prop = key.Type.GetProperty(key.Path, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                return prop is not null ? [prop] : [];
+            });
+            return singleProps.Length == 1 ? singleProps[0].GetValue(current) : null;
+        }
+
+        string[] parts = path.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        foreach (string part in parts)
         {
             if (current is null)
                 return null;
-            var prop = current.GetType().GetProperty(part, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-            if (prop is null)
+            var props = PropertyPathCache.GetOrAdd((current.GetType(), part), static key =>
+            {
+                var prop = key.Type.GetProperty(key.Path, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                return prop is not null ? [prop] : [];
+            });
+            if (props.Length != 1)
                 return null;
-            current = prop.GetValue(current);
+            current = props[0].GetValue(current);
         }
         return current;
     }
@@ -670,6 +705,7 @@ public partial class MainWindow
             return;
 
         string prompt = _currentRowDetailCovasPrompt;
+        long overlaySeq = Volatile.Read(ref _rowDetailOverlaySeq);
         long chatGen = Volatile.Read(ref _chatGeneration);
         var dp = DetailPopupTranslations.ForLanguage(_uiLanguage);
         if (RowDetailCovasBox is not null)
@@ -680,6 +716,7 @@ public partial class MainWindow
             BtnOpenRowDetailInCovas.Content = $"💬 {dp["openInCovas"]}";
 
         long turnGen = SetAiBusy(true);
+        Volatile.Write(ref _activeStreamChatGen, chatGen);
         _aiStreamLineOpen = false;
         _aiStreamReceivedChunkThisTurn = false;
         _pendingVoiceCmdrBubble = false;
@@ -689,35 +726,41 @@ public partial class MainWindow
             AppendAiChatLine("CMDR", prompt);
             var (_, reply) = await _aiCopilot.AskAsync(prompt).WaitAsync(turnCts.Token);
             if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+            {
+                CollapseRowDetailThinkingIfStillOpen(overlaySeq, dp);
                 return;
+            }
             await FlushPendingAiStreamChunksAsync();
+            if (chatGen != Volatile.Read(ref _chatGeneration) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+            {
+                CollapseRowDetailThinkingIfStillOpen(overlaySeq, dp);
+                return;
+            }
             if (!string.IsNullOrWhiteSpace(reply))
             {
                 FinishAiStreamOrAppend(GetCovasSpeakerLabel(), reply);
                 UpdateAiLatencyStatusBar();
-                _lastDetailCovasPrompt = prompt;
+                _lastDetailCovasPrompt = _currentRowDetailCovasPrompt;
                 _lastDetailCovasReply = reply;
                 if (TxtRowDetailCovasReply is not null &&
                     RowDetailOverlay?.Visibility == Visibility.Visible &&
-                    string.Equals(_currentRowDetailCovasPrompt, prompt, StringComparison.Ordinal))
+                    Volatile.Read(ref _rowDetailOverlaySeq) == overlaySeq)
                 {
                     TxtRowDetailCovasReply.Text = reply;
                 }
             }
-            else if (_aiStreamLineOpen)
+            else
             {
-                CloseAiStreamLine();
+                if (_aiStreamLineOpen)
+                    CloseAiStreamLine();
+                CollapseRowDetailThinkingIfStillOpen(overlaySeq, dp);
             }
         }
         catch (OperationCanceledException)
         {
             if (_aiStreamLineOpen)
                 CloseAiStreamLine();
-            if (RowDetailCovasBox is not null &&
-                string.Equals(TxtRowDetailCovasReply?.Text, $"⏳ {dp["covasThinking"]}", StringComparison.Ordinal))
-            {
-                RowDetailCovasBox.Visibility = Visibility.Collapsed;
-            }
+            CollapseRowDetailThinkingIfStillOpen(overlaySeq, dp);
         }
         catch (Exception ex)
         {
@@ -725,7 +768,7 @@ public partial class MainWindow
             string safeMsg = AppDiagnosticsLogger.SanitizeText(ex.Message);
             if (TxtRowDetailCovasReply is not null &&
                 RowDetailOverlay?.Visibility == Visibility.Visible &&
-                string.Equals(_currentRowDetailCovasPrompt, prompt, StringComparison.Ordinal))
+                Volatile.Read(ref _rowDetailOverlaySeq) == overlaySeq)
             {
                 TxtRowDetailCovasReply.Text = $"⚠ {safeMsg}";
             }
@@ -739,12 +782,35 @@ public partial class MainWindow
         }
     }
 
+    private void CollapseRowDetailThinkingIfStillOpen(long overlaySeq, IReadOnlyDictionary<string, string> dp)
+    {
+        if (RowDetailCovasBox is not null &&
+            Volatile.Read(ref _rowDetailOverlaySeq) == overlaySeq &&
+            string.Equals(TxtRowDetailCovasReply?.Text, $"⏳ {dp["covasThinking"]}", StringComparison.Ordinal))
+        {
+            RowDetailCovasBox.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void FocusRowDetailOverlay()
+    {
+        if (BtnCloseRowDetail is { IsVisible: true } btn && btn.Focus())
+            return;
+        if (RowDetailOverlay is not null)
+        {
+            RowDetailOverlay.Focusable = true;
+            RowDetailOverlay.Focus();
+        }
+    }
+
     private void BtnOpenRowDetailInCovas_Click(object sender, RoutedEventArgs e)
     {
         CloseRowDetailOverlay();
-        if (NavActivity is not null)
+        bool wasActive = NavActivity?.IsChecked == true;
+        if (NavActivity is not null && !wasActive)
             NavActivity.IsChecked = true;
-        BuildSectionNavigation(5, preserveSelection: false);
+        else
+            BuildSectionNavigation(5, preserveSelection: false);
         ViewActivity.TxtAiPrompt?.Focus();
     }
 
@@ -810,6 +876,7 @@ public partial class MainWindow
         _routeDetailEnrichCts?.Cancel();
         _routeDetailEnrichCts?.Dispose();
         _routeDetailEnrichCts = null;
+        Interlocked.Increment(ref _rowDetailOverlaySeq);
         _currentRowDetailGrid = null;
         _currentDashboardCardIndex = -1;
         _currentRowDetailArdentCommodity = "";
@@ -840,6 +907,7 @@ public partial class MainWindow
         RenderRowDetailFields(category, title, renderedFields);
         RenderRowDetailContextActions(contextActions);
         RowDetailOverlay.Visibility = Visibility.Visible;
+        FocusRowDetailOverlay();
     }
 
     private void HeaderModulePill_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -922,7 +990,7 @@ public partial class MainWindow
                 var topCargo = state.CargoInventory
                     .OrderByDescending(c => c.Count)
                     .Take(8)
-                    .Select(c => $"{c.Name}: {c.Count} t")
+                    .Select(c => $"{(string.IsNullOrWhiteSpace(c.DisplayName) ? c.Name : c.DisplayName)}: {c.Count} t")
                     .ToList();
                 fields.Add((dp["content"], topCargo.Count > 0 ? string.Join(Environment.NewLine, topCargo) : dp["cargoEmpty"]));
                 break;
@@ -1023,14 +1091,15 @@ public partial class MainWindow
         var fields = new List<(string Label, string Value)>();
         var actions = new List<(string Label, Action OnClick)>();
 
+        var culture = UiCulture;
         switch (cardId)
         {
             case "commander":
-                category = dash["commanderAndShip"].ToUpper(UiCulture);
+                category = dash["commanderAndShip"].ToUpper(culture);
                 title = string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName;
                 covasKind = "module";
                 fields.Add((dp["currentShip"], $"{state.ShipName} ({state.ShipType} · {state.ShipIdent})"));
-                fields.Add(("CR", $"{state.Credits:N0} CR"));
+                fields.Add(("CR", $"{state.Credits.ToString("N0", culture)} CR"));
                 fields.Add((dp["legalStatus"], string.IsNullOrWhiteSpace(state.LegalState) ? "—" : state.LegalState));
                 if (!string.IsNullOrWhiteSpace(state.PowerplaySummary))
                     fields.Add(("Powerplay", state.PowerplaySummary));
@@ -1065,10 +1134,10 @@ public partial class MainWindow
                 fields.Add((dp["economy"], string.IsNullOrWhiteSpace(state.Economy) ? "—" : state.Economy));
                 fields.Add((dp["allegiance"], string.IsNullOrWhiteSpace(state.Allegiance) ? "—" : state.Allegiance));
                 if (state.HasLatLong)
-                    fields.Add((fl["surface"], $"{state.Latitude:F4}°, {state.Longitude:F4}° · {state.Altitude:N0} m · {state.Heading:F0}°"));
+                    fields.Add((fl["surface"], $"{state.Latitude.ToString("F4", culture)}°, {state.Longitude.ToString("F4", culture)}° · {state.Altitude.ToString("N0", culture)} m · {state.Heading.ToString("F0", culture)}°"));
                 if (state.SystemFactions.Count > 0)
                 {
-                    string facs = string.Join(Environment.NewLine, state.SystemFactions.OrderByDescending(f => f.InfluencePercent).Take(5).Select(f => $"{f.Name}: {f.InfluencePercent:F1}% ({f.FactionState})"));
+                    string facs = string.Join(Environment.NewLine, state.SystemFactions.OrderByDescending(f => f.InfluencePercent).Take(5).Select(f => $"{f.Name}: {f.InfluencePercent.ToString("F1", culture)}% ({f.FactionState})"));
                     fields.Add((dp["faction"], facs));
                 }
                 if (!string.IsNullOrWhiteSpace(state.CurrentSystemNote))
@@ -1086,26 +1155,26 @@ public partial class MainWindow
                 title = $"{state.ShipName} ({state.ShipType})";
                 covasKind = "module";
                 double fuelPct = state.FuelMax > 0 ? (state.FuelMain / state.FuelMax) * 100.0 : 0;
-                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth):0}%"));
+                fields.Add((dp["hull"], $"{Math.Round(state.HullHealth).ToString("0", culture)}%"));
                 fields.Add((dp["shields"], state.ShieldsUp ? dp["shieldsUp"] : dp["shieldsDown"]));
-                fields.Add((dp["mainTank"], $"{state.FuelMain:F2} / {state.FuelMax:F2} t ({fuelPct:F1}%)"));
-                fields.Add((dp["reservoir"], $"{state.FuelReservoir:F2} t"));
+                fields.Add((dp["mainTank"], $"{state.FuelMain.ToString("F2", culture)} / {state.FuelMax.ToString("F2", culture)} t ({fuelPct.ToString("F1", culture)}%)"));
+                fields.Add((dp["reservoir"], $"{state.FuelReservoir.ToString("F2", culture)} t"));
                 fields.Add((dp["occupancy"], $"{state.CargoUsed} / {state.CargoCapacity} t"));
-                fields.Add(("PIPS", $"SYS {state.PipsSys:0.#} · ENG {state.PipsEng:0.#} · WEP {state.PipsWep:0.#}"));
+                fields.Add(("PIPS", $"SYS {state.PipsSys.ToString("0.#", culture)} · ENG {state.PipsEng.ToString("0.#", culture)} · WEP {state.PipsWep.ToString("0.#", culture)}"));
                 fields.Add((dp["hardpoints"], state.HardpointsDeployed ? dp["yes"] : dp["no"]));
                 fields.Add((dp["overheating"], state.OverHeating ? dp["yes"] : dp["no"]));
                 var damaged = state.ShipModules.Where(m => m.HealthPercent < 99.5).OrderBy(m => m.HealthPercent).Take(6)
-                    .Select(m => $"{m.DisplayName}: {Math.Round(m.HealthPercent):0}%").ToList();
+                    .Select(m => $"{m.DisplayName}: {Math.Round(m.HealthPercent).ToString("0", culture)}%").ToList();
                 fields.Add((dp["damagedModules"], damaged.Count > 0 ? string.Join(Environment.NewLine, damaged) : dp["allModulesOk"]));
                 break;
 
             case "session":
-                category = dash["sessionStatsTitle"].ToUpper(UiCulture);
+                category = dash["sessionStatsTitle"].ToUpper(culture);
                 long net = state.SessionStats.NetCredits;
-                title = $"{(net >= 0 ? "+" : "")}{net:N0} CR";
+                title = $"{(net >= 0 ? "+" : "")}{net.ToString("N0", culture)} CR";
                 fields.Add((dp["summary"], TxtSessionStatsSummary?.Text ?? "—"));
-                fields.Add((dp["unsoldCarto"], $"{state.UnsoldCartographyCredits:N0} CR"));
-                fields.Add((dp["unsoldExo"], $"{state.UnsoldExobiologyCredits:N0} CR"));
+                fields.Add((dp["unsoldCarto"], $"{state.UnsoldCartographyCredits.ToString("N0", culture)} CR"));
+                fields.Add((dp["unsoldExo"], $"{state.UnsoldExobiologyCredits.ToString("N0", culture)} CR"));
                 if (!string.IsNullOrWhiteSpace(TxtGalaxyStatusSummary?.Text))
                     fields.Add(("BGS / Galaxy", TxtGalaxyStatusSummary.Text));
                 actions.Add((dp["syncNow"], () => BtnRefreshGalaxyStatus_Click(this, new RoutedEventArgs())));
@@ -1119,7 +1188,7 @@ public partial class MainWindow
                 {
                     foreach (var al in activeAlerts.Take(8))
                         fields.Add((al.Title, al.Message));
-                    actions.Add(("✓ Clear", () => { _alertService.DismissAllActiveAlerts(); CloseRowDetailOverlay(); }));
+                    actions.Add((dp["detailClearAlerts"], () => { _alertService.DismissAllActiveAlerts(); CloseRowDetailOverlay(); }));
                 }
                 else
                 {
@@ -1187,7 +1256,10 @@ public partial class MainWindow
 
     internal void CloseRowDetailOverlay()
     {
+        Interlocked.Increment(ref _rowDetailOverlaySeq);
+        _currentRowDetailGrid = null;
         _currentDashboardCardIndex = -1;
+        _rowDetailBackdropMouseDown = false;
         _lastRowDetailClosedTick = Environment.TickCount64;
         try { _routeDetailEnrichCts?.Cancel(); } catch { }
         _routeDetailEnrichCts?.Dispose();
@@ -1200,13 +1272,17 @@ public partial class MainWindow
 
     private void RowDetailOverlayBackdrop_MouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        _rowDetailBackdropMouseDown = ReferenceEquals(e.OriginalSource, RowDetailOverlay);
         e.Handled = true;
     }
 
     private void RowDetailOverlayBackdrop_MouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        bool close = _rowDetailBackdropMouseDown;
+        _rowDetailBackdropMouseDown = false;
         e.Handled = true;
-        CloseRowDetailOverlay();
+        if (close)
+            CloseRowDetailOverlay();
     }
 
     private System.Windows.Point? _rowDetailSwipeStart;
@@ -1284,6 +1360,14 @@ public partial class MainWindow
             return;
         string commodity = _currentRowDetailArdentCommodity;
         CloseRowDetailOverlay();
+        if (NavInventory is not null)
+            NavInventory.IsChecked = true;
+        if (SectionNavigationItems?.Children
+            .OfType<System.Windows.Controls.Button>()
+            .FirstOrDefault(b => ReferenceEquals(b.Tag, ViewInventory.OperationsMarketSection)) is { } marketBtn)
+        {
+            SectionNavigationButton_Click(marketBtn, new RoutedEventArgs());
+        }
         if (ViewInventory.TxtArdentCommodity is not null)
             ViewInventory.TxtArdentCommodity.Text = commodity;
         BtnSearchArdentMarket_Click(sender, e);

@@ -54,7 +54,10 @@ jobs:
           rm -f wiki-repo/*.md
           cp -f wiki/*.md wiki-repo/
           # GitHub Wiki renders internal links without the .md extension; keep .md in repo and strip on sync
-          sed -i -E 's/\]\(([A-Za-z0-9_-]+)\.md(#[^)]*)?\)/](\1\2)/g' wiki-repo/*.md
+          md_files=(wiki-repo/*.md)
+          if (( ${#md_files[@]} > 0 )); then
+            sed -i -E 's/\]\(([A-Za-z0-9_-]+)\.md(#[^)]*)?\)/](\1\2)/g' "${md_files[@]}"
+          fi
           cd wiki-repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

@@ -11,6 +11,7 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -27,7 +28,7 @@ namespace HUDnopy.Services.Integrations;
 /// </summary>
 public sealed class EdastroCanonnService : IDisposable
 {
-    private const string EdastroDssaUrl = "https://edastro.com/api/dssa";
+    private const string EdastroDssaUrl = "https://edastro.com/mapcharts/files/edsmPOI.csv";
     private const string CanonnPostEventUrl = "https://us-central1-canonn-api-236217.cloudfunctions.net/postEvent";
     private static readonly TimeSpan DssaCacheTtl = TimeSpan.FromHours(6);
     private static readonly TimeSpan DssaFailureCooldown = TimeSpan.FromMinutes(2);
@@ -252,8 +253,11 @@ public sealed class EdastroCanonnService : IDisposable
                 return $"DSSA fetch failed: HTTP {(int)resp.StatusCode}";
             }
 
-            using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 10 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
-            var parsed = ParseDssaJsonElement(doc.RootElement);
+            string body = await HttpClientHeaderDefaults.ReadBoundedStringAsync(resp.Content, 10 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
+            ReadOnlySpan<char> trimmed = body.AsSpan().TrimStart();
+            var parsed = trimmed.Length > 0 && (trimmed[0] == '[' || trimmed[0] == '{')
+                ? ParseDssaJson(body)
+                : ParseDssaPoiCsv(body);
             if (parsed.Count > 0)
             {
                 Volatile.Write(ref _cachedDssa, parsed);
@@ -328,6 +332,123 @@ public sealed class EdastroCanonnService : IDisposable
             result.Add(scored[i].Carrier with { DistanceLy = dist });
         }
         return result;
+    }
+
+    internal static List<DssaCarrierItem> ParseDssaPoiCsv(string? csv)
+    {
+        var list = new List<DssaCarrierItem>();
+        if (string.IsNullOrWhiteSpace(csv))
+            return list;
+
+        var fields = new List<string>(8);
+        foreach (ReadOnlySpan<char> rawLine in csv.AsSpan().EnumerateLines())
+        {
+            ReadOnlySpan<char> line = rawLine.Trim();
+            if (line.IsEmpty || line.StartsWith("POI Type,", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            ParseCsvLine(line, fields);
+            if (fields.Count < 7)
+                continue;
+
+            string poiType = fields[0].Trim();
+            if (!poiType.StartsWith("DSSA", StringComparison.OrdinalIgnoreCase) ||
+                poiType.Equals("DSSAunknown", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string system = fields[6].Trim();
+            if (string.IsNullOrWhiteSpace(system))
+                continue;
+
+            if (!double.TryParse(fields[3].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double x) ||
+                !double.TryParse(fields[4].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double y) ||
+                !double.TryParse(fields[5].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double z) ||
+                !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+                continue;
+
+            string id = fields[1].Trim();
+            string rawName = fields[2].Trim();
+            string callsign = id;
+            int openBracket = rawName.IndexOf('[');
+            int closeBracket = openBracket >= 0 ? rawName.IndexOf(']', openBracket + 1) : -1;
+            if (closeBracket > openBracket + 1)
+            {
+                string bracketed = rawName.AsSpan(openBracket + 1, closeBracket - openBracket - 1).Trim().ToString();
+                if (!string.IsNullOrEmpty(bracketed))
+                    callsign = bracketed;
+            }
+
+            string region = "";
+            int openParen = rawName.LastIndexOf('(');
+            int closeParen = openParen >= 0 ? rawName.IndexOf(')', openParen + 1) : -1;
+            if (openParen > closeBracket && closeParen == rawName.Length - 1 && closeParen > openParen + 1)
+                region = rawName.AsSpan(openParen + 1, closeParen - openParen - 1).Trim().ToString();
+
+            string name = openBracket > 0
+                ? rawName[..openBracket].Trim()
+                : (openParen > 0 && closeParen == rawName.Length - 1 ? rawName[..openParen].Trim() : rawName);
+            if (string.IsNullOrWhiteSpace(name))
+                name = string.IsNullOrWhiteSpace(rawName) ? callsign : rawName;
+
+            string status = poiType.ToUpperInvariant() switch
+            {
+                "DSSACARRIER" or "DSSASEEN" => "Operational",
+                "DSSATMP" => "Temporary",
+                "DSSASUSPEND" => "Suspended",
+                "DSSAUNDEPLOY" => "Undeployed",
+                _ => "Operational"
+            };
+
+            list.Add(new DssaCarrierItem(callsign, name, system, region, status, 0, x, y, z));
+        }
+
+        return list;
+    }
+
+    private static void ParseCsvLine(ReadOnlySpan<char> line, List<string> fields)
+    {
+        fields.Clear();
+        var sb = new StringBuilder();
+        bool inQuotes = false;
+
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (inQuotes)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        sb.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            else if (c == '"')
+            {
+                inQuotes = true;
+            }
+            else if (c == ',')
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+
+        fields.Add(sb.ToString());
     }
 
     internal static List<DssaCarrierItem> ParseDssaJson(string json)

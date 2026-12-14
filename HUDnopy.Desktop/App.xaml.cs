@@ -233,7 +233,8 @@ public partial class App : System.Windows.Application
 
         // Detach any partially initialized / broken MainWindow before pumping ShowDialog()
         // so WPF's ContextLayoutManager does not re-trigger the same layout crash.
-        static void DetachBrokenWindow()
+        // Release the single-instance mutex on the owning UI thread so the crash dialog Restart button works.
+        void DetachBrokenWindowAndReleaseMutex()
         {
             if (Current is { MainWindow: { } brokenWin })
             {
@@ -242,15 +243,17 @@ public partial class App : System.Windows.Application
                 try { brokenWin.Hide(); } catch { }
                 try { Current.MainWindow = null; } catch { }
             }
+            ReleaseSingleInstanceMutex();
         }
         if (Current?.Dispatcher is { } disp && !disp.CheckAccess())
         {
-            try { disp.Invoke(DetachBrokenWindow, System.Windows.Threading.DispatcherPriority.Send, CancellationToken.None, TimeSpan.FromSeconds(2)); } catch { }
+            try { disp.Invoke(DetachBrokenWindowAndReleaseMutex, System.Windows.Threading.DispatcherPriority.Send, CancellationToken.None, TimeSpan.FromSeconds(2)); } catch { }
         }
         else
         {
-            DetachBrokenWindow();
+            DetachBrokenWindowAndReleaseMutex();
         }
+        ReleaseSingleInstanceMutex();
 
         ShowExceptionDialog(ex, source, _activeConfig, isFatal: true);
     }

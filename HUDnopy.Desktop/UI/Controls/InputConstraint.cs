@@ -203,7 +203,11 @@ public static class InputConstraint
         bool allowNeg = AllowsNegativeInt(tb);
         string text = tb.Text ?? "";
         if (IsAllowedCandidate(text, mode, allowNeg))
+        {
+            if (IsValidFinalValueWithoutMutation(text, mode, GetMin(tb), GetMax(tb), GetAllowEmpty(tb)))
+                SetBorderValid(tb, true);
             return;
+        }
 
         string sanitized = SanitizeText(text, mode, allowNeg);
         if (sanitized == text)
@@ -377,6 +381,46 @@ public static class InputConstraint
                 if (tb.Text != raw)
                     tb.Text = raw;
                 return allowEmpty || !string.IsNullOrEmpty(raw);
+
+            default:
+                return true;
+        }
+    }
+
+    private static bool IsValidFinalValueWithoutMutation(string raw, InputConstraintMode mode, double min, double max, bool allowEmpty)
+    {
+        string trimmed = raw.Trim();
+        switch (mode)
+        {
+            case InputConstraintMode.Int:
+                if (string.IsNullOrEmpty(trimmed) || trimmed == "-")
+                    return allowEmpty;
+                return long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out long iv)
+                    && iv >= (long)min && iv <= (long)max;
+
+            case InputConstraintMode.UDecimal:
+            case InputConstraintMode.Decimal:
+                if (string.IsNullOrEmpty(trimmed) || trimmed is "-" or "." or "," or "-." or "-,")
+                    return allowEmpty;
+                return double.TryParse(trimmed.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double dv)
+                    && double.IsFinite(dv)
+                    && (!double.IsFinite(min) || dv >= min)
+                    && (!double.IsFinite(max) || dv <= max);
+
+            case InputConstraintMode.HexColor:
+                if (string.IsNullOrEmpty(trimmed))
+                    return allowEmpty;
+                string hex = trimmed.StartsWith('#') ? trimmed : "#" + trimmed;
+                return hex.Length == 7 && hex[1..].All(Uri.IsHexDigit);
+
+            case InputConstraintMode.Url:
+                if (string.IsNullOrEmpty(trimmed))
+                    return allowEmpty;
+                return Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri)
+                    && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+            case InputConstraintMode.NoWhitespace:
+                return allowEmpty || !string.IsNullOrEmpty(trimmed);
 
             default:
                 return true;

@@ -26,6 +26,7 @@ internal static class WebHttpsCertificate
     private static (X509Certificate2 Cert, string[] Addresses)? _inMemoryCachedCert;
     private static readonly List<X509Certificate2> RetiredCerts = new();
     private static string? _resolvedCertificatePath;
+    private static int _activeServerLeaseCount;
 
     private static void CacheCertificateLocked(X509Certificate2 cert, string[] addresses)
     {
@@ -34,21 +35,50 @@ internal static class WebHttpsCertificate
         _inMemoryCachedCert = (cert, addresses);
     }
 
-    internal static void DisposeCachedCertificate()
+    private static void DisposeCachedCertificateLocked()
+    {
+        if (_inMemoryCachedCert is { } cached)
+        {
+            try { cached.Cert.Dispose(); } catch { }
+            _inMemoryCachedCert = null;
+        }
+        foreach (var retired in RetiredCerts)
+        {
+            try { retired.Dispose(); } catch { }
+        }
+        RetiredCerts.Clear();
+    }
+
+    internal static void AcquireServerLease()
+    {
+        lock (CertCacheLock)
+            _activeServerLeaseCount++;
+    }
+
+    internal static void ReleaseServerLease()
     {
         lock (CertCacheLock)
         {
-            if (_inMemoryCachedCert is { } cached)
-            {
-                try { cached.Cert.Dispose(); } catch { }
-                _inMemoryCachedCert = null;
-            }
-            foreach (var retired in RetiredCerts)
-            {
-                try { retired.Dispose(); } catch { }
-            }
-            RetiredCerts.Clear();
+            if (_activeServerLeaseCount > 0)
+                _activeServerLeaseCount--;
+            if (_activeServerLeaseCount == 0)
+                DisposeCachedCertificateLocked();
         }
+    }
+
+    internal static void DisposeCachedCertificateIfIdle()
+    {
+        lock (CertCacheLock)
+        {
+            if (_activeServerLeaseCount == 0)
+                DisposeCachedCertificateLocked();
+        }
+    }
+
+    internal static void DisposeCachedCertificate()
+    {
+        lock (CertCacheLock)
+            DisposeCachedCertificateLocked();
     }
 
     private static void DisposeCertificates(X509Certificate2Collection? collection)
@@ -78,6 +108,14 @@ internal static class WebHttpsCertificate
         string resolved = Path.Combine(localDir, "web-certificate.dat");
         _resolvedCertificatePath = resolved;
         return resolved;
+    }
+
+    internal static string GetResolvedCertificatePathForTest() => ResolveCertificatePath();
+
+    internal static void ClearResolvedPathCacheForTest()
+    {
+        lock (CertCacheLock)
+            _resolvedCertificatePath = null;
     }
 
     internal static bool HasSavedCertificate()

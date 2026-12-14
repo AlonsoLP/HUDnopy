@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.7.0)'
+        description: 'Release tag to build and publish (e.g. v0.8.0)'
         required: true
       allow_overwrite:
         description: 'Allow updating an existing GitHub Release for this tag'
@@ -84,31 +84,45 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Check Web HUD & Docs JavaScript syntax
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          Get-ChildItem -Path Web/app.js, Web/js/*.js | ForEach-Object {
+          Get-ChildItem -Path Web/app.js, Web/js/*.js, Web/obs-overlay.js | ForEach-Object {
             Write-Host "Checking ES module syntax: $($_.FullName)"
             Get-Content -Raw $_.FullName | node --input-type=module --check
           }
-          foreach ($classicJs in @('Web/obs-overlay.js', 'Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
+          foreach ($classicJs in @('Web/sw.js', 'docs/i18n.js', 'docs/app.js', 'docs/callback.js')) {
             Write-Host "Checking JS syntax: $classicJs"
             node --check $classicJs
           }
+          Write-Host "Validating Web/manifest.json JSON"
+          Get-Content -Raw Web/manifest.json | ConvertFrom-Json | Out-Null
+
+      - name: Restore solution once
+        shell: pwsh
+        run: dotnet restore HUDnopy.slnx
 
       - name: Build HUDnopy.Core & Tests (Release)
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release -warnaserror
-          dotnet build HUDnopy.Tests/HUDnopy.Tests.csproj -c Release -warnaserror
+          dotnet build HUDnopy.Core/HUDnopy.Core.csproj -c Release --no-restore -warnaserror
+          dotnet build HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-restore -warnaserror
 
       - name: Run HUDnopy automated tests
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-build -- --junit TestResults/hudnopy-tests.xml
+          dotnet run --project HUDnopy.Tests/HUDnopy.Tests.csproj -c Release --no-build
 
       - name: Publish self-contained Windows x64 binary
         shell: pwsh
@@ -120,11 +134,15 @@ jobs:
             -c Release `
             -r win-x64 `
             --self-contained true `
+            -warnaserror `
             -p:PublishReadyToRun=true `
             -p:DebugType=embedded `
             -p:Version=$env:RELEASE_VERSION `
             -p:InformationalVersion=$env:RELEASE_VERSION `
             -o publish/win-x64
+          foreach ($req in @('publish/win-x64/HUDnopy.exe', 'publish/win-x64/Web/index.html', 'publish/win-x64/Audio/alert-sound-library.json')) {
+            if (-not (Test-Path $req)) { throw "Missing required publish artifact: $req" }
+          }
 
       - name: Package portable ZIP
         shell: pwsh
@@ -207,9 +225,9 @@ jobs:
             - Strictly isolated headless core (`HUDnopy.Core` with zero WPF/WinForms dependencies) + modular Desktop WPF views (`HUDnopy.Desktop/UI/Views/*`, `HUDnopy.Desktop/UI/Themes/*`, `HUDnopy.Desktop/UI/Controls/*`) and ES module Web HUD (`Web/js/*.js`) with hardened `hudnopy-shell-v1` PWA caching.
             - Universal Touch Detail Inspector across **7 Dashboard KPI cards**, **14 Header Telemetry Modules**, all **DataGrid/table rows**, the bottom status bar, and External Services Health cards, plus 100% **6-language** localization (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`).
           - **COVAS AI Copilot Level 3, Voice Ergonomics & Audio/Radio Suite:**
-            - Secret-free `QueryAppConfigAudit()` + whitelisted Level 3 Config Proposals (`1/N` FIFO queue, 6-language Hands-Free voice confirm/dismiss), 18-band mic equalizer, WhatsApp-style bubbles, Screen Vision, hot-plug mic handling, fuzzy Wake Word, Resident Offline Whisper STT, warm Piper Neural TTS daemon (11 voices), and 21-station Cockpit Radio with 4-channel WASAPI mixer.
-          - **Deep Security, Reliability & Installer Hardening (50 Automated CI Suites):**
-            - Windows DPAPI secret protection + `SecretInputBox` masking, single-instance `Mutex` + clean Inno Setup upgrades preserving pairing certificates & user config, hardened Kestrel WebSocket queues/TOCTOU/CSP/IPv6 `/64` rate limiting, strict OAuth callback relay (`docs/callback.html` + `callback.js`), and full 50-suite regression coverage verified on every release.
+            - Secret-free `QueryAppConfigAudit()` + whitelisted Level 3 Config Proposals (`1/N` FIFO queue, 6-language Hands-Free voice confirm/dismiss), 18-band mic equalizer, WhatsApp-style bubbles, Screen Vision, hot-plug mic handling, fuzzy Wake Word, Resident Offline Whisper STT, warm Piper Neural TTS daemon (14 voices), and 21-station Cockpit Radio with 4-channel WASAPI mixer.
+          - **Deep Security, Reliability & Installer Hardening (68 Automated CI Suites):**
+            - Windows DPAPI secret protection + `SecretInputBox` masking, single-instance `Mutex` + clean Inno Setup upgrades preserving pairing certificates & user config, hardened Kestrel WebSocket queues/TOCTOU/CSP/IPv6 `/64` rate limiting, strict OAuth callback relay (`docs/callback.html` + `callback.js`), and full 68-suite regression coverage verified on every release.
 
           ### Downloads
           - **Windows Installer (`HUDnopy-__TAG__-Setup.exe`):** Per-user installer (no admin prompt required, Windows 10/11 x64) with Start Menu and optional Desktop shortcuts.

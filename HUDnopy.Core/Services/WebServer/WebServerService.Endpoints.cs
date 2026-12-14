@@ -177,9 +177,15 @@ public partial class WebServerService
                     template = await File.ReadAllTextAsync(path, context.RequestAborted);
                     Volatile.Write(ref _cachedManifestTemplate, template);
                 }
-                context.Response.ContentType = "application/manifest+json; charset=utf-8";
-                string text = template.Replace("#FF7100", _configService.Current.ThemeAccentHex ?? "#FF7100", StringComparison.OrdinalIgnoreCase);
-                await context.Response.WriteAsync(text, context.RequestAborted);
+                string accentHex = _configService.Current.ThemeAccentHex ?? "#FF7100";
+                var cached = _cachedManifestAsset;
+                if (cached is null || !string.Equals(cached.Value.AccentHex, accentHex, StringComparison.OrdinalIgnoreCase))
+                {
+                    string text = template.Replace("#FF7100", accentHex, StringComparison.OrdinalIgnoreCase);
+                    cached = (accentHex, new PrecompressedAsset(text, "application/manifest+json; charset=utf-8"));
+                    _cachedManifestAsset = cached;
+                }
+                await cached.Value.Asset.WriteAsync(context);
             });
             app.MapGet("/sw.js", context =>
             {

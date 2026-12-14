@@ -4,25 +4,41 @@
 
 ## Operations (**Missions, Passengers, Mining & Colonisation**)
 
-- **Missions (`operations → missions`):** Groups active missions by destination star system, formats localized remaining expiry countdowns, warns on pending undelivered haulage cargo, and escalates expiring missions (`MissionExpiryWarningHours` / `MissionExpiryCriticalHours`).
+- **Missions (`operations → missions`):** Groups active missions by destination star system, tracks expiring deadlines (`MissionExpiryWarningHours` / `MissionExpiryCriticalHours`), and hosts configurable **Aviation Pre-Flight Checklists** (`FlightChecklistService`).
 - **Passengers (`operations → passengers`):** Displays cabin manifests, VIP flags, and **Wanted Passenger** security warnings (`passenger-alert` fires cleanly by `MissionID`).
 - **Mining (`operations → mining`):**
-  - Live **Asteroid Prospector** tracker highlighting motherlode fissures and desired minerals above your configured minimum percentage (`MiningMinPercent`, default `25%`) — sets alerts & COVAS mining announcements.
+  - **Asteroid Prospector Thresholds (`MiningProspectorEvaluator`):** Configure per-mineral yield thresholds (`Platinum:25, Osmium:15`, editable in Desktop & Web via `POST /api/mining/filter`), optional motherlode core mineral allowlists (`MiningTargetCores`), and depleted asteroid detection (`Remaining <= 0.01`). Emits live Desktop/Web verdict badges, alerts, and deduplicated `mining-prospect` COVAS announcements.
   - Built-in **Spansh Pristine Mining Rings** finder (8 target minerals; see [Spansh, GalNet & Galpedia](Spansh-GalNet-and-Galpedia.md)).
-- **Colonisation (`operations → colonisation`):** Tracks live active Starport / Outpost Construction Depot tonnage (`MarketID`-scoped matching), cross-references goods already sitting in your Cargo Hold, and links to **Spansh Colonisation Supplier Finder**.
+- **Colonisation (`operations → colonisation`):**
+  - Tracks live active Starport / Outpost Construction Depot tonnage (`MarketID`-scoped matching) and automatically subtracts onboard **Ship (`CargoInventory`) + Fleet Carrier (`CarrierCargo`)** holdings to compute net remaining `NetToBuyAmount`.
+  - Synchronizes `ColonisationNeeded` live into docked market tables and supports the **`Colonisation Only`** filter across Desktop & Web, plus 1-tap **Spansh Colonisation Supplier Finder**.
+  - **Opt-In Raven Colonial Integration (`RavenColonialService`):** Syncs depot construction progress with encrypted DPAPI `rcc-key` storage (`SecretInputBox`), logger redaction, 15 s manual + HTTP 429 cooldowns, atomic `/last` stamps, and `/api/colonisation/raven-sync`.
+- **Session Ledger (`SessionLedgerService`):**
+  - Tracks real-time net credits, CR/h velocity, and event counts across **7 activity buckets** (attributing refined mining tonnage cleanly to `MarketSell` payouts), plus G4/G5/Data rare materials collected.
+  - Archives up to **30 historical sessions** with comparison against your historical average CR/h, supports multi-CMDR `FID` directory switching, and exports CSV (`CWE-1236`-safe) and Markdown reports.
+- **Multi-Hop Engineering Shopping Trip (`EngineeringShoppingPlannerService`):**
+  - Plans an optimal Nearest-Neighbor + 2-opt TSP route across offline Bubble Engineers (`EngineerLocationCatalog`) and opt-in Spansh **Material Traders** (`material_trader_raw`, `material_trader_manufactured`, `material_trader_encoded`, `has_large_pad`) via `/api/wishlist/shopping-trip` with zero external HTTP calls when Spansh is disabled.
+- **Aviation Pre-Flight Checklists (`FlightChecklistService`):**
+  - Provides **4 flight profiles** (`standard`, `mining`, `exploration`, `combat`) combining live telemetry auto-checks (`fuel_full`, `hull_ok`, `limpets_ok`, `rebuy_ok`, `mining_gear`, `fuel_scoop`, `afmu_srv`, `artemis_suit`, `shields_ok`, `weapons_ok`) with custom user items persisted atomically to `flight-checklist.json`.
+  - Warns cleanly on `Undocked` if required checks are incomplete and integrates with Web HUD (`/api/checklist/*`) and COVAS zero-LLM voice queries.
 
 ---
 
 ## Inventory (**Cargo, Materials, Wishlist, Backpack, Market, Outfitting & Shipyard**)
 
-- **Cargo (`inventory → cargo`):** Separates Legal vs Stolen inventory, tracks active market demand/profit while docked, cross-references Colonisation requirements, and provides 1-tap **Ardent Market** profit search from the Touch Detail Inspector.
-- **Materials (`inventory → materials`) & Ship Locker / Backpack (`inventory → backpack`):**
+- **Cargo, Smuggling Protocol & Rare Goods Route Planner (`inventory → cargo`, `SmugglingAndRareGoodsService`):**
+  - Separates Legal vs Stolen inventory, tracks active market demand/profit, highlights **Colonisation** requirements, and provides 1-tap **Ardent Market** profit search.
+  - **Preventive Smuggling Protocol:** Monitors stolen cargo tons, wanted passenger counts, and heatsink launcher ammo to emit preventive silent-running reminders on High/Medium security `FSDTarget` / `StartJump` and station `SupercruiseExit`.
+  - **Rare Goods Tracker (`RareGoodsCatalog`):** Persists purchased Rare Goods lots (`rare-goods.json`) per CMDR and raises an alert once distance from origin reaches the **`~160 LY` optimal sell plateau** (`/api/trade/smuggling-rares`, `/api/trade/rares/clear`).
+- **Materials (`inventory → materials`), Ship Locker / Backpack (`inventory → backpack`) & Cheatsheet:**
   - Displays Raw, Manufactured, and Encoded bins (`G1–G5`) with exact bin capacities and `material-full` alerts at `100%`.
-  - Reads live Odyssey `Backpack.json` + `ShipLocker.json` (supporting localized `All` / `Backpack` / `Ship Locker` filtering on both Desktop and Web HUD) and handles `BackpackChange` per-entry singular→plural category types cleanly.
+  - **Offline Material Farming Cheatsheet (`MaterialFarmingCatalog`):** Instant guidance on high-efficiency sites/signals (*Jameson Crash Site*, *Crystalline Shards*, *HGE*, *Dav's Hope*, etc.) available in Desktop, Web HUD (`/api/materials/cheatsheet`), and COVAS (`how to farm <material>`).
+  - Reads live Odyssey `Backpack.json` + `ShipLocker.json` and uses **`OdysseyMaterialCatalog`** to tag items **`SAFE SELL`**, **`UNLOCK`**, **`WISHLIST`**, or **`ENG`** so **Bartender Safe-Sell** never sells Engineer unlocks or wishlist items.
 - **Market (`inventory → market`), Outfitting & Shipyard (`inventory → shipyard`):**
-  - Reads docked `Market.json`, `Outfitting.json`, and `Shipyard.json`. When docked without `Shipyard.json` data, **EDSM Shipyard Fallback** automatically populates available hulls (when EDSM sync is enabled).
-  - **Inventory → Market** also hosts the live **Ardent Insight Market API** lookup (*Best Sell / Best Buy*) and the **Spansh 4-Hop Trade Route Planner**.
-  - **Stored Ships & Stored Modules** include 1-tap Touch Detail inspection and COVAS queries (`"Where is my Imperial Cutter?"`).
+  - Reads docked `Market.json`, `Outfitting.json`, and `Shipyard.json` (with **EDSM Shipyard Fallback**) plus **Ardent Insight**, the **`Colonisation Only`** market toggle, and the **Spansh 4-Hop Trade Route Planner**.
+  - **Outfitting Build Comparator (`OutfittingBuildComparatorService`):** Decodes compressed **EDSY** (`#/I=...`), **Coriolis** (`?data=...`), raw Loadout JSON, or internal module IDs (bounded `256 KiB` GZip limit), cross-matches missing or non-engineered stock upgrades (`SafeUpgradeFamilies`, deliberately excluding D-rated Sensors/Life Support downgrades) against live station `Outfitting.json`, and raises deduplicated `outfitting-match` alerts (`/api/outfitting/compare`, `/api/outfitting/target`).
+  - **Ship Autonomy (`ShipAutonomyService`):** Calculates cargo-weighted jump range, remaining full jumps, continuous EWMA `FuelMain + FuelReservoir` burn rate (paused when docked/scooping/jumping), active MW power draw, and live thermal state (`Nominal`, `SCO Overdrive`, `Silent Running`, `Overheating`) via `/api/ship/autonomy`.
+  - **Rebuy Auditor (`RebuyAuditService`):** Combines official `Loadout.Rebuy` (`ShipRebuyCost`) and onboard `CargoValueAtRiskCredits` against configurable `RebuySafetyMultiplier` to display `safe` / `warning` / `critical` insurance coverage and raise cooldown-gated `rebuy-risk` alerts (`/api/ship/rebuy`).
 
 ---
 
@@ -54,10 +70,12 @@ Track Engineer invite/unlock progress (restored automatically from the **20 most
 
 ## Fleet Carrier Manager (**Navigation → Fleet Carrier**)
 
-HUDnopy restores Fleet Carrier state from recent historical Journals on startup (`CarrierStats`, `CarrierJumpRequest`, `CarrierLocation`) and reconciles live Journal telemetry with **Frontier cAPI** (never letting older cached cAPI data overwrite fresher live local Journal fuel/location):
-- **Jump Countdown & Fuel Alerts:** Tracks active jump destination/body (`CarrierLocation` preserved cleanly when Body is omitted) and schedules `carrier-jump-countdown` (5-min & 1-min TTS warnings) plus `carrier-tritium-low` (`< 200 t` or `0 t` depot).
-- **Financial Runway & Bartender / Market:** Shows carrier credits balance, upkeep reserve, weekly maintenance runway in weeks/months, `FCMaterials.json` bartender inventory, and cAPI cargo market orders (preserving **concurrent Sell + Buy listings** for the same commodity).
+HUDnopy restores Fleet Carrier state from recent historical Journals on startup (`CarrierStats`, `CarrierJumpRequest`, `CarrierLocation` — scoped strictly to the active Commander FID) and reconciles live Journal telemetry with **Frontier cAPI** (never letting older cached cAPI data overwrite fresher live local Journal fuel/location):
+- **Jump Countdown & Fuel Alerts:** Tracks active jump destination/body (`CarrierLocation` preserved cleanly when Body is omitted) and schedules `carrier-jump-countdown` (5-min & 1-min TTS warnings + opt-in mobile push) plus `carrier-tritium-low` (`< 200 t` or `0 t` depot, with configurable push threshold `50–1,000 t` and `50 t` hysteresis).
+- **Financial Runway, Upkeep Forecaster & Arbitrage (`CarrierOperationsAnalyticsService` + `CarrierCrewCatalog`):**
+  - Breaks down weekly crew upkeep across individual carrier services (calculating exact suspended-service savings) and forecasts multi-week **Financial Runway** (`RunwayWeeks` / `RunwayMonths` / `ProjectedDepletionDateUtc`) with configurable `CarrierUpkeepWarningWeeks` alerts.
+  - Monitors concurrent Buy & Sell cAPI / `CarrierTradeOrder` market orders for **`100% filled`** completion and **low-stock alerts** (`CarrierLowStockThresholdTons`, `5–5,000 t`, default `50 t`), reads `FCMaterials.json` bartender inventory, and compares order spreads live against docked markets or opt-in **Ardent** station prices (`/api/carrier/analytics`, `/api/carrier/arbitrage`).
 - **Mass-Aware Tritium Calculator:**
   - Uses Frontier's live mass curve: `5 + (leg / 8) * (1 + (usedCapacity + depotFuel) / 25000)` across each `<= 500 LY` jump.
   - Computes total route Tritium required, remaining depot jump range, and handles up to `100,000 LY` routes cleanly (with `Cargo >= 0` & positive step-cost safety guards).
-  - Can also be calculated hands-free via COVAS (`[[ACTION:TRITIUM_CALC|22000]]`).
+  - Can also be calculated hands-free via COVAS (`[[ACTION:TRITIUM_CALC|22000]]`) or `carrier upkeep`.

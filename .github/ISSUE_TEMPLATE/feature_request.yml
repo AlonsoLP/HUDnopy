@@ -23,11 +23,12 @@ body:
       label: Target Surface
       options:
         - Desktop HUD & Web HUD
-        - Desktop HUD only (Settings / Mini-HUD)
-        - Web HUD / PWA only
-        - Audio / Alerts / Cockpit Radio
-        - Controls (.binds) / Control Deck / Macros
-        - COVAS AI Copilot / Voice
-        - External Integrations (Spansh / EDSM / Inara / cAPI / Galpedia)
+        - Desktop HUD only (Settings / Mini-HUD / VR)
+        - Web HUD / PWA / OBS Overlay
+        - Audio / Alerts / Cockpit Radio / Haptics
+        - Controls (.binds) / Control Deck / Macros / Hardware (Stream Deck / OpenTrack / LED UDP)
+        - COVAS AI Copilot / Voice / Vision
+        - Plugins / Flight Recorder / Profile Bundle
+        - External Integrations (Spansh / EDSM / Inara / cAPI / Galpedia / Raven Colonial / Mobile Push)
     validations:
       required: false

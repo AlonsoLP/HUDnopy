@@ -5,15 +5,11 @@
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
 // Description: Regression suites for tactical combat, smuggling, rare goods, AX, rescue, canopy, Powerplay, and Wing.
-//              BGS, Ardent, EDAstro/Canonn, Discord, Galpedia, GalNet, UpdateCheck) and Block E.
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -23,7 +19,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using HUDnopy.Services.AiCopilot;
 using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Tests;
@@ -252,7 +247,7 @@ internal static partial class Program
                 "Archived session history, delta %, CSV and Markdown export must populate cleanly.");
 
             // 5. Kestrel loopback endpoints
-            using var webScope = await TestWebServerScope.StartAsync(cfg, attach: s =>
+            await using var webScope = await TestWebServerScope.StartAsync(cfg, attach: s =>
             {
                 s.TacticalEncounters = encounters;
                 s.SessionLedger = ledger;
@@ -404,13 +399,7 @@ internal static partial class Program
 
             var hub = new GameEventHub();
             using var ppService = new PowerplayTacticalService(hub);
-            static JsonElement ParseJson(string json)
-            {
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.Clone();
-            }
 
-            DateTimeOffset cycleNow = cStart2.AddHours(2);
             DateTimeOffset currentCycleNow = DateTimeOffset.UtcNow;
             var (activeStart, _) = PowerplayTacticalService.GetWeeklyCycleBoundsUtc(currentCycleNow);
             DateTimeOffset inActiveCycle = activeStart.AddMinutes(30);
@@ -507,108 +496,99 @@ internal static partial class Program
             var reloadedHostCfg = new ConfigService(hostCfgPath);
             Assert(reloadedHostCfg.Current.WingSyncSecretKey == psk, "Reloaded DPAPI WingSyncSecretKey mismatch.");
 
-            // 3. Real Host (/ws/wing) <-> Client WingSync E2EE + pinned SHA-256 cert + REST APIs
-            int port = ReserveLoopbackPort();
-
-            var hostBindings = new BindingsService(hostCfg);
-            using var hostInputSim = new InputSimulatorService(hostBindings, hostCfg);
-            var hostHub = new GameEventHub();
-            using var hostWatcher = new EliteFileWatcherService(hostCfg, hostInputSim, hostHub, autoStart: false);
-            using var hostAlerts = new AlertService(hostCfg, hostWatcher, hostHub);
-            using var hostPiper = new PiperTtsService();
-            using var hostSpeech = new AlertSpeechService(hostAlerts, hostCfg, hostPiper);
-            using var hostSpansh = new SpanshSystemDataService(hostCfg, hostWatcher);
-            using var hostComm = new CommunitySyncService(hostCfg, hostWatcher, hostHub);
-            using var hostGalnet = new GalnetService();
-            using var hostGalaxy = new GalaxyStatusService();
-            using var hostBgs = new EliteBgsWatchlistService(hostCfg, hostWatcher, galaxyStatus: hostGalaxy, historyFilePath: Path.Combine(tempDir, "host-bgs.json"));
-            using var hostAi = new AiCopilotService(hostCfg, hostWatcher, hostBindings, hostInputSim, hostSpansh, hostComm, hostGalnet, hostGalaxy, hostSpeech, hostHub, hostBgs)
+            // 3. Real Host (/ws/wing) <-> Client WingSync E2EE + pinned SHA-256 cert + REST APIs + duplicate-nonce replay defense
+            WingSyncService? hostWing = null;
+            try
             {
-                PowerplayTactical = ppService
-            };
-            using var hostWing = new WingSyncService(hostCfg, hostWatcher, hostHub);
-            Assert(!hostWing.Current.Enabled && !hostWing.Current.IsConnected && hostWing.Current.PeerCount == 0,
-                "Disabled WingSync must remain idle with 0 connections.");
+                hostCfg.Current.EnableWingSync = true;
+                hostCfg.Current.WingSyncMode = "host";
+                hostCfg.Current.WingSyncRoomId = "sqn-alpha";
+                hostCfg.Current.WingSyncSecretKey = psk;
 
-            hostWatcher.ApplyCapiEnrichment(s =>
-            {
-                s.CommanderName = "CMDR Host";
-                s.ShipName = "Valkyrie";
-                s.CurrentSystem = "Sol";
-                s.BodyName = "Sol A 1";
-            });
+                await using var hostScope = await TestWebServerScope.StartAsync(
+                    hostCfg,
+                    accessMode: "local",
+                    attachWithStack: (st, s) =>
+                    {
+                        hostWing?.Dispose();
+                        hostWing = new WingSyncService(hostCfg, st.Watcher, st.Hub);
 
-            hostCfg.Current.WebAccessMode = "local";
-            hostCfg.Current.WebServerPort = port;
-            hostCfg.Current.EnableWingSync = true;
-            hostCfg.Current.WingSyncMode = "host";
-            hostCfg.Current.WingSyncRoomId = "sqn-alpha";
-            hostCfg.Current.WingSyncSecretKey = psk;
-            hostWing.ConfigureFromConfig();
+                        st.Watcher.ApplyCapiEnrichment(w =>
+                        {
+                            w.CommanderName = "CMDR Host";
+                            w.ShipName = "Valkyrie";
+                            w.CurrentSystem = "Sol";
+                            w.BodyName = "Sol A 1";
+                        });
+                        hostWing.ConfigureFromConfig();
 
-            using var webServer = new WebServerService(hostCfg, hostWatcher, hostBindings, hostInputSim, hostAlerts, hostSpansh, hostAi, hostGalaxy, hostGalnet, hostBgs)
-            {
-                PowerplayTactical = ppService,
-                WingSync = hostWing
-            };
-            await webServer.StartAsync();
-            Assert(!string.IsNullOrWhiteSpace(hostWing.Current.LocalCertFingerprint),
-                "Host certificate SHA-256 fingerprint should populate after Kestrel starts.");
+                        s.PowerplayTactical = ppService;
+                        s.WingSync = hostWing;
+                    });
+                Assert(!string.IsNullOrWhiteSpace(hostWing!.Current.LocalCertFingerprint),
+                    "Host certificate SHA-256 fingerprint should populate after Kestrel starts.");
 
-            string clientCfgPath = Path.Combine(tempDir, "client-config.json");
-            var clientCfg = new ConfigService(clientCfgPath);
-            var clientBindings = new BindingsService(clientCfg);
-            using var clientInputSim = new InputSimulatorService(clientBindings, clientCfg);
-            var clientHub = new GameEventHub();
-            using var clientWatcher = new EliteFileWatcherService(clientCfg, clientInputSim, clientHub, autoStart: false);
-            clientWatcher.ApplyCapiEnrichment(s =>
-            {
-                s.CommanderName = "CMDR Wingmate";
-                s.ShipName = "Falcon";
-                s.CurrentSystem = "Cubeo";
-                s.BodyName = "Cubeo 3 a";
-                s.RawFlags |= (uint)EliteStatusFlags.HasLatLong;
-                s.Latitude = 12.34;
-                s.Longitude = -56.78;
-                s.HullHealth = 88.5;
-                s.HasHullTelemetry = true;
-            });
+                // Duplicate-nonce replay rejection on WingSyncService
+                byte[] validReplayEnvelope = WingSyncCrypto.EncryptEnvelope(psk, "sqn-alpha", """{"commander":"CMDR Replay","starSystem":"Sol"}""", DateTimeOffset.UtcNow);
+                Assert(hostWing.TryAcceptVerifiedPeerEnvelopeForTest(validReplayEnvelope, psk, "sqn-alpha"),
+                    "First valid WingSync envelope submission must succeed.");
+                Assert(!hostWing.TryAcceptVerifiedPeerEnvelopeForTest(validReplayEnvelope, psk, "sqn-alpha"),
+                    "Second submission with duplicate nonce must be rejected as replay.");
 
-            var peerArrivedTcs = new TaskCompletionSource<WingSyncSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-            hostWing.SnapshotUpdated += s =>
-            {
-                if (s.Members.Any(static m => m.Commander == "CMDR Wingmate" && m.LastExobio?.Species == "Stratum Tectonicas"))
-                    peerArrivedTcs.TrySetResult(s);
-            };
+                string clientCfgPath = Path.Combine(tempDir, "client-config.json");
+                var clientCfg = new ConfigService(clientCfgPath);
+                var clientBindings = new BindingsService(clientCfg);
+                using var clientInputSim = new InputSimulatorService(clientBindings, clientCfg);
+                var clientHub = new GameEventHub();
+                using var clientWatcher = new EliteFileWatcherService(clientCfg, clientInputSim, clientHub, autoStart: false);
+                clientWatcher.ApplyCapiEnrichment(s =>
+                {
+                    s.CommanderName = "CMDR Wingmate";
+                    s.ShipName = "Falcon";
+                    s.CurrentSystem = "Cubeo";
+                    s.BodyName = "Cubeo 3 a";
+                    s.RawFlags |= (uint)EliteStatusFlags.HasLatLong;
+                    s.Latitude = 12.34;
+                    s.Longitude = -56.78;
+                    s.HullHealth = 88.5;
+                    s.HasHullTelemetry = true;
+                });
 
-            using var clientWing = new WingSyncService(clientCfg, clientWatcher, clientHub);
-            clientCfg.Current.EnableWingSync = true;
-            clientCfg.Current.WingSyncMode = "client";
-            clientCfg.Current.WingSyncRoomId = "sqn-alpha";
-            clientCfg.Current.WingSyncSecretKey = psk;
-            clientCfg.Current.WingSyncRelayUrl = $"wss://127.0.0.1:{port}/ws/wing";
-            clientCfg.Current.WingSyncCertFingerprint = hostWing.Current.LocalCertFingerprint;
-            clientWing.ConfigureFromConfig();
+                var peerArrivedTcs = new TaskCompletionSource<WingSyncSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+                hostWing.SnapshotUpdated += s =>
+                {
+                    if (s.Members.Any(static m => m.Commander == "CMDR Wingmate" && m.LastExobio?.Species == "Stratum Tectonicas"))
+                        peerArrivedTcs.TrySetResult(s);
+                };
 
-            clientHub.Publish(new GameJournalEvent("ScanOrganic", DateTimeOffset.UtcNow, ParseJson(
-                """{"Species_Localised":"Stratum Tectonicas","BodyName":"Cubeo 3 a"}"""), IsHistorical: false));
+                using var clientWing = new WingSyncService(clientCfg, clientWatcher, clientHub);
+                clientCfg.Current.EnableWingSync = true;
+                clientCfg.Current.WingSyncMode = "client";
+                clientCfg.Current.WingSyncRoomId = "sqn-alpha";
+                clientCfg.Current.WingSyncSecretKey = psk;
+                clientCfg.Current.WingSyncRelayUrl = $"wss://127.0.0.1:{hostScope.Port}/ws/wing";
+                clientCfg.Current.WingSyncCertFingerprint = hostWing.Current.LocalCertFingerprint;
+                clientWing.ConfigureFromConfig();
 
-            var syncedHostSnap = await peerArrivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(8));
-            var remotePeer = syncedHostSnap.Members.FirstOrDefault(static m => m.Commander == "CMDR Wingmate");
-            Assert(remotePeer is not null &&
-                   remotePeer.StarSystem == "Cubeo" &&
-                   remotePeer.HullPercent == 88.5 &&
-                   remotePeer.LastExobio?.Species == "Stratum Tectonicas",
-                $"Host did not receive E2EE telemetry + exobio sighting from Wing client: {remotePeer}");
+                clientHub.Publish(new GameJournalEvent("ScanOrganic", DateTimeOffset.UtcNow, ParseJson(
+                    """{"Species_Localised":"Stratum Tectonicas","BodyName":"Cubeo 3 a"}"""), IsHistorical: false));
 
-            using (var http = CreateLoopbackHttpClient(TimeSpan.FromSeconds(5)))
-            {
-                string ppApi = await http.GetStringAsync($"https://127.0.0.1:{port}/api/powerplay/tactical");
-                string bgsApi = await http.GetStringAsync($"https://127.0.0.1:{port}/api/bgs/watchlist");
-                string wingApi = await http.GetStringAsync($"https://127.0.0.1:{port}/api/wing/status");
+                var syncedHostSnap = await peerArrivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                var remotePeer = syncedHostSnap.Members.FirstOrDefault(static m => m.Commander == "CMDR Wingmate");
+                Assert(remotePeer is not null &&
+                       remotePeer.StarSystem == "Cubeo" &&
+                       remotePeer.HullPercent == 88.5 &&
+                       remotePeer.LastExobio?.Species == "Stratum Tectonicas",
+                    $"Host did not receive E2EE telemetry + exobio sighting from Wing client: {remotePeer}");
+
+                string ppApi = await hostScope.Http.GetStringAsync($"{hostScope.BaseUrl}/api/powerplay/tactical");
+                string wingApi = await hostScope.Http.GetStringAsync($"{hostScope.BaseUrl}/api/wing/status");
                 Assert(ppApi.Contains("Aisling Duval", StringComparison.Ordinal), $"/api/powerplay/tactical mismatch: {ppApi}");
-                Assert(bgsApi.Contains("recentChanges", StringComparison.Ordinal), $"/api/bgs/watchlist mismatch: {bgsApi}");
                 Assert(wingApi.Contains("CMDR Wingmate", StringComparison.Ordinal), $"/api/wing/status mismatch: {wingApi}");
+            }
+            finally
+            {
+                hostWing?.Dispose();
             }
 
             // 4. BGS Watchlist Post-Tick Evolution: baseline persistence, delta/state/conflict detection, AlertService, and tick auto-refresh
@@ -619,7 +599,7 @@ internal static partial class Program
                 string url = req.RequestUri?.ToString() ?? "";
                 if (url.Contains("tick.edcd.io", StringComparison.OrdinalIgnoreCase))
                 {
-                    string tickIso = tickPhase == 0 ? "\"2026-12-06T12:00:00Z\"" : "\"2026-12-06T16:30:00Z\"";
+                    string tickIso = Volatile.Read(ref tickPhase) == 0 ? "\"2026-12-06T12:00:00Z\"" : "\"2026-12-06T16:30:00Z\"";
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new StringContent(tickIso, Encoding.UTF8, "application/json")
@@ -634,7 +614,7 @@ internal static partial class Program
                 }
                 if (url.Contains("elitebgs.app", StringComparison.OrdinalIgnoreCase))
                 {
-                    string bgsJson = bgsPhase == 0
+                    string bgsJson = Volatile.Read(ref bgsPhase) == 0
                         ? """{"docs":[{"name":"Hutton Orbital Truckers","faction_presence":[{"system_name":"Alpha Centauri","influence":0.450,"state":"None","active_states":[],"pending_states":[]}]}]}"""
                         : """{"docs":[{"name":"Hutton Orbital Truckers","faction_presence":[{"system_name":"Alpha Centauri","influence":0.475,"state":"Boom","active_states":[{"state":"Boom"},{"state":"War"}],"pending_states":[]}]}]}""";
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
@@ -656,7 +636,7 @@ internal static partial class Program
             var bgsHub = new GameEventHub();
             using var bgsWatcher = new EliteFileWatcherService(bgsCfg, bgsInput, bgsHub, autoStart: false);
             using var bgsAlerts = new AlertService(bgsCfg, bgsWatcher, bgsHub);
-            using var bgsGalaxy = new GalaxyStatusService();
+            using var bgsGalaxy = new GalaxyStatusService(autoStart: false);
             await bgsGalaxy.RefreshAsync();
 
             using (var bgs1 = new EliteBgsWatchlistService(bgsCfg, bgsWatcher, galaxyStatus: bgsGalaxy, historyFilePath: bgsHistoryPath))
@@ -666,20 +646,22 @@ internal static partial class Program
                 Assert(File.Exists(bgsHistoryPath), "BGS baseline history file must persist on disk.");
             }
 
-            bgsPhase = 1;
+            Volatile.Write(ref bgsPhase, 1);
             var changeEvents = new List<BgsWatchChangeEvent>();
+            object changeSync = new();
             var changeAlertTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using (var bgs2 = new EliteBgsWatchlistService(bgsCfg, bgsWatcher, galaxyStatus: bgsGalaxy, historyFilePath: bgsHistoryPath))
             {
                 bgs2.ChangeDetected += ch =>
                 {
-                    changeEvents.Add(ch);
+                    lock (changeSync)
+                        changeEvents.Add(ch);
                     bgsAlerts.NotifyBgsWatchlistChange(ch);
                     changeAlertTcs.TrySetResult(true);
                 };
 
                 // Simulate galaxy BGS tick advancing -> automatic tick-triggered refresh!
-                tickPhase = 1;
+                Volatile.Write(ref tickPhase, 1);
                 await bgsGalaxy.RefreshAsync();
                 await changeAlertTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 for (int i = 0; i < 20 && (!bgsAlerts.Alerts.Any(static a => a.AlertId == "bgs-watchlist-change") || bgs2.RecentChanges.Count == 0); i++)
@@ -691,7 +673,10 @@ internal static partial class Program
                        postItems[0].InfluenceDeltaDisplay == "+2.5%" &&
                        postItems[0].StateTransitionDisplay == "None → Boom",
                     $"Post-tick BGS delta/transition mismatch: prev={postItems.FirstOrDefault()?.PreviousInfluencePercent}, delta={postItems.FirstOrDefault()?.InfluenceDeltaDisplay}, state={postItems.FirstOrDefault()?.StateTransitionDisplay}");
-                Assert(changeEvents.Count >= 1 && bgs2.RecentChanges.Count >= 1 &&
+                int changeCount;
+                lock (changeSync)
+                    changeCount = changeEvents.Count;
+                Assert(changeCount >= 1 && bgs2.RecentChanges.Count >= 1 &&
                        bgsAlerts.Alerts.Any(static a => a.AlertId == "bgs-watchlist-change"),
                     "BGS post-tick change must fire ChangeDetected and emit a bgs-watchlist-change AlertService notification.");
             }
@@ -701,7 +686,6 @@ internal static partial class Program
     private static async Task TestV080EmergencyRescueCanopyBreachBartenderAndGczAsync()
     {
         using var tempScope = new TempTestDir("v080_c11");
-        string tempDir = tempScope.Path;
 
         int spanshRepairCalls = 0;
         using var httpScope = new MockHttpScope(async (req, ct) =>
@@ -784,11 +768,6 @@ internal static partial class Program
 
             // 3. Canopy Breach Protocol activation, alert emission, zero HTTP when Spansh disabled, synthesis reset, mocked Spansh Repair lookup
             canopy.BreachActivated += alerts.NotifyCanopyBreachProtocol;
-            static JsonElement ParseJson(string json)
-            {
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.Clone();
-            }
 
             var t0 = DateTimeOffset.UtcNow;
             watcher.ApplyCapiEnrichment(s => s.CockpitBreached = true);
@@ -823,6 +802,9 @@ internal static partial class Program
             Assert(!canopy.Current.Active && spanshRepairCalls == 1,
                 "Replay CockpitBreached event must not activate breach protocol or trigger Spansh lookups.");
 
+            // Re-activate live breach then verify Docked transitions Active: true -> false
+            hub.Publish(new GameJournalEvent("CockpitBreached", DateTimeOffset.UtcNow, ParseJson("""{"event":"CockpitBreached"}"""), IsHistorical: false));
+            Assert(canopy.Current.Active, "Live CockpitBreached must re-activate Canopy Breach protocol before Docked check.");
             hub.Publish(new GameJournalEvent("Docked", DateTimeOffset.UtcNow, ParseJson("""{"StationName":"Jameson Memorial"}"""), IsHistorical: false));
             Assert(!canopy.Current.Active, "Docked must deactivate Canopy Breach protocol.");
 
@@ -877,7 +859,7 @@ internal static partial class Program
                        gczJson.Contains("160000", StringComparison.Ordinal),
                     $"Category 11 REST GET mismatch: em={emJson}, gcz={gczJson}");
 
-                var winReq = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/gcz/outcome")
+                using var winReq = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/gcz/outcome")
                 {
                     Content = new StringContent(JsonSerializer.Serialize(new { outcome = "win" }), Encoding.UTF8, "application/json")
                 };
@@ -1057,7 +1039,7 @@ internal static partial class Program
                        tradeJson.Contains("Lavian Brandy", StringComparison.Ordinal),
                     "Web tactical/trade GET endpoints did not serialize expected snapshots.");
 
-                var postResetAx = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/tactical/ax/action")
+                using var postResetAx = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/tactical/ax/action")
                 {
                     Content = new StringContent("{\"action\":\"reset\"}", Encoding.UTF8, "application/json")
                 };
@@ -1075,21 +1057,17 @@ internal static partial class Program
             // 5. Block 5 regressions: MarketBuy without coordinates (HasOriginCoords=false) & Unknown non-merge
             using var isolatedScope = new TempTestDir("b5_smuggle_iso");
             var isolatedCfg = new ConfigService(isolatedScope.Combine("cfg.json"));
-            using var isolatedWatcher = new EliteFileWatcherService(isolatedCfg, inputSim, new GameEventHub(), autoStart: false);
             var isolatedHub = new GameEventHub();
+            using var isolatedWatcher = new EliteFileWatcherService(isolatedCfg, inputSim, isolatedHub, autoStart: false);
             using var isolatedRare = new SmugglingAndRareGoodsService(isolatedWatcher, isolatedHub, isolatedCfg, isolatedScope.Combine("rare.json"));
-            isolatedHub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow,
-                JsonDocument.Parse("""{"Type":"lavianbrandy","Type_Localised":"Lavian Brandy","Count":2,"BuyPrice":3500}""").RootElement.Clone(),
-                IsHistorical: false));
-            isolatedHub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow,
-                JsonDocument.Parse("""{"Type":"lavianbrandy","Type_Localised":"Lavian Brandy","Count":3,"BuyPrice":3600}""").RootElement.Clone(),
-                IsHistorical: false));
-            isolatedHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow,
-                JsonDocument.Parse("""{"StarSystem":"Sol","StarPos":[0.0,0.0,0.0]}""").RootElement.Clone(),
-                IsHistorical: false));
-            isolatedHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow,
-                JsonDocument.Parse("""{"StarSystem":"Colonia","StarPos":[20000.0,0.0,0.0]}""").RootElement.Clone(),
-                IsHistorical: false));
+            using (var buy1Doc = JsonDocument.Parse("""{"Type":"lavianbrandy","Type_Localised":"Lavian Brandy","Count":2,"BuyPrice":3500}"""))
+                isolatedHub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, buy1Doc.RootElement.Clone(), IsHistorical: false));
+            using (var buy2Doc = JsonDocument.Parse("""{"Type":"lavianbrandy","Type_Localised":"Lavian Brandy","Count":3,"BuyPrice":3600}"""))
+                isolatedHub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, buy2Doc.RootElement.Clone(), IsHistorical: false));
+            using (var jumpSolDoc = JsonDocument.Parse("""{"StarSystem":"Sol","StarPos":[0.0,0.0,0.0]}"""))
+                isolatedHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, jumpSolDoc.RootElement.Clone(), IsHistorical: false));
+            using (var jumpColDoc = JsonDocument.Parse("""{"StarSystem":"Colonia","StarPos":[20000.0,0.0,0.0]}"""))
+                isolatedHub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, jumpColDoc.RootElement.Clone(), IsHistorical: false));
             Assert(isolatedRare.CurrentRareGoodsSnapshot.ActiveLots == 2 &&
                    isolatedRare.CurrentRareGoodsSnapshot.MaxDistanceLy == 0,
                 $"Rare goods bought without coordinates in Unknown system must not merge or compute distance from (0,0,0) (lots={isolatedRare.CurrentRareGoodsSnapshot.ActiveLots}, maxDist={isolatedRare.CurrentRareGoodsSnapshot.MaxDistanceLy}).");

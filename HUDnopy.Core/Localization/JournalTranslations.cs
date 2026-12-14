@@ -32,7 +32,9 @@ internal static class JournalTranslations
         var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
         if (!text.TryGetValue(entry.SummaryKey, out string? template))
             return entry.Summary;
-        var args = (object?[])entry.SummaryArguments.Clone();
+        var args = entry.SummaryArguments is { Length: > 0 } rawArgs
+            ? (object?[])rawArgs.Clone()
+            : Array.Empty<object?>();
         if (entry.SummaryKey == "command" && args.Length > 1 && args[1] is string actionId &&
             DeckTranslations.ForLanguage(resolvedLang).TryGetValue("action." + actionId, out string? action))
             args[0] = action;

@@ -54,10 +54,7 @@ public sealed class TacticalEncounterService : IDisposable
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _storagePath = string.IsNullOrWhiteSpace(storageFilePath)
-            ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "HUDnopy",
-                "tactical-encounters.json")
+            ? HttpClientHeaderDefaults.GetRoamingDataPath("tactical-encounters.json")
             : storageFilePath;
         _saveTimer = new Timer(_ => FlushPendingSave(), null, Timeout.Infinite, Timeout.Infinite);
 
@@ -125,6 +122,43 @@ public sealed class TacticalEncounterService : IDisposable
                 catch (Exception ex)
                 {
                     AppDiagnosticsLogger.Warn("TacticalEncounters", $"Failed adopting encounter store for CMDR profile: {ex.Message}");
+                }
+            }
+        }
+
+        if (Volatile.Read(ref _disposed) == 0)
+            EncountersChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Reloads the tactical encounter store and watchlist from disk (e.g. after importing a profile bundle).
+    /// </summary>
+    public void ReloadFromDisk()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_ioLock)
+        {
+            string targetPath;
+            lock (_syncLock)
+                targetPath = _storagePath;
+
+            var loaded = ReadFromDiskFile(targetPath);
+            lock (_syncLock)
+            {
+                _dirty = false;
+                _records.Clear();
+                if (loaded is not null)
+                {
+                    foreach (var rec in loaded.Take(MaxEntries))
+                    {
+                        if (rec is null)
+                            continue;
+                        string key = NormalizePilotKey(rec.PilotName);
+                        if (!string.IsNullOrEmpty(key))
+                            _records[key] = rec;
+                    }
                 }
             }
         }

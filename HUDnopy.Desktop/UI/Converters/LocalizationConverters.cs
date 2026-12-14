@@ -77,7 +77,7 @@ internal sealed class OperationsValueConverter(string language, OperationsValue 
             (OperationsValue.PassengerExpiry, PassengerItem passenger) => OperationsTranslations.Expiry(passenger.Expiry, language),
             (OperationsValue.BackpackType, BackpackItem item) => OperationsTranslations.BackpackType(item, language),
             (OperationsValue.MarketFlags, MarketCommodityItem item) => OperationsTranslations.MarketFlags(item, language),
-            _ => throw new InvalidOperationException($"Invalid operations value kind: {kind}.")
+            _ => ""
         };
     }
 

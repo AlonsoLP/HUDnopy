@@ -378,6 +378,7 @@ public partial class WebServerService : IDisposable
 
     private static StaticAssetBundle? _cachedStaticAssets;
     private static string? _cachedManifestTemplate;
+    private static (string AccentHex, PrecompressedAsset Asset)? _cachedManifestAsset;
 
     private static PrecompressedAsset? TryLoadOptionalWebAsset(string webDir, string fileName, string contentType)
     {
@@ -415,6 +416,7 @@ public partial class WebServerService : IDisposable
     private int _wsActiveCount;
     private int _hwActiveCount;
     private int _disposed;
+    private int _hasCertLease;
     private WebApplication? _app;
     private CancellationTokenSource? _cts;
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _sockets = new();
@@ -1130,6 +1132,7 @@ public partial class WebServerService : IDisposable
                 throw new InvalidOperationException("La interfaz VPN seleccionada no está disponible.");
 
             var allAddresses = interfaces.SelectMany(item => item.Addresses).Distinct().ToArray();
+            AcquireCertLease();
             var cert = WebHttpsCertificate.LoadOrCreate(allAddresses);
             _certificate = cert;
             _accessControl = mode == "code" ? new WebAccessControl() : null;
@@ -1174,6 +1177,7 @@ public partial class WebServerService : IDisposable
             {
                 _app = null;
                 _certificate = null;
+                ReleaseCertLease();
                 _accessControl = null;
                 _activeUrls = [];
                 try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
@@ -1186,6 +1190,7 @@ public partial class WebServerService : IDisposable
             {
                 _app = null;
                 _certificate = null;
+                ReleaseCertLease();
                 _accessControl = null;
                 _activeUrls = [];
                 try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
@@ -1225,6 +1230,7 @@ public partial class WebServerService : IDisposable
                 try { await appToCleanup.DisposeAsync(); } catch { }
             }
             _certificate = null;
+            ReleaseCertLease();
             _accessControl = null;
             _activeUrls = [];
             try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
@@ -1299,6 +1305,7 @@ public partial class WebServerService : IDisposable
         finally
         {
             _certificate = null;
+            ReleaseCertLease();
             _accessControl = null;
             _activeUrls = [];
             try { Interlocked.Exchange(ref _cts, null)?.Dispose(); } catch { }
@@ -1320,6 +1327,18 @@ public partial class WebServerService : IDisposable
         {
             _lifecycleLock.Release();
         }
+    }
+
+    private void AcquireCertLease()
+    {
+        if (Interlocked.Exchange(ref _hasCertLease, 1) == 0)
+            WebHttpsCertificate.AcquireServerLease();
+    }
+
+    private void ReleaseCertLease()
+    {
+        if (Interlocked.Exchange(ref _hasCertLease, 0) != 0)
+            WebHttpsCertificate.ReleaseServerLease();
     }
 
     private SpanshSystemDisplay GetSpanshView(string language)
@@ -1505,6 +1524,7 @@ public partial class WebServerService : IDisposable
         }
         finally
         {
+            ReleaseCertLease();
             if (locked)
             {
                 _certificate = null;

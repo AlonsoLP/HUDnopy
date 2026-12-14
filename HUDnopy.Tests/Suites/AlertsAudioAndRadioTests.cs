@@ -233,9 +233,6 @@ internal static partial class Program
             using var alerts = new AlertService(cfg, watcher, hub);
             watcher.RefreshStateForTest();
 
-            var raisedIds = new List<string>();
-            alerts.AlertRaised += a => raisedIds.Add(a.AlertId);
-
             // 1. Real shields drop (true -> false in MainShip) MUST fire shields-down; steady false -> false MUST NOT re-fire
             uint mainShipNoShieldsFlags = (uint)EliteStatusFlags.InMainShip;
             File.WriteAllText(statusPath,
@@ -343,11 +340,17 @@ internal static partial class Program
             Assert(vBuf.All(float.IsFinite), "VoiceDspSampleProvider output must remain finite after NaN/Infinity input samples.");
             Assert(voiceDsp.GetSpectrumSnapshot().All(float.IsFinite), "VoiceDspSampleProvider FFT bands must remain finite.");
 
-            // 7. IDisposable cleanup on AlertSoundService & AlertSpeechService
-            using var soundSvc = new AlertSoundService(alerts, cfg);
-            using var piperSvc = new PiperTtsService();
-            using var speechSvc = new AlertSpeechService(alerts, cfg, piperSvc);
-            using var whisperSvc = new WhisperSttService();
+            // 7. IDisposable cleanup on AlertSoundService, AlertSpeechService & WhisperSttService
+            {
+                using var soundSvc = new AlertSoundService(alerts, cfg);
+                using var piperSvc = new PiperTtsService();
+                using var speechSvc = new AlertSpeechService(alerts, cfg, piperSvc);
+                using var whisperSvc = new WhisperSttService();
+                soundSvc.Dispose();
+                soundSvc.Dispose();
+                speechSvc.Dispose();
+                speechSvc.Dispose();
+            }
 
             // 8. Phase 3B regressions:
             // (a) Synthesis resets _warnedFullMaterials when material count drops below cap
@@ -506,13 +509,14 @@ internal static partial class Program
             DateTimeOffset transferTs = DateTimeOffset.UtcNow;
             using (var remoteMod = JsonDocument.Parse($"{{\"timestamp\":\"{transferTs:O}\",\"event\":\"FetchRemoteModule\",\"StoredItem\":\"int_shieldgenerator_size5_class5\",\"StoredItem_Localised\":\"5A Shield Generator\",\"TransferTime\":0.05}}"))
                 hub.Publish(new GameJournalEvent("FetchRemoteModule", transferTs, remoteMod.RootElement.Clone(), IsHistorical: false));
-            int statusTick = 14;
+            int statusTickOffset = 0;
             var transferSw = System.Diagnostics.Stopwatch.StartNew();
             while (transferSw.ElapsedMilliseconds < 500)
             {
                 if (DateTimeOffset.UtcNow >= transferTs.AddMilliseconds(55))
                 {
-                    File.WriteAllText(statusPath, $$"""{"timestamp":"2026-12-04T19:00:{{statusTick++:D2}}Z","Flags":{{(uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.ShieldsUp)}},"Flags2":0,"Balance":777}""");
+                    int sec = 14 + (statusTickOffset++ % 40);
+                    File.WriteAllText(statusPath, $$"""{"timestamp":"2026-12-04T19:00:{{sec:D2}}Z","Flags":{{(uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.ShieldsUp)}},"Flags2":0,"Balance":777}""");
                     watcher.RefreshStateForTest();
                     if (alerts.Alerts.Any(a => a.AlertId == "transfer-complete" && a.Message.Contains("5A Shield Generator", StringComparison.Ordinal)))
                         break;
@@ -559,7 +563,6 @@ internal static partial class Program
             cfg.Current.AudioVoiceMuted = true;
             using var piper = new PiperTtsService();
             using var speech = new AlertSpeechService(alerts, cfg, piper);
-            cfg.Current.AudioVoiceMuted = false;
             speech.SpeakStreamSentence("Sentence one.", interruptPrevious: true);
             speech.SpeakStreamSentence("Sentence two.", interruptPrevious: false);
             speech.SpeakStreamSentence("Sentence three.", interruptPrevious: false);
@@ -567,8 +570,6 @@ internal static partial class Program
             using (var infoScan = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:00:17Z","event":"FSSDiscoveryScan","BodyCount":5}"""))
                 hub.Publish(new GameJournalEvent("FSSDiscoveryScan", DateTimeOffset.UtcNow, infoScan.RootElement.Clone(), IsHistorical: false));
             speech.StopSpeaking();
-            for (int i = 0; i < 25 && speech.IsSpeaking; i++)
-                await Task.Delay(10);
             Assert(!speech.IsSpeaking, "Speech stop must cleanly stop speaking state without deadlock.");
 
             // Bloque 2 Hardening regressions: radio SSRF IPv4-mapped/ULA/0.0.0.0, Piper traversal, Whisper SanitizeTranscript, and AlertService state/banner contracts

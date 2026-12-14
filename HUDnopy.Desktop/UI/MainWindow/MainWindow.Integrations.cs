@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,8 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.Services.Integrations;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 using HUDnopy.UI.Views;
 
@@ -40,20 +37,21 @@ public partial class MainWindow
 {
     private readonly Dictionary<System.Windows.Controls.Button, (DateTimeOffset UntilUtc, string BaseText, string? UiTextKey)> _buttonCooldowns = new();
     private System.Windows.Threading.DispatcherTimer? _buttonCooldownTimer;
+    private string _lastWebUrlsSig = "";
 
     private bool IsButtonOnCooldown(System.Windows.Controls.Button? btn) =>
         btn is not null &&
         _buttonCooldowns.TryGetValue(btn, out var entry) &&
         entry.UntilUtc > DateTimeOffset.UtcNow;
 
-    private void ApplyButtonCooldown(System.Windows.Controls.Button? btn, int seconds, string? settingsTextKey = null)
+    private void ApplyButtonCooldown(System.Windows.Controls.Button? btn, int seconds, string? settingsTextKey = null, bool enableWhenZero = true)
     {
         if (btn is null || _isExplicitExit || Dispatcher.HasShutdownStarted)
             return;
         if (seconds <= 0)
         {
             if (!_buttonCooldowns.ContainsKey(btn))
-                btn.IsEnabled = true;
+                btn.IsEnabled = enableWhenZero;
             return;
         }
 
@@ -87,6 +85,8 @@ public partial class MainWindow
         var now = DateTimeOffset.UtcNow;
         var expired = new List<System.Windows.Controls.Button>();
         var t = SettingsTranslations.ForLanguage(_uiLanguage);
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
 
         foreach (var kvp in _buttonCooldowns.ToList())
         {
@@ -95,7 +95,10 @@ public partial class MainWindow
             if (now >= untilUtc)
             {
                 expired.Add(btn);
-                string restored = !string.IsNullOrEmpty(textKey) && t.TryGetValue(textKey, out string? localized)
+                string restored = !string.IsNullOrEmpty(textKey) &&
+                                  (t.TryGetValue(textKey, out string? localized) ||
+                                   fl.TryGetValue(textKey, out localized) ||
+                                   ops.TryGetValue(textKey, out localized))
                     ? localized
                     : baseText;
                 btn.Content = restored;
@@ -136,7 +139,12 @@ public partial class MainWindow
 
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         string[] urls = _webServer.IsRunning ? _webServer.GetAccessUrls().ToArray() : Array.Empty<string>();
-        sv.LstWebUrls.ItemsSource = urls;
+        string urlsSig = string.Join('|', urls);
+        if (!string.Equals(urlsSig, _lastWebUrlsSig, StringComparison.Ordinal) || sv.LstWebUrls.ItemsSource is null)
+        {
+            _lastWebUrlsSig = urlsSig;
+            sv.LstWebUrls.ItemsSource = urls;
+        }
         sv.LstWebUrls.Visibility = urls.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateWebUrlListHeight(urls.Length);
 
@@ -191,12 +199,12 @@ public partial class MainWindow
             {
                 var rowBorder = new Border
                 {
-                    Background = (System.Windows.Media.Brush)FindResource("HudPanelAltBrush"),
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(4),
                     Padding = new Thickness(10, 6, 10, 6),
                     Margin = new Thickness(0, 0, 0, 6)
                 };
+                rowBorder.SetResourceReference(Border.BackgroundProperty, "HudPanelAltBrush");
                 rowBorder.SetResourceReference(Border.BorderBrushProperty, "HudBorderBrush");
 
                 var dock = new DockPanel();
@@ -238,21 +246,23 @@ public partial class MainWindow
                 dock.Children.Add(actionsWrap);
 
                 var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                infoStack.Children.Add(new TextBlock
+                var clientLbl = new TextBlock
                 {
                     Text = $"{client.RemoteAddress} · {client.DeviceLabel}",
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
                     FontWeight = FontWeights.SemiBold,
                     FontSize = 12.5,
                     TextWrapping = TextWrapping.Wrap
-                });
-                infoStack.Children.Add(new TextBlock
+                };
+                clientLbl.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
+                infoStack.Children.Add(clientLbl);
+                var clientTimeLbl = new TextBlock
                 {
                     Text = client.ConnectedAtUtc.ToLocalTime().ToString("HH:mm:ss"),
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudMutedBrush"),
                     FontFamily = new System.Windows.Media.FontFamily("Consolas"),
                     FontSize = 11.5
-                });
+                };
+                clientTimeLbl.SetResourceReference(TextBlock.ForegroundProperty, "HudMutedBrush");
+                infoStack.Children.Add(clientTimeLbl);
                 dock.Children.Add(infoStack);
 
                 rowBorder.Child = dock;
@@ -288,14 +298,15 @@ public partial class MainWindow
                 unblockBtn.Click += BtnUnblockWebIp_Click;
                 DockPanel.SetDock(unblockBtn, Dock.Right);
                 row.Children.Add(unblockBtn);
-                row.Children.Add(new TextBlock
+                var blockedLbl = new TextBlock
                 {
                     Text = ip,
-                    Foreground = (System.Windows.Media.Brush)FindResource("HudTextBrush"),
                     FontFamily = new System.Windows.Media.FontFamily("Consolas"),
                     FontWeight = FontWeights.SemiBold,
                     VerticalAlignment = VerticalAlignment.Center
-                });
+                };
+                blockedLbl.SetResourceReference(TextBlock.ForegroundProperty, "HudTextBrush");
+                row.Children.Add(blockedLbl);
                 sv.WebBlockedIpsPanel.Children.Add(row);
             }
             if (sv.ExpWebClients?.IsExpanded == true && blockedIps.Count > 0)
@@ -601,30 +612,31 @@ public partial class MainWindow
     {
         string edsmKey = sv.TxtEdsmApiKey.Text.Trim();
         if (string.Equals(_configService.Current.EdsmApiKey, edsmKey, StringComparison.Ordinal))
-            return false;
+            return true;
 
         _configService.Current.EdsmApiKey = edsmKey;
-        TrySaveConfig("EDSM API Key");
+        bool saved = TrySaveConfig("EDSM API Key");
         RefreshCommunitySyncStatus();
-        return true;
+        return saved;
     }
 
     private bool SaveInaraApiKeyFromUi(HUDnopy.UI.Views.SettingsView sv)
     {
         string inaraKey = sv.TxtInaraApiKey.Text.Trim();
         if (string.Equals(_configService.Current.InaraApiKey, inaraKey, StringComparison.Ordinal))
-            return false;
+            return true;
 
         _configService.Current.InaraApiKey = inaraKey;
-        TrySaveConfig("Inara API Key");
+        bool saved = TrySaveConfig("Inara API Key");
         RefreshCommunitySyncStatus();
-        return true;
+        return saved;
     }
 
     internal void BtnSaveEdsm_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv) return;
-        SaveEdsmApiKeyFromUi(sv);
+        if (!SaveEdsmApiKeyFromUi(sv))
+            return;
         RefreshCommunitySyncStatus();
         SetStatusBarMessage($"✓ EDSM · {SettingsTranslations.ForLanguage(_uiLanguage)["communitySyncSaved"]}");
     }
@@ -632,7 +644,8 @@ public partial class MainWindow
     internal void BtnSaveInara_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv) return;
-        SaveInaraApiKeyFromUi(sv);
+        if (!SaveInaraApiKeyFromUi(sv))
+            return;
         RefreshCommunitySyncStatus();
         SetStatusBarMessage($"✓ Inara · {SettingsTranslations.ForLanguage(_uiLanguage)["communitySyncSaved"]}");
     }
@@ -647,6 +660,7 @@ public partial class MainWindow
             {
                 SaveEdsmApiKeyFromUi(sv);
                 var (ok, summary) = await _communitySync.SyncEdsmAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 RefreshServiceHealthUi();
                 SetStatusBarMessage(ok ? $"✓ {summary}" : $"⚠ {summary}");
             }
@@ -666,6 +680,7 @@ public partial class MainWindow
             {
                 SaveInaraApiKeyFromUi(sv);
                 var (ok, summary) = await _communitySync.SyncInaraAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 RefreshServiceHealthUi();
                 SetStatusBarMessage(ok ? $"✓ {summary}" : $"⚠ {summary}");
             }
@@ -768,7 +783,7 @@ public partial class MainWindow
             {
                 Interlocked.Exchange(ref _frontierCapiOpsInFlight, 0);
                 RefreshFrontierCapiUi();
-                ApplyButtonCooldown(sv.BtnFrontierSyncNow, _frontierCapi.GetSyncCooldownSeconds(), "frontierSyncBtn");
+                ApplyButtonCooldown(sv.BtnFrontierSyncNow, _frontierCapi.GetSyncCooldownSeconds(), "frontierSyncBtn", enableWhenZero: _frontierCapi.IsConnected);
             }
         });
 
@@ -780,6 +795,10 @@ public partial class MainWindow
     }
 
     private string _lastCarrierCargoSignature = "";
+    private IReadOnlyList<CarrierCargoItem>? _lastCarrierCargoSource;
+    private IReadOnlyList<CarrierMarketOrderItem>? _lastCarrierOrdersSource;
+    private IReadOnlyList<CommunityGoalItem>? _lastCommunityGoalsSource;
+    private int _lastCgCargoCapacity = -1;
 
     private void UpdateFrontierCapiDataUi(ShipState s)
     {
@@ -787,6 +806,8 @@ public partial class MainWindow
         {
             if (s.CarrierCargo.Count == 0 && s.CarrierMarketOrders.Count == 0)
             {
+                _lastCarrierCargoSource = s.CarrierCargo;
+                _lastCarrierOrdersSource = s.CarrierMarketOrders;
                 ViewNavigation.CarrierCargoCard.Visibility = Visibility.Collapsed;
                 if (_lastCarrierCargoSignature.Length > 0 || ViewNavigation.GridCarrierCargo.ItemsSource is not null)
                 {
@@ -794,8 +815,11 @@ public partial class MainWindow
                     ViewNavigation.GridCarrierCargo.ItemsSource = null;
                 }
             }
-            else
+            else if (!ReferenceEquals(s.CarrierCargo, _lastCarrierCargoSource) ||
+                     !ReferenceEquals(s.CarrierMarketOrders, _lastCarrierOrdersSource))
             {
+                _lastCarrierCargoSource = s.CarrierCargo;
+                _lastCarrierOrdersSource = s.CarrierMarketOrders;
                 var unifiedCarrier = UnifiedDataMerger.BuildUnifiedCarrierInventory(s.CarrierCargo, s.CarrierMarketOrders);
                 ViewNavigation.CarrierCargoCard.Visibility = unifiedCarrier.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 if (unifiedCarrier.Count > 0)
@@ -841,12 +865,27 @@ public partial class MainWindow
 
         if (CommunityGoalsCard is not null && GridCommunityGoals is not null)
         {
-            foreach (var cg in s.CommunityGoals)
-                cg.ShipCargoCapacityHint = s.CargoCapacity;
             bool hasCgs = s.CommunityGoals.Count > 0;
             CommunityGoalsCard.Visibility = hasCgs ? Visibility.Visible : Visibility.Collapsed;
-            if (hasCgs && !ReferenceEquals(GridCommunityGoals.ItemsSource, s.CommunityGoals))
-                GridCommunityGoals.ItemsSource = s.CommunityGoals;
+            if (hasCgs &&
+                (!ReferenceEquals(_lastCommunityGoalsSource, s.CommunityGoals) || _lastCgCargoCapacity != s.CargoCapacity))
+            {
+                _lastCommunityGoalsSource = s.CommunityGoals;
+                _lastCgCargoCapacity = s.CargoCapacity;
+                var projectedCgs = new List<CommunityGoalItem>(s.CommunityGoals.Count);
+                foreach (var cg in s.CommunityGoals)
+                {
+                    var copy = cg.Snapshot();
+                    copy.ShipCargoCapacityHint = s.CargoCapacity;
+                    projectedCgs.Add(copy);
+                }
+                GridCommunityGoals.ItemsSource = projectedCgs;
+            }
+            else if (!hasCgs && GridCommunityGoals.ItemsSource is not null)
+            {
+                _lastCommunityGoalsSource = null;
+                GridCommunityGoals.ItemsSource = null;
+            }
         }
 
         if (ViewNavigation.BtnOpenInaraSystem is not null)
@@ -909,9 +948,15 @@ public partial class MainWindow
             if (sv.ChkEnableEdsmSync is not null) sv.ChkEnableEdsmSync.IsChecked = cfg.EnableEdsmSync;
             if (sv.ChkEnableInaraSync is not null) sv.ChkEnableInaraSync.IsChecked = cfg.EnableInaraSync;
             if (sv.ChkEnableFrontierCapi is not null) sv.ChkEnableFrontierCapi.IsChecked = cfg.EnableFrontierCapi;
+            if (sv.TxtEdsmApiKey is not null && forceOverwriteEditableText) sv.TxtEdsmApiKey.Text = cfg.EdsmApiKey ?? "";
+            if (sv.TxtInaraApiKey is not null && forceOverwriteEditableText) sv.TxtInaraApiKey.Text = cfg.InaraApiKey ?? "";
+            if (sv.ChkEnableMobilePush is not null) sv.ChkEnableMobilePush.IsChecked = cfg.EnableMobilePush;
+            if (sv.ChkEnableRavenColonial is not null) sv.ChkEnableRavenColonial.IsChecked = cfg.EnableRavenColonial;
+            if (sv.ChkEnableObsOverlay is not null) sv.ChkEnableObsOverlay.IsChecked = cfg.EnableObsOverlay;
             UpdateCommunitySyncVisibility();
             RefreshFrontierCapiUi();
             LoadV3IntegrationsConfigToUi(cfg, forceOverwriteEditableText);
+            SyncWingSyncSettingsUi(forceOverwriteEditableText);
         }
         finally
         {
@@ -977,7 +1022,10 @@ public partial class MainWindow
             ? svBgs.ChkEnableEliteBgsWatchlist.IsChecked == true
             : _configService.Current.EnableEliteBgsWatchlist;
         if (ViewNavigation.BtnRefreshEliteBgs is not null)
-            ViewNavigation.BtnRefreshEliteBgs.Visibility = bgsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        {
+            bool showBgs = bgsEnabled || (_fileWatcher?.State.WatchedBgsFactions.Count > 0);
+            ViewNavigation.BtnRefreshEliteBgs.Visibility = showBgs ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (_settingsView is not { } sv)
             return;
         bool spanshSystemEnabled = sv.ChkEnableSpanshSystemData?.IsChecked == true;
@@ -1111,6 +1159,7 @@ public partial class MainWindow
             try
             {
                 var (ok, profile, msg) = await _communitySync.FetchInaraCommanderProfileAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 string summary = ok && profile is not null
                     ? $"✓ {profile.CommanderName} · {profile.SquadronName} ({profile.PreferredAllegiance})"
                     : msg;
@@ -1133,6 +1182,7 @@ public partial class MainWindow
             try
             {
                 var (_, _, msg) = await _communitySync.FetchInaraCommunityGoalsAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 SetStatusBarMessage(msg);
             }
             finally
@@ -1206,8 +1256,9 @@ public partial class MainWindow
                 string factions = (sv.TxtEliteBgsFactions.Text ?? "").Trim();
                 _configService.Current.EliteBgsWatchedFactions = factions;
                 _lastSyncedEliteBgsFactions = factions;
+                string rawDelta = (sv.TxtEliteBgsDeltaThreshold?.Text ?? "").Trim().Replace(',', '.');
                 if (sv.TxtEliteBgsDeltaThreshold is not null &&
-                    double.TryParse(sv.TxtEliteBgsDeltaThreshold.Text?.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double deltaThr) &&
+                    double.TryParse(rawDelta, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double deltaThr) &&
                     double.IsFinite(deltaThr))
                 {
                     _configService.Current.EliteBgsInfluenceAlertThreshold = Math.Clamp(deltaThr, 0.1, 25.0);
@@ -1215,12 +1266,13 @@ public partial class MainWindow
                 }
                 TrySaveConfig("EliteBGS Watchlist");
                 var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 RefreshV3IntegrationsStatus();
                 SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
             }
             finally
             {
-                if (btn is not null) btn.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && btn is not null) btn.IsEnabled = true;
             }
         });
 
@@ -1232,6 +1284,7 @@ public partial class MainWindow
             try
             {
                 var (ok, _, msg) = await _eliteBgsWatchlist.RefreshAsync(enforceManualCooldown: true);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 RefreshV3IntegrationsStatus();
                 SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
             }
@@ -1335,10 +1388,10 @@ public partial class MainWindow
         sv.TxtWingCertFingerprint.Text = _configService.Current.WingSyncCertFingerprint;
         _configService.Current.WingSyncAllowPrivateSelfSigned = sv.ChkWingAllowPrivateSelfSigned.IsChecked == true;
 
-        TrySaveConfig("Wing Sync Settings");
         _wingSync.ConfigureFromConfig();
         RefreshWingSyncStatusUi(_wingSync.Current);
-        SetStatusBarMessage("💾 Wing Sync settings saved.");
+        if (TrySaveConfig("Wing Sync Settings"))
+            SetStatusBarMessage("💾 Wing Sync settings saved.");
     }
 
     internal void RefreshWingSyncStatusUi(WingSyncSnapshot snap)
@@ -1435,11 +1488,20 @@ public partial class MainWindow
     internal async void BtnDownloadSpanshFactionsDump_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Factions Dump", async () =>
         {
-            if (_settingsView?.BtnDownloadSpanshFactionsDump is { IsEnabled: false }) return;
-            var (_, _, msg) = await _spanshFactionsDump.DownloadOrUpdateAsync(force: true, _windowLifetimeCts.Token, enforceManualCooldown: true);
-            RefreshSpanshFactionsDumpUi();
-            ApplyButtonCooldown(_settingsView?.BtnDownloadSpanshFactionsDump, _spanshFactionsDump.GetDownloadCooldownSeconds(), "spanshFactionsDownloadBtn");
-            SetStatusBarMessage(msg);
+            var btn = _settingsView?.BtnDownloadSpanshFactionsDump;
+            if (btn is { IsEnabled: false }) return;
+            if (btn is not null) btn.IsEnabled = false;
+            try
+            {
+                var (_, _, msg) = await _spanshFactionsDump.DownloadOrUpdateAsync(force: true, _windowLifetimeCts.Token, enforceManualCooldown: true);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
+                RefreshSpanshFactionsDumpUi();
+                SetStatusBarMessage(msg);
+            }
+            finally
+            {
+                ApplyButtonCooldown(_settingsView?.BtnDownloadSpanshFactionsDump, _spanshFactionsDump.GetDownloadCooldownSeconds(), "spanshFactionsDownloadBtn");
+            }
         });
 
     internal void BtnClearSpanshFactionsDump_Click(object sender, RoutedEventArgs e)
@@ -1731,6 +1793,7 @@ public partial class MainWindow
                 var (ok, msg) = await _discord.SendTestWebhookAsync(
                     $"🛰 {HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} Test",
                     $"Connected for **{_fileWatcher.State.CommanderName}** in `{_fileWatcher.State.CurrentSystem}`.");
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
                 RefreshV3IntegrationsStatus();
                 SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
             }
@@ -2038,7 +2101,7 @@ public partial class MainWindow
                 if (s.CommunityGoals.Count == 0)
                     tasks.Add(_communitySync.FetchInaraCommunityGoalsAsync());
                 if (!string.IsNullOrWhiteSpace(cfg.InaraApiKey))
-                    tasks.Add(_communitySync.SyncCommanderAsync());
+                    tasks.Add(_communitySync.SyncInaraAsync());
             }
 
             if (cfg.EnableEdastroDssa)
@@ -2270,9 +2333,12 @@ public partial class MainWindow
         }
     }
 
-    internal void BtnSaveMobilePush_Click(object sender, RoutedEventArgs e)
+    internal void BtnSaveMobilePush_Click(object sender, RoutedEventArgs e) =>
+        _ = TrySaveMobilePushFromUi();
+
+    private bool TrySaveMobilePushFromUi()
     {
-        if (_settingsView is not { } sv || _configService is null) return;
+        if (_settingsView is not { } sv || _configService is null) return false;
         string ntfyUrl = (sv.TxtPushNtfyUrl?.Text ?? "").Trim();
         string ntfyTok = (sv.TxtPushNtfyToken?.Text ?? "").Trim();
         string tgTok = (sv.TxtPushTelegramBotToken?.Text ?? "").Trim();
@@ -2281,13 +2347,13 @@ public partial class MainWindow
         if (!string.IsNullOrEmpty(ntfyUrl) && !MobilePushNotificationService.TryValidateNtfyUrl(ntfyUrl, out _, out string ntfyErr))
         {
             SetStatusBarMessage($"⚠ {ntfyErr}");
-            return;
+            return false;
         }
         if ((!string.IsNullOrEmpty(tgTok) || !string.IsNullOrEmpty(tgChat)) &&
             !MobilePushNotificationService.TryValidateTelegram(tgTok, tgChat, out string tgErr))
         {
             SetStatusBarMessage($"⚠ {(string.IsNullOrEmpty(tgErr) ? "Telegram Bot Token & Chat ID required." : tgErr)}");
-            return;
+            return false;
         }
 
         var cfg = _configService.Current;
@@ -2295,15 +2361,18 @@ public partial class MainWindow
         cfg.PushNtfyToken = ntfyTok;
         cfg.PushTelegramBotToken = tgTok;
         cfg.PushTelegramChatId = tgChat;
-        TrySaveConfig("Save Mobile Push Credentials");
+        if (!TrySaveConfig("Save Mobile Push Credentials"))
+            return false;
         SetStatusBarMessage("✓ Mobile push settings encrypted & saved.");
+        return true;
     }
 
     internal async void BtnTestMobilePush_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Test Mobile Push", async () =>
         {
             if (_settingsView is not { } sv || sv.BtnTestMobilePush is null) return;
-            BtnSaveMobilePush_Click(sender, e);
+            if (sv.BtnTestMobilePush is { IsEnabled: false }) return;
+            if (!TrySaveMobilePushFromUi()) return;
             if (!_configService.Current.EnableMobilePush)
             {
                 SetStatusBarMessage($"⚠ {SettingsTranslations.ForLanguage(_uiLanguage)["pushDisabledHint"]}");
@@ -2344,26 +2413,35 @@ public partial class MainWindow
         TrySaveConfig("Raven Auto Contribute");
     }
 
-    internal void BtnSaveRavenColonial_Click(object sender, RoutedEventArgs e)
+    internal void BtnSaveRavenColonial_Click(object sender, RoutedEventArgs e) =>
+        _ = TrySaveRavenColonialFromUi();
+
+    private bool TrySaveRavenColonialFromUi()
     {
-        if (_settingsView is not { } sv || _configService is null) return;
+        if (_settingsView is not { } sv || _configService is null) return true;
         string buildId = (sv.TxtRavenBuildId?.Text ?? "").Trim();
         if (!string.IsNullOrEmpty(buildId) && !RavenColonialService.IsValidBuildId(buildId))
         {
             SetStatusBarMessage("⚠ Invalid Raven Colonial Build ID format.");
-            return;
+            return false;
         }
         _configService.Current.RavenColonialBuildId = buildId;
         _configService.Current.RavenColonialApiKey = (sv.TxtRavenApiKey?.Text ?? "").Trim();
-        TrySaveConfig("Save Raven Colonial Credentials");
+        if (!TrySaveConfig("Save Raven Colonial Credentials"))
+            return false;
         SetStatusBarMessage("✓ Raven Colonial credentials saved.");
+        return true;
     }
+
+    private int _ravenSyncInFlight;
 
     internal async void BtnSyncRavenColonial_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Raven Colonial Sync", async () =>
         {
-            if (_settingsView is { } sv)
-                BtnSaveRavenColonial_Click(sender, e);
+            if (BtnSyncRavenColonial is { IsEnabled: false } || _settingsView?.BtnSyncRavenNow is { IsEnabled: false })
+                return;
+            if (!TrySaveRavenColonialFromUi())
+                return;
 
             if (!_configService.Current.EnableRavenColonial)
             {
@@ -2377,7 +2455,10 @@ public partial class MainWindow
                 return;
             }
 
+            if (Interlocked.CompareExchange(ref _ravenSyncInFlight, 1, 0) != 0)
+                return;
             if (BtnSyncRavenColonial is not null) BtnSyncRavenColonial.IsEnabled = false;
+            if (_settingsView?.BtnSyncRavenNow is { } ravenPreBtn) ravenPreBtn.IsEnabled = false;
             try
             {
                 var (ok, msg) = await _ravenColonial.SyncProjectAsync(force: true, _windowLifetimeCts.Token);
@@ -2397,11 +2478,12 @@ public partial class MainWindow
             }
             finally
             {
+                Interlocked.Exchange(ref _ravenSyncInFlight, 0);
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 {
                     int cd = _ravenColonial.GetSyncCooldownSeconds();
                     if (BtnSyncRavenColonial is not null)
-                        ApplyButtonCooldown(BtnSyncRavenColonial, cd);
+                        ApplyButtonCooldown(BtnSyncRavenColonial, cd, "ravenSyncBtn");
                     if (_settingsView?.BtnSyncRavenNow is { } settingsRavenBtn)
                         ApplyButtonCooldown(settingsRavenBtn, cd, "ravenSyncBtn");
                 }

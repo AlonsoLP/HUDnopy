@@ -27,8 +27,9 @@ internal static class DashboardTranslations
         "headerPresetEssential", "headerPresetAll", "headerPresetNone",
         "pipSys", "pipEng", "pipWep",
         "capacityUnconfirmed", "lightYears", "remainingJumps", "profile",
-        "sessionStatsTitle", "sessionReset", "sessionStatsSummary",
+        "sessionStatsTitle", "sessionReset", "sessionResetConfirm", "sessionStatsSummary",
         "sessionLedgerTitle", "sessionLedgerArchiveBtn", "sessionLedgerExportBtn",
+        "ledgerDeltaAvg", "ledgerArchivedCount", "ledgerRareMats", "ledgerArchivedOk", "ledgerResetOk",
         "pluginWidgetsTitle", "recorderBannerTitle"
     };
 

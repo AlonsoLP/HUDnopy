@@ -55,6 +55,14 @@ public sealed class RouteStarMapControl : Border
     private double _pitch = 0.35;
     private double _zoom = 1.0;
     private System.Windows.Point? _dragStart;
+    private int _cachedDataHash;
+    private List<StarPoint> _cachedPoints = new();
+    private List<StarPoint> _cachedRoutePts = new();
+    private List<StarPoint> _cachedTrailPts = new();
+    private double _cachedCx, _cachedCy, _cachedCz, _cachedSpan;
+    private string _cachedSummaryText = "";
+    private bool _cachedWarn;
+    private int _cachedDssaCount;
 
     public bool UseSpanshRoute => _useSpansh;
 
@@ -128,6 +136,7 @@ public sealed class RouteStarMapControl : Border
             _dragStart = null;
             ReleaseMouseCapture();
         };
+        LostMouseCapture += (_, _) => _dragStart = null;
         MouseWheel += (_, e) =>
         {
             _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.15 : 0.87), 0.5, 3.5);
@@ -138,7 +147,10 @@ public sealed class RouteStarMapControl : Border
 
     public void SetSourceMode(bool useSpansh)
     {
+        if (_useSpansh == useSpansh)
+            return;
         _useSpansh = useSpansh;
+        RebuildCachedPoints(_cachedDataHash);
         Render();
     }
 
@@ -169,29 +181,75 @@ public sealed class RouteStarMapControl : Border
         IReadOnlyList<DssaCarrierItem> dssaCarriers,
         string currentSystem)
     {
-        _navRoute = navRoute ?? Array.Empty<RouteWaypoint>();
-        _spanshRoute = spanshRoute ?? Array.Empty<SpanshRouteWaypoint>();
-        _recentVisited = recentVisited ?? Array.Empty<VisitedSystemPoint>();
-        _dssa = dssaCarriers ?? Array.Empty<DssaCarrierItem>();
-        _currentSystem = currentSystem ?? "";
+        var nextNav = navRoute ?? Array.Empty<RouteWaypoint>();
+        var nextSpansh = spanshRoute ?? Array.Empty<SpanshRouteWaypoint>();
+        var nextVisited = recentVisited ?? Array.Empty<VisitedSystemPoint>();
+        var nextDssa = dssaCarriers ?? Array.Empty<DssaCarrierItem>();
+        string nextSys = currentSystem ?? "";
+
+        int hash = ComputeDataHash(nextNav, nextSpansh, nextVisited, nextDssa, nextSys);
+        if (hash == _cachedDataHash &&
+            ReferenceEquals(_navRoute, nextNav) &&
+            ReferenceEquals(_spanshRoute, nextSpansh) &&
+            ReferenceEquals(_recentVisited, nextVisited) &&
+            ReferenceEquals(_dssa, nextDssa) &&
+            string.Equals(_currentSystem, nextSys, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _navRoute = nextNav;
+        _spanshRoute = nextSpansh;
+        _recentVisited = nextVisited;
+        _dssa = nextDssa;
+        _currentSystem = nextSys;
+        RebuildCachedPoints(hash);
         Render();
     }
 
-    private sealed record StarPoint(
-        string Label,
-        double X,
-        double Y,
-        double Z,
-        string Kind, // "route-scoop" | "route-dry" | "route-neutron" | "route-other" | "trail" | "dssa"
-        bool IsCurrent,
-        string Tooltip);
-
-    private void Render()
+    private static int ComputeDataHash(
+        IReadOnlyList<RouteWaypoint> navRoute,
+        IReadOnlyList<SpanshRouteWaypoint> spanshRoute,
+        IReadOnlyList<VisitedSystemPoint> recentVisited,
+        IReadOnlyList<DssaCarrierItem> dssa,
+        string currentSystem)
     {
-        _canvas.Children.Clear();
-        double w = ActualWidth > 40 ? ActualWidth - 12 : 420;
-        double h = ActualHeight > 40 ? ActualHeight - 12 : 190;
+        var hc = new HashCode();
+        hc.Add(currentSystem, StringComparer.OrdinalIgnoreCase);
+        hc.Add(navRoute.Count);
+        foreach (var wp in navRoute)
+        {
+            hc.Add(wp.StarSystem, StringComparer.Ordinal);
+            hc.Add(wp.IsCurrentSystem);
+            hc.Add(wp.X);
+            hc.Add(wp.Y);
+            hc.Add(wp.Z);
+        }
+        hc.Add(spanshRoute.Count);
+        foreach (var wp in spanshRoute)
+        {
+            hc.Add(wp.SystemName, StringComparer.Ordinal);
+            hc.Add(wp.Completed);
+            hc.Add(wp.IsNeutron);
+            hc.Add(wp.X);
+            hc.Add(wp.Y);
+            hc.Add(wp.Z);
+        }
+        hc.Add(recentVisited.Count);
+        if (recentVisited.Count > 0)
+        {
+            hc.Add(recentVisited[0].SystemName, StringComparer.Ordinal);
+            hc.Add(recentVisited[^1].SystemName, StringComparer.Ordinal);
+        }
+        hc.Add(dssa.Count);
+        if (dssa.Count > 0)
+            hc.Add(dssa[0].Callsign, StringComparer.Ordinal);
+        return hc.ToHashCode();
+    }
 
+    private void RebuildCachedPoints(int dataHash)
+    {
+        _cachedDataHash = dataHash;
         var points = new List<StarPoint>();
         var routePts = new List<StarPoint>();
         var trailPts = new List<StarPoint>();
@@ -203,8 +261,11 @@ public sealed class RouteStarMapControl : Border
             for (int i = 0; i < _spanshRoute.Count; i++)
             {
                 var wp = _spanshRoute[i];
-                if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz)
+                if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz ||
+                    !double.IsFinite(wx) || !double.IsFinite(wy) || !double.IsFinite(wz))
+                {
                     continue;
+                }
                 bool isScoop = !string.IsNullOrWhiteSpace(wp.StarClass) && EliteFileWatcherService.IsScoopableStarClass(wp.StarClass);
                 string kind = wp.IsNeutron ? "route-neutron" : isScoop ? "route-scoop" : "route-other";
                 var pt = new StarPoint(
@@ -220,8 +281,11 @@ public sealed class RouteStarMapControl : Border
             for (int i = 0; i < _navRoute.Count; i++)
             {
                 var wp = _navRoute[i];
-                if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz)
+                if (wp.X is not double wx || wp.Y is not double wy || wp.Z is not double wz ||
+                    !double.IsFinite(wx) || !double.IsFinite(wy) || !double.IsFinite(wz))
+                {
                     continue;
+                }
                 bool isNeutron = wp.StarClass.Equals("N", StringComparison.OrdinalIgnoreCase);
                 string kind = isNeutron ? "route-neutron" : wp.IsFuelStar ? "route-scoop" : "route-dry";
                 if (!isNeutron && !wp.IsFuelStar)
@@ -244,15 +308,71 @@ public sealed class RouteStarMapControl : Border
 
         foreach (var v in _recentVisited)
         {
+            if (!double.IsFinite(v.X) || !double.IsFinite(v.Y) || !double.IsFinite(v.Z))
+                continue;
             var pt = new StarPoint(v.SystemName, v.X, v.Y, v.Z, "trail", false, $"History: {v.SystemName}");
             trailPts.Add(pt);
             points.Add(pt);
         }
 
-        foreach (var d in _dssa.Take(5))
+        int dssaAdded = 0;
+        foreach (var d in _dssa)
         {
+            if (dssaAdded >= 5)
+                break;
+            if (!double.IsFinite(d.X) || !double.IsFinite(d.Y) || !double.IsFinite(d.Z))
+                continue;
             points.Add(new StarPoint(d.SystemName, d.X, d.Y, d.Z, "dssa", false, $"DSSA {d.Name} · {d.SystemName} ({d.DistanceLy:0} AL)"));
+            dssaAdded++;
         }
+
+        _cachedPoints = points;
+        _cachedRoutePts = routePts;
+        _cachedTrailPts = trailPts;
+        _cachedDssaCount = dssaAdded;
+        _cachedWarn = maxDryStreak >= 2;
+        string srcLabel = _useSpansh ? "Spansh" : "NavRoute";
+        string warn = maxDryStreak >= 2 ? $"  ⚠ {maxDryStreak}× No-Scoop" : "";
+        _cachedSummaryText = points.Count == 0
+            ? ""
+            : $"{srcLabel}: {routePts.Count} · Trail: {trailPts.Count} · DSSA: {dssaAdded}{warn}";
+
+        if (points.Count > 0)
+        {
+            double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+            double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+            double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
+            foreach (var p in points)
+            {
+                if (p.X < minX) minX = p.X; if (p.X > maxX) maxX = p.X;
+                if (p.Y < minY) minY = p.Y; if (p.Y > maxY) maxY = p.Y;
+                if (p.Z < minZ) minZ = p.Z; if (p.Z > maxZ) maxZ = p.Z;
+            }
+            _cachedCx = (minX + maxX) * 0.5;
+            _cachedCy = (minY + maxY) * 0.5;
+            _cachedCz = (minZ + maxZ) * 0.5;
+            _cachedSpan = Math.Max(10.0, Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ)));
+        }
+    }
+
+    private sealed record StarPoint(
+        string Label,
+        double X,
+        double Y,
+        double Z,
+        string Kind, // "route-scoop" | "route-dry" | "route-neutron" | "route-other" | "trail" | "dssa"
+        bool IsCurrent,
+        string Tooltip);
+
+    private void Render()
+    {
+        _canvas.Children.Clear();
+        double w = ActualWidth > 40 ? ActualWidth - 12 : 420;
+        double h = ActualHeight > 40 ? ActualHeight - 12 : 190;
+
+        var points = _cachedPoints;
+        var routePts = _cachedRoutePts;
+        var trailPts = _cachedTrailPts;
 
         if (points.Count == 0)
         {
@@ -262,16 +382,11 @@ public sealed class RouteStarMapControl : Border
         }
 
         _emptyText.Text = "";
-        string srcLabel = _useSpansh ? "Spansh" : "NavRoute";
-        string warn = maxDryStreak >= 2 ? $"  ⚠ {maxDryStreak}× No-Scoop" : "";
-        _summaryText.Text = $"{srcLabel}: {routePts.Count} · Trail: {trailPts.Count} · DSSA: {Math.Min(_dssa.Count, 5)}{warn}";
-        _summaryText.Foreground = maxDryStreak >= 2 ? WarnBrush : LabelBrush;
+        _summaryText.Text = _cachedSummaryText;
+        _summaryText.Foreground = _cachedWarn ? WarnBrush : LabelBrush;
 
-        double minX = points.Min(static p => p.X), maxX = points.Max(static p => p.X);
-        double minY = points.Min(static p => p.Y), maxY = points.Max(static p => p.Y);
-        double minZ = points.Min(static p => p.Z), maxZ = points.Max(static p => p.Z);
-        double cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
-        double span = Math.Max(10.0, Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ)));
+        double cx = _cachedCx, cy = _cachedCy, cz = _cachedCz;
+        double span = _cachedSpan > 0 ? _cachedSpan : 10.0;
         double scale = Math.Min(w, h) * 0.72 / span * _zoom;
         double cosY = Math.Cos(_yaw), sinY = Math.Sin(_yaw);
         double cosP = Math.Cos(_pitch), sinP = Math.Sin(_pitch);

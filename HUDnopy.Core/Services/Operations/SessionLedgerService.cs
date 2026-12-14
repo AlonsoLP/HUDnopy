@@ -63,10 +63,7 @@ public sealed class SessionLedgerService : IDisposable
     {
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _storagePath = string.IsNullOrWhiteSpace(storageFilePath)
-            ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "HUDnopy",
-                "session-ledger.json")
+            ? HttpClientHeaderDefaults.GetRoamingDataPath("session-ledger.json")
             : storageFilePath;
 
         ResetCountersLocked();
@@ -112,6 +109,25 @@ public sealed class SessionLedgerService : IDisposable
             SaveHistoryJson(targetPath, jsonToSave);
 
         LedgerUpdated?.Invoke();
+    }
+
+    /// <summary>
+    /// Reloads session ledger history from disk (e.g. after importing a profile bundle).
+    /// </summary>
+    public void ReloadFromDisk()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_syncLock)
+        {
+            _history.Clear();
+            LoadFromDiskLocked(_storagePath);
+            ResetCountersLocked();
+        }
+
+        if (Volatile.Read(ref _disposed) == 0)
+            LedgerUpdated?.Invoke();
     }
 
     public SessionLedgerSnapshot GetSnapshot()

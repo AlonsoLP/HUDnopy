@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,7 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 using HUDnopy.UI.Converters;
 using HUDnopy.UI.Views;
@@ -38,13 +36,6 @@ namespace HUDnopy;
 /// </summary>
 public partial class MainWindow
 {
-    private void ApplyLanguageSettingsLabels()
-    {
-        if (_settingsView is not { } sv)
-            return;
-        ApplyLanguageSettingsLabels(sv);
-    }
-
     private void ApplyLanguageSettingsLabels(SettingsView sv)
     {
         var text = LanguageSettingsTranslations.ForLanguage(_uiLanguage);
@@ -105,12 +96,12 @@ public partial class MainWindow
             if (_tableHeaderKeys.ContainsKey(column))
                 continue;
             if (column.Header is not string header)
-                throw new InvalidOperationException("Encabezado de tabla no válido.");
+                throw new InvalidOperationException("Invalid table header.");
             if (header is "#" or "ID")
                 continue;
             string? key = TableHeader.GetKey(column);
             if (key is null || !source.ContainsKey(key))
-                throw new InvalidOperationException($"Falta la clave del encabezado de tabla: {header}");
+                throw new InvalidOperationException($"Missing table header key: {header}");
             _tableHeaderKeys.Add(column, key);
         }
     }
@@ -167,6 +158,12 @@ public partial class MainWindow
         string[] rarities = { "allRarities", "veryCommon", "common", "standard", "rare", "veryRare", "unclassified" };
         for (int i = 0; i < categories.Length; i++)
             ((System.Windows.Controls.ComboBoxItem)ViewInventory.CmbMaterialCategory.Items[i]).Content = text[categories[i]];
+        string[] cheatsheetCategories = { "allCategories", "raw", "encoded", "manufactured" };
+        if (ViewInventory.CmbCheatsheetCategory is not null)
+        {
+            for (int i = 0; i < cheatsheetCategories.Length && i < ViewInventory.CmbCheatsheetCategory.Items.Count; i++)
+                ((System.Windows.Controls.ComboBoxItem)ViewInventory.CmbCheatsheetCategory.Items[i]).Content = text[cheatsheetCategories[i]];
+        }
         for (int i = 0; i < rarities.Length; i++)
             ((System.Windows.Controls.ComboBoxItem)ViewInventory.CmbMaterialRarity.Items[i]).Content =
                 i is >= 1 and <= 5 ? $"{text[rarities[i]]} ({i})" : text[rarities[i]];
@@ -231,7 +228,7 @@ public partial class MainWindow
                 else if (node is System.Windows.Controls.ContentControl control && control.Content is string)
                     control.Content = value;
                 else
-                    throw new InvalidOperationException($"Elemento de interfaz no válido: {key}.");
+                    throw new InvalidOperationException($"Invalid UI element: {key}.");
                 if (node is FrameworkElement element)
                     element.Language = language;
             }
@@ -522,6 +519,28 @@ public partial class MainWindow
 
     private (int? TotalBodies, int ScannedBodies, bool AllFound, long UnsoldCarto, long UnsoldExo, string Language)? _lastExplorationPortfolioKey;
 
+    private readonly Dictionary<string, System.Windows.Media.Geometry> _exoGuideGeometryCache = new(StringComparer.Ordinal);
+
+    private System.Windows.Media.Geometry? GetCachedExoGuideGeometry(string pathData)
+    {
+        if (string.IsNullOrWhiteSpace(pathData))
+            return null;
+        if (_exoGuideGeometryCache.TryGetValue(pathData, out var cached))
+            return cached;
+        try
+        {
+            var g = System.Windows.Media.Geometry.Parse(pathData);
+            if (g.CanFreeze)
+                g.Freeze();
+            _exoGuideGeometryCache[pathData] = g;
+            return g;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private void UpdateExplorationProgressAndTracker(ShipState state)
     {
         var text = ExplorationTranslations.ForLanguage(_uiLanguage);
@@ -573,8 +592,7 @@ public partial class MainWindow
                 !string.IsNullOrWhiteSpace(exo.Species) ? exo.Species : exo.Genus);
             if (guide is not null && ViewNavigation.ExoGuidePanel is not null)
             {
-                try { ViewNavigation.ExoGuideSvgPath.Data = System.Windows.Media.Geometry.Parse(guide.SvgPathData); }
-                catch { ViewNavigation.ExoGuideSvgPath.Data = null; }
+                ViewNavigation.ExoGuideSvgPath.Data = GetCachedExoGuideGeometry(guide.SvgPathData);
                 ViewNavigation.TxtExoGuideTerrain.Text = $"{guide.DisplayName} · {flGuide[guide.TerrainKey]}";
                 ViewNavigation.TxtExoGuideTip.Text = flGuide[guide.SearchTipKey];
                 ViewNavigation.ExoGuidePanel.Visibility = Visibility.Visible;
@@ -652,7 +670,6 @@ public partial class MainWindow
 
     private void ApplyAllLocalizedLabels()
     {
-        ApplyLanguageSettingsLabels();
         ApplyNavigationLabels();
         ApplyDashboardLabels();
         RefreshHeaderOptions();
@@ -670,6 +687,11 @@ public partial class MainWindow
         UpdateCarrierUi(_fileWatcher.State);
         UpdateAvionicsVisuals(_fileWatcher.State);
         UpdateSurfaceNavigationUi(_fileWatcher.State);
+        UpdatePowerplayTacticalUi(_powerplayTactical.Current);
+        UpdateWingSyncUi(_wingSync.Current);
+        UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, _rebuyAudit.Current);
+        UpdateOutfittingComparatorUi(_outfittingComparator.Current);
+        RefreshSessionLedgerUi();
         RefreshCockpitRadioUi(_cockpitRadio.GetStatus());
         UpdateAiAudioVisualizer(_alertSpeechService.IsSpeaking);
         if (ViewConfigHost.Visibility == Visibility.Visible && _settingsView is { } sv)

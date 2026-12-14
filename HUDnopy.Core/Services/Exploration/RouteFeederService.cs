@@ -242,7 +242,12 @@ public sealed class RouteFeederService : IDisposable
                 double.IsFinite(dist) && dist > 0 ? dist : 0,
                 wp.Details ?? "",
                 wp.Completed,
-                wp.Details ?? ""));
+                wp.Details ?? "",
+                wp.IsNeutron,
+                wp.X,
+                wp.Y,
+                wp.Z,
+                wp.StarClass));
         }
 
         var (_, _, snap) = LoadItemsCore(items, string.IsNullOrWhiteSpace(sourceName) ? "Spansh Route" : sourceName.Trim());

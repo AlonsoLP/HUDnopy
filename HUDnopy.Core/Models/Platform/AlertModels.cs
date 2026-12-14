@@ -53,7 +53,7 @@ public sealed record AlertNotification(
 
 public static class AlertDefinitions
 {
-    public static IReadOnlyList<AlertDefinition> All { get; } = AlertTranslations.ForLanguage("es-ES");
+    public static IReadOnlyList<AlertDefinition> All { get; } = AlertTranslations.ForLanguage("en-GB");
 
     public static IReadOnlyList<AlertDefinition> ForLanguage(string language) =>
         AlertTranslations.ForLanguage(language);

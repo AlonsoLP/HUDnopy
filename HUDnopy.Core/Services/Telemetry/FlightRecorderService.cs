@@ -52,6 +52,7 @@ public sealed class FlightRecorderService : IDisposable
 {
     public const int MaxFramesPerSession = 500_000;
     public const long MaxReplayDecompressedBytes = 100L * 1024 * 1024;
+    internal long? MaxReplayDecompressedBytesOverride { get; set; }
     private const int MaxFrameWaitMs = 2000;
 
     private readonly EliteFileWatcherService _fileWatcher;
@@ -89,10 +90,7 @@ public sealed class FlightRecorderService : IDisposable
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _recordingsDir = string.IsNullOrWhiteSpace(recordingsDir)
-            ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "HUDnopy",
-                "Recordings")
+            ? HttpClientHeaderDefaults.GetRoamingDataPath("Recordings")
             : recordingsDir;
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
@@ -190,9 +188,10 @@ public sealed class FlightRecorderService : IDisposable
             return (false, "Recording file not found.");
 
         List<RecordedTelemetryFrame> frames;
+        long maxReplayBytes = MaxReplayDecompressedBytesOverride ?? MaxReplayDecompressedBytes;
         try
         {
-            frames = await Task.Run(() => ReadFramesBounded(inputPath)).ConfigureAwait(false);
+            frames = await Task.Run(() => ReadFramesBounded(inputPath, maxReplayBytes)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
@@ -444,11 +443,11 @@ public sealed class FlightRecorderService : IDisposable
         }
     }
 
-    private static List<RecordedTelemetryFrame> ReadFramesBounded(string path)
+    private static List<RecordedTelemetryFrame> ReadFramesBounded(string path, long maxReplayBytes)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var gz = new GZipStream(fs, CompressionMode.Decompress);
-        using var bounded = new BoundedReadStream(gz, MaxReplayDecompressedBytes);
+        using var bounded = new BoundedReadStream(gz, maxReplayBytes);
         using var reader = new StreamReader(bounded, Encoding.UTF8);
 
         var frames = new List<RecordedTelemetryFrame>();
@@ -457,7 +456,7 @@ public sealed class FlightRecorderService : IDisposable
         while ((line = reader.ReadLine()) is not null)
         {
             totalChars += line.Length + 1;
-            if (totalChars > MaxReplayDecompressedBytes || frames.Count >= MaxFramesPerSession)
+            if (totalChars > maxReplayBytes || frames.Count >= MaxFramesPerSession)
                 throw new InvalidDataException("Recording file exceeds maximum safety limits.");
             if (string.IsNullOrWhiteSpace(line))
                 continue;

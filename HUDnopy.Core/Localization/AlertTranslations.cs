@@ -9,6 +9,7 @@
 
 using HUDnopy.Models;
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -45,11 +46,12 @@ internal static class AlertTranslations
         "outfitting-match", "rebuy-risk"
     };
 
+    private static readonly JsonSerializerOptions AlertJsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<AlertDefinition>> Catalog = Load();
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> NameByIdCatalog =
-        Catalog.ToDictionary(
+        Catalog.ToFrozenDictionary(
             pair => pair.Key,
-            pair => (IReadOnlyDictionary<string, string>)pair.Value.ToDictionary(def => def.Id, def => def.Name, StringComparer.Ordinal),
+            pair => (IReadOnlyDictionary<string, string>)pair.Value.ToFrozenDictionary(def => def.Id, def => def.Name, StringComparer.Ordinal),
             StringComparer.OrdinalIgnoreCase);
     private sealed record AlertText(string Name, string Description);
 
@@ -58,7 +60,7 @@ internal static class AlertTranslations
         string resolved = LanguageCatalog.ResolveOrDefault(language);
         if (NameByIdCatalog.TryGetValue(resolved, out var names) && names.TryGetValue(alertId, out string? name))
             return name;
-        return ForLanguage(resolved).FirstOrDefault(definition => definition.Id == alertId)?.Name ?? alertId;
+        return alertId;
     }
 
     public static IReadOnlyList<AlertDefinition> ForLanguage(string language)
@@ -72,7 +74,7 @@ internal static class AlertTranslations
         foreach (string language in LanguageCatalog.Languages)
         {
             var entries = LanguageCatalog.GetSection(language, "alerts")
-                .Deserialize<Dictionary<string, AlertText>>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                .Deserialize<Dictionary<string, AlertText>>(AlertJsonOptions);
             if (entries is null || entries.Count != AlertIds.Length ||
                 AlertIds.Any(id => !entries.ContainsKey(id)))
                 throw new InvalidDataException($"Alerts catalog is incomplete for '{language}'.");
@@ -87,6 +89,6 @@ internal static class AlertTranslations
             }
             catalog.Add(language, definitions.AsReadOnly());
         }
-        return catalog;
+        return catalog.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 }

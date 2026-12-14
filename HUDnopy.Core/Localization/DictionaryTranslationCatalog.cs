@@ -83,16 +83,19 @@ internal static partial class DictionaryTranslationCatalog
             foreach (var (key, value) in text)
             {
                 string sourceValue = source[key];
-                var actualIndices = new HashSet<int>();
                 if (sourceValue.Contains('{') || sourceValue.Contains('}') || value.Contains('{') || value.Contains('}'))
                 {
                     var expected = PlaceholderRegex().Matches(StripEscapedBraces(sourceValue))
                         .Select(m => m.Value).Order();
                     var actualMatches = PlaceholderRegex().Matches(StripEscapedBraces(value));
-                    foreach (Match match in actualMatches)
+                    HashSet<int>? actualIndices = requiredKeyPlaceholders is not null ? new HashSet<int>() : null;
+                    if (actualIndices is not null)
                     {
-                        if (int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int idx))
-                            actualIndices.Add(idx);
+                        foreach (Match match in actualMatches)
+                        {
+                            if (int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int idx))
+                                actualIndices.Add(idx);
+                        }
                     }
                     var actual = actualMatches.Select(m => m.Value).Order();
                     if (!expected.SequenceEqual(actual))
@@ -105,25 +108,31 @@ internal static partial class DictionaryTranslationCatalog
                     {
                         throw new InvalidDataException($"Invalid format template in '{section}': {language}/{key}.", exception);
                     }
-                }
 
-                if (requiredKeyPlaceholders is not null &&
-                    requiredKeyPlaceholders.TryGetValue(key, out int expectedCount) &&
-                    expectedCount > 0)
+                    if (requiredKeyPlaceholders is not null &&
+                        requiredKeyPlaceholders.TryGetValue(key, out int expectedCount) &&
+                        expectedCount > 0)
+                    {
+                        for (int i = 0; i < expectedCount; i++)
+                        {
+                            if (!actualIndices!.Contains(i))
+                                throw new InvalidDataException($"Missing format placeholder {i} for '{key}' in '{section}' ({language}).");
+                        }
+                        try
+                        {
+                            _ = string.Format(CultureInfo.InvariantCulture, value, Enumerable.Repeat<object>(1d, expectedCount).ToArray());
+                        }
+                        catch (FormatException exception)
+                        {
+                            throw new InvalidDataException($"Invalid format template for '{key}' in '{section}' ({language}).", exception);
+                        }
+                    }
+                }
+                else if (requiredKeyPlaceholders is not null &&
+                         requiredKeyPlaceholders.TryGetValue(key, out int expectedCount) &&
+                         expectedCount > 0)
                 {
-                    for (int i = 0; i < expectedCount; i++)
-                    {
-                        if (!actualIndices.Contains(i))
-                            throw new InvalidDataException($"Missing format placeholder {i} for '{key}' in '{section}' ({language}).");
-                    }
-                    try
-                    {
-                        _ = string.Format(CultureInfo.InvariantCulture, value, Enumerable.Repeat<object>(1d, expectedCount).ToArray());
-                    }
-                    catch (FormatException exception)
-                    {
-                        throw new InvalidDataException($"Invalid format template for '{key}' in '{section}' ({language}).", exception);
-                    }
+                    throw new InvalidDataException($"Missing format placeholder 0 for '{key}' in '{section}' ({language}).");
                 }
             }
 

@@ -7,7 +7,7 @@
             "type": "process",
             "args": [
                 "build",
-                "${workspaceFolder}/HUDnopy.Desktop/HUDnopy.Desktop.csproj",
+                "${workspaceFolder}/HUDnopy.slnx",
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary"
             ],
@@ -16,6 +16,21 @@
                 "kind": "build",
                 "isDefault": true
             }
+        },
+        {
+            "label": "build-release",
+            "command": "dotnet",
+            "type": "process",
+            "args": [
+                "build",
+                "${workspaceFolder}/HUDnopy.slnx",
+                "-c",
+                "Release",
+                "-warnaserror",
+                "/property:GenerateFullPaths=true",
+                "/consoleloggerparameters:NoSummary"
+            ],
+            "problemMatcher": "$msCompile"
         },
         {
             "label": "run",
@@ -42,6 +57,25 @@
                 "kind": "test",
                 "isDefault": true
             }
+        },
+        {
+            "label": "test-release",
+            "command": "dotnet",
+            "type": "process",
+            "args": [
+                "run",
+                "--project",
+                "${workspaceFolder}/HUDnopy.Tests/HUDnopy.Tests.csproj",
+                "-c",
+                "Release"
+            ],
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "check-js",
+            "type": "shell",
+            "command": "Get-ChildItem -Path Web/app.js, Web/js/*.js, Web/obs-overlay.js | ForEach-Object { Get-Content -Raw $_.FullName | node --input-type=module --check }; foreach ($f in @('Web/sw.js','docs/i18n.js','docs/app.js','docs/callback.js')) { node --check $f }; Get-Content -Raw Web/manifest.json | ConvertFrom-Json | Out-Null",
+            "problemMatcher": []
         }
     ]
 }

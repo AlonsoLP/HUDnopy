@@ -4,9 +4,12 @@ HUDnopy combines live local FSS/DSS Journal scans with opt-in **Spansh** and **E
 
 ---
 
-## Interactive 2D Orbital System Map (**Navigation → Exploration**)
+## Interactive 2D Orbital System Map, Concentric Orrery & 3D Route Projector (**Navigation → Exploration**)
 
-- **True Orbital Tree Layout (`SystemMapLayoutBuilder` + `SystemMap2DControl`):**
+- **Schematic Mode, Concentric Orrery 2D & 7 Filter Chips (`SystemMapLayoutBuilder` + `SystemMap2DControl`):** Switch seamlessly between the hierarchical orbital tree layout and a concentric distance-scaled **2D Orrery** with **7 live body filter chips** (`All`, `Bio`, `Geo`, `TF`, `Pristine`, `Stations`, `High-G`) and semantic node badges (`GEO`, `TF`, `PRIS`, `💎`, `🧬`).
+- **Interactive 3D Route & Star Environment Projector (`RouteStarMapControl` / `#webRouteStarMapCanvas`):** Zero-dependency rotatable X/Y/Z projection of `NavRoute.json` or synced **Spansh** routes showing KGBFOAM/Neutron/Dry-streak indicators, your recent visited trail, and nearest **DSSA** Fleet Carriers.
+- **Procedural Boxel Survey (`BoxelSurveyService`):** Decodes procedural system mass codes **`a–h`** (`10` to `1,280 Ly` boxel cubes: `a=10, b=20, c=40, d=80, e=160, f=320, g=640, h=1280`), profiles expected stellar/bio yields, tracks Helium-rich gas giants (`>= 29% He`), scans local Journal logs (`60` default, `1–150` max files), copies next sequential candidates, and supports opt-in **Spansh** unvisited existence checks (`POST /api/exploration/boxel-check`).
+- **True Orbital Tree Layout:**
   - Renders root stars, **pure companion letter stars** (e.g., *Sirius B*), binary star parent brackets, planets, moons, and **L-shaped nested sub-moons** directly from Elite Dangerous `Scan` `Parents` chains.
   - Handles multi-word systems cleanly (accurate boundary prefix stripping so `HIP 366010` never mangles), protects against cyclic parent chains, sorts siblings deterministically by `BodyID`, and unifies Local Journal + Spansh + EDSM bodies **without duplicates**.
 - **Astronomical Classifications & Visuals:**
@@ -59,14 +62,32 @@ Base payouts shown in **Credits (`CR`)**; **First Footfall** multiplies payouts 
 | **Anemone** | **100 m** | `1,499,900 CR` |
 | **Bark Mound** | **100 m** | `1,471,900 CR` |
 
-### 6 Automatic Body Anomaly Detectors
-`ExobiologyPredictor` also flags high-interest orbital/planetary extremes directly in body detail popups:
-1. **High Gravity** *(Landable body `>= 2.0 G`)*
-2. **Eccentric Orbit** *(`Eccentricity >= 0.85`)*
-3. **Giant Ring** *(Outer ring radius `>= 500,000 km`)*
-4. **Ultra-Fast Orbit** *(Orbital period `<= 8 hours`)*
-5. **Landable Terraformable**
-6. **Close-Orbit to Star** *(Arrival/orbital proximity `<= 15 Ls`)*
+### Automatic Anomaly & G5 HGE Predictors (`ExplorationAnomalyEngine`, `ExpAnomalyPredictor`)
+Flags customizable orbital/planetary extremes and jump-target **G5 High Grade Emissions (HGE)** candidates (`Population >= 1,000,000`, High-Tech/Industrial boom/civil unrest states) into live alerts (`exploration-anomaly`, `hge-candidate`), tuned under **Settings → Alerts → Anomaly & HGE Predictor**:
+1. **High / Extreme Gravity:** Configurable `AnomalyHighGravityThresholdG` (`1.5–10.0 G`, default `3.0 G`).
+2. **Shepherd Moons & Ring-Grazing Orbits:** Independent toggles for moons embedded inside or closely grazing planetary ring radii.
+3. **Eccentric, Inclined & Ultra-Fast Orbits:** Configurable `AnomalyEccentricityThreshold` (`0.50–0.99`, default `0.85`), steep inclination, and fast orbital periods.
+4. **Rare Stars & Helium-Rich Boxels:** Wolf-Rayet / Carbon / Neutron / Black Hole stars and gas giants with **`>= 29%` Helium**.
+5. **Giant Rings, Landable Terraformables & Close-Orbit Stars.**
+
+---
+
+## Offline Surface Tactical Site Schematics (**8 Layouts**)
+
+HUDnopy embeds an offline tactical site library (`SurfaceSiteTacticalCatalog` / `SurfaceSiteSchematicControl` / `GET /api/surface/tactical-sites`) with interactive click-to-check objective markers across **8 surface locations**:
+- **Guardian Structures (3):** *Guardian Module Structure*, *Guardian Weapon Structure*, and *Guardian Vessel / SLF Structure* (Energy Pylons, Sentinel spawn points, Relic Tower & Data Terminal).
+- **Ancient Ruins (2):** *Ancient Ruins Alpha* and *Ancient Ruins Beta* with **Ram Tah Obelisk relic-pair combinations**.
+- **Odyssey Settlements (3):** *Industrial*, *High-Tech*, and *Military* layouts highlighting Power Center, Command/Alarms, Security Auth terminals, and Extraction pads.
+
+---
+
+## Planetary Glide Helper, Route Feeder, Exobiology Visual Guide, Logbook & Screenshots
+
+- **Exobiology Visual Guide (`ExobiologyVisualGuideCatalog`) & `+15 m` Re-Entry Hysteresis:** Displays original GPL-3.0 vector silhouettes and 6-language habitat recognition tips for all **15 Odyssey genera** (`ExoGuidePanel` / `#webExoGuidePanel`). `AlertService` applies a **`+15 m` clearance hysteresis band** (`exobio-radius-reentry`) so stepping back inside a cleared diversity radius warns you before scanning.
+- **Planetary Glide Helper (`PlanetaryNavigationAssistService`, `/api/surface/*`):** Smooths velocity (`EMA alpha = 0.45`) to classify **Supercruise approach (`25–500 km`)** angles (`> 54°` Too Steep · `24°–50°` Optimal Glideslope · `< 18°` Shallow) and **Final descent (`5–2,500 m`)** sink rate (`< -45 m/s` GPWS Sink Rate), announces voice milestones (`50 km`, `10 km`, `2 km`, `500 m`, `<= 150 m` Arrival) with subtle NAudio instrument glide tones (`EnableGlideHelperAudio`), and responds to `navigate to <lat>, <lon>`, `clear surface target`, and `glide status`.
+- **Persistent Route Feeder (`RouteFeederService`, `/api/route-feeder/*`):** Imports plain-text lists or **Spansh CSV** exports (up to **`2,000` waypoints** / `2 MiB` upload), advances automatically on `FSDJump`/`Location`, auto-copies the next waypoint (`RouteFeederAutoCopy`), announces hops via TTS (`RouteFeederVoiceAnnounce`), and supports `StepNext` / `StepPrevious` plus voice `next route system`.
+- **Opt-In Screenshot Manager (`ScreenshotManagerService`, `ExpPathsScreenshots`):** Watches Journal `Screenshot` events with immediate path-traversal rejection and high-res BMP stabilization retries; converts `.bmp` → **`.png` or `.jpg`** (`50–100` quality, default `92`) using filename templates (`{date}`, `{system}`, `{body}`, `{lat}`, `{lon}`), system subfolders, embedded EXIF/metadata, optional verified-only BMP cleanup, and opt-in **Discord webhook upload** (`8 MiB` cap), synced across Desktop & Web tables (last 20 captures).
+- **Commander Logbook (`CommanderLogbookService`, `/api/logbook/*`) & Voice-to-Pin Field Notes (`FieldNotesService`, `/api/field-notes*`):** Summarizes `session`, `7d`, `30d`, or `expedition` milestones into Markdown & Inara BBCode (zero-LLM template or single-turn COVAS AI narrative, `[[ACTION:LOGBOOK_GENERATE|...]]`, capped at `50` entries / `8 MiB`), while Field Notes pins System/Body/Lat/Lon notes cleanly via `save note: <text>` (bypassing word/connector caps) and `list field notes`.
 
 ---
 

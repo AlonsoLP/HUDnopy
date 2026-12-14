@@ -4,7 +4,7 @@
 
 ## Built-In Diagnostics (**Settings → Diagnostics**)
 
-HUDnopy ships an automated, privacy-first diagnostics console organized across **3 exclusive persisted accordions**:
+HUDnopy ships an automated, privacy-first diagnostics & extensibility console organized across **7 exclusive persisted accordions**:
 
 1. **Session Issues (`ExpDiagIssues`):**
    - Aggregates runtime faults with **storm deduplication** (collapsing repeated identical exceptions into one row with an occurrence count).
@@ -15,7 +15,11 @@ HUDnopy ships an automated, privacy-first diagnostics console organized across *
 3. **Support Bundle & Environment Health (`ExpDiagSupport`):**
    - Live sanitized **Environment Summary** (*Windows/runtime version, paths, active mics, Web HUD status, installed TTS/STT engines*) with 1-click **Copy Environment Summary**.
    - **`📦 Export Support ZIP`:** Bundles `crash-report.txt`, 7-day rolling daily logs (`%LocalAppData%\HUDnopy\logs\`, up to 3 × 5 MB parts/day), 40-entry breadcrumb ring buffer, Web HUD client error events (capped at `5/min` rolling), and sanitized config/deck diagnostics.
-   - **Automatic Privacy Redaction (`AppDiagnosticsLogger.SanitizeText`):** Strips third-party API keys (including `sk-...`, `AIza...`, `gsk_...`, and multi-word quoted JSON secrets), Discord webhooks (`/api/vN/webhooks/...`), OAuth access/refresh tokens, `id_token` & standalone JWT tokens, `?code=` callback query secrets, `code_verifier`, `session_code`, `hudnopy-session` cookies, `Basic` auth headers, URL `userinfo`, `dpapi:` ciphertext blobs, commander names, system notes, and Windows user profile paths (`C:\Users\<name>`, including spaced usernames).
+   - **Automatic Privacy Redaction (`AppDiagnosticsLogger.SanitizeText`):** Strips third-party API keys (`sk-...`, `AIza...`, `gsk_...`), Discord webhooks (`/api/vN/webhooks/...`), Telegram bot tokens, Raven Colonial `rcc-key` headers, Wing Sync secrets (`WingSyncSecretKey`), Push ntfy tokens (`PushNtfyToken`), OAuth tokens, `id_token` & JWT tokens, `?code=` secrets, `session_code`, `hudnopy-session` cookies, `Basic` auth headers, `dpapi:` ciphertext, commander names, and Windows user profile paths (`C:\Users\<name>`).
+4. **Portable Profile Bundle (`ExpProfileBundle`, `ProfileBundleService`):** Exports and imports portable `.zip` backups (config, companions, custom plugins) with strict Zip-Slip (`IsPathInside`) & entry-size guards, stripping all DPAPI secrets cleanly on export while preserving existing local secrets and creating an automatic pre-import backup on import.
+5. **Flight Recorder & Replay (`ExpFlightRecorder`, `FlightRecorderService`):** Captures telemetry sessions into `.hudrec.gz` streams (`100 MiB` decompression limit) and replays them offline at **`1x` / `2x` / `5x`** speed with live UI & local alerts while keeping all external network uploaders (`EDDN`, `EDSM`, `Inara`, `RavenColonial`, `Discord`, `MobilePush`) **100% blocked**.
+6. **Declarative Plugins (`ExpDeclarativePlugins`, `DeclarativePluginService`):** Loads zero-code `*.plugin.json` manifests defining custom Dashboard/Web HUD cards, Journal alert triggers (`plugin-alert`), voice macros, and opt-in SSRF-hardened HTTPS webhooks (`AllowPluginWebhooks`, validating live public-routable DNS IPs and suppressed in replay mode).
+7. **Process & Network Health Monitor (`ExpDiagHealthMonitor`, `SystemHealthMonitorService`):** Strictly opt-in mini-strip in the Desktop shell (`ProcessHealthMiniStrip`) and Web HUD footer (`#webProcessHealthStrip`) tracking `EliteDangerous64`/`32` CPU & RAM alongside optional Frontier server `HEAD` latency probes (zero network traffic when disabled).
 
 ### Resilient Crash Handling (`App.xaml.cs`)
 - Unhandled UI dispatcher exceptions hit a rate-limited circuit breaker that recovers gracefully when safe, logging the fault and notifying the status bar.
@@ -47,3 +51,19 @@ HUDnopy ships an automated, privacy-first diagnostics console organized across *
 ### Piper TTS or Whisper STT download fails, or Frontier cAPI reports `418` / `invalid_grant`
 - Inspect **Settings → Diagnostics → Session Issues** for exact network errors when downloading Piper/Whisper from GitHub/HuggingFace; once installed, both run **100% offline**.
 - Frontier weekly Thursday server maintenance returns HTTP `418` and pauses sync safely; if tokens were revoked (`invalid_grant`), click **Disconnect** then **Authorize with Frontier** to obtain a fresh DPAPI-protected PKCE token.
+
+### OpenTrack UDP port `4242` collision or overlay dimming stays stuck
+- Verify OpenTrack outputs UDP to `127.0.0.1` on the exact port configured in HUDnopy (**4242** default), avoiding duplicate listeners on the same port.
+- Head tracking includes an active signal timeout and `GuiFocus != 0` fallback: closing OpenTrack restores full overlay opacity automatically once the signal expires.
+
+### E2EE Wingman Sync fails to connect or drops messages
+- Every wingmate must use the exact same shared **Secret Key** (`HKDF-SHA256` + `AES-256-GCM`) and have system clocks synced within **`±90 s`** (replay protection drops stale timestamps and duplicate nonces automatically).
+- Private Relay URLs require `wss://` (or `ws://` strictly for loopback/RFC1918/Tailscale addresses), with optional self-signed TLS SHA-256 pinning configured under **Settings → Integrations**.
+
+### OBS Browser Source returns `404` or transparent background fails
+- Enable **OBS Browser Source Overlay** (`EnableObsOverlay`) under **Settings → Web Server → OBS Browser Source Overlay** — `/obs-overlay` and `/api/obs-state` intentionally fail closed with **`404`** when disabled.
+- Use loopback URL `https://127.0.0.1:<Port>/obs-overlay?layout=bar&bg=transparent` inside OBS (checking *Shutdown source when not visible* cleanly if needed).
+
+### Game HUD XML / EDHM import, `.hudnopy.bak` restore, or Multi-CMDR FID separation
+- Before writing calibrated `GraphicsConfigurationOverride.xml` matrices, HUDnopy always writes a permanent **`.hudnopy.bak`** backup alongside any detected EDHM UI warning so you can restore the exact original file cleanly in 1 click.
+- If switching between two Frontier accounts/Commanders, HUDnopy isolates wishlists, Rare Goods, notes, checklists, logbook, and bookmarks cleanly under per-CMDR `FID` folders (`Commanders/<FID>/`) once `LoadGame` identifies the active Commander.

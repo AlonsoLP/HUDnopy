@@ -5,13 +5,10 @@
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
 // Description: Regression suites for Multi-CMDR FID, field notes, GalNet voice, soundboard, checklists, .binds vault, haptics, and vision.
-//              BGS, Ardent, EDAstro/Canonn, Discord, Galpedia, GalNet, UpdateCheck) and Block E.
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -253,7 +250,7 @@ internal static partial class Program
             using var spansh = new SpanshSystemDataService(cfg, watcher);
             using var comm = new CommunitySyncService(cfg, watcher, hub);
             using var galnet = new GalnetService();
-            using var galStatus = new GalaxyStatusService();
+            using var galStatus = new GalaxyStatusService(autoStart: false);
             using var ai = new AiCopilotService(cfg, watcher, bindings, inputSim, spansh, comm, galnet, galStatus, speech, hub, alertService: alerts);
 
             var messages = new List<(string Role, string Body)>();
@@ -261,13 +258,13 @@ internal static partial class Program
 
             using (var appDoc = JsonDocument.Parse("""{"event":"ApproachSettlement","Name_Localised":"Farseer Inc"}"""))
             {
-                var ev1 = new GameJournalEvent("ApproachSettlement", DateTimeOffset.UtcNow, appDoc.RootElement, IsHistorical: false);
+                var ev1 = new GameJournalEvent("ApproachSettlement", DateTimeOffset.UtcNow, appDoc.RootElement.Clone(), IsHistorical: false);
                 hub.Publish(ev1);
                 hub.Publish(ev1); // Duplicate within 3 min window must deduplicate
             }
             using (var rxDoc = JsonDocument.Parse("""{"event":"ReceiveText","Channel":"npc","From_Localised":"System Authority Vessel","Message":"$Police_Scan;","Message_Localised":"Scan detected, hold position."}"""))
             {
-                hub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, rxDoc.RootElement, IsHistorical: false));
+                hub.Publish(new GameJournalEvent("ReceiveText", DateTimeOffset.UtcNow, rxDoc.RootElement.Clone(), IsHistorical: false));
             }
 
             Assert(messages.Count == 2 &&
@@ -358,7 +355,7 @@ internal static partial class Program
             using var spansh = new SpanshSystemDataService(cfg, watcher);
             using var commSync = new CommunitySyncService(cfg, watcher, hub);
             using var galnet = new GalnetService();
-            using var galaxy = new GalaxyStatusService();
+            using var galaxy = new GalaxyStatusService(autoStart: false);
             using var ai = new AiCopilotService(cfg, watcher, bindings, inputSim, spansh, commSync, galnet, galaxy, speech, hub);
             using var push = new MobilePushNotificationService(cfg, watcher, hub, bgsWatchlist: null, aiCopilot: ai, discord: null);
 
@@ -422,36 +419,26 @@ internal static partial class Program
                 $"TryRestoreGameXmlBackup must restore exact original XML (ok={restoreOk}, msg='{restoreMsg}').");
 
             // 4. WebServerService: OBS Browser Source Overlay opt-in 404 + loopback read-only 200 + strict command gate
-            int port = ReserveLoopbackPort();
-            cfg.Current.WebAccessMode = "local";
-            cfg.Current.WebServerPort = port;
-            cfg.Current.EnableObsOverlay = false;
-            watcher.ApplyCapiEnrichment(s =>
+            using (var sharedLease = await SharedRestWebHost.LeaseAsync())
             {
-                s.ShipName = "Starfall";
-                s.CurrentSystem = "Colonia";
-            });
-
-            using var webServer = new WebServerService(cfg, watcher, bindings, inputSim, alerts, spansh, ai, galaxy, galnet);
-            await webServer.StartAsync();
-            Assert(webServer.IsRunning, "Expected Kestrel test server to start for Suite #53.");
-            string baseUrl = $"https://127.0.0.1:{port}";
-            using var http = CreateLoopbackHttpClient(TimeSpan.FromSeconds(5));
-
-            using (var resDisabledPage = await http.GetAsync($"{baseUrl}/obs-overlay"))
-            using (var resDisabledJs = await http.GetAsync($"{baseUrl}/obs-overlay.js"))
-            using (var resDisabledApi = await http.GetAsync($"{baseUrl}/api/obs-state"))
-            {
+                using var resDisabledPage = await sharedLease.Http.GetAsync($"{sharedLease.BaseUrl}/obs-overlay");
+                using var resDisabledJs = await sharedLease.Http.GetAsync($"{sharedLease.BaseUrl}/obs-overlay.js");
+                using var resDisabledApi = await sharedLease.Http.GetAsync($"{sharedLease.BaseUrl}/api/obs-state");
                 Assert(resDisabledPage.StatusCode == HttpStatusCode.NotFound &&
                        resDisabledJs.StatusCode == HttpStatusCode.NotFound &&
                        resDisabledApi.StatusCode == HttpStatusCode.NotFound,
                     "Disabled OBS overlay endpoints must return 404 NotFound.");
             }
 
-            await webServer.StopAsync();
-            cfg.Current.WebAccessMode = "code";
             cfg.Current.EnableObsOverlay = true;
-            await webServer.StartAsync();
+            await using var obsScope = await TestWebServerScope.StartAsync(cfg, accessMode: "code");
+            obsScope.Stack.Watcher.ApplyCapiEnrichment(s =>
+            {
+                s.ShipName = "Starfall";
+                s.CurrentSystem = "Colonia";
+            });
+            string baseUrl = obsScope.BaseUrl;
+            var http = obsScope.Http;
 
             using (var obsHtml = await http.GetAsync($"{baseUrl}/obs-overlay?layout=compact"))
             using (var obsJs = await http.GetAsync($"{baseUrl}/obs-overlay.js"))
@@ -698,13 +685,14 @@ internal static partial class Program
                 hub.JournalEventReceived -= OnReplayCaptured;
             }
 
+            recorder.MaxReplayDecompressedBytesOverride = 64 * 1024;
             string bombRec = Path.Combine(recDir, "single-line-bomb.hudrec.gz");
             using (var fsBomb = new FileStream(bombRec, FileMode.Create, FileAccess.Write))
             using (var gzBomb = new System.IO.Compression.GZipStream(fsBomb, System.IO.Compression.CompressionLevel.Fastest))
             {
-                byte[] chunk = new byte[1024 * 1024];
+                byte[] chunk = new byte[1024];
                 Array.Fill(chunk, (byte)' ');
-                for (int c = 0; c < 101; c++)
+                for (int c = 0; c < 80; c++)
                     gzBomb.Write(chunk, 0, chunk.Length);
             }
             var bombRes = await recorder.StartReplayAsync(bombRec);
@@ -823,8 +811,29 @@ internal static partial class Program
             var hub = new GameEventHub();
             using var watcher = new EliteFileWatcherService(cfg, inputSim, hub, autoStart: false);
             using var haptics = new HapticTelemetryService(cfg, watcher, hub);
+            var emittedHaptics = new List<(HapticEffectKind Kind, double Gain)>();
+            haptics.PulseEmittedForTest = (kind, gain) => emittedHaptics.Add((kind, gain));
             using var bridge = new HardwareTelemetryBridgeService(cfg, watcher);
-            using var alerts = new AlertService(cfg, watcher, hub);
+
+            // Opt-in Haptics runtime guard & disabled cooldown regression check + live event routing
+            cfg.Current.EnableHaptics = false;
+            using (var touchOffDoc = JsonDocument.Parse("""{"event":"Touchdown","Latitude":0.0,"Longitude":0.0}"""))
+                hub.Publish(new GameJournalEvent("Touchdown", DateTimeOffset.UtcNow, touchOffDoc.RootElement.Clone(), IsHistorical: false));
+            using (var fireOffDoc = JsonDocument.Parse("""{"event":"UnderAttack","Target":"Player"}"""))
+                hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, fireOffDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(emittedHaptics.Count == 0, "Disabled HapticTelemetryService must emit 0 haptic pulses.");
+
+            cfg.Current.EnableHaptics = true;
+            cfg.Current.HapticGainPercent = 80;
+            using (var jumpDoc = JsonDocument.Parse("""{"event":"StartJump","JumpType":"Hyperspace","StarSystem":"Sol","StarClass":"G"}"""))
+                hub.Publish(new GameJournalEvent("StartJump", DateTimeOffset.UtcNow, jumpDoc.RootElement.Clone(), IsHistorical: false));
+            using (var fireOnDoc = JsonDocument.Parse("""{"event":"UnderAttack","Target":"Player"}"""))
+                hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow, fireOnDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(emittedHaptics.Any(p => p.Kind == HapticEffectKind.FsdJump && Math.Abs(p.Gain - 0.8) < 0.01) &&
+                   emittedHaptics.Any(p => p.Kind == HapticEffectKind.Impact),
+                $"Enabled HapticTelemetryService must route StartJump/UnderAttack without phantom cooldown loss (count={emittedHaptics.Count}).");
+            haptics.Dispose();
+            haptics.Dispose();
 
             using var udpReceiver = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
             int udpPort = ((System.Net.IPEndPoint)udpReceiver.Client.LocalEndPoint!).Port;
@@ -843,8 +852,23 @@ internal static partial class Program
                    udpPayload.Contains("ledColorHex", StringComparison.Ordinal),
                 $"Received UDP LED packet missing expected payload: {udpPayload}");
 
+            if (System.Net.Sockets.Socket.OSSupportsIPv6)
+            {
+                using var udpV6Receiver = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.IPv6Loopback, 0));
+                int udpV6Port = ((System.Net.IPEndPoint)udpV6Receiver.Client.LocalEndPoint!).Port;
+                cfg.Current.HardwareUdpHost = "::1";
+                cfg.Current.HardwareUdpPort = udpV6Port;
+                var recvV6Task = udpV6Receiver.ReceiveAsync();
+                watcher.ApplyCapiEnrichment(s => s.CurrentSystem = "Colonia");
+                Assert(bridge.SendTestPacket(), "Expected IPv6 ::1 HardwareTelemetryBridgeService.SendTestPacket() to succeed.");
+                var udpV6Result = await recvV6Task.WaitAsync(TimeSpan.FromSeconds(5));
+                string udpV6Payload = Encoding.UTF8.GetString(udpV6Result.Buffer);
+                Assert(udpV6Payload.Contains("Colonia", StringComparison.Ordinal),
+                    $"IPv6 ::1 UDP LED packet missing expected payload: {udpV6Payload}");
+            }
+
             // 4. Kestrel /api/hardware/state, /api/hardware/icon/{key}.svg, WS /ws/hardware (opt-in + Origin check)
-            using var webScope = await TestWebServerScope.StartAsync(cfg);
+            await using var webScope = await TestWebServerScope.StartAsync(cfg);
             webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.CurrentSystem = "Achenar");
 
             using (var disabledRes = await webScope.Http.GetAsync($"{webScope.BaseUrl}/api/hardware/state"))
@@ -1153,8 +1177,21 @@ internal static partial class Program
                 "Saved Pioneer finds must reload deterministically from pioneer-finds.json.");
 
             // Opt-in Discord share when disabled must make 0 network calls and fail cleanly
-            var (shareOk, _) = await vision.SharePioneerFindToDiscordAsync(pioRes.Items[0].Id);
-            Assert(!shareOk, "Discord share must fail cleanly when Discord service/webhook is disabled.");
+            int disabledDiscordHttpHits = 0;
+            using (var discordMockScope = new MockHttpScope(_ =>
+            {
+                Interlocked.Increment(ref disabledDiscordHttpHits);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }))
+            using (var bgsDis = new EliteBgsWatchlistService(cfg, fx.Watcher, historyFilePath: Path.Combine(tempDir, "bgs_vision_dis.json")))
+            using (var discordDis = new DiscordIntegrationService(cfg, fx.Watcher, fx.Hub, bgsDis))
+            {
+                var visionWithDiscord = new SpecializedVisionService(cfg, fx.Watcher, fx.Ai, discord: discordDis, alertSpeech: null, storageDirectoryOverride: visionDir);
+                cfg.Current.EnableDiscord = false;
+                var (shareOk, _) = await visionWithDiscord.SharePioneerFindToDiscordAsync(pioRes.Items[0].Id);
+                Assert(!shareOk && Volatile.Read(ref disabledDiscordHttpHits) == 0,
+                    $"Discord share must fail cleanly with 0 network calls when Discord webhook is disabled (hits={disabledDiscordHttpHits}).");
+            }
 
             // 4. Kestrel REST APIs: /api/accessibility/head-tracking, /api/vision/mission-board, /api/vision/pioneer-finds, POST /api/vision/pioneer-clear
             using var lease = await SharedRestWebHost.LeaseAsync(s =>
@@ -1171,7 +1208,7 @@ internal static partial class Program
                    pioJson.Contains("Maverick Suit", StringComparison.Ordinal),
                 $"Category 10 REST GET mismatch: ht={htJson}, mb={mbJson}, pio={pioJson}");
 
-            var clearReq = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/vision/pioneer-clear");
+            using var clearReq = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/vision/pioneer-clear");
             clearReq.Headers.Add("Origin", lease.BaseUrl);
             using var clearRes = await lease.Http.SendAsync(clearReq);
             Assert(clearRes.StatusCode == HttpStatusCode.OK && vision.SavedPioneerFinds.Count == 0,
@@ -1230,11 +1267,6 @@ internal static partial class Program
 
             string undockWarning = "";
             checklist.UndockWarningRaised += msg => undockWarning = msg;
-            static JsonElement ParseJson(string json)
-            {
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.Clone();
-            }
             hub.Publish(new GameJournalEvent("Undocked", DateTimeOffset.UtcNow, ParseJson("""{"StationName":"Jaques Station"}"""), IsHistorical: false));
             Assert(undockWarning.Contains("Limpets", StringComparison.OrdinalIgnoreCase),
                 $"Undocked with 0 limpets must fire checklist warning (got '{undockWarning}').");
@@ -1356,7 +1388,7 @@ internal static partial class Program
                 $"Career Trophy / Heatmap calculation mismatch: {trophies}");
 
             // 4. Kestrel REST routes: /api/checklist/state, POST /api/checklist/action, /api/community-goals, /api/career/trophies
-            using var webScope = await TestWebServerScope.StartAsync(cfg, attach: s => s.FlightChecklist = checklist);
+            await using var webScope = await TestWebServerScope.StartAsync(cfg, attach: s => s.FlightChecklist = checklist);
             webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.CargoCapacity = 250);
             webScope.Stack.Watcher.InjectReplayFrame("Journal", cgEventJson);
 
@@ -1368,7 +1400,7 @@ internal static partial class Program
                    trJson.Contains("Colonia", StringComparison.Ordinal),
                 $"Category 12 REST GET mismatch: cl={clJson}, cg={cgJson}, tr={trJson}");
 
-            var postCl = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/checklist/action")
+            using var postCl = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/checklist/action")
             {
                 Content = new StringContent(JsonSerializer.Serialize(new { action = "select", profileId = "exploration" }), Encoding.UTF8, "application/json")
             };
@@ -1428,11 +1460,13 @@ internal static partial class Program
             Assert(savedHotas.Success && savedHotas.Profile is not null && vault.Current.Profiles.Count == 1,
                 $"Failed to save named .binds profile: {savedHotas.Message}");
             string origCreatedUtc = savedHotas.Profile!.CreatedUtc;
-            await Task.Delay(1050);
+            string expectedCreatedUtc = "2025-01-01 00:00:00 UTC";
+            string profileJsonPath = Path.Combine(savedHotas.Profile.ProfileDirectory, "profile.json");
+            File.WriteAllText(profileJsonPath, File.ReadAllText(profileJsonPath, Encoding.UTF8).Replace(origCreatedUtc, expectedCreatedUtc, StringComparison.Ordinal), Encoding.UTF8);
             var updatedHotas = vault.SaveCurrentAsProfile("HOTAS Desk", "Updated description");
             Assert(updatedHotas.Success && updatedHotas.Profile is not null &&
-                   updatedHotas.Profile.CreatedUtc == origCreatedUtc,
-                $"SaveCurrentAsProfile must preserve CreatedUtc across profile updates (expected '{origCreatedUtc}', got '{updatedHotas.Profile?.CreatedUtc}').");
+                   updatedHotas.Profile.CreatedUtc == expectedCreatedUtc,
+                $"SaveCurrentAsProfile must preserve CreatedUtc across profile updates (expected '{expectedCreatedUtc}', got '{updatedHotas.Profile?.CreatedUtc}').");
 
             // Simulate user switching binds cleanly and verify ApplyProfile restores HOTAS + creates pre-switch backup
             string modifiedXml = hotasXml.Replace("MyHotas", "ModifiedXbox", StringComparison.Ordinal);
@@ -1548,11 +1582,12 @@ internal static partial class Program
 
             // 3. Process & Network Health Monitor: opt-in isolation, CPU math, classification & REST routes
             int probeCalls = 0;
-            int? mockedLatency = 42;
+            int mockedLatency = 42;
             using var health = new SystemHealthMonitorService(cfg, _ =>
             {
                 Interlocked.Increment(ref probeCalls);
-                return Task.FromResult(mockedLatency);
+                int ms = Volatile.Read(ref mockedLatency);
+                return Task.FromResult<int?>(ms < 0 ? null : ms);
             });
 
             var offSnap = await health.SampleNowAsync(forceNetworkProbe: false);
@@ -1595,8 +1630,8 @@ internal static partial class Program
                 Assert(hJson.Contains("42 ms", StringComparison.Ordinal) && bJson.Contains("hotas-desk", StringComparison.Ordinal),
                     $"Category 13 REST GET mismatch: health={hJson}, vault={bJson}");
 
-                mockedLatency = 290;
-                var postSample = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/system/health/sample")
+                Volatile.Write(ref mockedLatency, 290);
+                using var postSample = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/system/health/sample")
                 {
                     Content = new StringContent("{}", Encoding.UTF8, "application/json")
                 };
@@ -1690,8 +1725,10 @@ internal static partial class Program
             }
             fieldNotesSvc.AddNote("Alpha surface pin");
             watcher.InjectReplayFrame("Journal", """{"timestamp":"2026-12-06T22:00:00Z","event":"Location","StarSystem":"Lave","StarPos":[0,0,0]}""");
-            hub.Publish(new GameJournalEvent("Location", DateTimeOffset.UtcNow, JsonDocument.Parse("""{"event":"Location","StarSystem":"Lave","StarPos":[0,0,0]}""").RootElement.Clone(), IsHistorical: false));
-            hub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, JsonDocument.Parse("""{"event":"MarketBuy","Type":"lavianbrandy","Count":6,"BuyPrice":3500}""").RootElement.Clone(), IsHistorical: false));
+            using (var locDoc = JsonDocument.Parse("""{"event":"Location","StarSystem":"Lave","StarPos":[0,0,0]}"""))
+                hub.Publish(new GameJournalEvent("Location", DateTimeOffset.UtcNow, locDoc.RootElement.Clone(), IsHistorical: false));
+            using (var buyDoc = JsonDocument.Parse("""{"event":"MarketBuy","Type":"lavianbrandy","Count":6,"BuyPrice":3500}"""))
+                hub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, buyDoc.RootElement.Clone(), IsHistorical: false));
 
             Assert(fieldNotesSvc.CurrentSnapshot.TotalCount == 1 && smugglingRareSvc.CurrentRareGoodsSnapshot.ActiveLots == 1,
                 "Alpha should have 1 field note and 1 rare lot before switching.");
@@ -1727,12 +1764,15 @@ internal static partial class Program
                    CommanderProfileService.SanitizeFid("f1111111") == "F1111111",
                 "SanitizeFid must reject Windows reserved device names while normalizing valid FIDs.");
 
-            hub.Publish(new GameJournalEvent(
-                "LoadGame",
-                DateTimeOffset.UtcNow,
-                JsonDocument.Parse("""{"event":"LoadGame","FID":"F9999999","Commander":"ReplayGhost","Ship":"SideWinder"}""").RootElement.Clone(),
-                IsHistorical: false,
-                IsReplay: true));
+            using (var replayLoadDoc = JsonDocument.Parse("""{"event":"LoadGame","FID":"F9999999","Commander":"ReplayGhost","Ship":"SideWinder"}"""))
+            {
+                hub.Publish(new GameJournalEvent(
+                    "LoadGame",
+                    DateTimeOffset.UtcNow,
+                    replayLoadDoc.RootElement.Clone(),
+                    IsHistorical: false,
+                    IsReplay: true));
+            }
             Assert(cmdrSvc.ActiveFid == "F1111111",
                 $"IsReplay LoadGame event must never switch active commander (ActiveFid={cmdrSvc.ActiveFid}).");
 
@@ -1797,8 +1837,10 @@ internal static partial class Program
             watcher.SetReplayMode(false);
             Assert(cues.Count == 0, $"Replay telemetry must not fire soundboard cues (got [{string.Join(", ", cues)}]).");
 
-            hub.Publish(new GameJournalEvent("Scan", DateTimeOffset.UtcNow, JsonDocument.Parse("""{"event":"Scan","BodyName":"Sol 3","PlanetClass":"Earthlike body"}""").RootElement.Clone(), IsHistorical: false));
-            hub.Publish(new GameJournalEvent("DockingGranted", DateTimeOffset.UtcNow, JsonDocument.Parse("""{"event":"DockingGranted","StationName":"Abraham Lincoln"}""").RootElement.Clone(), IsHistorical: false));
+            using (var elwDoc = JsonDocument.Parse("""{"event":"Scan","BodyName":"Sol 3","PlanetClass":"Earthlike body"}"""))
+                hub.Publish(new GameJournalEvent("Scan", DateTimeOffset.UtcNow, elwDoc.RootElement.Clone(), IsHistorical: false));
+            using (var dockDoc = JsonDocument.Parse("""{"event":"DockingGranted","StationName":"Abraham Lincoln"}"""))
+                hub.Publish(new GameJournalEvent("DockingGranted", DateTimeOffset.UtcNow, dockDoc.RootElement.Clone(), IsHistorical: false));
             Assert(soundboard.PreviewCue("hull_critical_30") &&
                    cues.Contains("high_value_scan") &&
                    cues.Contains("docking_granted") &&

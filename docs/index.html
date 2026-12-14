@@ -6,17 +6,17 @@
   <meta name="referrer" content="no-referrer" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none';" />
   <title>HUDnopy — Elite Dangerous Telemetry HUD, Web MFD &amp; COVAS AI Copilot</title>
-  <meta name="description" content="Open-source Desktop Telemetry HUD, HTTPS Web MFD, 2D System Map & Exobiology Radar, Fleet Carrier Manager, and Streaming COVAS AI Copilot with Offline Piper Neural TTS for Elite Dangerous." />
+  <meta name="description" content="Open-source Desktop Telemetry HUD, HTTPS Web MFD, 2D Orrery &amp; 3D Route Projector, E2EE Wingman Sync, Stream Deck/OBS/VR bridge, and Streaming COVAS AI Copilot with Offline Piper Neural TTS for Elite Dangerous." />
   <meta name="theme-color" content="#FF7100" />
   <link rel="canonical" href="https://alonsolp.github.io/HUDnopy/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://alonsolp.github.io/HUDnopy/" />
   <meta property="og:title" content="HUDnopy — Elite Dangerous Telemetry HUD, Web MFD &amp; COVAS AI Copilot" />
-  <meta property="og:description" content="Open-source Desktop Telemetry HUD, HTTPS Web MFD, 2D System Map & Exobiology Radar, Fleet Carrier Manager, and Streaming COVAS AI Copilot with Offline Piper Neural TTS." />
+  <meta property="og:description" content="Open-source Desktop Telemetry HUD, HTTPS Web MFD, 2D Orrery &amp; 3D Route Projector, Powerplay 2.0 &amp; E2EE Wing Sync, OBS/VR Overlays, Bass Shaker Haptics, Stream Deck API, and Streaming COVAS AI Copilot." />
   <meta property="og:image" content="https://alonsolp.github.io/HUDnopy/HUDnopy.png" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="HUDnopy — Elite Dangerous Telemetry HUD, Web MFD &amp; COVAS AI Copilot" />
-  <meta name="twitter:description" content="Open-source Desktop Telemetry HUD, HTTPS Web MFD, 2D System Map, Fleet Carrier Manager, and Streaming COVAS AI Copilot for Elite Dangerous." />
+  <meta name="twitter:description" content="Real-time Desktop &amp; HTTPS Web MFD for Elite Dangerous with 2D Orrery, 3D Route Projector, E2EE Wingman Sync, Stream Deck/OBS/VR support, 14-voice Piper Neural TTS, and COVAS AI Copilot." />
   <meta name="twitter:image" content="https://alonsolp.github.io/HUDnopy/HUDnopy.png" />
   <link rel="icon" type="image/png" href="HUDnopy.png" />
   <link rel="stylesheet" href="styles.css" />
@@ -26,26 +26,34 @@
     "@type": "SoftwareApplication",
     "name": "HUDnopy",
     "applicationCategory": "GameApplication",
-    "softwareVersion": "0.7.0",
+    "softwareVersion": "0.8.0",
     "operatingSystem": "Windows 10, Windows 11",
     "url": "https://alonsolp.github.io/HUDnopy/",
+    "codeRepository": "https://github.com/AlonsoLP/HUDnopy",
+    "downloadUrl": "https://github.com/AlonsoLP/HUDnopy/releases/latest",
+    "image": "https://alonsolp.github.io/HUDnopy/HUDnopy.png",
+    "author": {
+      "@type": "Person",
+      "name": "AlonsoLP"
+    },
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
     "offers": {
       "@type": "Offer",
       "price": "0",
       "priceCurrency": "USD"
     },
-    "description": "Open-source Elite Dangerous Telemetry HUD, HTTPS Web MFD, 2D System Map, Fleet Carrier Manager, and COVAS AI Copilot."
+    "description": "Open-source Elite Dangerous Telemetry HUD, HTTPS Web MFD, 2D Orrery &amp; 3D Route Projector, E2EE Wingman Sync, Fleet Carrier suite, Stream Deck/OBS/VR hardware bridge, and COVAS AI Copilot."
   }
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <canvas id="starfield" aria-hidden="true"></canvas>
 
   <!-- Sticky Cockpit Telemetry Header -->
   <header class="top-bar">
     <a href="#" class="brand">
-      <img src="HUDnopy.png" alt="HUDnopy Logo" />
+      <img src="HUDnopy.png" alt="HUDnopy Logo" width="38" height="38" />
       <div>
         <span class="brand-title">HUDnopy</span>
         <span class="brand-sub">PILOTS' FEDERATION TACTICAL MFD &amp; COVAS</span>
@@ -70,7 +78,7 @@
     </div>
   </header>
 
-  <main class="cockpit-wrapper">
+  <main class="cockpit-wrapper" id="main">
     <!-- Hero + Realistic Auto-Rotating HUDnopy App Preview -->
     <section class="hero">
       <div>
@@ -79,15 +87,15 @@
           YOUR SHIP'S SECOND COCKPIT <span>&amp; VOICE AI COPILOT</span>
         </h1>
         <p class="hero-lead" data-i18n="heroLead">
-          HUDnopy transforms your desktop, tablet, or secondary monitor into a real-time Elite Dangerous holographic MFD. Featuring 14 header telemetry modules, a Universal Touch Detail Inspector, 45-pad Starport Locator, 2D System Map &amp; Exobiology Radar, Spansh &amp; Fleet Carrier Suite, 11 opt-in community integrations (EDCD BGS Tick, Discord, EliteBGS, Ardent &amp; DSSA), and a streaming COVAS AI Copilot with Level 3 Config Proposals &amp; offline Piper Neural TTS.
+          HUDnopy transforms your desktop, tablet, or secondary monitor into a real-time Elite Dangerous holographic MFD. Featuring 14 header modules, 2D Orrery &amp; 3D Route Projector, Powerplay 2.0 &amp; E2EE Wing Sync, Spansh &amp; Fleet Carrier Suite, Frontier cAPI + 12 opt-in integrations, OBS/VR &amp; Stream Deck bridge, Multi-CMDR isolation, and a streaming COVAS AI Copilot with 14 offline Piper voices.
         </p>
 
         <div class="cta-grid">
           <a id="btnDownloadSetup" href="https://github.com/AlonsoLP/HUDnopy/releases/latest" class="btn-hud btn-primary">
-            <span>⬇</span> <span data-i18n="btnInstaller">DOWNLOAD INSTALLER (.EXE)</span>
+            <span aria-hidden="true">⬇</span> <span data-i18n="btnInstaller">DOWNLOAD INSTALLER (.EXE)</span>
           </a>
           <a id="btnDownloadZip" href="https://github.com/AlonsoLP/HUDnopy/releases/latest" class="btn-hud btn-secondary">
-            <span>📦</span> <span data-i18n="btnPortable">PORTABLE (.ZIP)</span>
+            <span aria-hidden="true">📦</span> <span data-i18n="btnPortable">PORTABLE (.ZIP)</span>
           </a>
         </div>
       </div>
@@ -97,14 +105,14 @@
         <!-- App Title / Telemetry Header -->
         <div class="app-sim-header">
           <div class="app-sim-brand">
-            <img src="HUDnopy.png" alt="HUDnopy" />
+            <img src="HUDnopy.png" alt="HUDnopy" width="24" height="24" />
             <div>
               <div class="app-sim-title">HUDNOPY</div>
               <div class="app-sim-sub">CMDR ALONSOLP · ANACONDA [L] · SHINRARTA DEZHRA</div>
             </div>
           </div>
           <div class="app-sim-actions">
-            <span class="app-sim-pill live">● LIVE</span>
+            <span class="app-sim-pill">● LIVE</span>
             <span class="app-sim-icon" title="Overlay">🪟</span>
             <span class="app-sim-icon" title="Web HUD">🌐</span>
             <span class="app-sim-icon" title="TTS">🔊</span>
@@ -296,10 +304,10 @@
         <div class="app-sim-statusbar">
           <span class="app-sim-status-msg" id="simStatusMsg" data-i18n="mfdStatus0">✓ Telemetry synced · HTTPS Web MFD active (PWA)</span>
           <div class="app-sim-leds">
-            <span class="sim-led ok"><i></i>EDDN</span>
-            <span class="sim-led ok"><i></i>EDSM</span>
-            <span class="sim-led ok"><i></i>Inara</span>
-            <span class="sim-led ok"><i></i>cAPI</span>
+            <span class="sim-led"><i></i>EDDN</span>
+            <span class="sim-led"><i></i>EDSM</span>
+            <span class="sim-led"><i></i>Inara</span>
+            <span class="sim-led"><i></i>cAPI</span>
           </div>
         </div>
       </div>
@@ -333,50 +341,50 @@
 
     <section class="features-grid">
       <article class="feature-card">
-        <span class="feature-tag">COVAS AI · STREAMING</span>
-        <h3 data-i18n="f1Title">Streaming COVAS &amp; ReAct Queries</h3>
+        <span class="feature-tag">COVAS AI · MULTI-CMDR</span>
+        <h3 data-i18n="f1Title">Token-Optimized COVAS, Vision &amp; Multi-CMDR</h3>
         <p data-i18n="f1Desc">
-          Connect Ollama/LM Studio, Google Gemini (Flash-Lite default with Auto Thinking Mode), or OpenAI/Groq. Features WhatsApp-style bubbles, pinned 18-band mic equalizer, Level 3 Config Proposals (floating FIFO popup + 6-language voice confirm), Screen Vision, hot-plug mic detection, PTT auto-stop, fuzzy Wake Word follow-up, and 0 ms Voice Macros.
+          Connect Ollama, Gemini, or OpenAI with pruned token-saving prompts, &gt;20 zero-LLM queries, 5 ship-role profiles, Level 3 FIFO Config Proposals, Mission Board &amp; Pioneer G2/G3 Screen Vision, Commander Logbook, Field Notes, Visual Timed Macros, and strict Multi-CMDR FID isolation.
         </p>
       </article>
 
       <article class="feature-card">
-        <span class="feature-tag">PIPER NEURAL TTS</span>
-        <h3 data-i18n="f2Title">Offline Neural Voice, Radio &amp; 69 Alerts</h3>
+        <span class="feature-tag">PIPER TTS · HAPTICS · 79 ALERTS</span>
+        <h3 data-i18n="f2Title">14 Neural Voices, Haptics, Radio &amp; 79 Alerts</h3>
         <p data-i18n="f2Desc">
-          Warm Piper Neural TTS daemon in RAM (~100–150 ms) across 11 voices in 6 languages, Resident Offline Whisper STT, Subspace Cockpit Radio (21 curated stations + 24-band FFT spectrum), 4-channel NAudio 3.3 WASAPI Mixer, and 69 native alerts with per-alert Popup or dismissible Top Banner styles.
+          Warm Piper Neural TTS daemon in RAM (~100–150 ms) across 14 voices in 6 languages, Offline Whisper STT, Cockpit Radio (21 stations + GalNet Voice Playlist), Acoustic Soundboard, Bass Shaker Haptics, 4-channel WASAPI Mixer, and 79 native alerts with per-alert Popup or Top Banner styles.
         </p>
       </article>
 
       <article class="feature-card">
-        <span class="feature-tag">NAVIGATION &amp; EXO</span>
-        <h3 data-i18n="f3Title">Touch Inspector, 2D Map &amp; Spansh</h3>
+        <span class="feature-tag">2D ORRERY · 3D ROUTE · EXO</span>
+        <h3 data-i18n="f3Title">2D Orrery, 3D Route, Surface &amp; Spansh</h3>
         <p data-i18n="f3Desc">
-          14 customizable Header Modules &amp; Universal Touch Detail Inspector (tappable KPI cards, rows &amp; Ask COVAS), 45-pad Starport diagram, Interactive 2D System Map, 2D Exobiology Radar, Surface Compass, Universal Cartographics &amp; Odyssey predictor, Expedition Analytics, Galpedia, and Spansh plotters.
+          14 Header Modules &amp; Touch Detail Inspector, 45-pad diagram, concentric 2D Orrery (7 filters), 3D Route Projector, Boxel Survey, Anomaly/HGE Predictor, Exobiology Visual Guide, 8 Surface Tactical Schematics, Glide Helper, Route Feeder, Trophy Heatmap, and L2-cached Spansh + offline factions index.
         </p>
       </article>
 
       <article class="feature-card">
-        <span class="feature-tag">TABLET &amp; MULTI-MONITOR</span>
-        <h3 data-i18n="f4Title">HTTPS Web MFD, PWA &amp; Deck Editor</h3>
+        <span class="feature-tag">WEB MFD · VR/OBS · STREAM DECK</span>
+        <h3 data-i18n="f4Title">HTTPS Web MFD, OBS/VR, Hardware &amp; Plugins</h3>
         <p data-i18n="f4Desc">
-          Embedded Kestrel HTTPS/WebSocket PWA with Fullscreen, smart Wake Lock, haptics, QR pairing, per-IP PIN lockouts, Connected Devices &amp; IP Blocklist, and VPN binding, plus Click-Through Overlay (Ctrl+Alt+O) and Control Deck Editor with custom tabs, favorites, and Combat/SRV/On-Foot/Docking auto-context.
+          Embedded Kestrel HTTPS/WebSocket PWA (QR, IP blocklist, VPN, Wake Lock, 5 Accessibility Palettes) + OBS Browser Overlay, VR Solo-Overlay, OpenTrack 6-DOF dimming, Stream Deck SVG API, LED UDP Bridge, Flight Recorder Replay, Declarative Plugins, .binds Vault, and Control Deck (6 auto-contexts).
         </p>
       </article>
 
       <article class="feature-card">
-        <span class="feature-tag">INVENTORY &amp; CARRIER</span>
-        <h3 data-i18n="f5Title">Engineering Wishlist &amp; Fleet Carrier</h3>
+        <span class="feature-tag">COMBAT · CARRIER · SURVIVAL</span>
+        <h3 data-i18n="f5Title">Powerplay 2.0, E2EE Wing, Survival &amp; Carrier</h3>
         <p data-i18n="f5Desc">
-          Track missing materials for ship &amp; Odyssey blueprints, cross-reference docked Cargo profit and Colonisation needs, export loadouts to EDSY/Coriolis in 1 click, and monitor Fleet Carrier jump countdowns, upkeep runway, and mass-aware Tritium burn.
+          Powerplay 2.0 &amp; AES-256-GCM E2EE Wingman Sync, PIP Advisor, Anti-Xeno (AX) &amp; Encounters Watchlist, Canopy Breach O₂ timer &amp; Fuel Rats/Hull Seals reports, Checklists, Session Ledger, Shopping Trip (2-opt), Outfitting Comparator, Rebuy Auditor, Smuggling/Rares, and Carrier Upkeep Forecaster.
         </p>
       </article>
 
       <article class="feature-card">
         <span class="feature-tag">GALAXY INTEGRATIONS</span>
-        <h3 data-i18n="f6Title">11 Opt-In Galaxy &amp; Community Integrations</h3>
+        <h3 data-i18n="f6Title">Frontier cAPI &amp; 12 Opt-In Integrations</h3>
         <p data-i18n="f6Desc">
-          DPAPI-encrypted Frontier cAPI (OAuth 2.0 + PKCE), 14-schema EDDN relay, EDSM bidirectional sync &amp; Shipyard fallback, Inara sync, Spansh Intel, Ardent Market API, EDAstro DSSA Carriers &amp; Canonn bio-relay, EliteBGS Watchlist, Discord RPC/Webhooks, Galpedia, and official EDCD BGS Tick tracker.
+          DPAPI-encrypted Frontier cAPI (OAuth 2.0 + PKCE), 14-schema EDDN relay, EDSM bidirectional sync &amp; Shipyard fallback, Inara sync, Spansh Intel + Factions Dump, Ardent Market API, EDAstro DSSA &amp; Canonn, EliteBGS Post-Tick Watchlist, Raven Colonial, Mobile Push (ntfy/Telegram), Discord, Galpedia, and EDCD BGS Tick.
         </p>
       </article>
     </section>
@@ -391,13 +399,13 @@
       </div>
       <div class="cta-grid" style="margin-bottom:0">
         <a id="btnDownloadBottom" href="https://github.com/AlonsoLP/HUDnopy/releases/latest" class="btn-hud btn-primary">
-          <span>🚀</span> <span data-i18n="btnLatestRelease">GET LATEST RELEASE</span>
+          <span aria-hidden="true">🚀</span> <span data-i18n="btnLatestRelease">GET LATEST RELEASE</span>
         </a>
         <a href="https://github.com/AlonsoLP/HUDnopy/wiki" target="_blank" rel="noopener" class="btn-hud btn-secondary">
-          <span>📚</span> <span data-i18n="btnReadWiki">READ THE WIKI</span>
+          <span aria-hidden="true">📚</span> <span data-i18n="btnReadWiki">READ THE WIKI</span>
         </a>
         <a href="https://github.com/AlonsoLP/HUDnopy" target="_blank" rel="noopener" class="btn-hud btn-ghost">
-          <span>★</span> <span>GITHUB REPO</span>
+          <span aria-hidden="true">★</span> <span>GITHUB REPO</span>
         </a>
       </div>
     </section>

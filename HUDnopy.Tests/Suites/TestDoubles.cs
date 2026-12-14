@@ -14,6 +14,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
@@ -127,15 +128,11 @@ internal static partial class Program
     private sealed class StubAiProviderClient : IAiProviderClient
     {
         public List<(AppConfig Cfg, string SystemPrompt, List<(string Role, string Content)> Messages, int ThinkingBudget)> TextCalls { get; } = new();
-        public List<(AppConfig Cfg, string SystemPrompt, string UserPrompt, byte[] JpegBytes)> VisionCalls { get; } = new();
-        public List<(AppConfig Cfg, string SystemPrompt, byte[] WavBytes, string? RequiredWakeWord, IReadOnlyList<AiConfigProposal> PendingProposals)> GeminiAudioCalls { get; } = new();
         public bool Disposed { get; private set; }
 
         public Func<AppConfig, string, List<(string Role, string Content)>, int, SentenceStreamSpeaker?, (bool Success, string Reply)>? OnText { get; set; }
         public Func<AppConfig, string, string, byte[], SentenceStreamSpeaker?, (bool Success, string Reply)>? OnVision { get; set; }
         public Func<AppConfig, string, byte[], string?, IReadOnlyList<AiConfigProposal>, SentenceStreamSpeaker?, List<(string Role, string Content)>?, (bool Success, string Reply)>? OnGeminiAudio { get; set; }
-        public Func<AppConfig, byte[], (bool Success, string Transcript)>? OnWhisper { get; set; }
-        public Func<string, string, string, (bool Success, List<string> Models, string Message)>? OnFetchModels { get; set; }
 
         public Task<(bool Success, string Reply)> SendTextRequestAsync(
             AppConfig cfg,
@@ -164,7 +161,6 @@ internal static partial class Program
             int? maxTokensOverride = null)
         {
             _ = maxTokensOverride;
-            VisionCalls.Add((cfg, systemPrompt, userPrompt, jpegBytes));
             var res = OnVision is not null
                 ? OnVision(cfg, systemPrompt, userPrompt, jpegBytes, streamSpeaker)
                 : (true, "Vision OK");
@@ -181,7 +177,6 @@ internal static partial class Program
             List<(string Role, string Content)>? history = null,
             CancellationToken ct = default)
         {
-            GeminiAudioCalls.Add((cfg, systemPrompt, wavBytes, requiredWakeWord, pendingProposals));
             var res = OnGeminiAudio is not null
                 ? OnGeminiAudio(cfg, systemPrompt, wavBytes, requiredWakeWord, pendingProposals, streamSpeaker, history)
                 : (true, "Audio OK");
@@ -192,7 +187,7 @@ internal static partial class Program
             AppConfig cfg,
             byte[] wavBytes,
             CancellationToken ct = default) =>
-            Task.FromResult(OnWhisper is not null ? OnWhisper(cfg, wavBytes) : (true, "whisper text"));
+            Task.FromResult((true, "whisper text"));
 
         public (bool Success, string Transcript) TranscribeWithWindowsSpeech(
             byte[] wavBytes,
@@ -206,9 +201,7 @@ internal static partial class Program
             string endpoint,
             string apiKey,
             CancellationToken ct = default) =>
-            Task.FromResult(OnFetchModels is not null
-                ? OnFetchModels(provider, endpoint, apiKey)
-                : (true, new List<string> { "stub-model" }, "1"));
+            Task.FromResult((true, new List<string> { "stub-model" }, "1"));
 
         public void Dispose() => Disposed = true;
     }
@@ -435,11 +428,17 @@ internal static partial class Program
         }
     }
 
+    private static JsonElement ParseJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
     /// <summary>
     /// Isolated Kestrel loopback host backed by a <see cref="TestCoreStack"/> for tests that exercise
     /// server configuration, auth modes, WebSockets, or routes reading server-owned state.
     /// </summary>
-    private sealed class TestWebServerScope : IDisposable
+    private sealed class TestWebServerScope : IDisposable, IAsyncDisposable
     {
         public TestCoreStack Stack { get; }
         public WebServerService Server { get; }
@@ -463,22 +462,47 @@ internal static partial class Program
             bool autoStartWatcher = false,
             EliteBgsWatchlistService? eliteBgsWatchlist = null,
             IAiProviderClient? providerClient = null,
-            TimeSpan? httpTimeout = null)
+            TimeSpan? httpTimeout = null,
+            Action<TestCoreStack, WebServerService>? attachWithStack = null)
         {
-            int port = ReserveLoopbackPort();
             cfg.Current.WebAccessMode = accessMode;
-            cfg.Current.WebServerPort = port;
-
-            var stack = new TestCoreStack(cfg, autoStartWatcher, eliteBgsWatchlist, providerClient);
-            var server = stack.CreateWebServer(eliteBgsWatchlist);
-            attach?.Invoke(server);
-            await server.StartAsync();
-            return new TestWebServerScope(stack, server, port, httpTimeout ?? TimeSpan.FromSeconds(5));
+            for (int attempt = 1; ; attempt++)
+            {
+                int port = ReserveLoopbackPort();
+                cfg.Current.WebServerPort = port;
+                TestCoreStack? stack = null;
+                WebServerService? server = null;
+                try
+                {
+                    stack = new TestCoreStack(cfg, autoStartWatcher, eliteBgsWatchlist, providerClient);
+                    server = stack.CreateWebServer(eliteBgsWatchlist);
+                    attach?.Invoke(server);
+                    attachWithStack?.Invoke(stack, server);
+                    await server.StartAsync();
+                    if (server.IsRunning)
+                        return new TestWebServerScope(stack, server, port, httpTimeout ?? TimeSpan.FromSeconds(5));
+                    if (attempt >= 3)
+                        throw new InvalidOperationException($"TestWebServerScope failed to bind port {port}: {server.StatusMessage}");
+                }
+                catch when (attempt < 3)
+                {
+                }
+                server?.Dispose();
+                stack?.Dispose();
+            }
         }
 
         public void Dispose()
         {
             Http.Dispose();
+            Server.Dispose();
+            Stack.Dispose();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Http.Dispose();
+            try { await Server.StopAsync(); } catch { }
             Server.Dispose();
             Stack.Dispose();
         }
@@ -490,6 +514,7 @@ internal static partial class Program
     /// </summary>
     private static class SharedRestWebHost
     {
+        private static readonly SemaphoreSlim Gate = new(1, 1);
         private static TempTestDir? _tempDir;
         private static TestCoreStack? _stack;
         private static WebServerService? _server;
@@ -514,50 +539,97 @@ internal static partial class Program
 
         public static async Task<RestLease> LeaseAsync(Action<WebServerService>? attach = null)
         {
-            if (_server is null || _http is null)
+            await Gate.WaitAsync();
+            try
             {
-                _tempDir = new TempTestDir("shared_rest_host");
-                var cfg = CreateIsolatedConfig(_tempDir.Path);
-                int port = ReserveLoopbackPort();
-                cfg.Current.WebAccessMode = "local";
-                cfg.Current.WebServerPort = port;
-                cfg.Current.EnableAiCopilot = false;
-                cfg.Current.AiSpeakReplies = false;
+                if (_server is null || _http is null)
+                {
+                    for (int attempt = 1; ; attempt++)
+                    {
+                        var tempDir = new TempTestDir("shared_rest_host");
+                        var cfg = CreateIsolatedConfig(tempDir.Path);
+                        int port = ReserveLoopbackPort();
+                        cfg.Current.WebAccessMode = "local";
+                        cfg.Current.WebServerPort = port;
+                        cfg.Current.EnableAiCopilot = false;
+                        cfg.Current.AiSpeakReplies = false;
 
-                _stack = new TestCoreStack(cfg, autoStartWatcher: false);
-                _server = _stack.CreateWebServer();
-                await _server.StartAsync();
-                _http = CreateLoopbackHttpClient(TimeSpan.FromSeconds(5));
-                _baseUrl = $"https://127.0.0.1:{port}";
+                        TestCoreStack? stack = null;
+                        WebServerService? server = null;
+                        try
+                        {
+                            stack = new TestCoreStack(cfg, autoStartWatcher: false);
+                            server = stack.CreateWebServer();
+                            await server.StartAsync();
+                            if (server.IsRunning)
+                            {
+                                _tempDir = tempDir;
+                                _stack = stack;
+                                _server = server;
+                                _http = CreateLoopbackHttpClient(TimeSpan.FromSeconds(5));
+                                _baseUrl = $"https://127.0.0.1:{port}";
+                                break;
+                            }
+                            if (attempt >= 3)
+                                throw new InvalidOperationException($"SharedRestWebHost failed to bind port {port}: {server.StatusMessage}");
+                        }
+                        catch when (attempt < 3)
+                        {
+                        }
+                        server?.Dispose();
+                        stack?.Dispose();
+                        tempDir.Dispose();
+                    }
+                }
+
+                ResetAttachments(_server);
+                try
+                {
+                    attach?.Invoke(_server);
+                }
+                catch
+                {
+                    ResetAttachments(_server);
+                    throw;
+                }
+                return new RestLease(_server, _http, _baseUrl);
             }
-
-            ResetAttachments(_server);
-            attach?.Invoke(_server);
-            return new RestLease(_server, _http, _baseUrl);
+            finally
+            {
+                Gate.Release();
+            }
         }
 
         public static async Task ShutdownAsync()
         {
-            var server = _server;
-            var http = _http;
-            var stack = _stack;
-            var tempDir = _tempDir;
-
-            _server = null;
-            _http = null;
-            _stack = null;
-            _tempDir = null;
-            _baseUrl = "";
-
-            if (server is not null)
+            await Gate.WaitAsync();
+            try
             {
-                ResetAttachments(server);
-                try { await server.StopAsync(); } catch { }
-                server.Dispose();
+                var server = _server;
+                var http = _http;
+                var stack = _stack;
+                var tempDir = _tempDir;
+
+                _server = null;
+                _http = null;
+                _stack = null;
+                _tempDir = null;
+                _baseUrl = "";
+
+                if (server is not null)
+                {
+                    ResetAttachments(server);
+                    try { await server.StopAsync(); } catch { }
+                    server.Dispose();
+                }
+                http?.Dispose();
+                stack?.Dispose();
+                tempDir?.Dispose();
             }
-            http?.Dispose();
-            stack?.Dispose();
-            tempDir?.Dispose();
+            finally
+            {
+                Gate.Release();
+            }
         }
 
         private static void ResetAttachments(WebServerService server)
@@ -594,7 +666,22 @@ internal static partial class Program
             server.CommanderLogbook = null;
             server.ScreenshotManager = null;
             server.IsDesktopAiHandsFreeActive = false;
+            server.SetStatusBarMessage("");
             server.SetActiveSpanshRoute(null);
+        }
+    }
+
+    private sealed class FakeScreenshotConverter : IScreenshotImageConverter
+    {
+        public int ConvertCalls { get; private set; }
+
+        public bool ConvertBmp(string sourceBmpPath, string targetPath, string format, int jpegQuality, ScreenshotMetadata metadata, out string errorMessage)
+        {
+            ConvertCalls++;
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            File.WriteAllBytes(targetPath, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+            errorMessage = "";
+            return true;
         }
     }
 }

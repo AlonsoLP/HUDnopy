@@ -18,17 +18,17 @@ internal static class AlertControlTranslations
 {
     private static readonly string[] Keys =
     {
-        "alert", "visual", "sound", "voice", "showInfo", "hideInfo", "showInfoName",
+        "visual", "sound", "voice", "showInfo", "hideInfo", "showInfoName",
         "hideInfoName", "visualTooltip", "soundTooltip", "voiceTooltip", "profileTooltip",
         "soundPreview", "voicePreview", "testSound", "testVoice", "speechTest",
         "catSurvival", "catCombat", "catNavigation", "catOperations",
         "visualPreview", "testVisual", "presetCritical", "presetExplore", "presetCombat",
-        "presetAll", "presetVisualOnly", "filterAll", "searchPlaceholder",
+        "presetAll", "presetVisualOnly", "searchPlaceholder",
         "suppressInfoCombat", "toastDurationTitle", "cargoFullThreshold",
         "fsdHealthThreshold", "highGravityThreshold", "categoryToggleTip",
         "catExploration", "catMining", "catDockingCarrier",
-        "presetMining", "presetTrade", "expandCollapseAll",
-        "presetLabel", "applyPreset", "categoryLabel",
+        "presetMining", "presetTrade",
+        "presetLabel", "applyPreset",
         "visualStyleTooltip", "visualStylePopup", "visualStyleBanner", "dismissBannerTip"
     };
 

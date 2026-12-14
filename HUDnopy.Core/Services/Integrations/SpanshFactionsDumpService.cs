@@ -36,6 +36,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
     private const long MaxCompressedDumpBytes = 80L * 1024 * 1024;
     private const long MaxDecompressedDumpBytes = 512L * 1024 * 1024;
     private const long MaxLocalIndexDecompressedBytes = 128L * 1024 * 1024;
+    internal long? MaxLocalIndexDecompressedBytesOverride { get; set; }
     private const int MaxFactionRecords = 250_000;
     private static readonly TimeSpan AutoUpdateInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan TimerPollInterval = TimeSpan.FromMinutes(60);
@@ -741,7 +742,8 @@ public sealed class SpanshFactionsDumpService : IDisposable
             {
                 using var fileStream = new FileStream(_indexPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 32 * 1024);
                 using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
-                using var boundedDecompressed = new BoundedTimeoutStream(gzipStream, MaxLocalIndexDecompressedBytes, TimeSpan.Zero, CancellationToken.None);
+                long maxLocalBytes = MaxLocalIndexDecompressedBytesOverride ?? MaxLocalIndexDecompressedBytes;
+                using var boundedDecompressed = new BoundedTimeoutStream(gzipStream, maxLocalBytes, TimeSpan.Zero, CancellationToken.None);
                 var loaded = JsonSerializer.Deserialize<List<SpanshFactionRecord>>(boundedDecompressed, JsonOptions);
                 if (loaded is null || loaded.Count == 0)
                 {

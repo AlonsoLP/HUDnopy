@@ -8,7 +8,6 @@
 // -----------------------------------------------------------------------------
 
 using HUDnopy.Models;
-using System.Globalization;
 
 namespace HUDnopy.Localization;
 
@@ -72,8 +71,9 @@ internal static class OperationsTranslations
     {
         var text = ForLanguage(language);
         if (!timestamp.HasValue) return text[unavailableKey];
+        var culture = LanguageCatalog.GetCulture(language);
         string location = string.Join(" · ", new[] { station, system }.Where(value => !string.IsNullOrWhiteSpace(value)));
-        string formatted = string.Format(text["snapshotStatus"], Expiry(timestamp, language));
+        string formatted = string.Format(culture, text["snapshotStatus"], Expiry(timestamp, language));
         return location.Length == 0 ? formatted : $"{location} · {formatted}";
     }
 
@@ -81,9 +81,10 @@ internal static class OperationsTranslations
     {
         var text = ForLanguage(language);
         if (!snapshot.Timestamp.HasValue) return text["constructionUnavailable"];
+        var culture = LanguageCatalog.GetCulture(language);
         string key = snapshot.ConstructionComplete == true ? "constructionComplete" :
             snapshot.ConstructionFailed == true ? "constructionFailed" : "constructionProgress";
-        return $"{text[key]} · {string.Format(text["updated"], Expiry(snapshot.Timestamp, language))}";
+        return $"{text[key]} · {string.Format(culture, text["updated"], Expiry(snapshot.Timestamp, language))}";
     }
 }
 

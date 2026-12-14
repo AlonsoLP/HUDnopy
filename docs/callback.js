@@ -150,5 +150,7 @@
     }
   } catch (_) {}
 
-  window.location.replace(target);
+  window.setTimeout(function () {
+    window.location.assign(target);
+  }, 50);
 })();

@@ -8,7 +8,6 @@
 // -----------------------------------------------------------------------------
 
 using HUDnopy.Models;
-using System.Globalization;
 
 namespace HUDnopy.Localization;
 

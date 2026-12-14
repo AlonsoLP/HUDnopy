@@ -15,7 +15,6 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
@@ -329,20 +328,26 @@ internal static partial class Program
             }
         }
 
-        // 3. 3D Galactic coordinate distance invariants: non-negativity, symmetry, triangle inequality
-        static double Dist3D(double[] a, double[] b)
-        {
-            double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
-        }
+        // 3. Production 3D Galactic coordinate distance invariants via EdastroCanonnService.SortByDistance:
+        //    non-negativity, symmetry, ordering monotonicity, and triangle inequality
         for (int i = 0; i < 100; i++)
         {
-            double[] a = [rng.NextDouble() * 40000 - 20000, rng.NextDouble() * 4000 - 2000, rng.NextDouble() * 65000 - 10000];
-            double[] b = [rng.NextDouble() * 40000 - 20000, rng.NextDouble() * 4000 - 2000, rng.NextDouble() * 65000 - 10000];
-            double[] c = [rng.NextDouble() * 40000 - 20000, rng.NextDouble() * 4000 - 2000, rng.NextDouble() * 65000 - 10000];
-            double dab = Dist3D(a, b), dbc = Dist3D(b, c), dac = Dist3D(a, c);
-            Assert(dab >= 0 && Math.Abs(dab - Dist3D(b, a)) < 1e-9, "3D distance symmetry violated.");
-            Assert(dac <= dab + dbc + 1e-6, $"Triangle inequality violated: {dac} > {dab} + {dbc}.");
+            double ax = rng.NextDouble() * 40000 - 20000, ay = rng.NextDouble() * 4000 - 2000, az = rng.NextDouble() * 65000 - 10000;
+            double bx = rng.NextDouble() * 40000 - 20000, by = rng.NextDouble() * 4000 - 2000, bz = rng.NextDouble() * 65000 - 10000;
+            double cx = rng.NextDouble() * 40000 - 20000, cy = rng.NextDouble() * 4000 - 2000, cz = rng.NextDouble() * 65000 - 10000;
+            var carrierA = new DssaCarrierItem("A-1", "Carrier A", "SysA", "Region", "Operational", 0, ax, ay, az);
+            var carrierB = new DssaCarrierItem("B-2", "Carrier B", "SysB", "Region", "Operational", 0, bx, by, bz);
+            var carrierC = new DssaCarrierItem("C-3", "Carrier C", "SysC", "Region", "Operational", 0, cx, cy, cz);
+            var fromA = EdastroCanonnService.SortByDistance([carrierA, carrierB, carrierC], ax, ay, az, limit: 3);
+            var fromB = EdastroCanonnService.SortByDistance([carrierA], bx, by, bz, limit: 1);
+            var fromBtoC = EdastroCanonnService.SortByDistance([carrierC], bx, by, bz, limit: 1);
+            double dab = fromA.First(c => c.Callsign == "B-2").DistanceLy;
+            double dac = fromA.First(c => c.Callsign == "C-3").DistanceLy;
+            double dba = fromB[0].DistanceLy;
+            double dbc = fromBtoC[0].DistanceLy;
+            Assert(fromA[0].Callsign == "A-1" && fromA[0].DistanceLy == 0 && dab >= 0 && Math.Abs(dab - dba) < 1e-9,
+                "Production 3D SortByDistance self-zero/symmetry violated.");
+            Assert(dac <= dab + dbc + 1e-6, $"Triangle inequality violated on SortByDistance: {dac} > {dab} + {dbc}.");
         }
 
         // 4. ShipLoadoutExportService GZip+Base64 URL round-trip invariant
@@ -358,7 +363,7 @@ internal static partial class Program
         Assert(parsed.RootElement.GetProperty("Ship").GetString() == "Mandalay", "EDSY GZip round-trip JSON mismatch.");
     }
 
-    private static Task TestBlockATelemetryAndModelHardeningAsync()
+    private static void TestBlockATelemetryAndModelHardening()
     {
         using var tempScope = new TempTestDir("blocka");
         string tempDir = tempScope.Path;
@@ -746,19 +751,25 @@ internal static partial class Program
 
             var carrierTestState = new ShipState();
             CarrierJournal.Reset();
-            using (var activeCrewDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3700001,"Callsign":"TST-001","Name":"ActiveCrew","Crew":[{"CrewRole":"Outfitting","Activated":true,"Enabled":true}]}"""))
-                CarrierJournal.Apply(carrierTestState, "CarrierStats", activeCrewDoc.RootElement);
-            Assert(carrierTestState.Carrier?.CrewServices.Count == 1, "Initial CarrierStats must populate 1 active crew service.");
-            using (var emptyCrewDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3700001,"Callsign":"TST-001","Name":"ActiveCrew","Crew":[]}"""))
-                CarrierJournal.Apply(carrierTestState, "CarrierStats", emptyCrewDoc.RootElement);
-            Assert(carrierTestState.Carrier?.CrewServices.Count == 0 &&
-                   carrierTestState.Carrier?.WeeklyUpkeep == CarrierCrewCatalog.CoreBaseWeeklyUpkeep,
-                "All-inactive Crew array in CarrierStats must clear stale CrewServices and reset upkeep.");
-            using (var isolatedReplayDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3709999,"Callsign":"RPL-999","Name":"ReplayIsolated","Crew":[]}"""))
-                CarrierJournal.Apply(new ShipState(), "CarrierStats", isolatedReplayDoc.RootElement, updateCache: false);
-            Assert(CarrierJournal.GetMostRecent()?.Id != 3709999,
-                "CarrierJournal.Apply(..., updateCache: false) must not pollute static carrier cache.");
-            CarrierJournal.Reset();
+            try
+            {
+                using (var activeCrewDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3700001,"Callsign":"TST-001","Name":"ActiveCrew","Crew":[{"CrewRole":"Outfitting","Activated":true,"Enabled":true}]}"""))
+                    CarrierJournal.Apply(carrierTestState, "CarrierStats", activeCrewDoc.RootElement);
+                Assert(carrierTestState.Carrier?.CrewServices.Count == 1, "Initial CarrierStats must populate 1 active crew service.");
+                using (var emptyCrewDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3700001,"Callsign":"TST-001","Name":"ActiveCrew","Crew":[]}"""))
+                    CarrierJournal.Apply(carrierTestState, "CarrierStats", emptyCrewDoc.RootElement);
+                Assert(carrierTestState.Carrier?.CrewServices.Count == 0 &&
+                       carrierTestState.Carrier?.WeeklyUpkeep == CarrierCrewCatalog.CoreBaseWeeklyUpkeep,
+                    "All-inactive Crew array in CarrierStats must clear stale CrewServices and reset upkeep.");
+                using (var isolatedReplayDoc = JsonDocument.Parse("""{"event":"CarrierStats","CarrierID":3709999,"Callsign":"RPL-999","Name":"ReplayIsolated","Crew":[]}"""))
+                    CarrierJournal.Apply(new ShipState(), "CarrierStats", isolatedReplayDoc.RootElement, updateCache: false);
+                Assert(CarrierJournal.GetMostRecent()?.Id != 3709999,
+                    "CarrierJournal.Apply(..., updateCache: false) must not pollute static carrier cache.");
+            }
+            finally
+            {
+                CarrierJournal.Reset();
+            }
 
             using (var badRouteDoc = JsonDocument.Parse("""{"Route":["malformed",{"StarSystem":"Sol","StarPos":[0,0,0]},{"StarSystem":"Lave"}]}"""))
                 Assert(engine.ApplyNavRouteJson(badRouteDoc.RootElement, emitUpdateEvent: false) &&
@@ -776,8 +787,6 @@ internal static partial class Program
             var fastHdr = HeaderTelemetry.Present(swapSnap, hdrCfg, "en-GB", onlyEnabled: true).Select(m => m.Id).ToArray();
             Assert(fullHdr.SequenceEqual(fastHdr) && fastHdr.Length == 3 && !fastHdr.Contains("credits") && !fastHdr.Contains("radio"),
                 "HeaderTelemetry.Present(..., onlyEnabled: true) must match enabled modules cleanly.");
-
-            return Task.CompletedTask;
         }
     }
 

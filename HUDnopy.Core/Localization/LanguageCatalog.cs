@@ -76,6 +76,6 @@ internal static class LanguageCatalog
                 throw new InvalidDataException($"Language catalog '{language}' is not a JSON object.");
             documents.Add(language, document.RootElement.Clone());
         }
-        return documents;
+        return documents.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 }

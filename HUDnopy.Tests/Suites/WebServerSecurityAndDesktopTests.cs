@@ -15,7 +15,6 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -37,7 +36,7 @@ internal static partial class Program
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
+        await using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
         var webServer = webScope.Server;
         var http = webScope.Http;
         Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebServerLoopbackHttpAsync.");
@@ -150,7 +149,7 @@ internal static partial class Program
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
+        await using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
         var webServer = webScope.Server;
         var watcher = webScope.Stack.Watcher;
         Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestWebSocketIntegrationAsync.");
@@ -162,7 +161,7 @@ internal static partial class Program
                 Path = "/ws"
             }.Uri;
 
-            // 0. Verify WebSocket rejects cross-origin / missing-origin CSRF attempts with 403
+            // 0. Verify WebSocket rejects cross-origin & missing-origin CSRF attempts with 403
             using (var badWs = new ClientWebSocket())
             {
                 badWs.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
@@ -172,6 +171,15 @@ internal static partial class Program
                 try { await badWs.ConnectAsync(wsUri, badCts.Token); }
                 catch (WebSocketException ex) when (ex.Message.Contains("403", StringComparison.Ordinal)) { rejected403 = true; }
                 Assert(rejected403, "Expected WebSocket /ws to reject mismatched Origin with HTTP 403.");
+            }
+            using (var missingOriginWs = new ClientWebSocket())
+            {
+                missingOriginWs.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+                using var missingCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                bool rejectedMissingOrigin403 = false;
+                try { await missingOriginWs.ConnectAsync(wsUri, missingCts.Token); }
+                catch (WebSocketException ex) when (ex.Message.Contains("403", StringComparison.Ordinal)) { rejectedMissingOrigin403 = true; }
+                Assert(rejectedMissingOrigin403, "Expected WebSocket /ws to reject missing Origin with HTTP 403.");
             }
 
             using var ws = new ClientWebSocket();
@@ -241,13 +249,17 @@ internal static partial class Program
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
+        await using var webScope = await TestWebServerScope.StartAsync(cfgSvc);
         var webServer = webScope.Server;
         var watcher = webScope.Stack.Watcher;
         Assert(webServer.IsRunning, "Expected WebServerService to report IsRunning=true in TestConcurrencyAndThreadSafetyAsync.");
         string baseUrl = webServer.GetAccessUrls().FirstOrDefault()?.TrimEnd('/') ?? webScope.BaseUrl;
         {
-            var wsUri = new UriBuilder(baseUrl) { Scheme = "wss", Path = "/ws" }.Uri;
+            var wsUri = new UriBuilder(baseUrl)
+            {
+                Scheme = baseUrl.StartsWith("https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws",
+                Path = "/ws"
+            }.Uri;
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var sockets = new System.Collections.Concurrent.ConcurrentBag<ClientWebSocket>();
@@ -315,7 +327,7 @@ internal static partial class Program
         cfgSvc.Current.EnableInaraSync = false;
         cfgSvc.Current.EnableEddnUpload = false;
 
-        using var webScope = await TestWebServerScope.StartAsync(cfgSvc, accessMode: "code");
+        await using var webScope = await TestWebServerScope.StartAsync(cfgSvc, accessMode: "code");
         var webServer = webScope.Server;
         int port = webScope.Port;
         string baseUrl = webScope.BaseUrl;
@@ -334,7 +346,7 @@ internal static partial class Program
             using var client = new HttpClient(handler);
 
             // 1. Unauthenticated GET / redirects (302) to /login and carries hardened security headers
-            var unauthRoot = await client.GetAsync($"{baseUrl}/");
+            using var unauthRoot = await client.GetAsync($"{baseUrl}/");
             Assert(unauthRoot.StatusCode == HttpStatusCode.Redirect &&
                    unauthRoot.Headers.Location?.ToString() == "/login",
                 $"Expected 302 redirect to /login, got {(int)unauthRoot.StatusCode}.");
@@ -351,17 +363,17 @@ internal static partial class Program
             Assert(unauthRoot.Headers.CacheControl?.NoStore == true, "Missing Cache-Control: no-store.");
 
             // 2. Unauthenticated API call returns 401
-            var unauthApi = await client.GetAsync($"{baseUrl}/api/logbook");
+            using var unauthApi = await client.GetAsync($"{baseUrl}/api/logbook");
             Assert(unauthApi.StatusCode == HttpStatusCode.Unauthorized,
                 $"Expected 401 on unauthenticated API call, got {(int)unauthApi.StatusCode}.");
 
             // 3. Valid login sets HttpOnly + Secure + SameSite=Strict cookie and unlocks GET /
-            var loginReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
+            using var loginReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
             {
                 Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("code", sessionCode!)])
             };
             loginReq.Headers.Add("Origin", baseUrl);
-            var loginRes = await client.SendAsync(loginReq);
+            using var loginRes = await client.SendAsync(loginReq);
             Assert(loginRes.StatusCode == HttpStatusCode.Redirect &&
                    loginRes.Headers.Location?.ToString() == "/",
                 $"Expected 302 redirect to / on valid login, got {(int)loginRes.StatusCode}.");
@@ -372,21 +384,21 @@ internal static partial class Program
                                        c.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase)),
                 "Expected hudnopy-session cookie with HttpOnly, Secure, and SameSite=Strict.");
 
-            var authRoot = await client.GetAsync($"{baseUrl}/");
+            using var authRoot = await client.GetAsync($"{baseUrl}/");
             Assert(authRoot.StatusCode == HttpStatusCode.OK, $"Expected 200 on authenticated GET /, got {(int)authRoot.StatusCode}.");
-            var authJsMod = await client.GetAsync($"{baseUrl}/js/state.js");
+            using var authJsMod = await client.GetAsync($"{baseUrl}/js/state.js");
             Assert(authJsMod.StatusCode == HttpStatusCode.OK, $"Expected 200 on authenticated GET /js/state.js, got {(int)authJsMod.StatusCode}.");
 
             // 4. Repeated invalid login attempts trigger 429 Too Many Requests brute-force lockout
             HttpStatusCode lastBadStatus = HttpStatusCode.OK;
             for (int attempt = 0; attempt < 8; attempt++)
             {
-                var badReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
+                using var badReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
                 {
                     Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("code", "WRONG-CODE")])
                 };
                 badReq.Headers.Add("Origin", baseUrl);
-                var badRes = await client.SendAsync(badReq);
+                using var badRes = await client.SendAsync(badReq);
                 lastBadStatus = badRes.StatusCode;
                 if (lastBadStatus == HttpStatusCode.TooManyRequests)
                     break;
@@ -413,6 +425,14 @@ internal static partial class Program
             Assert(access.TryLogin(access.Code, "127.0.0.1", out string? loopbackToken, out bool loopbackBlocked) &&
                    !loopbackBlocked && !string.IsNullOrEmpty(loopbackToken),
                 "Expected loopback 127.0.0.1 to remain immune to IPv6 LAN rate-limit table saturation.");
+
+            // 6. Session IP blocklist: blocks non-loopback IPs, refuses loopback block, and unblocks cleanly
+            Assert(await webServer.BlockIpAsync("198.51.100.77"), "Expected BlockIpAsync to accept non-loopback IP.");
+            Assert(!await webServer.BlockIpAsync("127.0.0.1"), "Expected BlockIpAsync to refuse blocking loopback IP.");
+            Assert(webServer.GetBlockedIps().Contains("198.51.100.77", StringComparer.OrdinalIgnoreCase),
+                "Expected GetBlockedIps to include blocked IP.");
+            Assert(webServer.UnblockIp("198.51.100.77") && webServer.GetBlockedIps().Count == 0,
+                "Expected UnblockIp to clear blocked IP from session blocklist.");
 
             await webServer.StopAsync();
         }
@@ -472,6 +492,12 @@ internal static partial class Program
         // 2. Real WPF STA layout smoke-test: instantiate MainWindow in an isolated sandbox directory and run Measure/Arrange
         using var smokeScope = new TempTestDir("wpf_smoke");
         string smokeTempDir = smokeScope.Path;
+        int smokeHttpHits = 0;
+        using var smokeHttp = new MockHttpScope(_ =>
+        {
+            Interlocked.Increment(ref smokeHttpHits);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        });
         Exception? wpfError = null;
         var staThread = new Thread(() =>
         {
@@ -494,7 +520,7 @@ internal static partial class Program
                 cfgSvc.Current.EnableEdastroDssa = false;
                 cfgSvc.Current.EnableDiscord = false;
                 cfgSvc.SetSettingsExpandedPanel("ConfigInterfaceSection", "ExpInterfaceAppearance");
-                using var services = new ApplicationServices(cfgSvc);
+                using var services = new ApplicationServices(cfgSvc, autoStartBackgroundServices: false);
                 HUDnopy.MainWindow? win = null;
                 try
                 {
@@ -551,6 +577,60 @@ internal static partial class Program
                     Assert(System.Windows.Application.Current!.Resources["HudAccentColor"] is System.Windows.Media.Color accCol && accCol.A == 255,
                         "WpfThemeApplier must force opaque alpha=255 even when input includes #00 alpha.");
                     themeApplier.ApplyTheme("not-hex", "#FFB300");
+
+                    // Block 8 STA UI control contracts:
+                    // 1) NavigationView.GetTables includes BGS delta, Powerplay, and Wing tables
+                    var navTables = win.ViewNavigation.GetTables().ToHashSet();
+                    Assert(navTables.Contains(win.ViewNavigation.GridBgsWatchDeltas) &&
+                           navTables.Contains(win.ViewNavigation.GridPowerplaySuggestions) &&
+                           navTables.Contains(win.ViewNavigation.GridWingMembers),
+                        "NavigationView.GetTables() must include GridBgsWatchDeltas, GridPowerplaySuggestions, and GridWingMembers.");
+
+                    // 2) SettingsView AlertSettingsGrid maps all 79 alerts without duplicate ExpAlertCat_catOperations
+                    var alertExpanders = sv.AlertSettingsGrid.Children
+                        .OfType<System.Windows.Controls.Border>()
+                        .Select(static b => b.Child)
+                        .OfType<System.Windows.Controls.Expander>()
+                        .ToList();
+                    int opsExpanderCount = alertExpanders.Count(static e => string.Equals(e.Name, "ExpAlertCat_catOperations", StringComparison.Ordinal));
+                    Assert(opsExpanderCount == 1,
+                        $"AlertSettingsGrid must render exactly 1 ExpAlertCat_catOperations expander (got {opsExpanderCount}).");
+                    var enAlerts = HUDnopy.Localization.AlertTranslations.ForLanguage("en-GB");
+                    Assert(enAlerts.Count == 79, $"Expected 79 alert definitions in en-GB, got {enAlerts.Count}.");
+
+                    // 3) WpfThemeApplier resilience to malformed optional hex palette colors
+                    var badOptionalPalette = ColorAccessibilityCatalog.Resolve(ColorAccessibilityCatalog.ModeStandard, "#FF7100", "#00D4FF") with
+                    {
+                        OkHex = "not-a-color",
+                        DangerHex = "###"
+                    };
+                    themeApplier.ApplyPalette(badOptionalPalette);
+                    Assert(System.Windows.Application.Current!.Resources["HudAccentColor"] is System.Windows.Media.Color okAcc &&
+                           okAcc.R == 0xFF && okAcc.G == 0x71 && okAcc.B == 0x00,
+                        "WpfThemeApplier must preserve valid primary theme colors when optional palette hex strings are malformed.");
+
+                    // 4) SecretInputBox clears hidden TextBox text when switched back to masked mode
+                    var secretBox = new SecretInputBox { Text = "TOP_SECRET_999" };
+                    var innerTextBox = secretBox.Children.OfType<System.Windows.Controls.TextBox>().FirstOrDefault();
+                    Assert(innerTextBox is not null, "SecretInputBox must contain an inner TextBox.");
+                    secretBox.IsRevealed = true;
+                    Assert(innerTextBox!.Text == "TOP_SECRET_999", "Revealed SecretInputBox must populate inner TextBox.");
+                    secretBox.IsRevealed = false;
+                    Assert(string.IsNullOrEmpty(innerTextBox.Text) && secretBox.Text == "TOP_SECRET_999",
+                        $"Masked SecretInputBox must clear hidden inner TextBox while preserving secret Text (inner='{innerTextBox.Text}').");
+
+                    // 5) OperationsValueConverter fallback on unknown types and GalaxyHeatmapControl non-positive visits safety
+                    var opsConv = new HUDnopy.UI.Converters.OperationsValueConverter("en-GB", HUDnopy.Localization.OperationsValue.MissionName);
+                    object? convResult = opsConv.Convert("unexpected-item-type", typeof(string), null!, System.Globalization.CultureInfo.InvariantCulture);
+                    Assert(Equals(convResult, ""), $"OperationsValueConverter must return empty string on unknown items (got '{convResult}').");
+
+                    var heatmap = new HUDnopy.UI.Controls.GalaxyHeatmapControl();
+                    heatmap.SetHeatmap(new CareerTrophyAndHeatmapSnapshot(
+                        1, 1, 0, "Sol", 1.0, "Sol 3", 0, "", 10.0, "Sol", "Sol", 1,
+                        Array.Empty<CareerTrophyRecord>(),
+                        new[] { new GalacticHeatmapCell(0, 0, 0), new GalacticHeatmapCell(1, 2, -5) }));
+                    heatmap.Measure(new System.Windows.Size(400, 220));
+                    heatmap.Arrange(new System.Windows.Rect(0, 0, 400, 220));
                 }
                 finally
                 {
@@ -587,8 +667,13 @@ internal static partial class Program
             {
                 wpfError = ex;
             }
+            finally
+            {
+                try { System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); } catch { }
+            }
         });
         staThread.SetApartmentState(ApartmentState.STA);
+        staThread.IsBackground = true;
         staThread.Start();
         Assert(staThread.Join(TimeSpan.FromSeconds(15)), "WPF STA smoke-test timed out.");
         if (wpfError is not null)
@@ -600,6 +685,8 @@ internal static partial class Program
                 $"WPF MainWindow layout smoke-test failed: {wpfError.GetType().Name}: {wpfError.Message} | Inner: {inner.GetType().Name}: {inner.Message}\n{inner.StackTrace}",
                 wpfError);
         }
+        Assert(Volatile.Read(ref smokeHttpHits) == 0,
+            $"WPF layout smoke-test must remain offline without background HTTP calls (hits={smokeHttpHits}).");
     }
 
     private static async Task TestSecurityAndSafetyHardeningAsync()
@@ -979,7 +1066,7 @@ internal static partial class Program
 
         // 4. InputSimulatorService: IDisposable double-dispose, ISO Key_Hash/Key_F13 & modifier deduplication
         var b5Binds = new BindingsService(b5Cfg);
-        var b5Sim = new InputSimulatorService(b5Binds, b5Cfg);
+        using var b5Sim = new InputSimulatorService(b5Binds, b5Cfg);
         Assert(InputSimulatorService.TryResolveKeyboardCombo("Keyboard", "Key_Hash", ["Key_LeftShift", "Key_LeftShift", "Key_Hash"], out _, out var hashMods, out _) &&
                hashMods.Count == 1 &&
                InputSimulatorService.TryResolveKeyboardCombo("Keyboard", "Key_F13", null, out _, out _, out _),
@@ -1076,6 +1163,8 @@ internal static partial class Program
         var watchHub = new GameEventHub();
         using var watchSim = new InputSimulatorService(strictBinds, watchCfg);
         using var deferredWatcher = new EliteFileWatcherService(watchCfg, watchSim, watchHub, autoStart: false);
+        Assert(deferredWatcher.State.CommanderName != "CMDR DeferredTester" && !deferredWatcher.State.IsGameDetected,
+            "EliteFileWatcherService(autoStart: false) must stay idle before Start()/subscribers attach.");
         int deferredEventsSeen = 0;
         watchHub.JournalEventReceived += ev =>
         {
@@ -1084,8 +1173,8 @@ internal static partial class Program
         };
         deferredWatcher.Start();
         deferredWatcher.RefreshStateForTest();
-        Assert(Volatile.Read(ref deferredEventsSeen) >= 1,
-            "EliteFileWatcherService(autoStart: false) must defer startup replay until subscribers attach.");
+        Assert(Volatile.Read(ref deferredEventsSeen) >= 1 && deferredWatcher.State.CommanderName == "CMDR DeferredTester",
+            "EliteFileWatcherService(autoStart: false) must deliver deferred historical LoadGame once started.");
     }
 
     private static async Task TestBlockGWebServerAndPwaHardeningAsync()
@@ -1116,11 +1205,7 @@ internal static partial class Program
             cfgSvc.Current.EnableEddnUpload = false;
 
             using var testRadio = new CockpitRadioService(cfgSvc);
-            using var webScope = await TestWebServerScope.StartAsync(
-                cfgSvc,
-                accessMode: "code",
-                attach: s => s.CockpitRadio = testRadio);
-            var webServer = webScope.Server;
+            await using var webScope = await TestWebServerScope.StartAsync(cfgSvc, accessMode: "code");
             using var testRouteFeeder = new RouteFeederService(
                 cfgSvc,
                 webScope.Stack.Watcher,
@@ -1131,6 +1216,8 @@ internal static partial class Program
                 webScope.Stack.Watcher,
                 webScope.Stack.Hub,
                 Path.Combine(tempDir, "plugins-b7"));
+            var webServer = webScope.Server;
+            webServer.CockpitRadio = testRadio;
             webServer.RouteFeeder = testRouteFeeder;
             webServer.DeclarativePlugins = testPlugins;
             string? sessionCode = webServer.SessionCode;
@@ -1147,19 +1234,19 @@ internal static partial class Program
             using var client = new HttpClient(handler);
 
             // Authenticate first
-            var loginReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
+            using var loginReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
             {
                 Content = new FormUrlEncodedContent([new KeyValuePair<string, string>("code", sessionCode!)])
             };
             loginReq.Headers.Add("Origin", baseUrl);
-            var loginRes = await client.SendAsync(loginReq);
+            using var loginRes = await client.SendAsync(loginReq);
             Assert(loginRes.StatusCode == HttpStatusCode.Redirect,
                 $"Expected 302 on valid login, got {(int)loginRes.StatusCode}.");
 
             // Check Referrer-Policy: no-referrer & X-Frame-Options: DENY + Accept-Encoding q=0 rejection (uncompressed)
-            var stateReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/state");
+            using var stateReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/state");
             stateReq.Headers.TryAddWithoutValidation("Accept-Encoding", "br;q=0, gzip;q=0");
-            var stateRes = await client.SendAsync(stateReq);
+            using var stateRes = await client.SendAsync(stateReq);
             Assert(stateRes.StatusCode == HttpStatusCode.OK,
                 $"Expected 200 on authenticated /api/state, got {(int)stateRes.StatusCode}.");
             Assert(stateRes.Headers.TryGetValues("Referrer-Policy", out var refPol) && refPol.Contains("no-referrer"),
@@ -1180,12 +1267,12 @@ internal static partial class Program
             {
                 foreach (string badJson in new[] { "[]", "\"str\"" })
                 {
-                    var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}{endpoint}")
+                    using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}{endpoint}")
                     {
                         Content = new StringContent(badJson, Encoding.UTF8, "application/json")
                     };
                     req.Headers.Add("Origin", baseUrl);
-                    var res = await client.SendAsync(req);
+                    using var res = await client.SendAsync(req);
                     Assert(res.StatusCode == HttpStatusCode.BadRequest,
                         $"Expected 400 BadRequest for {endpoint} with payload {badJson}, got {(int)res.StatusCode}.");
                 }
@@ -1195,45 +1282,45 @@ internal static partial class Program
 
             // Oversized POST /login (> 4096 bytes) must return 413 Payload Too Large (not 500)
             var bigPayload = "code=" + new string('A', 5000);
-            var bigLoginReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
+            using var bigLoginReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/login")
             {
                 Content = new StringContent(bigPayload, Encoding.UTF8, "application/x-www-form-urlencoded")
             };
             bigLoginReq.Headers.Add("Origin", baseUrl);
-            var bigLoginRes = await client.SendAsync(bigLoginReq);
+            using var bigLoginRes = await client.SendAsync(bigLoginReq);
             Assert(bigLoginRes.StatusCode == HttpStatusCode.RequestEntityTooLarge,
                 $"Expected 413 RequestEntityTooLarge on oversized /login POST, got {(int)bigLoginRes.StatusCode}.");
 
             // Block 7 HTTP validation & cap regressions
             foreach (var badRadio in new[] { """{"action":"unknown"}""", """{"action":"volume"}""", """{"action":"sleep"}""" })
             {
-                var radioReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/radio")
+                using var radioReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/radio")
                 {
                     Content = new StringContent(badRadio, Encoding.UTF8, "application/json")
                 };
                 radioReq.Headers.Add("Origin", baseUrl);
-                var radioRes = await client.SendAsync(radioReq);
+                using var radioRes = await client.SendAsync(radioReq);
                 Assert(radioRes.StatusCode == HttpStatusCode.BadRequest,
                     $"Expected 400 BadRequest on invalid /api/radio payload {badRadio}, got {(int)radioRes.StatusCode}.");
             }
 
-            var badPipsReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/pips/preset")
+            using var badPipsReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/pips/preset")
             {
                 Content = new StringContent("{bad", Encoding.UTF8, "application/json")
             };
             badPipsReq.Headers.Add("Origin", baseUrl);
-            var badPipsRes = await client.SendAsync(badPipsReq);
+            using var badPipsRes = await client.SendAsync(badPipsReq);
             Assert(badPipsRes.StatusCode == HttpStatusCode.BadRequest,
                 $"Expected 400 BadRequest on malformed JSON for /api/pips/preset, got {(int)badPipsRes.StatusCode}.");
 
             foreach (var badToggle in new[] { """{"id":"sample"}""", """{"id":"sample","enabled":"yes"}""" })
             {
-                var plgReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/plugins/toggle")
+                using var plgReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/plugins/toggle")
                 {
                     Content = new StringContent(badToggle, Encoding.UTF8, "application/json")
                 };
                 plgReq.Headers.Add("Origin", baseUrl);
-                var plgRes = await client.SendAsync(plgReq);
+                using var plgRes = await client.SendAsync(plgReq);
                 Assert(plgRes.StatusCode == HttpStatusCode.BadRequest,
                     $"Expected 400 BadRequest on non-boolean /api/plugins/toggle {badToggle}, got {(int)plgRes.StatusCode}.");
             }
@@ -1244,12 +1331,12 @@ internal static partial class Program
                 csvLines.Append("Col 285 Sector TestSystem-").Append(i).Append(",12.5\n");
             string largeCsvJson = JsonSerializer.Serialize(new { text = csvLines.ToString(), sourceName = "B7LargeCsv" });
             Assert(largeCsvJson.Length > 8192, $"Expected test CSV payload > 8 KB, got {largeCsvJson.Length} bytes.");
-            var importReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/route-feeder/import")
+            using var importReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/route-feeder/import")
             {
                 Content = new StringContent(largeCsvJson, Encoding.UTF8, "application/json")
             };
             importReq.Headers.Add("Origin", baseUrl);
-            var importRes = await client.SendAsync(importReq);
+            using var importRes = await client.SendAsync(importReq);
             Assert(importRes.StatusCode == HttpStatusCode.OK,
                 $"Expected 200 OK on >4 KB /api/route-feeder/import, got {(int)importRes.StatusCode}.");
             var cappedRoutes = RouteFeederService.ParseRouteText(
@@ -1269,7 +1356,7 @@ internal static partial class Program
                 watcherState.HullHealth = double.NaN;
                 watcherState.FuelMain = double.NaN;
                 watcherState.FuelMax = 32;
-                var obsRes = await client.GetAsync($"{baseUrl}/api/obs-state");
+                using var obsRes = await client.GetAsync($"{baseUrl}/api/obs-state");
                 string obsJson = await obsRes.Content.ReadAsStringAsync();
                 Assert(obsRes.StatusCode == HttpStatusCode.OK &&
                        obsJson.Contains("\"hullPercent\":-1", StringComparison.Ordinal) &&
@@ -1284,7 +1371,7 @@ internal static partial class Program
                 watcherState.FuelMax = prevFuelMax;
             }
 
-            var adsJournalRes = await client.GetAsync($"{baseUrl}/api/journal/events?file={Uri.EscapeDataString("Journal.2026:ads.log")}");
+            using var adsJournalRes = await client.GetAsync($"{baseUrl}/api/journal/events?file={Uri.EscapeDataString("Journal.2026:ads.log")}");
             Assert(adsJournalRes.StatusCode == HttpStatusCode.BadRequest,
                 $"Expected 400 BadRequest for /api/journal/events with ':' ADS character, got {(int)adsJournalRes.StatusCode}.");
 
@@ -1338,10 +1425,13 @@ internal static partial class Program
                 "Web/js/render-core.js must read target.IsMassacreTarget instead of undefined t.IsMassacreTarget.");
 
             string opsImmersionJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "js", "ops-immersion.js"));
-            Assert(!opsImmersionJs.Contains("safeReadJson(res)", StringComparison.Ordinal) ||
-                   !opsImmersionJs.Contains("postWebJson('/api/logbook/generate'", StringComparison.Ordinal) ||
-                   opsImmersionJs.Contains("const data = await postWebJson('/api/logbook/generate'", StringComparison.Ordinal),
-                "Web/js/ops-immersion.js must not double-parse postWebJson output via safeReadJson.");
+            int genIdx = opsImmersionJs.IndexOf("export async function generateWebLogbook", StringComparison.Ordinal);
+            Assert(genIdx >= 0, "Could not locate generateWebLogbook in Web/js/ops-immersion.js.");
+            int genEnd = opsImmersionJs.IndexOf("\nexport ", genIdx + 1, StringComparison.Ordinal);
+            string genBody = genEnd > genIdx ? opsImmersionJs.Substring(genIdx, genEnd - genIdx) : opsImmersionJs.Substring(genIdx);
+            Assert(genBody.Contains("const data = await postWebJson('/api/logbook/generate'", StringComparison.Ordinal) &&
+                   !genBody.Contains("safeReadJson(", StringComparison.Ordinal),
+                "Web/js/ops-immersion.js generateWebLogbook must not double-parse postWebJson output via safeReadJson.");
 
             string appJs = File.ReadAllText(Path.Combine(repoRoot, "Web", "app.js"));
             Assert(appJs.Contains("IsPaused", StringComparison.Ordinal),
@@ -1441,5 +1531,110 @@ internal static partial class Program
         Assert(settingsXaml.Contains("x:Name=\"DeckButtonPreviewBorder\"", StringComparison.Ordinal) &&
                settingsXaml.Contains("MinWidth=\"72\"", StringComparison.Ordinal),
             "SettingsView.xaml DeckButtonPreviewBorder must use MinWidth=\"72\" so compact button scales preview accurately.");
+
+        // 7. RouteFeederService.LoadSpanshWaypoints preserves 3D coordinates, StarClass, and IsNeutron
+        using var feederScope = new TempTestDir("b8_feeder");
+        {
+            var feederCfg = new ConfigService(feederScope.Combine("cfg.json"));
+            feederCfg.Current.JournalFolderPath = feederScope.Path;
+            var feederBindings = new BindingsService(feederCfg);
+            using var feederInput = new InputSimulatorService(feederBindings, feederCfg);
+            var feederHub = new GameEventHub();
+            using var feederWatcher = new EliteFileWatcherService(feederCfg, feederInput, feederHub, autoStart: false);
+            using var feeder = new RouteFeederService(feederCfg, feederWatcher, feederHub, feederScope.Combine("route-feeder.json"));
+            var spanshSnap = feeder.LoadSpanshWaypoints(new[]
+            {
+                new SpanshRouteWaypoint(0, "Jackson's Lighthouse", "12.5 LY", "Neutron", true, false, 10.5, -20.25, 300.75, "N"),
+                new SpanshRouteWaypoint(1, "Sol", "45.0 LY", "K2 V", false, false, 0.0, 0.0, 0.0, "K2 V")
+            }, "Test Spansh");
+            Assert(spanshSnap.Items.Count == 2 &&
+                   spanshSnap.Items[0].IsNeutron &&
+                   spanshSnap.Items[0].StarClass == "N" &&
+                   spanshSnap.Items[0].X == 10.5 &&
+                   spanshSnap.Items[0].Y == -20.25 &&
+                   spanshSnap.Items[0].Z == 300.75,
+                "RouteFeederService.LoadSpanshWaypoints must preserve IsNeutron, StarClass, and 3D coordinates.");
+        }
+
+        // 8. Companion ReloadFromDisk() across TacticalEncounterService, SessionLedgerService, and CommanderLogbookService
+        using var reloadScope = new TempTestDir("b8_reload");
+        {
+            var reloadCfg = new ConfigService(reloadScope.Combine("cfg.json"));
+            reloadCfg.Current.JournalFolderPath = reloadScope.Path;
+            var reloadBindings = new BindingsService(reloadCfg);
+            using var input1 = new InputSimulatorService(reloadBindings, reloadCfg);
+            using var input2 = new InputSimulatorService(reloadBindings, reloadCfg);
+            var hub1 = new GameEventHub();
+            var hub2 = new GameEventHub();
+            using var watcher1 = new EliteFileWatcherService(reloadCfg, input1, hub1, autoStart: false);
+            using var watcher2 = new EliteFileWatcherService(reloadCfg, input2, hub2, autoStart: false);
+
+            string encPath = reloadScope.Combine("encounters.json");
+            using var enc1 = new TacticalEncounterService(hub1, watcher1, encPath);
+            using (var enc2 = new TacticalEncounterService(hub2, watcher2, encPath))
+            {
+                Assert(enc2.SetWatchlistTag("CMDR RIVAL", "Hostile", "Test note"),
+                    "TacticalEncounterService.SetWatchlistTag failed.");
+            }
+            enc1.ReloadFromDisk();
+            Assert(enc1.Lookup("CMDR RIVAL")?.WatchlistTag == "Hostile",
+                "TacticalEncounterService.ReloadFromDisk must load externally persisted encounters.");
+
+            string ledgerPath = reloadScope.Combine("session-ledger.json");
+            using var led1 = new SessionLedgerService(hub1, ledgerPath);
+            using (var led2 = new SessionLedgerService(hub2, ledgerPath))
+            {
+                using var bountyDoc = JsonDocument.Parse("""{"Type":"Platinum"}""");
+                hub2.Publish(new GameJournalEvent("MiningRefined", DateTimeOffset.UtcNow, bountyDoc.RootElement.Clone(), IsHistorical: false));
+                Assert(led2.ArchiveAndResetSession(), "ArchiveAndResetSession should archive active session.");
+            }
+            led1.ReloadFromDisk();
+            Assert(led1.GetSnapshot().RecentSessions.Count == 1,
+                "SessionLedgerService.ReloadFromDisk must load externally archived sessions.");
+
+            string lbJournal = reloadScope.Combine("Journal.2026-12-14T120000.01.log");
+            File.WriteAllText(lbJournal,
+                """{"timestamp":"2026-12-14T12:00:00Z","event":"Fileheader","part":1,"language":"English/UK","Odyssey":true}""" + "\n" +
+                """{"timestamp":"2026-12-14T12:01:00Z","event":"LoadGame","Commander":"CmdrTest","FID":"F123456","Ship":"KraitMkII"}""" + "\n" +
+                """{"timestamp":"2026-12-14T12:02:00Z","event":"FSDJump","StarSystem":"Sol","JumpDist":12.4}""" + "\n");
+            string lbDir = reloadScope.Combine("logbook");
+            var lb1 = new CommanderLogbookService(reloadCfg, watcher1, storageDirectoryOverride: lbDir);
+            var lb2 = new CommanderLogbookService(reloadCfg, watcher2, storageDirectoryOverride: lbDir);
+            var (lbOk, _, lbMsg) = lb2.GenerateEntryAsync("session", useAiNarrative: false).GetAwaiter().GetResult();
+            Assert(lbOk, $"CommanderLogbookService.GenerateEntryAsync failed: {lbMsg}");
+            lb1.ReloadFromDisk();
+            Assert(lb1.GetEntries().Count == 1,
+                "CommanderLogbookService.ReloadFromDisk must load externally generated logbook entries.");
+        }
+
+        // 9. Block 8 source & security contracts: DeckEditor lock order, no _hotkeyHwndSource disposal, TrySetClipboardText, catOperations alerts
+        string deckEditorCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.DeckEditor.cs"));
+        var deckLines = deckEditorCs.Split(["\r\n", "\n"], StringSplitOptions.None);
+        for (int i = 0; i < deckLines.Length; i++)
+        {
+            if (deckLines[i].Contains("lock (DeckLayoutService.DeckTabsSyncRoot)", StringComparison.Ordinal))
+            {
+                Assert(i > 0 && deckLines[i - 1].Contains("lock (ConfigService.StateSyncRoot)", StringComparison.Ordinal),
+                    $"MainWindow.DeckEditor.cs line {i + 1} acquires DeckTabsSyncRoot without preceding StateSyncRoot lock.");
+            }
+        }
+
+        string mainWindowCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "MainWindow.xaml.cs"));
+        Assert(!mainWindowCs.Contains("_hotkeyHwndSource?.Dispose()", StringComparison.Ordinal),
+            "MainWindow.xaml.cs must not dispose _hotkeyHwndSource directly because MainWindow owns the window HwndSource.");
+
+        string uiRootDir = Path.Combine(repoRoot, "HUDnopy.Desktop", "UI");
+        foreach (string csFile in Directory.EnumerateFiles(uiRootDir, "*.cs", SearchOption.AllDirectories))
+        {
+            string csText = File.ReadAllText(csFile);
+            Assert(!csText.Contains("Clipboard.SetText(", StringComparison.Ordinal),
+                $"UI file {Path.GetFileName(csFile)} must use TrySetClipboardText instead of raw Clipboard.SetText.");
+        }
+
+        string settingsAlertsCs = File.ReadAllText(Path.Combine(repoRoot, "HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.SettingsAndAlerts.cs"));
+        Assert(settingsAlertsCs.Contains("\"bgs-watchlist-change\"", StringComparison.Ordinal) &&
+               settingsAlertsCs.Contains("\"outfitting-match\"", StringComparison.Ordinal) &&
+               settingsAlertsCs.Contains("\"rebuy-risk\"", StringComparison.Ordinal),
+            "MainWindow.SettingsAndAlerts.cs catOperations must explicitly map bgs-watchlist-change, outfitting-match, and rebuy-risk.");
     }
 }

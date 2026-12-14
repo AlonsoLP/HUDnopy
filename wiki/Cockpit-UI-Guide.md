@@ -4,16 +4,16 @@ HUDnopy mirrors **100% of its cockpit telemetry, exploration tools, COVAS AI, Ra
 
 ---
 
-## All 7 Operational Views (28 Sub-Sections)
+## All 7 Operational Views (29 Sub-Sections)
 
 | Main Section | Sub-Sections *(Nav Bar)* | What Lives Here | Related Guide |
 | --- | --- | --- | --- |
-| **1. Dashboard** | *(Unified 2-block overview)* | All **7 Tappable KPI Cards**, **45-Pad Starport Landing Pad Diagram** (live when docked), **Active Alert Banners**, and recent **Activity** summary. | *(This page)* |
-| **2. Flight** *(5)* | `Status & resources` · `Ship systems` · `Modules & vehicles` · `On-foot` · **`Combat`** | Live ship vitals (`ShipVitalsGaugeControl` for Hull, Fuel, Cargo), ship flags/PIPs, all outfitted modules + **1-click EDSY/Coriolis export**, Odyssey suit/weapons/health/oxygen, **Combat target telemetry, combat session stats & Massacre Stacks**. | [Flight, Combat & Docking](Flight-Combat-and-Docking.md) |
-| **3. Navigation** *(6)* | **`Current system` (+ Galpedia)** · `Route (+ Spansh Plotter)` · `Exploration (2D Map)` · `Surface (Exo Radar & Compass)` · `Fleet carrier` · `Spansh Services (+ DSSA)` | System factions/security + **Galpedia lore card**; live `NavRoute.json` + **Spansh 7-mode Route Plotter & CSV Import**; **Interactive 2D Orbital System Map**; **2D Exobiology Sample Radar** & spherical compass; Fleet Carrier status & Tritium calc; Nearest Services, LYR Ships/Modules, Bodies, Carriers & **EDAstro DSSA**. | [Exploration & Exo](Exploration-Map-and-Exobiology.md) · [Spansh & Galpedia](Spansh-GalNet-and-Galpedia.md) |
-| **4. Operations** *(4)* | `Missions` · `Passengers` · `Mining` · `Colonisation` | Active missions grouped by system (pending cargo/expiry warnings); passenger cabin manifest; asteroid prospector + **Spansh Pristine Rings**; Colonisation construction tracker + **Spansh Supplier Finder**. | [Operations & Carrier](Operations-Inventory-and-Carrier.md) |
-| **5. Inventory** *(7)* | `Cargo` · `Materials` · `Engineers (& Wishlist)` · `Backpack` · **`Market (+ Ardent & Spansh Trade)`** · `Outfitting` · `Shipyard (+ EDSM)` | Cargo sell-value & colonisation cross-ref; Raw/Manufactured/Encoded materials (`G1–G5`); Engineers + **11-blueprint Wishlist**; Odyssey Backpack + Ship Locker (`All`/`Backpack`/`Locker` filter); local Market + **Ardent Insight** + **Spansh Trade Planner**; Outfitting; Shipyard (+ EDSM fallback) & Stored Ships/Modules. | [Operations & Carrier](Operations-Inventory-and-Carrier.md) |
-| **6. Activity** *(6)* | `AI Copilot` · `GalNet` · `Cockpit Radio` · `Exploration milestones` · `Journal (& Expedition Analytics)` · `Commander profile` | **COVAS WhatsApp-style bubbles** + 18-band mic/voice equalizer + Vision + Timers; **GalNet News** + TTS; **21-station Subspace Radio** + 24-band FFT; Exploration milestones; historical **Journal viewer** (CSV/JSON export) + **Expedition Analytics** (Markdown); Commander ranks, Inara profile & Community Goals. | [COVAS & Voice](COVAS-AI-and-Voice.md) · [Audio & Radio](Audio-Mixer-and-Cockpit-Radio.md) |
+| **1. Dashboard** | *(Unified 2-block overview)* | All **7 Tappable KPI Cards**, **45-Pad Starport Landing Pad Diagram** (live when docked), **Session Ledger**, **Plugin Widgets**, **Flight Recorder Replay banner**, **Active Alert Banners**, and recent **Activity** summary. | *(This page)* |
+| **2. Flight** *(5)* | `Status & resources` · `Ship systems` · `Modules & vehicles` · `On-foot` · **`Combat`** | Live ship vitals, ship flags/PIPs + **PIP Advisor**, Powerplay 2.0 & **Wingman Sync**, **Anti-Xeno / Canopy Breach / Emergency Rescue / GCZ**, outfitted modules + **1-click EDSY/Coriolis export**, Odyssey suit telemetry, **Combat stats, Watchlist & Massacre Stacks**. | [Flight, Combat & Docking](Flight-Combat-and-Docking.md) |
+| **3. Navigation** *(6)* | **`Current system` (+ Galpedia)** · `Route (+ Spansh & Route Feeder)` · `Exploration (2D Map / Orrery / 3D Route)` · `Surface (Exo Radar, Guide & Glide)` · `Fleet carrier (+ Upkeep & Arbitrage)` · `Spansh Services (+ DSSA & Factions)` | System factions/security + **Galpedia**; live `NavRoute.json` + **Spansh 7-mode Plotter, L1/L2 Cache, Persistent Route Feeder**; **Orrery 2D + Filter Chips**, **3D Route Projector**, **Anomaly/HGE Predictor**, **Boxel Survey**; **Exobiology Visual Guide & Radar**, **Surface Glide & Field Notes**; Fleet Carrier manager; Nearest Services, LYR Ships/Modules, Bodies, Carriers & **EDAstro DSSA**. | [Exploration & Exo](Exploration-Map-and-Exobiology.md) · [Spansh & Galpedia](Spansh-GalNet-and-Galpedia.md) |
+| **4. Operations** *(4)* | `Missions` · `Passengers` · `Mining` · `Colonisation (+ Raven Colonial)` | Active missions & **Aviation Checklists**; passenger manifest; asteroid prospector + per-mineral thresholds + **Spansh Pristine Rings**; Colonisation tracker + **Raven Colonial** + **Spansh Suppliers**. | [Operations & Carrier](Operations-Inventory-and-Carrier.md) |
+| **5. Inventory** *(7)* | `Cargo (+ Smuggling & Rares)` · `Materials (+ Farming Cheatsheet)` · `Engineers (& Shopping Trip + Wishlist)` · `Backpack (+ Bartender Safe-Sell)` · **`Market (+ Ardent & Spansh Trade)`** · `Outfitting (+ Comparator & Rebuy)` · `Shipyard (+ EDSM)` | Cargo profit & **Smuggling/Rares**; Materials + **Cheatsheet**; Engineers + **11-blueprint Wishlist** + **Shopping Trip**; Odyssey **Bartender Safe-Sell**; local Market + **Ardent** + **Spansh Trade**; **Outfitting Build Comparator & Rebuy/Autonomy**; Shipyard (+ EDSM fallback). | [Operations & Carrier](Operations-Inventory-and-Carrier.md) |
+| **6. Activity** *(7)* | `AI Copilot` · `GalNet (+ Voice Player)` · `Cockpit Radio (+ Soundboard)` · `Exploration milestones` · `Journal (& Expedition / Trophies)` · **`Commander Logbook`** · `Commander profile (+ Multi-CMDR FID)` | **COVAS bubbles** + **Ship Profiles** + Vision; **GalNet + Voice Player**; **21-station Radio** + **Soundboard**; Milestones & **Screenshot Manager**; Journal viewer + Analytics + **Galaxy Trophy Heatmap**; **Commander Logbook**; Commander ranks, **Multi-CMDR FID switcher**, Inara & CGs. | [COVAS & Voice](COVAS-AI-and-Voice.md) · [Audio & Radio](Audio-Mixer-and-Cockpit-Radio.md) |
 | **7. Controls** *(1)* | Custom Control Deck tabs + Auto-Context | Interactive touch buttons synced across Desktop & Web (`★ Favorites` + custom/default tabs + `Auto-Context` toggle + Search + Hide Unassigned). | [Keybindings & Deck](Keybindings-and-Control-Deck.md) |
 
 > **Navigation Bar Position:** Switch between Top, Bottom, Left, or Right navigation placement in **Settings → Appearance & window** (`NavigationMenuPosition`).
@@ -59,7 +59,7 @@ Configure which telemetry pills, circular gauges, and indicators appear in the p
 
 ## Universal Touch Detail Inspector (`RowDetailOverlay`)
 
-Tapping any Dashboard KPI card, Header Telemetry Module, table/DataGrid row, bottom Status Bar message, or External Services Health card opens a frameless cockpit inspector overlay (translated into all **6 languages** via `DetailPopupTranslations`, 117 keys):
+Tapping any Dashboard KPI card, Header Telemetry Module, table/DataGrid row, bottom Status Bar message, or External Services Health card opens a frameless cockpit inspector overlay (translated into all **6 languages** via `DetailPopupTranslations`, **118** keys):
 - **Touch & Keyboard Navigation:** Swipe left/right on touchscreens, click **`◀` / `▶`**, or press arrow keys on Desktop to step smoothly across items in the current table or Dashboard cards (`Dashboard` cards show `1/7..7/7`). Row tracking in the Web HUD survives background WebSocket ticks seamlessly by `(tbodyId, rowIndex)`.
 - **Rich Telemetry Enrichers:** Automatically computes hidden/collapsed columns and extra domain metrics (orbital eccentricity, landable/gravity/volcanism/bio-geo/species/exobiology payout & rings for bodies; slot/power/priority/health/engineering for ship modules; G1–G5 capacity & Wishlist target for materials; Ardent Insight search for cargo; destination/expiry for missions; Unhandled event `📋 JSON` copy; full stack trace on Diagnostic Issues).
 - **1-Tap Contextual Action Bar:** Dynamically surfaces context actions like *Copy System*, *Copy JSON / Issue*, *Search in Ardent*, *Read Aloud (TTS)* (on GalNet, Journal, Exploration Events, Surface Events), *Open in Inara*, or *Force Integration Sync*.
@@ -67,27 +67,33 @@ Tapping any Dashboard KPI card, Header Telemetry Module, table/DataGrid row, bot
 
 ---
 
-## Click-Through Tactical Overlay (`Ctrl+Alt+O`)
+## Click-Through Tactical Overlay, VR Solo Mode & Process Health Strip (`Ctrl+Alt+O`)
 
 Click **🪟 Overlay** in the header bar or press **`Ctrl+Alt+O`** to display a lightweight, always-on-top miniature cockpit HUD (`HudOverlayWindow`):
 - Uses Win32 `WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE` with `SWP_FRAMECHANGED` so clicks pass cleanly through to *Elite Dangerous* without ever stealing game focus.
 - Press **`Ctrl+Alt+O`** again to unlock drag repositioning; saved window coordinates are validated against connected displays using Win32 `EnumDisplayMonitors` + `GetMonitorInfoW` and 64-bit `GetWindowLongPtr`/`SetWindowLongPtr` (with DPI overlap checks) so the overlay never strands off-screen.
-- Shows live Shield/Hull/Fuel bars, active Landing Pad clock/row guidance, next NavRoute jump/distance, High-G warning badge, and surface altitude/vertical speed.
+- Shows live Shield/Hull/Fuel bars, active Landing Pad clock/row guidance, next NavRoute jump/distance, High-G warning badge, surface altitude/vertical speed, **Canopy Breach O₂ emergency countdown** (`UpdateCanopyProtocol`), and contextual fallback cards for **watched BGS factions (`IsWatched`)** and **active cargo hold + estimated local market value**.
+- **VR Solo-Overlay & OpenTrack Head Tracking (`ExpInterfaceOverlay`, `HeadTrackingService`):**
+  - **`OverlayHideMainWindow`:** Runs HUDnopy cleanly as a tray + miniature overlay while hiding the full desktop window in solo VR sessions.
+  - **`OverlayVrCaptureMode`:** Removes `WS_EX_TOOLWINDOW`, keeps the overlay visible in the taskbar/window capture list, and uses high-contrast brushes tailored for **SteamVR / OpenKneeboard** capture.
+  - **`OverlayFontScalePercent` (`80–200%`, default `100%`):** Scales miniature HUD typography dynamically for VR HMDs or high-DPI ultrawides.
+  - **`OverlayDimOnGuiFocus` & OpenTrack Auto-Dimming:** Automatically dims overlay opacity (e.g. to `22%`) and optionally collapses secondary context (`HeadTrackingCollapseContextWhenDimmed`) when looking at side panels (`GuiFocus != 0` or OpenTrack UDP head yaw/pitch).
+- **Opt-In Process & Network Health Mini-Strip (`SystemHealthMonitorService`):** Rendered cleanly in both the Desktop footer (`ProcessHealthMiniStrip`) and Web HUD footer (`#webProcessHealthStrip`), reporting `EliteDangerous64`/`32` CPU/RAM and optional Frontier server latency (`HEAD` probe, 0 network calls when disabled); tap to inspect full process/network details.
 
 ---
 
-## Desktop Settings Map (**10 Sub-Tabs · 44 Exclusive Accordions**)
+## Desktop Settings Map (**10 Sub-Tabs · 57 Exclusive Accordions**)
 
 Settings uses single-open persisted accordions (`SettingsExpandedPanels`) so only one panel is open per tab:
 
-1. **Appearance & window (`3`):** *Appearance & window* (`ExpInterfaceAppearance`: Language, Font Scale, Navigation Position, Visual Effects) · *Theme Customization* (`ExpThemeConfig`: 7 presets, custom Primary/Secondary hex, Game HUD/EDHM Import) · *Header Telemetry Modules* (`ExpHeaderModules`: 14 modules + presets).
-2. **Game, files & controls (`2`):** *Paths & Game Files* (`ExpPathsFiles` + Reload button) · *Bindings & Profile* (`ExpPathsControls`).
-3. **Web Server (`4`):** *Connection & QR* (`ExpWebConnect`) · *Network & Access* (`ExpWebNetwork`) · *HTTPS Certificate & Security* (`ExpWebSecurity`) · *Connected Devices & IP Blocklist* (`ExpWebClients`).
-*(All Desktop third-party API keys and webhook URLs in Settings use masked `SecretInputBox` controls with a reveal toggle.)*
-4. **Integrations (`7`):** *Frontier cAPI* · *EDSM* · *Inara* · *EDDN & Community* · *Spansh System Data* · *EliteBGS Watchlist* · *Discord Presence & Webhooks*.
-5. **AI Copilot (`4`):** *AI Provider & Models* · *Behavior & Arrival Briefing* · *Tactical Alerts & Voice Macros* · *Speech Input, Wake Word & Hotkeys*.
-6. **Voice & Audio (`4`):** *Speech Engine (Piper Neural TTS / SAPI)* · *Alert Sounds Volume & Custom Folders* · *4-Channel Audio Mixer & Voice DSP* · *WASAPI Device Routing*.
-7. **Alerts (`9`):** *Thresholds & Values* (`8` thresholds across 6 cards) · *Visual Behavior & Toast Duration* · + **7 Dynamic Alert Categories** (`CatSurvival` .. `CatOperations`).
+1. **Appearance & window (`4`):** *Appearance & window* (`ExpInterfaceAppearance`: Language, Font Scale, Navigation Position, Visual Effects) · *Theme Customization* (`ExpThemeConfig`: 7 presets, **5 Accessibility Colorblind/High-Contrast Palettes**, custom hex, Game HUD/EDHM Import + **Calibrated Game HUD XML Sync/Restore**) · *Header Telemetry Modules* (`ExpHeaderModules`: 14 modules + presets) · *Overlay & VR QoL* (`ExpInterfaceOverlay`: VR Solo-Overlay scaling/distance).
+2. **Game, files & controls (`4`):** *Paths & Game Files* (`ExpPathsFiles` + Reload button) · *`.binds` Vault & Game Launcher* (`ExpPathsBindsLauncher`) · *Bindings & Profile* (`ExpPathsControls`) · *Screenshot Manager* (`ExpPathsScreenshots`: PNG/JPEG conversion + Discord upload).
+3. **Web Server (`5`):** *Connection & QR* (`ExpWebConnect`) · *Network & Access* (`ExpWebNetwork`) · *HTTPS Certificate & Security* (`ExpWebSecurity`) · *Connected Devices & IP Blocklist* (`ExpWebClients`) · *OBS Browser Source Overlay* (`ExpWebObsOverlay`).
+*(All **9** third-party API keys, tokens, PSKs, and webhook URLs in Desktop Settings use masked `SecretInputBox` controls with a reveal toggle: EDSM, Inara, Discord Webhook, Push ntfy Token, Push Telegram Bot Token, Raven Colonial API Key, Gemini API Key, OpenAI API Key, Wing Sync Secret Key.)*
+4. **Integrations (`9`):** *Frontier cAPI* · *EDSM* · *Inara* · *EDDN & Community* · *Spansh System Data & Factions Dump* · *EliteBGS Watchlist* · *Discord Presence & Webhooks* · *Mobile Push (ntfy / Telegram)* · *Raven Colonial*.
+5. **AI Copilot (`4`):** *AI Provider & Models* · *Behavior, Approach Briefing & Ship COVAS Profiles* · *Tactical Alerts & Voice Macros* · *Speech Input, Wake Word & Hotkeys*.
+6. **Voice & Audio (`7`):** *Speech Engine (Piper Neural TTS / SAPI)* · *Alert Sounds Volume & Custom Folders* · *4-Channel Audio Mixer & Voice DSP* · *WASAPI Device Routing* · *Bass Shaker Haptics* (`ExpAudioHaptics`) · *Stream Deck & LED UDP Bridge* (`ExpHardwareBridge`) · *E2EE Wingman Sync* (`ExpWingSync`).
+7. **Alerts (`10`):** *Thresholds & Values* (`8` thresholds across 6 cards) · *Visual Behavior & Toast Duration* · *Anomaly & HGE Predictor Thresholds* (`ExpAnomalyPredictor`) · + **7 Dynamic Alert Categories** (`CatSurvival` .. `CatOperations`, 79 alerts).
 8. **Control Deck (`4`):** *Deck Tabs* · *Buttons in Tab* · *Add / Edit Button* · *JSON Backup & Import*.
-9. **Diagnostics (`3`):** *Session Issues* · *Unhandled Game Events* · *Support Bundle & Environment Summary*.
-10. **About (`3`):** *Ecosystem Partner Links* · *Environment & Tech Stack* · *License & Legal* *(plus holographic hero & First-Run Wizard button)*.
+9. **Diagnostics (`7`):** *Session Issues* · *Unhandled Game Events* · *Support Bundle & Environment Summary* · *Portable Profile Bundle* (`ExpProfileBundle`) · *Flight Recorder & Replay* (`ExpFlightRecorder`) · *Declarative Plugins* (`ExpDeclarativePlugins`) · *Process & Network Health Monitor* (`ExpDiagHealthMonitor`).
+10. **About (`3`):** *Ecosystem Partner Links* · *Environment & Tech Stack* · *License & Legal* *(plus holographic hero, **Auto-Updater SHA-256**, and First-Run Wizard button)*.

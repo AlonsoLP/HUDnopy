@@ -62,6 +62,11 @@ internal static partial class Program
             else if (arg.StartsWith("--filter=", StringComparison.OrdinalIgnoreCase))
             {
                 _filter = arg["--filter=".Length..];
+                if (string.IsNullOrWhiteSpace(_filter))
+                {
+                    Console.Error.WriteLine("Missing value for --filter=.");
+                    return 2;
+                }
             }
             else if (arg.Equals("--junit", StringComparison.OrdinalIgnoreCase))
             {
@@ -75,6 +80,11 @@ internal static partial class Program
             else if (arg.StartsWith("--junit=", StringComparison.OrdinalIgnoreCase))
             {
                 _junitPath = arg["--junit=".Length..];
+                if (string.IsNullOrWhiteSpace(_junitPath))
+                {
+                    Console.Error.WriteLine("Missing value for --junit=.");
+                    return 2;
+                }
             }
             else
             {
@@ -90,8 +100,15 @@ internal static partial class Program
 
         string prevLogsDir = AppDiagnosticsLogger.LogsDirectory;
         string testLogsDir = Path.Combine(Path.GetTempPath(), $"hudnopy_test_logs_{Guid.NewGuid():N}");
+        string testLocalDataDir = Path.Combine(Path.GetTempPath(), $"hudnopy_test_local_{Guid.NewGuid():N}");
+        string testRoamingDataDir = Path.Combine(Path.GetTempPath(), $"hudnopy_test_roaming_{Guid.NewGuid():N}");
         Directory.CreateDirectory(testLogsDir);
+        Directory.CreateDirectory(testLocalDataDir);
+        Directory.CreateDirectory(testRoamingDataDir);
         AppDiagnosticsLogger.LogsDirectory = testLogsDir;
+        HttpClientHeaderDefaults.LocalDataDirectoryOverride = testLocalDataDir;
+        HttpClientHeaderDefaults.RoamingDataDirectoryOverride = testRoamingDataDir;
+        WebHttpsCertificate.ClearResolvedPathCacheForTest();
         try
         {
             RunTest("1. Localization: 6-language JSON 100% key parity (baseline: en-GB)", TestLocalizationParity);
@@ -132,14 +149,14 @@ internal static partial class Program
             RunTest("36. v0.6.0 COVAS Proposals, Voice Confirmation, Wake Word, 6-Language Triggers & BGS Tick", TestV060CovasProposalsVoiceAndTriggers);
             await RunTestAsync("37. v0.6.0 Regression: DetailPopupTranslations, Alert Banner/Popup Styles & Web HUD Actions", TestV060DetailPopupAlertsAndWebActionsAsync);
             await RunTestAsync("38. Security & Safety Hardening: ConfigService DPAPI, InputSimulator Macro Recursion & Per-IP Lockout", TestSecurityAndSafetyHardeningAsync);
-            await RunTestAsync("39. Block A Telemetry & Models Hardening: Snapshot Order, Backpack/Modules, Antimeridian, Hull & Merger", TestBlockATelemetryAndModelHardeningAsync);
+            RunTest("39. Block A Telemetry & Models Hardening: Snapshot Order, Backpack/Modules, Antimeridian, Hull & Merger", TestBlockATelemetryAndModelHardening);
             await RunTestAsync("40. Block B Alerts, Audio & Radio Hardening: Shields/SRV/Dismissal, Raw Materials, ICY & DSP NaN", TestBlockBAlertsAudioAndRadioHardeningAsync);
             await RunTestAsync("41. Block C COVAS Hardening: Hands-Free Seq/Macro Gate, Thought Skip, URL Security, BGS & Dispose", TestBlockCCovasHardeningAsync);
             await RunTestAsync("42. Block D Exploration, Map, Exobiology, Nav & Calculators Hardening", TestBlockDExplorationMapNavAndCalculatorsAsync);
             await RunTestAsync("43. Block E Integrations, Discord, Galpedia, Spansh, CAPI & Update Hardening", TestBlockEIntegrationsHardeningAsync);
             await RunTestAsync("44. Block F Controls, Bindings, Input, QR, Security & Config Hardening", TestBlockFControlsInputSecurityConfigAsync);
             await RunTestAsync("45. Block G WebServer Concurrency, Security, Endpoints, Web HUD & PWA Hardening", TestBlockGWebServerAndPwaHardeningAsync);
-            await RunTestAsync("46. Block H Desktop UI, Localization, Docs & Installer Hardening", TestBlockHDesktopUiLocalizationAndDocsAsync);
+            RunTest("46. Block H Desktop UI, Localization, Docs & Installer Hardening", TestBlockHDesktopUiLocalizationAndDocs);
             RunTest("47. Architecture Isolation: HUDnopy.Core has 0 WPF/WinForms/Drawing refs & shared metadata", TestCoreArchitectureIsolation);
             await RunTestAsync("48. COVAS Orchestration: AskAsync, 2-step ReAct [[QUERY]], Voice Gate, Vision & HttpAiProviderClient SSE", TestCovasOrchestrationWithStubProviderAsync);
             RunTest("49. Block 8 MainWindow & Partials Hardening: Radio SelectStation, Nav Waypoint, Inspector Unwrap, Hotkey & Macro", TestBlock8MainWindowAndPartialsHardening);
@@ -168,12 +185,24 @@ internal static partial class Program
             await SharedRestWebHost.ShutdownAsync();
             AppDiagnosticsLogger.LogsDirectory = prevLogsDir;
             WebHttpsCertificate.DisposeCachedCertificate();
+            string resolvedCert = WebHttpsCertificate.GetResolvedCertificatePathForTest();
             string leakedCert = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
+            try { if (File.Exists(resolvedCert)) File.Delete(resolvedCert); } catch { }
             try { if (File.Exists(leakedCert)) File.Delete(leakedCert); } catch { }
+            HttpClientHeaderDefaults.LocalDataDirectoryOverride = null;
+            HttpClientHeaderDefaults.RoamingDataDirectoryOverride = null;
+            WebHttpsCertificate.ClearResolvedPathCacheForTest();
             try { if (Directory.Exists(testLogsDir)) Directory.Delete(testLogsDir, recursive: true); } catch { }
+            try { if (Directory.Exists(testLocalDataDir)) Directory.Delete(testLocalDataDir, recursive: true); } catch { }
+            try { if (Directory.Exists(testRoamingDataDir)) Directory.Delete(testRoamingDataDir, recursive: true); } catch { }
         }
 
         totalSw.Stop();
+        if (!string.IsNullOrWhiteSpace(_filter) && _passed + _failed == 0)
+        {
+            Console.Error.WriteLine($"No tests matched filter \"{_filter}\".");
+            return 2;
+        }
         if (!string.IsNullOrWhiteSpace(_junitPath))
             WriteJunitXmlReport(_junitPath, totalSw.ElapsedMilliseconds);
 
@@ -193,11 +222,6 @@ internal static partial class Program
                 });
             Console.WriteLine($"Slowest: {string.Join(", ", slowest)}.");
         }
-        if (!string.IsNullOrWhiteSpace(_filter) && _passed + _failed == 0)
-        {
-            Console.Error.WriteLine($"No tests matched filter \"{_filter}\".");
-            return 2;
-        }
         return _failed == 0 ? 0 : 1;
     }
 
@@ -205,7 +229,21 @@ internal static partial class Program
     {
         if (string.IsNullOrEmpty(value))
             return "";
-        return new string(value.Where(System.Xml.XmlConvert.IsXmlChar).ToArray());
+        var sb = new System.Text.StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (char.IsSurrogatePair(value, i))
+            {
+                sb.Append(value[i]);
+                sb.Append(value[i + 1]);
+                i++;
+                continue;
+            }
+            char c = value[i];
+            if (System.Xml.XmlConvert.IsXmlChar(c))
+                sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private static void WriteJunitXmlReport(string outputPath, long totalMs)
@@ -290,19 +328,25 @@ internal static partial class Program
         var sw = Stopwatch.StartNew();
         try
         {
-            await test().WaitAsync(AsyncTestTimeout);
+            using var timeoutCts = new CancellationTokenSource();
+            var runTask = test();
+            var completed = await Task.WhenAny(runTask, Task.Delay(AsyncTestTimeout, timeoutCts.Token));
+            if (completed != runTask)
+            {
+                sw.Stop();
+                _ = runTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                string msg = $"Timed out after {AsyncTestTimeout.TotalSeconds:0}s";
+                Console.WriteLine($"[FAIL] {name}: {msg}");
+                _failed++;
+                _results.Add(new TestCaseResult(name, false, false, sw.ElapsedMilliseconds, msg, null));
+                return;
+            }
+            timeoutCts.Cancel();
+            await runTask;
             sw.Stop();
             Console.WriteLine($"[PASS] {name} ({sw.ElapsedMilliseconds} ms)");
             _passed++;
             _results.Add(new TestCaseResult(name, true, false, sw.ElapsedMilliseconds, null, null));
-        }
-        catch (TimeoutException)
-        {
-            sw.Stop();
-            string msg = $"Timed out after {AsyncTestTimeout.TotalSeconds:0}s";
-            Console.WriteLine($"[FAIL] {name}: {msg}");
-            _failed++;
-            _results.Add(new TestCaseResult(name, false, false, sw.ElapsedMilliseconds, msg, null));
         }
         catch (Exception ex)
         {
@@ -317,18 +361,6 @@ internal static partial class Program
     {
         if (!condition)
             throw new InvalidOperationException(message);
-    }
-
-    private static void AssertEqual<T>(T actual, T expected, string message)
-    {
-        if (!EqualityComparer<T>.Default.Equals(actual, expected))
-            throw new InvalidOperationException($"{message} (expected '{expected}', got '{actual}').");
-    }
-
-    private static void AssertContains(string actual, string expectedSubstring, string message, StringComparison comparison = StringComparison.Ordinal)
-    {
-        if (actual is null || !actual.Contains(expectedSubstring, comparison))
-            throw new InvalidOperationException($"{message} (missing '{expectedSubstring}' in '{actual}').");
     }
 
     private static string? _cachedRepoRoot;

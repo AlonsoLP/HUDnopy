@@ -118,6 +118,7 @@ public sealed class SecretInputBox : Grid
                 else
                 {
                     _passwordBox.Password = _text;
+                    ClearHiddenTextBox();
                     _textBox.Visibility = Visibility.Collapsed;
                     _passwordBox.Visibility = Visibility.Visible;
                     _toggleButton.Content = "👁";
@@ -151,12 +152,37 @@ public sealed class SecretInputBox : Grid
         {
             if (!string.Equals(_passwordBox.Password, value, System.StringComparison.Ordinal))
                 _passwordBox.Password = value;
-            if (!string.Equals(_textBox.Text, value, System.StringComparison.Ordinal))
-                _textBox.Text = value;
+            if (_isRevealed)
+            {
+                if (!string.Equals(_textBox.Text, value, System.StringComparison.Ordinal))
+                    _textBox.Text = value;
+                string coerced = _textBox.Text ?? "";
+                if (!string.Equals(coerced, _text, System.StringComparison.Ordinal))
+                {
+                    _text = coerced;
+                    if (!string.Equals(_passwordBox.Password, coerced, System.StringComparison.Ordinal))
+                        _passwordBox.Password = coerced;
+                }
+            }
+            else
+            {
+                ClearHiddenTextBox();
+            }
         }
         finally
         {
             _syncing = false;
+        }
+    }
+
+    private void ClearHiddenTextBox()
+    {
+        if (_textBox.Text.Length > 0)
+            _textBox.Text = string.Empty;
+        if (_textBox.IsUndoEnabled)
+        {
+            _textBox.IsUndoEnabled = false;
+            _textBox.IsUndoEnabled = true;
         }
     }
 
@@ -171,6 +197,19 @@ public sealed class SecretInputBox : Grid
             _syncing = true;
             try { _passwordBox.Password = pwd; }
             finally { _syncing = false; }
+        }
+        else if (_constraintMode == InputConstraintMode.HexColor)
+        {
+            string filtered = string.Concat(pwd.Where(static c => char.IsAsciiHexDigit(c) || c == '#'));
+            if (filtered.Length > 7)
+                filtered = filtered[..7];
+            if (!string.Equals(filtered, pwd, System.StringComparison.Ordinal))
+            {
+                pwd = filtered;
+                _syncing = true;
+                try { _passwordBox.Password = pwd; }
+                finally { _syncing = false; }
+            }
         }
         _text = pwd;
     }

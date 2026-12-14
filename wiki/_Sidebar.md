@@ -10,13 +10,13 @@
 - [Spansh, GalNet & Galpedia](Spansh-GalNet-and-Galpedia.md)
 
 ### Voice, Audio, Alerts & Controls
-- [Alerts System (69 Native Alerts)](Alerts-System.md)
+- [Alerts System (79 Native Alerts)](Alerts-System.md)
 - [Audio Mixer & Cockpit Radio](Audio-Mixer-and-Cockpit-Radio.md)
 - [COVAS AI Copilot & Voice Pipeline](COVAS-AI-and-Voice.md)
 - [Keybindings, Macros & Control Deck](Keybindings-and-Control-Deck.md)
 
 ### Web HUD, Integrations & Reference
 - [Web HUD, PWA & Network Security](Web-HUD-and-Security.md)
-- [Frontier cAPI & 10 Opt-In Integrations](Frontier-cAPI-and-Integrations.md)
+- [Frontier cAPI & Opt-In Integrations](Frontier-cAPI-and-Integrations.md)
 - [Diagnostics & Troubleshooting](Diagnostics-and-Troubleshooting.md)
 - [Architecture, Security & Testing](Architecture-and-Testing.md)

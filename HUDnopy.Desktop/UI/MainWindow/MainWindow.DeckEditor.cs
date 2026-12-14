@@ -29,7 +29,11 @@ public partial class MainWindow
     private readonly HashSet<string> _executingDeckButtons = new(StringComparer.OrdinalIgnoreCase);
     private string _lastDesktopDeckLiveSig = "";
     private bool _suppressDeckEditorEvents;
+    private bool _deckExportImportBusy;
+    private string? _lastDeckComboSelectedActionId;
     private double _editorSelectedSizeScale = 1.0;
+    private string? _cachedDeckPreviewHex;
+    private SolidColorBrush? _cachedDeckPreviewBrush;
 
     private static readonly SolidColorBrush DeckFavStarBrush = CreateFrozenDeckBrush(255, 250, 204, 21);
     private static readonly SolidColorBrush DeckConfirmWarnBrush = CreateFrozenDeckBrush(255, 248, 113, 113);
@@ -296,6 +300,10 @@ public partial class MainWindow
                 else
                     button.ClearValue(BorderBrushProperty);
             }
+            else if (ViewControls?.Visibility == Visibility.Visible)
+            {
+                RenderResolvedDesktopDeck();
+            }
         }
     }
 
@@ -410,13 +418,25 @@ public partial class MainWindow
             }
 
             if (match is not null)
+            {
                 sv.CmbDeckBtnAction.SelectedItem = match;
+                _lastDeckComboSelectedActionId = match.Tag is GameBinding mgb ? mgb.ActionId : match.Tag as string;
+            }
             else if (!string.IsNullOrEmpty(selectActionId))
-                sv.CmbDeckBtnAction.SelectedItem = macroItem;
+            {
+                _lastDeckComboSelectedActionId = selectActionId;
+                sv.CmbDeckBtnAction.SelectedItem = wantMacro ? macroItem : null;
+            }
             else if (sv.CmbDeckBtnAction.Items.Count > 1)
+            {
                 sv.CmbDeckBtnAction.SelectedIndex = 1;
+                _lastDeckComboSelectedActionId = sv.CmbDeckBtnAction.SelectedItem is ComboBoxItem { Tag: GameBinding dgb } ? dgb.ActionId : null;
+            }
             else if (sv.CmbDeckBtnAction.Items.Count > 0)
+            {
                 sv.CmbDeckBtnAction.SelectedIndex = 0;
+                _lastDeckComboSelectedActionId = DeckCustomMacroTag;
+            }
         }
         finally
         {
@@ -542,7 +562,6 @@ public partial class MainWindow
         PopulateSelectedTabEditorFields();
         RefreshDeckMoveTargetTabs();
         RefreshDeckEditorButtonsList(selectButtonIndex);
-        RefreshDeckEditorAccordionSummaries();
     }
 
     private void PopulateSelectedTabEditorFields()
@@ -562,7 +581,6 @@ public partial class MainWindow
         {
             _suppressDeckEditorEvents = prevSuppress;
         }
-        RefreshDeckEditorAccordionSummaries();
     }
 
     private void RefreshDeckEditorButtonsList(int selectIndex = -1)
@@ -606,6 +624,7 @@ public partial class MainWindow
 
     private async Task CommitDeckEditorChangesAsync(string statusMessage)
     {
+        lock (ConfigService.StateSyncRoot)
         lock (DeckLayoutService.DeckTabsSyncRoot)
         {
             var tabs = GetEditableDeckTabs();
@@ -631,7 +650,6 @@ public partial class MainWindow
         PopulateSelectedTabEditorFields();
         RefreshDeckMoveTargetTabs();
         RefreshDeckEditorButtonsList(selectIndex: 0);
-        RefreshDeckEditorAccordionSummaries();
     }
 
     internal void LstDeckEditorButtons_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -723,11 +741,16 @@ public partial class MainWindow
         UpdateDeckMacroPanelVisibility();
         if (sv.CmbDeckBtnAction?.SelectedItem is ComboBoxItem { Tag: GameBinding gb })
         {
+            _lastDeckComboSelectedActionId = gb.ActionId;
             var view = Localization.DeckTranslations.Present(gb, _uiLanguage);
             if (sv.TxtDeckBtnLabel is not null) sv.TxtDeckBtnLabel.Text = view.DisplayName;
             if (sv.TxtDeckBtnIcon is not null) sv.TxtDeckBtnIcon.Text = string.IsNullOrWhiteSpace(gb.IconGlyph) ? "⚡" : gb.IconGlyph;
             if (sv.TxtDeckBtnMacroSeq is not null) sv.TxtDeckBtnMacroSeq.Text = "";
             UpdateDeckButtonPreview();
+        }
+        else if (sv.CmbDeckBtnAction?.SelectedItem is ComboBoxItem { Tag: string tag })
+        {
+            _lastDeckComboSelectedActionId = tag;
         }
     }
 
@@ -743,9 +766,14 @@ public partial class MainWindow
         {
             ComboBoxItem { Tag: GameBinding gb } => gb.ActionId,
             ComboBoxItem { Tag: string t } => t,
-            _ => null
+            _ => _lastDeckComboSelectedActionId
         };
-        PopulateDeckActionCombo(searchQuery: q, selectActionId: curActionId);
+        DebounceSearch(() =>
+        {
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted || _settingsView is not { } currentSv)
+                return;
+            PopulateDeckActionCombo(searchQuery: currentSv.TxtDeckActionSearch?.Text ?? q, selectActionId: curActionId);
+        }, 150);
     }
 
     internal void BtnClearDeckActionSearch_Click(object sender, RoutedEventArgs e)
@@ -823,13 +851,24 @@ public partial class MainWindow
         if (!string.IsNullOrWhiteSpace(hex))
         {
             if (!hex.StartsWith('#')) hex = "#" + hex;
+            if (string.Equals(hex, _cachedDeckPreviewHex, StringComparison.OrdinalIgnoreCase) && _cachedDeckPreviewBrush is not null)
+            {
+                sv.DeckButtonPreviewBorder.BorderBrush = _cachedDeckPreviewBrush;
+                return;
+            }
             try
             {
-                sv.DeckButtonPreviewBorder.BorderBrush = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex));
+                var brush = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex));
+                brush.Freeze();
+                _cachedDeckPreviewHex = hex;
+                _cachedDeckPreviewBrush = brush;
+                sv.DeckButtonPreviewBorder.BorderBrush = brush;
                 return;
             }
             catch { }
         }
+        _cachedDeckPreviewHex = null;
+        _cachedDeckPreviewBrush = null;
         sv.DeckButtonPreviewBorder.SetResourceReference(Border.BorderBrushProperty, "HudAccentBrush");
     }
 
@@ -838,6 +877,7 @@ public partial class MainWindow
         {
             var t = Localization.SettingsTranslations.ForLanguage(_uiLanguage);
             int newIndex;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
                 var tabs = GetEditableDeckTabs();
@@ -864,9 +904,12 @@ public partial class MainWindow
             string icon = sv.TxtDeckTabIcon?.Text?.Trim() ?? "";
             string autoCtx = sv.CmbDeckTabAutoContext?.SelectedValue as string ?? "";
             string tabName;
+            int selectedIdx = _settingsView?.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var tab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var tab = selectedIdx >= 0 && selectedIdx < tabs.Count ? tabs[selectedIdx] : null;
                 if (tab is null) return;
                 if (!string.IsNullOrWhiteSpace(name))
                     tab.Name = name;
@@ -891,6 +934,7 @@ public partial class MainWindow
             if (_settingsView is not { } sv) return;
             int idx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
             int target = idx + delta;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
                 var tabs = GetEditableDeckTabs();
@@ -910,10 +954,12 @@ public partial class MainWindow
             string tabName = "";
             bool isVisible = false;
             bool blockedLastVisible = false;
+            int selectedIdx = _settingsView?.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
                 var tabs = GetEditableDeckTabs();
-                var tab = GetSelectedEditorTab();
+                var tab = selectedIdx >= 0 && selectedIdx < tabs.Count ? tabs[selectedIdx] : null;
                 if (tab is null) return;
                 if (tab.IsVisible && tabs.Count(static x => x.IsVisible) <= 1)
                 {
@@ -943,7 +989,9 @@ public partial class MainWindow
             int idx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
             string removed = "";
             bool tooFew = false;
+            bool blockedLastVisible = false;
             bool invalidIdx = false;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
                 var tabs = GetEditableDeckTabs();
@@ -955,6 +1003,10 @@ public partial class MainWindow
                 {
                     tooFew = true;
                 }
+                else if (tabs[idx].IsVisible && tabs.Count(static x => x.IsVisible) <= 1)
+                {
+                    blockedLastVisible = true;
+                }
                 else
                 {
                     removed = tabs[idx].Name;
@@ -965,6 +1017,11 @@ public partial class MainWindow
             if (tooFew)
             {
                 SetStatusBarMessage($"⚠ {t["deckMinOneTabError"]}");
+                return;
+            }
+            if (blockedLastVisible)
+            {
+                SetStatusBarMessage($"⚠ {t["deckLastVisibleTabError"]}");
                 return;
             }
             RefreshDeckEditorTabsList(Math.Max(0, idx - 1));
@@ -1044,12 +1101,19 @@ public partial class MainWindow
                     SetStatusBarMessage($"⚠ {error}");
                 return;
             }
-            if (string.IsNullOrWhiteSpace(btn.ActionId)) return;
+            if (string.IsNullOrWhiteSpace(btn.ActionId))
+            {
+                SetStatusBarMessage($"⚠ {Localization.SettingsTranslations.ForLanguage(_uiLanguage)["deckInvalidMacroError"]}");
+                return;
+            }
             string tabName = "";
             int newBtnIdx = -1;
+            int selectedTabIdx = _settingsView?.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var tab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var tab = selectedTabIdx >= 0 && selectedTabIdx < tabs.Count ? tabs[selectedTabIdx] : null;
                 if (tab is null) return;
                 tab.Buttons ??= new List<CustomDeckButtonItem>();
                 btn.Order = tab.Buttons.Count;
@@ -1078,9 +1142,12 @@ public partial class MainWindow
             }
 
             CustomDeckButtonItem? updated = null;
+            int selectedTabIdx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var tab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var tab = selectedTabIdx >= 0 && selectedTabIdx < tabs.Count ? tabs[selectedTabIdx] : null;
                 if (tab is null || tab.Buttons is null || idx < 0 || idx >= tab.Buttons.Count) return;
 
                 var existing = tab.Buttons[idx];
@@ -1094,7 +1161,7 @@ public partial class MainWindow
             }
             if (updated is null) return;
             RefreshDeckEditorTabsList(selectButtonIndex: idx);
-            await CommitDeckEditorChangesAsync(string.Format(Localization.SettingsTranslations.ForLanguage(_uiLanguage)["deckBtnUpdatedStatus"], updated.Label, $"{updated.SizeScale:0.##}×"));
+            await CommitDeckEditorChangesAsync(string.Format(Localization.SettingsTranslations.ForLanguage(_uiLanguage)["deckBtnUpdatedStatus"], updated.Label, $"{updated.SizeScale.ToString("0.##", CultureInfo.InvariantCulture)}×"));
         });
 
     internal async void BtnDeckBtnUp_Click(object sender, RoutedEventArgs e) =>
@@ -1109,9 +1176,12 @@ public partial class MainWindow
             if (_settingsView is not { } sv) return;
             int idx = sv.LstDeckEditorButtons?.SelectedIndex ?? -1;
             int target = idx + delta;
+            int selectedTabIdx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var tab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var tab = selectedTabIdx >= 0 && selectedTabIdx < tabs.Count ? tabs[selectedTabIdx] : null;
                 if (tab is null || tab.Buttons is null || idx < 0 || target < 0 || target >= tab.Buttons.Count) return;
                 var item = tab.Buttons[idx];
                 tab.Buttons.RemoveAt(idx);
@@ -1129,9 +1199,12 @@ public partial class MainWindow
             bool isFav = false;
             string label = "";
             bool found = false;
+            int selectedTabIdx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var tab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var tab = selectedTabIdx >= 0 && selectedTabIdx < tabs.Count ? tabs[selectedTabIdx] : null;
                 if (tab is null || tab.Buttons is null || idx < 0 || idx >= tab.Buttons.Count) return;
                 tab.Buttons[idx].IsFavorite = !tab.Buttons[idx].IsFavorite;
                 isFav = tab.Buttons[idx].IsFavorite;
@@ -1150,9 +1223,12 @@ public partial class MainWindow
             int idx = sv.LstDeckEditorButtons?.SelectedIndex ?? -1;
             string cloneLabel = "";
             bool duplicated = false;
+            int selectedTabIdx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var tab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var tab = selectedTabIdx >= 0 && selectedTabIdx < tabs.Count ? tabs[selectedTabIdx] : null;
                 if (tab is null || tab.Buttons is null || idx < 0 || idx >= tab.Buttons.Count) return;
 
                 var src = tab.Buttons[idx];
@@ -1197,13 +1273,14 @@ public partial class MainWindow
             string movedLabel = "";
             string targetName = "";
             bool moved = false;
+            int selectedTabIdx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var sourceTab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var sourceTab = selectedTabIdx >= 0 && selectedTabIdx < tabs.Count ? tabs[selectedTabIdx] : null;
                 if (sourceTab is null || sourceTab.Buttons is null || idx >= sourceTab.Buttons.Count)
                     return;
-
-                var tabs = GetEditableDeckTabs();
                 var targetTab = tabs.FirstOrDefault(t => string.Equals(t.Id, targetId, StringComparison.OrdinalIgnoreCase));
                 if (targetTab is null || ReferenceEquals(targetTab, sourceTab))
                     return;
@@ -1230,9 +1307,12 @@ public partial class MainWindow
             int idx = sv.LstDeckEditorButtons?.SelectedIndex ?? -1;
             string label = "";
             bool removed = false;
+            int selectedTabIdx = sv.LstDeckEditorTabs?.SelectedIndex ?? -1;
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
-                var tab = GetSelectedEditorTab();
+                var tabs = GetEditableDeckTabs();
+                var tab = selectedTabIdx >= 0 && selectedTabIdx < tabs.Count ? tabs[selectedTabIdx] : null;
                 if (tab is null || tab.Buttons is null || idx < 0 || idx >= tab.Buttons.Count) return;
                 label = tab.Buttons[idx].Label;
                 tab.Buttons.RemoveAt(idx);
@@ -1246,6 +1326,7 @@ public partial class MainWindow
     internal async void BtnDeckResetDefaults_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Deck Reset Defaults", async () =>
         {
+            lock (ConfigService.StateSyncRoot)
             lock (DeckLayoutService.DeckTabsSyncRoot)
             {
                 _configService.Current.DeckTabs = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
@@ -1262,60 +1343,79 @@ public partial class MainWindow
     internal async void BtnDeckExportJson_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Deck Export JSON", async () =>
         {
-            var t = Localization.SettingsTranslations.ForLanguage(_uiLanguage);
-            var dlg = new Microsoft.Win32.SaveFileDialog
-            {
-                Title = t["deckExportDialogTitle"],
-                Filter = "JSON files (*.json)|*.json",
-                FileName = "hudnopy-deck-profile.json"
-            };
-            if (dlg.ShowDialog(this) != true) return;
-            var snapshot = DeckLayoutService.SnapshotDeckTabs(_configService.Current);
-            if (snapshot.Count == 0)
-                snapshot = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
-            string json = DeckLayoutService.ExportTabsJson(snapshot);
-            string tempPath = dlg.FileName + ".tmp";
+            if (_deckExportImportBusy) return;
+            _deckExportImportBusy = true;
             try
             {
-                await File.WriteAllTextAsync(tempPath, json);
-                File.Move(tempPath, dlg.FileName, overwrite: true);
+                var t = Localization.SettingsTranslations.ForLanguage(_uiLanguage);
+                var dlg = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = t["deckExportDialogTitle"],
+                    Filter = "JSON files (*.json)|*.json",
+                    FileName = "hudnopy-deck-profile.json"
+                };
+                if (dlg.ShowDialog(this) != true) return;
+                var snapshot = DeckLayoutService.SnapshotDeckTabs(_configService.Current);
+                if (snapshot.Count == 0)
+                    snapshot = DeckLayoutService.CreateDefaultTabs(_bindingsService, _uiLanguage);
+                string json = DeckLayoutService.ExportTabsJson(snapshot);
+                string tempPath = $"{dlg.FileName}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    await File.WriteAllTextAsync(tempPath, json);
+                    File.Move(tempPath, dlg.FileName, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                }
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetStatusBarMessage($"✓ {string.Format(t["deckExportedStatus"], Path.GetFileName(dlg.FileName))}");
             }
-            catch
+            finally
             {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-                throw;
+                _deckExportImportBusy = false;
             }
-            SetStatusBarMessage($"✓ {string.Format(t["deckExportedStatus"], Path.GetFileName(dlg.FileName))}");
         });
 
     internal async void BtnDeckImportJson_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Deck Import JSON", async () =>
         {
-            var t = Localization.SettingsTranslations.ForLanguage(_uiLanguage);
-            var dlg = new Microsoft.Win32.OpenFileDialog
+            if (_deckExportImportBusy) return;
+            _deckExportImportBusy = true;
+            try
             {
-                Title = t["deckImportDialogTitle"],
-                Filter = "JSON files (*.json)|*.json"
-            };
-            if (dlg.ShowDialog(this) != true) return;
-            var fileInfo = new FileInfo(dlg.FileName);
-            if (fileInfo.Length > 2 * 1024 * 1024)
-            {
-                SetStatusBarMessage($"⚠ {t["deckImportTooLargeError"]}");
-                return;
+                var t = Localization.SettingsTranslations.ForLanguage(_uiLanguage);
+                var dlg = new Microsoft.Win32.OpenFileDialog
+                {
+                    Title = t["deckImportDialogTitle"],
+                    Filter = "JSON files (*.json)|*.json"
+                };
+                if (dlg.ShowDialog(this) != true) return;
+                var fileInfo = new FileInfo(dlg.FileName);
+                if (fileInfo.Length > 2 * 1024 * 1024)
+                {
+                    SetStatusBarMessage($"⚠ {t["deckImportTooLargeError"]}");
+                    return;
+                }
+                string json = await File.ReadAllTextAsync(dlg.FileName);
+                if (!DeckLayoutService.TryImportTabsJson(json, out var imported, out string error))
+                {
+                    SetStatusBarMessage($"⚠ {error}");
+                    return;
+                }
+                lock (ConfigService.StateSyncRoot)
+                lock (DeckLayoutService.DeckTabsSyncRoot)
+                {
+                    _configService.Current.DeckTabs = imported;
+                }
+                RefreshDeckEditorTabsList(selectIndex: 0);
+                await CommitDeckEditorChangesAsync(string.Format(t["deckImportedStatus"], imported.Count, Path.GetFileName(dlg.FileName)));
             }
-            string json = await File.ReadAllTextAsync(dlg.FileName);
-            if (!DeckLayoutService.TryImportTabsJson(json, out var imported, out string error))
+            finally
             {
-                SetStatusBarMessage($"⚠ {error}");
-                return;
+                _deckExportImportBusy = false;
             }
-            lock (DeckLayoutService.DeckTabsSyncRoot)
-            {
-                _configService.Current.DeckTabs = imported;
-            }
-            RefreshDeckEditorTabsList(selectIndex: 0);
-            await CommitDeckEditorChangesAsync(string.Format(t["deckImportedStatus"], imported.Count, Path.GetFileName(dlg.FileName)));
         });
 }
 

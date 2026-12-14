@@ -29,11 +29,45 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
     private static readonly SolidColorBrush BgBrush = CreateFrozen(System.Windows.Media.Color.FromRgb(8, 11, 16));
     private static readonly Pen GridPen = CreateFrozenPen(System.Windows.Media.Color.FromArgb(40, 255, 255, 255), 0.7);
     private static readonly Pen RingPen = CreateFrozenPen(System.Windows.Media.Color.FromArgb(55, 255, 255, 255), 1.0);
+    private static readonly Typeface LandmarkTypeface = new("Consolas");
+    private static readonly double[] GalacticRingRadiiLy = [15000.0, 30000.0, 45000.0];
+    private const int RampBuckets = 32;
+
+    private static readonly DependencyProperty AccentThemeProperty =
+        DependencyProperty.Register(nameof(AccentTheme), typeof(System.Windows.Media.Brush), typeof(GalaxyHeatmapControl),
+            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+    private static readonly DependencyProperty SecondaryThemeProperty =
+        DependencyProperty.Register(nameof(SecondaryTheme), typeof(System.Windows.Media.Brush), typeof(GalaxyHeatmapControl),
+            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+    private static readonly DependencyProperty TextThemeProperty =
+        DependencyProperty.Register(nameof(TextTheme), typeof(System.Windows.Media.Brush), typeof(GalaxyHeatmapControl),
+            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+    private static readonly DependencyProperty MutedThemeProperty =
+        DependencyProperty.Register(nameof(MutedTheme), typeof(System.Windows.Media.Brush), typeof(GalaxyHeatmapControl),
+            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    private System.Windows.Media.Brush? AccentTheme => (System.Windows.Media.Brush?)GetValue(AccentThemeProperty);
+    private System.Windows.Media.Brush? SecondaryTheme => (System.Windows.Media.Brush?)GetValue(SecondaryThemeProperty);
+    private System.Windows.Media.Brush? TextTheme => (System.Windows.Media.Brush?)GetValue(TextThemeProperty);
+    private System.Windows.Media.Brush? MutedTheme => (System.Windows.Media.Brush?)GetValue(MutedThemeProperty);
 
     private CareerTrophyAndHeatmapSnapshot? _snapshot;
+    private SolidColorBrush[]? _rampBrushes;
+    private System.Windows.Media.Color _rampBaseColor;
+    private System.Windows.Media.Color _rampHotColor;
+
+    public GalaxyHeatmapControl()
+    {
+        SetResourceReference(AccentThemeProperty, "HudAccentBrush");
+        SetResourceReference(SecondaryThemeProperty, "HudSecondaryBrush");
+        SetResourceReference(TextThemeProperty, "HudTextBrush");
+        SetResourceReference(MutedThemeProperty, "HudMutedBrush");
+    }
 
     public void SetHeatmap(CareerTrophyAndHeatmapSnapshot? snapshot)
     {
+        if (ReferenceEquals(_snapshot, snapshot))
+            return;
         _snapshot = snapshot;
         InvalidateVisual();
     }
@@ -80,7 +114,7 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
         var sag = Project(25, 25900);
         double pxPerLyX = w / (MaxX - MinX);
         double pxPerLyZ = h / (MaxZ - MinZ);
-        foreach (double radLy in new[] { 15000.0, 30000.0, 45000.0 })
+        foreach (double radLy in GalacticRingRadiiLy)
         {
             dc.DrawEllipse(null, RingPen, sag, radLy * pxPerLyX, radLy * pxPerLyZ);
         }
@@ -98,23 +132,16 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
             double cellW = Math.Max(3.5, 1000.0 * pxPerLyX);
             double cellH = Math.Max(3.5, 1000.0 * pxPerLyZ);
             double denom = Math.Log(1.0 + maxVisits);
-            var baseCol = accent.Color;
-            var hotCol = secondary.Color;
+            var ramp = EnsureHeatRamp(accent.Color, secondary.Color);
 
             foreach (var cell in snap.HeatmapCells)
             {
-                double t = denom > 0 ? Math.Log(1.0 + cell.Visits) / denom : 1.0;
-                byte alpha = (byte)Math.Clamp((int)(75 + t * 180), 60, 255);
-                var col = System.Windows.Media.Color.FromArgb(
-                    alpha,
-                    (byte)(baseCol.R + (hotCol.R - baseCol.R) * t),
-                    (byte)(baseCol.G + (hotCol.G - baseCol.G) * t),
-                    (byte)(baseCol.B + (hotCol.B - baseCol.B) * t));
-                var brush = new SolidColorBrush(col);
-                brush.Freeze();
-
+                if (cell.Visits <= 0)
+                    continue;
+                double t = denom > 0 ? Math.Clamp(Math.Log(1.0 + cell.Visits) / denom, 0.0, 1.0) : 1.0;
+                int bucket = Math.Clamp((int)Math.Round(t * (RampBuckets - 1)), 0, RampBuckets - 1);
                 var pt = Project(cell.GridX * 1000.0, cell.GridZ * 1000.0);
-                dc.DrawRectangle(brush, null, new Rect(pt.X - cellW * 0.5, pt.Y - cellH * 0.5, cellW, cellH));
+                dc.DrawRectangle(ramp[bucket], null, new Rect(pt.X - cellW * 0.5, pt.Y - cellH * 0.5, cellW, cellH));
             }
         }
 
@@ -127,7 +154,7 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
                 label,
                 CultureInfo.InvariantCulture,
                 System.Windows.FlowDirection.LeftToRight,
-                new Typeface("Consolas"),
+                LandmarkTypeface,
                 10,
                 textBrush,
                 dpi);
@@ -138,6 +165,29 @@ public sealed class GalaxyHeatmapControl : FrameworkElement
         DrawLandmark("Sag A*", 25, 25900, accent);
         DrawLandmark("Colonia", -9530, 19808, textBrush);
         DrawLandmark("Beagle", -1111, 65269, mutedBrush);
+    }
+
+    private SolidColorBrush[] EnsureHeatRamp(System.Windows.Media.Color baseCol, System.Windows.Media.Color hotCol)
+    {
+        if (_rampBrushes is not null && _rampBaseColor == baseCol && _rampHotColor == hotCol)
+            return _rampBrushes;
+
+        var ramp = new SolidColorBrush[RampBuckets];
+        for (int i = 0; i < RampBuckets; i++)
+        {
+            double t = (double)i / (RampBuckets - 1);
+            byte alpha = (byte)Math.Clamp((int)(75 + t * 180), 60, 255);
+            var col = System.Windows.Media.Color.FromArgb(
+                alpha,
+                (byte)(baseCol.R + (hotCol.R - baseCol.R) * t),
+                (byte)(baseCol.G + (hotCol.G - baseCol.G) * t),
+                (byte)(baseCol.B + (hotCol.B - baseCol.B) * t));
+            ramp[i] = CreateFrozen(col);
+        }
+        _rampBaseColor = baseCol;
+        _rampHotColor = hotCol;
+        _rampBrushes = ramp;
+        return ramp;
     }
 
     private SolidColorBrush ResolveBrush(string key, System.Windows.Media.Color fallback) =>

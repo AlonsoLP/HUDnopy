@@ -383,11 +383,14 @@ internal sealed record CarrierDisplay(
 
 internal static class CarrierTranslations
 {
-    public static CarrierDisplay Present(CarrierState? carrier, string language)
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =
+        DictionaryTranslationCatalog.Load("carrier");
+
+    public static CarrierDisplay Present(CarrierState? carrier, string? language)
     {
-        var text = LanguageCatalog.GetSection(language, "carrier");
-        string T(string key) => text.GetProperty(key).GetString() ?? throw new InvalidDataException(key);
-        var culture = CultureInfo.GetCultureInfo(language);
+        var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, language);
+        string T(string key) => text.TryGetValue(key, out var val) ? val : throw new InvalidDataException(key);
+        var culture = LanguageCatalog.GetCulture(language);
         string Value(string? value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
         string Num(double? value, string suffix = "") => value.HasValue ? value.Value.ToString("N2", culture).TrimEnd('0').TrimEnd(culture.NumberFormat.NumberDecimalSeparator.ToCharArray()) + suffix : "—";
         string Int(long? value, string suffix = "") => value.HasValue ? value.Value.ToString("N0", culture) + suffix : "—";
@@ -428,7 +431,7 @@ internal static class CarrierTranslations
         Add("reservePercent", Num(carrier.ReservePercent, " %"));
         Add("tax", Num(carrier.TaxRate, " %"));
         string accessKey = "access." + carrier.DockingAccess.ToLowerInvariant();
-        Add("access", text.TryGetProperty(accessKey, out var access) ? access.GetString() ?? carrier.DockingAccess : Value(carrier.DockingAccess));
+        Add("access", text.TryGetValue(accessKey, out var access) ? access : Value(carrier.DockingAccess));
         Add("notorious", Bool(carrier.AllowNotorious)); Add("decommission", Bool(carrier.PendingDecommission));
         Add("updated", Date(carrier.UpdatedAt));
         return new($"{Value(carrier.Name)} ({Value(carrier.Callsign)})", T("note"), T("field"), T("value"),

@@ -121,8 +121,49 @@ internal static class AlertSpeechTranslations
             "odyssey-combat-alert" => ActivityAlertTranslations.Format(language, "odysseyCombat", "Suit shields down"),
             "external-service-error" => ActivityAlertTranslations.Format(language, "externalServiceError", "Frontier cAPI", "Token expired"),
             "galnet-news" => ActivityAlertTranslations.Format(language, "galnetNews", "Galactic Summit Report"),
+            "exploration-anomaly" => ActivityAlertTranslations.Format(language, "explorationAnomaly", "Colonia AB 1 a", "High Gravity 3.4 G"),
+            "hge-candidate" => ActivityAlertTranslations.Format(language, "hgeCandidate", "Sol", "Imperial Shielding"),
+            "exobio-radius-reentry" => ActivityAlertTranslations.Format(language, "exoReentry", "Stratum Tectonicas", 520),
+            "pip-advisor" => ActivityAlertTranslations.Format(language, "pipAdviceWep"),
+            "target-massacre" => ActivityAlertTranslations.Format(language, "targetMassacre", "CMDR Dread", "Krait MkII"),
+            "target-known-pilot" => ActivityAlertTranslations.Format(language, "targetKnownPilot", "CMDR Nova", "Rival"),
+            "plugin-alert" => ActivityAlertTranslations.Format(language, "pluginAlertBody", "HUDnopy Plugin", "Waypoint reached"),
+            "bgs-watchlist-change" => ActivityAlertTranslations.Format(language, "bgsWatchlistChangeBody", "Pilots' Federation", "Shinrarta Dezhra", "48.5%", "+2.4%", "Boom"),
+            "outfitting-match" => ActivityAlertTranslations.Format(language, "outfittingMatchBody", "Jameson Memorial", 2, "6A Fuel Scoop"),
+            "rebuy-risk" => ActivityAlertTranslations.Format(language, "rebuyRiskWarningBody", "12,500,000 CR", "10,000,000 CR", "1.2x", "2.0"),
             _ => $"{definition.Name}. {definition.Description}"
         };
+    }
+
+    private static bool TryToRoundedDouble(object? arg, out double rounded)
+    {
+        rounded = 0;
+        if (arg is null)
+            return false;
+        try
+        {
+            double raw = Convert.ToDouble(arg, CultureInfo.InvariantCulture);
+            if (!double.IsFinite(raw))
+                return false;
+            rounded = Math.Round(raw);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string SafeFormat(CultureInfo culture, string template, params object[] args)
+    {
+        try
+        {
+            return string.Format(culture, template, args);
+        }
+        catch (FormatException)
+        {
+            return template;
+        }
     }
 
     private static string FormatCoreAlert(
@@ -132,12 +173,12 @@ internal static class AlertSpeechTranslations
     {
         return localization.MessageKey switch
         {
-            "fuelLow" when localization.Arguments.Length >= 3 =>
-                string.Format(culture, text["fuelLow"], Math.Round(Convert.ToDouble(localization.Arguments[2], CultureInfo.InvariantCulture))),
-            "fuelCritical" when localization.Arguments.Length >= 3 =>
-                string.Format(culture, text["fuelCritical"], Math.Round(Convert.ToDouble(localization.Arguments[2], CultureInfo.InvariantCulture))),
-            "hullCritical" when localization.Arguments.Length >= 1 =>
-                string.Format(culture, text["hullCritical"], Math.Round(Convert.ToDouble(localization.Arguments[0], CultureInfo.InvariantCulture))),
+            "fuelLow" when localization.Arguments.Length >= 3 && TryToRoundedDouble(localization.Arguments[2], out double fuelLowPct) =>
+                SafeFormat(culture, text["fuelLow"], fuelLowPct),
+            "fuelCritical" when localization.Arguments.Length >= 3 && TryToRoundedDouble(localization.Arguments[2], out double fuelCritPct) =>
+                SafeFormat(culture, text["fuelCritical"], fuelCritPct),
+            "hullCritical" when localization.Arguments.Length >= 1 && TryToRoundedDouble(localization.Arguments[0], out double hullCritPct) =>
+                SafeFormat(culture, text["hullCritical"], hullCritPct),
             "fuelUnknown" => text["fuelUnknown"],
             "overheating" => text["overheating"],
             "shieldsDown" => text["shieldsDown"],
@@ -145,7 +186,7 @@ internal static class AlertSpeechTranslations
             "danger" => text["danger"],
             "cockpitBreach" => text["cockpitBreach"],
             _ => text.TryGetValue(localization.MessageKey, out string? template)
-                ? string.Format(culture, template, localization.Arguments)
+                ? (localization.Arguments is { Length: > 0 } args ? SafeFormat(culture, template, args) : template)
                 : localization.MessageKey
         };
     }
@@ -366,47 +407,6 @@ internal static class AlertSpeechTranslations
 
             case "underAttackTitle":
                 return text["underAttack"];
-
-            case "odysseyVitalsTitle":
-            case "cargoFullTitle":
-            case "fuelScoopFullTitle":
-            case "silentRunningTitle":
-            case "flightAssistOffTitle":
-            case "heatDamageTitle":
-            case "moduleMalfunctionTitle":
-            case "carrierTritiumLowTitle":
-            case "shieldsRestoredTitle":
-            case "fighterSrvDamageTitle":
-            case "targetShieldsDownTitle":
-            case "highValueBodyTitle":
-            case "dockingPadTitle":
-            case "dockingDeniedTitle":
-            case "routeCompleteTitle":
-            case "jetConeBoostTitle":
-            case "materialFullTitle":
-            case "cgUpdateTitle":
-            case "playerMessageTitle":
-            case "emergencyDropTitle":
-            case "afmuRepairsTitle":
-            case "odysseyTempWarnTitle":
-            case "missionRedirectedTitle":
-            case "hostileSystemTitle":
-            case "rankPromotionTitle":
-            case "firstDiscoveryTitle":
-            case "miningHotspotTitle":
-            case "carrierCountdownTitle":
-            case "transferCompleteTitle":
-            case "synthesisCompleteTitle":
-            case "passengerAlertTitle":
-            case "thargoidContactTitle":
-            case "notorietyIncreaseTitle":
-            case "combatGearReminderTitle":
-            case "supercruiseAssistOffTitle":
-            case "surfaceTouchdownTitle":
-            case "odysseyCombatTitle":
-            case "externalServiceErrorTitle":
-            case "galnetNewsTitle":
-                return ActivityAlertTranslations.Format(culture.Name, localization.MessageKey, localization.Arguments);
 
             default:
                 return ActivityAlertTranslations.Format(culture.Name, localization.MessageKey, localization.Arguments);

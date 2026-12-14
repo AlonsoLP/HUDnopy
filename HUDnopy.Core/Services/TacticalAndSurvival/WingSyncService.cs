@@ -775,6 +775,10 @@ public sealed class WingSyncService : IDisposable
         }
     }
 
+    internal bool TryAcceptVerifiedPeerEnvelopeForTest(ReadOnlySpan<byte> envelopeUtf8, string secretKey, string roomId) =>
+        WingSyncCrypto.TryDecryptEnvelope(secretKey, roomId, envelopeUtf8, out string payloadJson, out string nonceKey, out _) &&
+        TryAcceptVerifiedPeerPayload(nonceKey, payloadJson, isHostMode: true);
+
     private bool TryAcceptVerifiedPeerPayload(string nonceKey, string payloadJson, bool isHostMode)
     {
         WingWirePayload? payload;

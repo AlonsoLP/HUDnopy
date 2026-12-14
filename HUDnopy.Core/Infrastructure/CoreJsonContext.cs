@@ -13,17 +13,11 @@ using System.Text.Json.Serialization;
 namespace HUDnopy.Services;
 
 /// <summary>
-/// Typed high-frequency audio spectrum frame broadcast to Web HUD WebSocket clients.
-/// </summary>
-internal sealed record SpectrumBroadcastDto(string Type, int[] Bands);
-
-/// <summary>
 /// Source-generated JSON serialization context avoiding runtime reflection on hot paths.
 /// </summary>
 [JsonSourceGenerationOptions(
     PropertyNameCaseInsensitive = true,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(SpectrumBroadcastDto))]
 [JsonSerializable(typeof(AlertSoundService.SoundLibrary))]
 [JsonSerializable(typeof(BindsProfileLauncherService.VaultManifestDto))]
 [JsonSerializable(typeof(RouteFeederService.RouteFeederPersistenceDto))]

@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -25,8 +24,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -129,7 +126,7 @@ public partial class MainWindow
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             ViewActivity.TxtGalnetStatus.Text = ops["galnetLoading"];
             var (success, msg) = await _galnetService.RefreshAsync(_uiLanguage);
-            if (seq != Volatile.Read(ref _galnetRefreshSeq))
+            if (seq != Volatile.Read(ref _galnetRefreshSeq) || _isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
             if (success)
                 RefreshGalnetUi();
@@ -313,8 +310,12 @@ public partial class MainWindow
             i.SystemName,
             i.DistanceDisplay,
             i.Details,
-            IsNeutron: false,
-            Completed: i.Completed)).ToList();
+            IsNeutron: i.IsNeutron,
+            Completed: i.Completed,
+            X: i.X,
+            Y: i.Y,
+            Z: i.Z,
+            StarClass: i.StarClass)).ToList();
 
         if (ViewNavigation.ChkSpanshAutoCopy is not null &&
             ViewNavigation.ChkSpanshAutoCopy.IsChecked != snap.AutoCopyEnabled)
@@ -680,6 +681,8 @@ public partial class MainWindow
                 return;
             }
             await _galpedia.LookupStationAsync(query, _uiLanguage);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             RefreshGalpediaUi();
         });
 
@@ -765,6 +768,8 @@ public partial class MainWindow
     internal void BtnRouteMapZoomOut_Click(object sender, RoutedEventArgs e) => ViewNavigation.RouteStarMapControl?.ZoomOut();
     internal void BtnRouteMapReset_Click(object sender, RoutedEventArgs e) => ViewNavigation.RouteStarMapControl?.ResetView();
 
+    private long _boxelUiSeq;
+
     private void UpdateBoxelSurveyUi(ShipState s)
     {
         if (ViewNavigation.BoxelSurveyCard is null)
@@ -777,22 +782,61 @@ public partial class MainWindow
 
         if (!BoxelSurveyService.TryParseProceduralSystem(s.CurrentSystem, out var info) || info is null)
         {
+            Interlocked.Increment(ref _boxelUiSeq);
             ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Collapsed;
             _lastNextBoxelCandidate = null;
             return;
         }
 
-        var fl = FlightTranslations.ForLanguage(_uiLanguage);
-        var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, s);
-        var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
-        _lastNextBoxelCandidate = next;
+        long uiSeq = Interlocked.Increment(ref _boxelUiSeq);
+        string targetSystem = s.CurrentSystem;
+        bool heliumRich = s.CurrentBoxelHeliumRich;
+        string journalFolder = _configService.Current.JournalFolderPath;
+        string lang = _uiLanguage;
+        ObserveBackgroundTask("Update Boxel Survey UI", UpdateBoxelSurveyUiAsync(uiSeq, targetSystem, heliumRich, journalFolder, lang, info, s));
+    }
 
-        ViewNavigation.TxtBoxelSummary.Text = $"{info.BoxelPrefix} · Mass {char.ToUpperInvariant(info.MassCode)} ({info.CubeSizeLy} AL) · #{info.CurrentIndex}";
-        ViewNavigation.TxtBoxelProfile.Text = fl[info.ExpectedProfileKey];
-        ViewNavigation.TxtBoxelHeliumBadge.Text = fl["boxelHeliumRich"];
-        ViewNavigation.TxtBoxelHeliumBadge.Visibility = s.CurrentBoxelHeliumRich ? Visibility.Visible : Visibility.Collapsed;
-        ViewNavigation.GridBoxelCandidates.ItemsSource = candidates;
-        ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Visible;
+    private async Task UpdateBoxelSurveyUiAsync(
+        long uiSeq,
+        string targetSystem,
+        bool heliumRich,
+        string journalFolder,
+        string lang,
+        BoxelInfo info,
+        ShipState snapshot)
+    {
+        (IReadOnlyList<BoxelCandidateItem> Candidates, string? Next) result;
+        try
+        {
+            result = await Task.Run(() =>
+            {
+                var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, info.BoxelPrefix, snapshot);
+                return BoxelSurveyService.BuildCandidates(info, visited, count: 12);
+            }, _windowLifetimeCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        var (candidates, next) = result;
+
+        BeginUiDispatch(() =>
+        {
+            if (uiSeq != Volatile.Read(ref _boxelUiSeq) ||
+                !string.Equals(_fileWatcher.State.CurrentSystem, targetSystem, StringComparison.OrdinalIgnoreCase) ||
+                ViewNavigation.BoxelSurveyCard is null)
+            {
+                return;
+            }
+            var fl = FlightTranslations.ForLanguage(lang);
+            _lastNextBoxelCandidate = next;
+            ViewNavigation.TxtBoxelSummary.Text = $"{info.BoxelPrefix} · Mass {char.ToUpperInvariant(info.MassCode)} ({info.CubeSizeLy} AL) · #{info.CurrentIndex}";
+            ViewNavigation.TxtBoxelProfile.Text = fl[info.ExpectedProfileKey];
+            ViewNavigation.TxtBoxelHeliumBadge.Text = fl["boxelHeliumRich"];
+            ViewNavigation.TxtBoxelHeliumBadge.Visibility = heliumRich ? Visibility.Visible : Visibility.Collapsed;
+            ViewNavigation.GridBoxelCandidates.ItemsSource = candidates;
+            ViewNavigation.BoxelSurveyCard.Visibility = Visibility.Visible;
+        });
     }
 
     internal void BtnCopyNextBoxel_Click(object sender, RoutedEventArgs e)
@@ -802,6 +846,8 @@ public partial class MainWindow
         if (TrySetClipboardText(_lastNextBoxelCandidate))
             SetStatusBarMessage($"📋 {_lastNextBoxelCandidate}");
     }
+
+    private long _boxelCheckSeq;
 
     internal async void BtnCheckBoxelSpansh_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Check Boxel Spansh", async () =>
@@ -813,16 +859,30 @@ public partial class MainWindow
                 SetStatusBarMessage($"⚠ {fl["spanshServicesEmpty"]}");
                 return;
             }
-            if (!BoxelSurveyService.TryParseProceduralSystem(s.CurrentSystem, out var info) || info is null)
+            string startSys = s.CurrentSystem;
+            if (!BoxelSurveyService.TryParseProceduralSystem(startSys, out var info) || info is null)
                 return;
 
+            long seq = Interlocked.Increment(ref _boxelCheckSeq);
             ViewNavigation.BtnCheckBoxelSpansh.IsEnabled = false;
             try
             {
-                var visited = BoxelSurveyService.CollectVisitedSystemsInBoxel(_configService.Current.JournalFolderPath, info.BoxelPrefix, s);
-                var (pre, _) = BoxelSurveyService.BuildCandidates(info, visited, count: 12);
-                var unvisited = pre.Where(static c => !c.IsCurrent && !c.VisitedLocally).Select(static c => c.SystemName).Take(5).ToArray();
+                string journalFolder = _configService.Current.JournalFolderPath;
+                var (visited, unvisited) = await Task.Run(() =>
+                {
+                    var vis = BoxelSurveyService.CollectVisitedSystemsInBoxel(journalFolder, info.BoxelPrefix, s);
+                    var (pre, _) = BoxelSurveyService.BuildCandidates(info, vis, count: 12);
+                    var unvis = pre.Where(static c => !c.IsCurrent && !c.VisitedLocally).Select(static c => c.SystemName).Take(5).ToArray();
+                    return (vis, unvis);
+                }, _windowLifetimeCts.Token);
                 var extKnown = await BoxelSurveyService.CheckKnownSystemsSpanshAsync(unvisited, _spanshSystemDataService, _windowLifetimeCts.Token);
+                if (seq != Volatile.Read(ref _boxelCheckSeq) ||
+                    _isExplicitExit ||
+                    Dispatcher.HasShutdownStarted ||
+                    !string.Equals(_fileWatcher.State.CurrentSystem, startSys, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
                 var (candidates, next) = BoxelSurveyService.BuildCandidates(info, visited, count: 12, extKnown);
                 _lastNextBoxelCandidate = next;
                 ViewNavigation.GridBoxelCandidates.ItemsSource = candidates;
@@ -835,7 +895,8 @@ public partial class MainWindow
             }
             finally
             {
-                ViewNavigation.BtnCheckBoxelSpansh.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewNavigation.BtnCheckBoxelSpansh is not null)
+                    ViewNavigation.BtnCheckBoxelSpansh.IsEnabled = true;
             }
         });
 

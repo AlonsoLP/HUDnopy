@@ -18,7 +18,7 @@ export function confirmTwoTapReset(key, promptText) {
     return true;
   }
   state.webResetConfirmPending.set(key, now + 2500);
-  showToast(`⚠ ${promptText || (state.deckTranslations?.tapAgainConfirm || 'Tap again to confirm')}`);
+  showToast(`⚠ ${promptText || (state.deckTranslations?.confirmTapAgain || 'Tap again to confirm')}`);
   return false;
 }
 
@@ -99,7 +99,9 @@ export async function archiveWebSessionLedger() {
       if (data.message) showToast(`⚠ ${data.message}`);
       return;
     }
-    showToast(data?.archived ? '💾 Session archived' : '🔄 Session reset');
+    showToast(data?.archived
+      ? (state.dashboardTranslations?.ledgerArchivedOk || '💾 Session archived')
+      : (state.dashboardTranslations?.ledgerResetOk || '🔄 Session reset'));
   } catch (err) {
     showToast(`⚠ ${String(err)}`);
   }
@@ -179,6 +181,7 @@ export async function findWebRepairStation() {
   try {
     const data = await postWebJson('/api/emergency/find-repair', {});
     if (data?.ok) {
+      if (state.lastPayload && data.canopy) state.lastPayload.canopyBreach = data.canopy;
       renderWebSurvivalAndGcz({
         emergencyRescue: state.lastPayload?.emergencyRescue,
         canopyBreach: data.canopy,
@@ -214,6 +217,7 @@ export async function sendWebGczOutcome(outcome) {
   try {
     const data = await postWebJson('/api/gcz/outcome', { outcome });
     if (data?.ok) {
+      if (state.lastPayload && data.gcz) state.lastPayload.groundCz = data.gcz;
       renderWebSurvivalAndGcz({ groundCz: data.gcz });
     }
   } catch (err) {

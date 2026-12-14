@@ -73,7 +73,12 @@ public sealed record RouteFeederItem(
     double DistanceLy,
     string Details,
     bool Completed,
-    string TargetBodies = "")
+    string TargetBodies = "",
+    bool IsNeutron = false,
+    double? X = null,
+    double? Y = null,
+    double? Z = null,
+    string? StarClass = null)
 {
     public string StatusDisplay => Completed ? "✓" : "○";
     public string DistanceDisplay => DistanceLy > 0

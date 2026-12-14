@@ -76,10 +76,21 @@ public sealed class WpfScreenshotImageConverter : IScreenshotImageConverter
 
             encoder.Frames.Add(BitmapFrame.Create(decodedFrame, thumbnail: null, metadata: meta, colorContexts: null));
 
-            using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            encoder.Save(outStream);
-            outStream.Flush(flushToDisk: true);
-            return true;
+            string tempPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var outStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    encoder.Save(outStream);
+                    outStream.Flush(flushToDisk: true);
+                }
+                File.Move(tempPath, targetPath, overwrite: true);
+                return true;
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
         }
         catch (Exception ex)
         {

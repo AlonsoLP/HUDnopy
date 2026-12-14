@@ -48,10 +48,17 @@ public sealed class WpfThemeApplier : IHudThemeApplier
         rgb = default;
         if (string.IsNullOrWhiteSpace(hex))
             return false;
-        if (System.Windows.Media.ColorConverter.ConvertFromString(hex.Trim()) is not System.Windows.Media.Color parsed)
+        try
+        {
+            if (System.Windows.Media.ColorConverter.ConvertFromString(hex.Trim()) is not System.Windows.Media.Color parsed)
+                return false;
+            rgb = System.Windows.Media.Color.FromRgb(parsed.R, parsed.G, parsed.B);
+            return true;
+        }
+        catch (FormatException)
+        {
             return false;
-        rgb = System.Windows.Media.Color.FromRgb(parsed.R, parsed.G, parsed.B);
-        return true;
+        }
     }
 
     private static void ApplyPaletteCore(HudColorPalette palette)

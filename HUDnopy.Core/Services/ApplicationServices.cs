@@ -18,9 +18,7 @@ namespace HUDnopy.Services;
 /// </summary>
 public sealed class ApplicationServices : IDisposable
 {
-    private static int _activeWebServerCount;
     private int _disposed;
-    private bool _ownsActiveWebServerSlot;
     private readonly Action<bool>? _onSpeakingStateChanged;
     private readonly Action? _onGalnetArticlesUpdated;
     private readonly Action<string, string>? _onPluginAlertRaised;
@@ -97,7 +95,8 @@ public sealed class ApplicationServices : IDisposable
         ConfigService? customConfiguration = null,
         IHudThemeApplier? themeApplier = null,
         IScreenCaptureProvider? screenCaptureProvider = null,
-        IScreenshotImageConverter? screenshotConverter = null)
+        IScreenshotImageConverter? screenshotConverter = null,
+        bool autoStartBackgroundServices = true)
     {
         try
         {
@@ -165,13 +164,13 @@ public sealed class ApplicationServices : IDisposable
             RouteFeeder.VoiceAnnouncementRequested += _onRouteFeederVoice;
             CommunitySync = new CommunitySyncService(Configuration, ShipState, GameEvents);
             FrontierCapi = new FrontierCapiService(Configuration, ShipState, GameEvents);
-            GalaxyStatus = new GalaxyStatusService();
+            GalaxyStatus = new GalaxyStatusService(autoStart: autoStartBackgroundServices);
             Galnet = new GalnetService();
             _onGalnetArticlesUpdated = () => Alerts?.NotifyGalnetArticles(Galnet.Articles);
             Galnet.ArticlesUpdated += _onGalnetArticlesUpdated;
             Galpedia = new GalpediaService(isEnabled: () => Configuration.Current.EnableGalpedia);
             SpanshFactionsDump = new SpanshFactionsDumpService(Configuration);
-            EliteBgsWatchlist = new EliteBgsWatchlistService(Configuration, ShipState, SpanshFactionsDump, GalaxyStatus);
+            EliteBgsWatchlist = new EliteBgsWatchlistService(Configuration, ShipState, SpanshFactionsDump, GalaxyStatus, autoStart: autoStartBackgroundServices);
             _onBgsWatchChange = change => Alerts?.NotifyBgsWatchlistChange(change);
             EliteBgsWatchlist.ChangeDetected += _onBgsWatchChange;
             ArdentMarket = new ArdentMarketService(Configuration, ShipState);
@@ -286,12 +285,11 @@ public sealed class ApplicationServices : IDisposable
                 GalnetPlayer = GalnetPlayer,
                 CockpitSoundboard = CockpitSoundboard
             };
-            Interlocked.Increment(ref _activeWebServerCount);
-            _ownsActiveWebServerSlot = true;
             AiCopilot.WebHudStatusProvider = () => WebServer.IsRunning
                 ? $"Web HUD active on port {WebServer.CurrentPort}. URLs: {string.Join(", ", WebServer.GetAccessUrls())}."
                 : $"Web HUD is stopped ({WebServer.StatusMessage}).";
-            ShipState.Start();
+            if (autoStartBackgroundServices)
+                ShipState.Start();
         }
         catch
         {
@@ -343,12 +341,7 @@ public sealed class ApplicationServices : IDisposable
 
         // Strict reverse-dependency shutdown order: external surface -> consumers -> integrations -> telemetry -> audio/input
         SafeDispose(WebServer);
-        if (_ownsActiveWebServerSlot)
-        {
-            _ownsActiveWebServerSlot = false;
-            if (Interlocked.Decrement(ref _activeWebServerCount) <= 0)
-                WebHttpsCertificate.DisposeCachedCertificate();
-        }
+        WebHttpsCertificate.DisposeCachedCertificateIfIdle();
         SafeDispose(MobilePush);
         SafeDispose(RavenColonial);
         SafeDispose(AiCopilot);

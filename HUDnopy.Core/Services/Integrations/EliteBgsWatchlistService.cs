@@ -56,7 +56,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
     private readonly GalaxyStatusService? _galaxyStatus;
     private readonly string _historyFilePath;
     private readonly HttpClient _httpClient;
-    private readonly PeriodicTimer _timer;
+    private readonly PeriodicTimer? _timer;
     private readonly CancellationTokenSource _loopCts = new();
     private readonly CancellationToken _lifetimeToken;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -90,17 +90,15 @@ public sealed class EliteBgsWatchlistService : IDisposable
         EliteFileWatcherService fileWatcher,
         SpanshFactionsDumpService? spanshFactionsDump = null,
         GalaxyStatusService? galaxyStatus = null,
-        string? historyFilePath = null)
+        string? historyFilePath = null,
+        bool autoStart = true)
     {
         _configService = configService;
         _fileWatcher = fileWatcher;
         _spanshFactionsDump = spanshFactionsDump;
         _galaxyStatus = galaxyStatus;
         _historyFilePath = string.IsNullOrWhiteSpace(historyFilePath)
-            ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "HUDnopy",
-                "bgs-watchlist-history.json")
+            ? HttpClientHeaderDefaults.GetRoamingDataPath("bgs-watchlist-history.json")
             : historyFilePath;
 
         LoadBaselinesFromDisk();
@@ -112,8 +110,11 @@ public sealed class EliteBgsWatchlistService : IDisposable
 
         _lifetimeToken = _loopCts.Token;
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: false);
-        _timer = new PeriodicTimer(RefreshInterval);
-        _ = Task.Run(RunRefreshLoopAsync);
+        if (autoStart)
+        {
+            _timer = new PeriodicTimer(RefreshInterval);
+            _ = Task.Run(RunRefreshLoopAsync);
+        }
     }
 
     private void OnGalaxyStatusUpdated(GalaxyStatusSnapshot snapshot)
@@ -167,7 +168,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
                 }
             }
 
-            while (await _timer.WaitForNextTickAsync(_lifetimeToken).ConfigureAwait(false))
+            while (_timer is not null && await _timer.WaitForNextTickAsync(_lifetimeToken).ConfigureAwait(false))
             {
                 try
                 {
@@ -823,7 +824,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
         if (_galaxyStatus is not null)
             _galaxyStatus.StatusUpdated -= OnGalaxyStatusUpdated;
         try { _loopCts.Cancel(); } catch (ObjectDisposedException) { }
-        try { _timer.Dispose(); } catch { }
+        try { _timer?.Dispose(); } catch { }
         try { _loopCts.Dispose(); } catch { }
         _httpClient.Dispose();
     }

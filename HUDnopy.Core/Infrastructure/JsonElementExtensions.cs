@@ -95,12 +95,39 @@ internal static class HttpClientHeaderDefaults
 
     public static ProductInfoHeaderValue UserAgent => new(ProductName, ProductVersion);
 
+    private static readonly string DefaultLocalDataDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        ProductName);
+
+    private static readonly string DefaultRoamingDataDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        ProductName);
+
+    /// <summary>
+    /// Optional test-only override redirecting <see cref="LocalDataDirectory"/> to an isolated temp directory.
+    /// </summary>
+    internal static string? LocalDataDirectoryOverride { get; set; }
+
+    /// <summary>
+    /// Optional test-only override redirecting <see cref="RoamingDataDirectory"/> to an isolated temp directory.
+    /// </summary>
+    internal static string? RoamingDataDirectoryOverride { get; set; }
+
     /// <summary>
     /// Root per-user local data directory (<c>%LocalAppData%\HUDnopy</c>).
     /// </summary>
-    public static string LocalDataDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        ProductName);
+    public static string LocalDataDirectory =>
+        !string.IsNullOrWhiteSpace(LocalDataDirectoryOverride)
+            ? LocalDataDirectoryOverride
+            : DefaultLocalDataDirectory;
+
+    /// <summary>
+    /// Root per-user roaming data directory (<c>%AppData%\HUDnopy</c>).
+    /// </summary>
+    public static string RoamingDataDirectory =>
+        !string.IsNullOrWhiteSpace(RoamingDataDirectoryOverride)
+            ? RoamingDataDirectoryOverride
+            : DefaultRoamingDataDirectory;
 
     /// <summary>
     /// Builds a path under <see cref="LocalDataDirectory"/>.
@@ -111,6 +138,19 @@ internal static class HttpClientHeaderDefaults
             return LocalDataDirectory;
         string[] all = new string[segments.Length + 1];
         all[0] = LocalDataDirectory;
+        Array.Copy(segments, 0, all, 1, segments.Length);
+        return Path.Combine(all);
+    }
+
+    /// <summary>
+    /// Builds a path under <see cref="RoamingDataDirectory"/>.
+    /// </summary>
+    public static string GetRoamingDataPath(params string[] segments)
+    {
+        if (segments is null || segments.Length == 0)
+            return RoamingDataDirectory;
+        string[] all = new string[segments.Length + 1];
+        all[0] = RoamingDataDirectory;
         Array.Copy(segments, 0, all, 1, segments.Length);
         return Path.Combine(all);
     }

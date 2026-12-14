@@ -124,10 +124,7 @@ public sealed partial class DeclarativePluginService : IDisposable
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _pluginsDir = string.IsNullOrWhiteSpace(pluginsDir)
-            ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "HUDnopy",
-                "Plugins")
+            ? HttpClientHeaderDefaults.GetRoamingDataPath("Plugins")
             : pluginsDir;
         HttpMessageHandler? ssrfHandler = HttpClientHeaderDefaults.TestHttpHandlerFactory is null
             ? CreateSsrfSafeWebhookHandler()

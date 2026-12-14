@@ -19,11 +19,13 @@ HUDnopy converts your real *Elite Dangerous* control bindings into a live, synch
 ## Touch-First Control Deck Editor (**Settings → Deck**)
 
 Configured via **4 exclusive persisted accordions** (all controls `MinHeight >= 38` px):
-1. **Deck Tabs (`ExpDeckTabs`):** Create, rename, reorder, or remove custom tabs (preserving at least 1 tab), and pick an **Auto-Context** rule (matching `DeckLayoutService.ResolveAutoContextTabId` — **4 Auto-Contexts + Manual**):
-   - **`combat`** — *Combat* (`UnderAttack` / `IsInDanger` / `HardpointsDeployed`)
-   - **`srv`** — *SRV* (`InSRV`)
+1. **Deck Tabs (`ExpDeckTabs`):** Create, rename, reorder, or remove custom tabs (preserving at least 1 tab), and pick an **Auto-Context** rule (`DeckLayoutService.ResolveAutoContextTabId` evaluates in strict priority order: `onfoot → srv → landing → mining → combat → exploration` across **6 Auto-Contexts + Manual**):
    - **`onfoot`** — *On-Foot (Odyssey)* (`OnFoot`)
-   - **`landing`** — *Docking & Landing* (`LandingGearDown` / `Docked` / `Landed`)
+   - **`srv`** — *SRV* (`InSRV`)
+   - **`landing`** — *Docking & Landing* (`LandingGearDown || Docked || Landed`)
+   - **`mining`** — *Mining* (`HardpointsDeployed && AnalysisMode && !IsInDanger`)
+   - **`combat`** — *Combat* (`HardpointsDeployed || IsInDanger`)
+   - **`exploration`** — *Exploration* (`Supercruise && AnalysisMode`)
    - **`""` (Empty)** — *Manual switching only*
    - Toggling **Auto-Context** in Desktop or Web HUD switches active Deck tabs dynamically as ship state transitions.
 2. **Buttons in Selected Tab (`ExpDeckButtons`):** Lists buttons with live `(N)` count, reorder controls, 1-tap **Duplicate**, **Move to Tab**, and **Edit Button** jump.
@@ -34,33 +36,37 @@ Configured via **4 exclusive persisted accordions** (all controls `MinHeight >= 
      - **Custom Multi-Step Macro:** Reveals the conditional sequence text box cleanly only when selected
    - **Styling & Safety:** Custom icon glyph, normalized `#RRGGBB` accent color swatch, **`Size Scale` stepper (`0.5×` – `4.0×`)**, **`★ Favorite`** toggle (populates the virtual **`★ Favorites`** tab across Desktop and Web), and **Double-Tap Safety Confirmation** (2nd tap required within `3 s`; highlighted amber/red).
    - Desktop taps play optional **Control Deck Click SFX**, and Web HUD taps trigger differentiated **haptic vibration feedback** (`tap` / `confirm` / `warn`).
-4. **JSON Backup & Import (`ExpDeckBackup`):** Atomic `.tmp` JSON Export and strictly validated JSON Import (max **`2 MB`**, max **`32` tabs**, max **`128` buttons per tab**, reserving `__favorites__` ID, sanitizing `AccentHex`, requiring valid `ActionId`).
+4. **JSON Backup & Import (`ExpDeckBackup`):** Atomic `.tmp` JSON Export and strictly validated JSON Import (`512 KB` effective `DeckLayoutService.TryImportTabsJson` cap, max **`32` tabs**, max **`128` buttons per tab**, reserving `__favorites__` ID, sanitizing `AccentHex`, requiring valid `ActionId`).
 
 ---
 
 ## Macros, Built-In Presets & Dangerous Binding Guard
 
-- **Multi-Step Sequence Syntax:** Chain actions, custom macro IDs, and pauses with `Seq:` or commas:
-  - Example: `Seq:SetSpeedZero,DeployHeatSink,DELAY:350,UseShieldCell`
-- **Hardened Execution Guards:**
-  - `SemaphoreSlim` serializes concurrent `ExecuteActionAsync` triggers cleanly.
-  - Capped at **32 steps**, cumulative **`15,000 ms` delay limit** (`MaxTotalDelayMs`), zero-step rejection, and mutual-recursion protection failing closed at `depth >= 3`.
+- **Multi-Step Sequence Syntax:** Chain `.binds` actions, `Action*N` repeat counts (expanding repeated inputs automatically), custom macro IDs, and pauses (`DELAY:20..5000` ms) with `Seq:` or commas:
+  - Example: `Seq:SetSpeedZero,DeployHeatSink,DELAY:350,UseShieldCell,IncreaseSystemsPower*2`
+- **Hardened Execution Guards & Visual Timed Macro Builder:**
+  - `SemaphoreSlim` serializes concurrent `ExecuteActionAsync` triggers cleanly and exposes live cancellation (`CancelActiveMacro()`, `POST /api/macro/cancel`).
+  - `ValidateAndNormalizeMacroSteps()` caps macros at **32 steps**, enforces a cumulative **`25,000 ms` delay limit** (`MaxTotalDelayMs`), rejects empty steps and nested `Macro:` / `Seq:` recursion inside `Seq:` chains, and fails closed at `depth >= 3`. Both Desktop Settings and Web HUD (`#webTimedMacrosCard`, `/api/voice-macros`) include a **Visual Timed Macro Builder**.
 
-### 4 Built-In Control Deck Macros (`InputSimulatorService.ExecuteMacroAsync`)
+### 7 Built-In Control Deck Macros (`InputSimulatorService.ExecuteMacroAsync`)
 | Macro ID | Executed Sequence |
 | --- | --- |
-| `Macro:CombatPosture` | `ResetPowerDistribution, IncreaseSystemsPower, IncreaseSystemsPower, IncreaseWeaponsPower, IncreaseWeaponsPower, DeployHardpointToggle` |
-| `Macro:EscapePosture` | `ResetPowerDistribution, IncreaseSystemsPower, IncreaseSystemsPower, IncreaseEnginesPower, IncreaseEnginesPower, UseBoostJuice` |
-| `Macro:ExplorationPosture` | `ResetPowerDistribution, IncreaseEnginesPower, IncreaseEnginesPower, PlayerHUDModeToggle` |
+| `Macro:CombatPosture` | `ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseWeaponsPower*2, DeployHardpointToggle` |
+| `Macro:EscapePosture` | `ResetPowerDistribution, IncreaseSystemsPower*2, IncreaseEnginesPower*2, UseBoostJuice` |
+| `Macro:ExplorationPosture` | `ResetPowerDistribution, IncreaseEnginesPower*2, PlayerHUDModeToggle` |
 | `Macro:SilentEscape` | `ToggleButtonUpInput, DeployHeatSink, UseBoostJuice` |
+| `Macro:TakeoffSequence` | `LandingGearToggle, DELAY:2000, ResetPowerDistribution, IncreaseEnginesPower*4, UseBoostJuice` |
+| `Macro:LandingPrep` | `SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle` |
+| `Macro:ExplorationFss` | `SetSpeedZero, DELAY:200, PlayerHUDModeToggle, DELAY:150, ExplorationFSSEnter` |
 
-### 4 Default Zero-LLM Voice Macros (`VoiceMacroDefinition.CreateDefaults`)
+### 5 Default Zero-LLM Voice Macros (`VoiceMacroDefinition.CreateDefaults`)
 | Trigger Phrases (ES / EN) | Action Executed |
 | --- | --- |
-| *"modo combate"* / *"combat mode"* | `Macro:CombatPosture` |
-| *"evasión máxima"* / *"escape mode"* | `Macro:EscapePosture` |
-| *"escape silencioso"* / *"silent escape"* | `Macro:SilentEscape` |
-| *"preparar aterrizaje"* / *"landing prep"* | `SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle` |
+| *"modo combate"* / *"postura de combate"* / *"combat mode"* / *"combat posture"* | `Macro:CombatPosture` |
+| *"evasión máxima"* / *"modo escape"* / *"escape mode"* / *"evasive maneuvers"* | `Macro:EscapePosture` |
+| *"escape silencioso"* / *"modo sigilo"* / *"silent escape"* / *"silent running"* | `Macro:SilentEscape` |
+| *"preparar aterrizaje"* / *"landing prep"* / *"tren de aterrizaje"* | `SetSpeedZero, DELAY:150, LandingGearToggle, DELAY:150, ShipSpotLightToggle` |
+| *"secuencia de despegue"* / *"despegue rapido"* / *"takeoff sequence"* / *"launch sequence"* | `Macro:TakeoffSequence` |
 
 ### 5 `DangerousHandsFreeBindings` (Blocked Recursively When Triggered Hands-Free)
 1. `EjectAllCargo`
@@ -70,3 +76,22 @@ Configured via **4 exclusive persisted accordions** (all controls `MinHeight >= 
 5. `Macro:SilentEscape`
 
 *(Additionally, destructive/sensitive AI actions `WISHLIST_CLEAR` and `DISCORD_SCREENSHOT` are blocked during unattended Hands-Free voice execution.)*
+
+---
+
+## `.binds` Vault, Hardware API, LED UDP Bridge & OpenTrack
+
+### `.binds` Vault & Game Launcher (`BindsProfileLauncherService`)
+- **Automated Patch Backups (`BindsVault/`):** Watches `BindingsFolderPath` for edits, creates deduplicated SHA-256 `.binds` snapshots up to a rolling history cap, and lets you save named hardware presets (**HOTAS / Xbox / VR**, always creating a pre-switch safety backup cleanly while enforcing vault containment validation).
+- **Integrated Launcher:** Supports Steam (`steam://rungameid/359320`), Epic Games URI, standard `EDLaunch.exe`, or validated local `.exe` executables (blocking forward-slash/UNC remote executables) via Desktop **Settings → Paths (`ExpPathsBindsLauncher`)** and `/api/binds/vault`, `/api/binds/backup`.
+
+### Stream Deck / Loupedeck Hardware API & LED UDP Bridge (`HardwareTelemetrySnapshotBuilder` & `HardwareTelemetryBridgeService`)
+- **HTTP/WS Hardware Endpoints (Opt-In):** Exposes compact `< 1 KB` JSON state (`GET /api/hardware/state`), real-time push stream (`WS /ws/hardware`), and dynamically updated **`144×144` SVG LCD icons** (`GET /api/hardware/icon/{key}.svg`) across all **9 icon keys**:
+  - `pips`, `fuel`, `hull`, `gear`, `hardpoints`, `shields`, `heat`, `pad`, and `led`.
+- **Semantic RGB LED Patterns (`ResolveLedState`, 6 states):**
+  - `alert_critical` (`#FF1A1A`, `blink_fast`) → `shields_down` (`#FF0055`, `pulse`) → `landing` (`#FFB300`, `solid`) → `supercruise` (`#2299FF`, `sweep`) → `hardpoints` (`#FF5500`, `solid`) → `normal` (theme accent, `solid`).
+- **UDP LED Bridge:** Streams JSON telemetry packets (`IsAllowedLocalOrLanHost`) strictly to loopback or RFC1918 private LAN UDP targets (supporting IPv4/IPv6 `::1` mapping without COM/`System.IO.Ports`).
+
+### OpenTrack 6-DoF Head Tracking (`HeadTrackingService`)
+- Listens on configurable loopback UDP (`127.0.0.1:4242` default) for 48-byte IEEE 754 **OpenTrack 6-DoF** packets with configurable yaw/pitch thresholds (`HeadTrackingYawThresholdDeg` `8–70°`, default `22°`; `HeadTrackingPitchThresholdDeg` `8–60°`, default `18°`), `4°` exit hysteresis, and an active `SignalTimeout` timer.
+- Automatically dims the desktop Mini-Overlay cleanly (`ApplyHeadTrackingDim`) and collapses secondary lines when looking away toward cockpit side panels, with `GuiFocus != 0` fallback (`OverlayDimOnGuiFocus`).

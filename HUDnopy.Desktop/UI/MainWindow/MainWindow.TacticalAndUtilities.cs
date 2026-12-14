@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,8 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.UI.Controls;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -53,13 +50,26 @@ public partial class MainWindow
                 SetStatusBarMessage("🦭 Hull Seals report copied to clipboard.");
         });
 
-    internal void BtnFindRepairStation_Click(object sender, RoutedEventArgs e) =>
+    private int _repairDockInFlight;
+
+    internal void BtnFindRepairStation_Click(object sender, RoutedEventArgs e)
+    {
+        if (Interlocked.CompareExchange(ref _repairDockInFlight, 1, 0) != 0)
+            return;
         ObserveBackgroundTask("Find Repair Dock", RefreshRepairDockAsync());
+    }
 
     private async Task RefreshRepairDockAsync()
     {
-        await _canopyBreach.RefreshNearestRepairStationAsync().ConfigureAwait(false);
-        BeginUiDispatch(() => UpdateEmergencyRescueAndCanopyUi(_fileWatcher.State, _canopyBreach.Current));
+        try
+        {
+            await _canopyBreach.RefreshNearestRepairStationAsync(_windowLifetimeCts.Token).ConfigureAwait(false);
+            BeginUiDispatch(() => UpdateEmergencyRescueAndCanopyUi(_fileWatcher.State, _canopyBreach.Current));
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _repairDockInFlight, 0);
+        }
     }
 
     internal void BtnCopyRepairStation_Click(object sender, RoutedEventArgs e) =>
@@ -273,7 +283,8 @@ public partial class MainWindow
 
         if (ViewNavigation.GridCarrierUpkeepServices is not null)
         {
-            ViewNavigation.GridCarrierUpkeepServices.ItemsSource = upkeep.Services;
+            if (!ReferenceEquals(ViewNavigation.GridCarrierUpkeepServices.ItemsSource, upkeep.Services))
+                ViewNavigation.GridCarrierUpkeepServices.ItemsSource = upkeep.Services;
             ViewNavigation.GridCarrierUpkeepServices.Visibility = upkeep.Services.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -282,7 +293,8 @@ public partial class MainWindow
 
         if (ViewNavigation.GridCarrierMarketOrders is not null)
         {
-            ViewNavigation.GridCarrierMarketOrders.ItemsSource = market.Orders;
+            if (!ReferenceEquals(ViewNavigation.GridCarrierMarketOrders.ItemsSource, market.Orders))
+                ViewNavigation.GridCarrierMarketOrders.ItemsSource = market.Orders;
             ViewNavigation.GridCarrierMarketOrders.Visibility = market.Orders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
@@ -294,11 +306,14 @@ public partial class MainWindow
             try
             {
                 var (ok, msg) = await _carrierAnalytics.RefreshArbitrageAsync(_windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
             }
             finally
             {
-                if (ViewNavigation.BtnRefreshCarrierArbitrage is { } btnPost) btnPost.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewNavigation.BtnRefreshCarrierArbitrage is { } btnPost)
+                    btnPost.IsEnabled = true;
             }
         });
 
@@ -323,7 +338,8 @@ public partial class MainWindow
 
         if (GridAxKills is not null)
         {
-            GridAxKills.ItemsSource = ax.Breakdown;
+            if (!ReferenceEquals(GridAxKills.ItemsSource, ax.Breakdown))
+                GridAxKills.ItemsSource = ax.Breakdown;
             GridAxKills.Visibility = ax.Breakdown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
@@ -356,30 +372,23 @@ public partial class MainWindow
 
         if (ViewInventory.GridRareGoods is not null)
         {
-            ViewInventory.GridRareGoods.ItemsSource = rg.Lots;
+            if (!ReferenceEquals(ViewInventory.GridRareGoods.ItemsSource, rg.Lots))
+                ViewInventory.GridRareGoods.ItemsSource = rg.Lots;
             ViewInventory.GridRareGoods.Visibility = rg.Lots.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
-    private void BtnAxClearCaustic_Click(object sender, RoutedEventArgs e)
-    {
+    private void BtnAxClearCaustic_Click(object sender, RoutedEventArgs e) =>
         _antiXenoTactical.ClearCaustic();
-        ApplyAntiXenoToUi();
-    }
 
-    private void BtnAxReset_Click(object sender, RoutedEventArgs e)
-    {
+    private void BtnAxReset_Click(object sender, RoutedEventArgs e) =>
         _antiXenoTactical.ResetSession();
-        ApplyAntiXenoToUi();
-    }
 
-    internal void BtnClearRareGoods_Click(object sender, RoutedEventArgs e)
-    {
+    internal void BtnClearRareGoods_Click(object sender, RoutedEventArgs e) =>
         _smugglingAndRareGoods.ClearRareGoods();
-        ApplyRareGoodsToUi();
-    }
 
     private bool _updatingMultiCmdrUi;
+    private int _scanCommandersInFlight;
 
     internal void ApplyMultiCmdrToUi()
     {
@@ -392,7 +401,8 @@ public partial class MainWindow
             _updatingMultiCmdrUi = true;
             try
             {
-                cmb.ItemsSource = snap.Profiles;
+                if (!ReferenceEquals(cmb.ItemsSource, snap.Profiles))
+                    cmb.ItemsSource = snap.Profiles;
                 if (!string.IsNullOrEmpty(snap.ActiveFid))
                     cmb.SelectedValue = snap.ActiveFid;
                 else
@@ -405,52 +415,78 @@ public partial class MainWindow
         }
     }
 
-    internal void BtnScanCommanders_Click(object sender, RoutedEventArgs e)
-    {
-        var snap = _commanderProfiles.ScanJournalFolder();
-        ApplyMultiCmdrToUi();
-        SetStatusBarMessage($"✓ {snap.SummaryText}");
-    }
-
-    internal void CmbCommanderProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_updatingMultiCmdrUi)
-            return;
-        if (ViewActivity.CmbCommanderProfile?.SelectedValue is string fid &&
-            !string.IsNullOrWhiteSpace(fid) &&
-            !string.Equals(fid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+    internal async void BtnScanCommanders_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Scan Commanders", async () =>
         {
-            var (ok, msg) = _commanderProfiles.SwitchCommander(fid);
-            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
-        }
-    }
+            if (Interlocked.CompareExchange(ref _scanCommandersInFlight, 1, 0) != 0)
+                return;
+            var btn = sender as System.Windows.Controls.Button;
+            if (btn is not null)
+                btn.IsEnabled = false;
+            try
+            {
+                var snap = await Task.Run(() => _commanderProfiles.ScanJournalFolder(), _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                SetStatusBarMessage($"✓ {snap.SummaryText}");
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled during window shutdown
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _scanCommandersInFlight, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && btn is not null)
+                    btn.IsEnabled = true;
+            }
+        });
+
+    internal void CmbCommanderProfile_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        RunUi("Switch Commander Profile", () =>
+        {
+            if (_updatingMultiCmdrUi)
+                return;
+            if (ViewActivity.CmbCommanderProfile?.SelectedValue is string fid &&
+                !string.IsNullOrWhiteSpace(fid) &&
+                !string.Equals(fid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+            {
+                var (ok, msg) = _commanderProfiles.SwitchCommander(fid);
+                SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+            }
+        });
 
     internal void ApplyFieldNotesToUi()
     {
         var snap = _fieldNotes.CurrentSnapshot;
         if (ViewActivity.TxtFieldNotesSummary is not null)
             ViewActivity.TxtFieldNotesSummary.Text = snap.SummaryText;
-        if (ViewActivity.GridFieldNotes is not null)
-            ViewActivity.GridFieldNotes.ItemsSource = snap.Notes;
-    }
-
-    internal void BtnAddFieldNote_Click(object sender, RoutedEventArgs e)
-    {
-        string text = ViewActivity.TxtNewFieldNote?.Text ?? "";
-        var (ok, _, msg) = _fieldNotes.AddNote(text);
-        if (ok && ViewActivity.TxtNewFieldNote is not null)
-            ViewActivity.TxtNewFieldNote.Text = "";
-        SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
-    }
-
-    internal void BtnDeleteFieldNote_Click(object sender, RoutedEventArgs e)
-    {
-        if (ViewActivity.GridFieldNotes?.SelectedItem is FieldNoteItem item &&
-            _fieldNotes.DeleteNote(item.Id))
+        if (ViewActivity.GridFieldNotes is not null &&
+            !ReferenceEquals(ViewActivity.GridFieldNotes.ItemsSource, snap.Notes))
         {
-            SetStatusBarMessage("✓ Field note removed.");
+            ViewActivity.GridFieldNotes.ItemsSource = snap.Notes;
         }
     }
+
+    internal void BtnAddFieldNote_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Add Field Note", () =>
+        {
+            string text = ViewActivity.TxtNewFieldNote?.Text ?? "";
+            var (ok, _, msg) = _fieldNotes.AddNote(text);
+            if (ok && ViewActivity.TxtNewFieldNote is not null)
+                ViewActivity.TxtNewFieldNote.Text = "";
+            SetStatusBarMessage(ok ? $"✓ {msg}" : $"⚠ {msg}");
+        });
+
+    internal void BtnDeleteFieldNote_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Delete Field Note", () =>
+        {
+            if (ViewActivity.GridFieldNotes?.SelectedItem is FieldNoteItem item &&
+                _fieldNotes.DeleteNote(item.Id))
+            {
+                SetStatusBarMessage("✓ Field note removed.");
+            }
+        });
 
     internal void ApplyGalnetPlayerToUi()
     {
@@ -508,14 +544,17 @@ public partial class MainWindow
 
     internal void CheatsheetFilter_Changed(object sender, EventArgs e) => ApplyMaterialCheatsheetToUi();
 
-    internal void BtnCopyCheatsheetSystem_Click(object sender, RoutedEventArgs e)
-    {
-        var item = ViewInventory.GridMaterialCheatsheet?.SelectedItem as MaterialFarmingEntry
-            ?? (ViewInventory.GridMaterialCheatsheet?.ItemsSource as IEnumerable<MaterialFarmingEntry>)?.FirstOrDefault();
-        if (item is null || string.IsNullOrWhiteSpace(item.ReferenceSystem))
-            return;
+    internal void BtnCopyCheatsheetSystem_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Copy Farming System", () =>
+        {
+            var item = ViewInventory.GridMaterialCheatsheet?.SelectedItem as MaterialFarmingEntry
+                ?? (ViewInventory.GridMaterialCheatsheet?.ItemsSource as IEnumerable<MaterialFarmingEntry>)?.FirstOrDefault();
+            if (item is null || string.IsNullOrWhiteSpace(item.ReferenceSystem))
+                return;
 
-        System.Windows.Clipboard.SetText(item.ReferenceSystem);
-        SetStatusBarMessage($"📋 Copied farming system: {item.ReferenceSystem} ({item.DisplayName})");
-    }
+            if (TrySetClipboardText(item.ReferenceSystem))
+                SetStatusBarMessage($"📋 Copied farming system: {item.ReferenceSystem} ({item.DisplayName})");
+            else
+                SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
+        });
 }

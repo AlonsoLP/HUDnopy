@@ -149,14 +149,32 @@ internal static class ActivityAlertTranslations
     {
         string resolvedLang = LanguageCatalog.ResolveOrDefault(language);
         var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
+        if (!text.TryGetValue(key, out string? template))
+            return key;
+
+        if (arguments is null || arguments.Length == 0)
+            return template;
+
         var culture = LanguageCatalog.GetCulture(resolvedLang);
-        object[] resolved = arguments.Select(argument => argument switch
+        var resolved = new object[arguments.Length];
+        for (int i = 0; i < arguments.Length; i++)
         {
-            LocalizedAlertArgument localized => text[localized.Key],
-            AlertRemainingTime remaining => FormatDuration(text, culture, remaining.Value),
-            _ => argument
-        }).ToArray();
-        return string.Format(culture, text[key], resolved);
+            resolved[i] = arguments[i] switch
+            {
+                LocalizedAlertArgument localized => text.TryGetValue(localized.Key, out string? val) ? val : localized.Key,
+                AlertRemainingTime remaining => FormatDuration(text, culture, remaining.Value),
+                _ => arguments[i]
+            };
+        }
+
+        try
+        {
+            return string.Format(culture, template, resolved);
+        }
+        catch (FormatException)
+        {
+            return template;
+        }
     }
 
     private static string FormatDuration(IReadOnlyDictionary<string, string> text, CultureInfo culture, TimeSpan remaining)

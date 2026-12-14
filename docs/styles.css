@@ -13,8 +13,6 @@
   --hud-secondary: #FFB300;
   --hud-bg: #050608;
   --hud-panel: rgba(12, 16, 22, 0.88);
-  --hud-panel-solid: #0C1016;
-  --hud-panel-alt: rgba(18, 24, 34, 0.92);
   --hud-text: #F2F5FA;
   --hud-muted: #8A95A5;
   --hud-ok: #00E676;
@@ -34,6 +32,24 @@ html {
   background-color: var(--hud-bg);
   color: var(--hud-text);
   font-family: 'Segoe UI', 'Bahnschrift', 'Eurostile', 'Consolas', sans-serif;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  z-index: 999;
+  padding: 10px 14px;
+  background: var(--hud-panel);
+  border: 2px solid var(--hud-accent);
+  color: var(--hud-text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  left: 12px;
 }
 
 body {
@@ -158,20 +174,22 @@ body::after {
 }
 
 .swatch {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   padding: 0;
   border: 1px solid rgba(255,255,255,0.4);
   cursor: pointer;
   transition: transform 0.15s ease;
 }
 
-.swatch:hover, .swatch.active, .swatch:focus-visible {
-  transform: scale(1.1);
+.swatch:hover { transform: scale(1.06); }
+.swatch.active {
   border-color: #fff;
-  box-shadow: 0 0 8px currentColor;
-  outline: 2px solid #fff;
-  outline-offset: 2px;
+  box-shadow: 0 0 8px currentColor, 0 0 0 2px #000, 0 0 0 4px #fff;
+}
+.swatch:focus-visible {
+  outline: 2px solid var(--hud-secondary);
+  outline-offset: 4px;
 }
 
 .lang-select {
@@ -277,6 +295,7 @@ body::after {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  min-height: 44px;
   padding: 13px 22px;
   font-size: 0.9rem;
   font-weight: 800;
@@ -337,15 +356,8 @@ body::after {
 
 .mfd-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid rgba(var(--hud-accent-rgb), 0.3);
   background: rgba(0, 0, 0, 0.45);
-}
-
-@media (max-width: 640px) {
-  .mfd-tabs {
-    grid-template-columns: repeat(2, 1fr);
-  }
 }
 
 .mfd-tab {
@@ -1031,8 +1043,15 @@ footer {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .swatch, .btn-hud, .feature-card {
+    transition: none;
+  }
   .sim-eq i {
     animation: none;
+    height: 10px;
   }
 }
 

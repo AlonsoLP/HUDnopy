@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
@@ -41,6 +42,6 @@ internal static class LanguageSettingsTranslations
                 throw new InvalidDataException($"Language settings text is incomplete for '{language}'.");
             catalog.Add(language, text);
         }
-        return catalog;
+        return catalog.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 }

@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,8 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.UI.Controls;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -72,7 +69,7 @@ public partial class MainWindow
     private string _lastShipLockerQuery = "";
     private string _lastOnFootFilter = "all";
     private string _lastBartenderFilter = "all";
-    private int _lastBartenderWishlistCount = -1;
+    private string _lastBartenderWishlistKey = "\u0000";
     private string _lastShipLockerLang = "";
 
     private void UpdateShipLockerUi(ShipState s)
@@ -83,29 +80,38 @@ public partial class MainWindow
         string query = ViewInventory.TxtShipLockerSearch?.Text.Trim() ?? "";
         string locFilter = (ViewInventory.CmbOnFootLocationFilter?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "all";
         string bartFilter = (ViewInventory.CmbOnFootBartenderFilter?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? "all";
-        var missingWishlist = EngineeringWishlistService
-            .Evaluate(_configService.Current.EngineeringWishlistBlueprints, s)
-            .Where(static r => r.Missing > 0)
-            .Select(static r => r.MaterialName)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        List<string> wishlistCopy;
+        string wishlistIdsKey;
+        lock (ConfigService.StateSyncRoot)
+        {
+            wishlistCopy = _configService.Current.EngineeringWishlistBlueprints?.ToList() ?? [];
+            wishlistIdsKey = wishlistCopy.Count > 0 ? string.Join(",", wishlistCopy) : "";
+        }
 
         if (ReferenceEquals(_lastBackpackSource, s.BackpackInventory) &&
             ReferenceEquals(_lastShipLockerSource, s.ShipLockerInventory) &&
             string.Equals(_lastShipLockerQuery, query, StringComparison.Ordinal) &&
             string.Equals(_lastOnFootFilter, locFilter, StringComparison.Ordinal) &&
             string.Equals(_lastBartenderFilter, bartFilter, StringComparison.Ordinal) &&
-            _lastBartenderWishlistCount == missingWishlist.Count &&
+            string.Equals(_lastBartenderWishlistKey, wishlistIdsKey, StringComparison.Ordinal) &&
             string.Equals(_lastShipLockerLang, _uiLanguage, StringComparison.Ordinal))
         {
             return;
         }
+
+        _lastBartenderWishlistKey = wishlistIdsKey;
+        var missingWishlist = EngineeringWishlistService
+            .Evaluate(wishlistCopy, s)
+            .Where(static r => r.Missing > 0)
+            .Select(static r => r.MaterialName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         _lastBackpackSource = s.BackpackInventory;
         _lastShipLockerSource = s.ShipLockerInventory;
         _lastShipLockerQuery = query;
         _lastOnFootFilter = locFilter;
         _lastBartenderFilter = bartFilter;
-        _lastBartenderWishlistCount = missingWishlist.Count;
         _lastShipLockerLang = _uiLanguage;
 
         var text = OperationsTranslations.ForLanguage(_uiLanguage);
@@ -212,14 +218,18 @@ public partial class MainWindow
 
     private void BtnSaveMiningFilter_Click(object sender, RoutedEventArgs e)
     {
-        _configService.Current.MiningTargetMinerals = TxtMiningTargets.Text.Trim();
-        _configService.Current.MiningTargetCores = TxtMiningTargetCores?.Text.Trim() ?? "";
-        if (int.TryParse(TxtMiningMinPercent.Text.Trim(), out int pct))
-            _configService.Current.MiningMinPercent = Math.Clamp(pct, 1, 100);
-        TxtMiningMinPercent.Text = _configService.Current.MiningMinPercent.ToString();
-        TrySaveConfig("Mining Filter");
+        lock (ConfigService.StateSyncRoot)
+        {
+            _configService.Current.MiningTargetMinerals = TxtMiningTargets.Text.Trim();
+            _configService.Current.MiningTargetCores = TxtMiningTargetCores?.Text.Trim() ?? "";
+            if (int.TryParse(TxtMiningMinPercent.Text.Trim(), out int pct))
+                _configService.Current.MiningMinPercent = Math.Clamp(pct, 1, 100);
+            TxtMiningMinPercent.Text = _configService.Current.MiningMinPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        bool saved = TrySaveConfig("Mining Filter");
         UpdateMiningUi(_fileWatcher.State);
-        SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["miningFilterSaved"]);
+        if (saved)
+            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["miningFilterSaved"]);
     }
 
     private void BtnResetMiningSession_Click(object sender, RoutedEventArgs e)
@@ -341,19 +351,35 @@ public partial class MainWindow
         _fileWatcher.ResetCombatSession();
     }
 
+    private int _pipPresetInFlight;
+
     private async void BtnPipPreset_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("PIP Preset", async () =>
         {
             if (sender is not FrameworkElement { Tag: string preset } || string.IsNullOrWhiteSpace(preset))
                 return;
+            if (Interlocked.CompareExchange(ref _pipPresetInFlight, 1, 0) != 0)
+                return;
 
-            IReadOnlyList<string> seq = PipAdvisorEngine.GetPresetSequence(preset);
-            foreach (string step in seq)
+            try
             {
-                await _inputSimulator.ExecuteActionAsync(step);
-                await Task.Delay(55);
+                IReadOnlyList<string> seq = PipAdvisorEngine.GetPresetSequence(preset);
+                foreach (string step in seq)
+                {
+                    _windowLifetimeCts.Token.ThrowIfCancellationRequested();
+                    await _inputSimulator.ExecuteActionAsync(step, _windowLifetimeCts.Token);
+                    await Task.Delay(55, _windowLifetimeCts.Token);
+                }
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetStatusBarMessage($"⚡ PIP: {preset}");
             }
-            SetStatusBarMessage($"⚡ PIP: {preset}");
+            catch (OperationCanceledException) when (_isExplicitExit || _windowLifetimeCts.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _pipPresetInFlight, 0);
+            }
         });
 
     private void RefreshTacticalEncountersUi()
@@ -398,18 +424,19 @@ public partial class MainWindow
         }
     }
 
-    private void BtnExportEncountersCsv_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.SaveFileDialog
+    private void BtnExportEncountersCsv_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Export Tactical Encounters", () =>
         {
-            FileName = $"hudnopy-tactical-encounters-{DateTime.Now:yyyyMMdd-HHmm}.csv",
-            Filter = "CSV (*.csv)|*.csv"
-        };
-        if (dlg.ShowDialog(this) != true)
-            return;
-        File.WriteAllText(dlg.FileName, _tacticalEncounters.ExportCsv(), System.Text.Encoding.UTF8);
-        SetStatusBarMessage($"⬇ Exported CSV: {Path.GetFileName(dlg.FileName)}");
-    }
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"hudnopy-tactical-encounters-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+                Filter = "CSV (*.csv)|*.csv"
+            };
+            if (dlg.ShowDialog(this) != true)
+                return;
+            File.WriteAllText(dlg.FileName, _tacticalEncounters.ExportCsv(), System.Text.Encoding.UTF8);
+            SetStatusBarMessage($"⬇ Exported CSV: {Path.GetFileName(dlg.FileName)}");
+        });
 
     private async void ChkAutoContextDeck_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Toggle Auto-Context Deck", async () =>
@@ -888,6 +915,8 @@ public partial class MainWindow
             {
                 var (success, results, message) = await _spanshSystemDataService.SearchNearestServicesAsync(
                     "material_trader", s.CurrentSystem, s.StarPos, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 if (success && results.Count > 0)
                 {
                     var best = results[0];
@@ -911,7 +940,8 @@ public partial class MainWindow
             }
             finally
             {
-                ViewInventory.BtnWishlistFindTrader.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewInventory.BtnWishlistFindTrader is not null)
+                    ViewInventory.BtnWishlistFindTrader.IsEnabled = true;
             }
         });
 
@@ -920,7 +950,6 @@ public partial class MainWindow
     internal async void BtnPlanShoppingTrip_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Plan Shopping Trip", async () =>
         {
-            var fl = FlightTranslations.ForLanguage(_uiLanguage);
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             List<string> blueprintIds;
             lock (ConfigService.StateSyncRoot)
@@ -934,6 +963,8 @@ public partial class MainWindow
                     _fileWatcher.State,
                     _spanshSystemDataService,
                     _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 _lastShoppingTripPlan = plan;
 
                 var summaryParts = new List<string> { plan.SummaryText };
@@ -966,7 +997,8 @@ public partial class MainWindow
             }
             finally
             {
-                ViewInventory.BtnPlanShoppingTrip.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewInventory.BtnPlanShoppingTrip is not null)
+                    ViewInventory.BtnPlanShoppingTrip.IsEnabled = true;
             }
         });
 
@@ -1297,6 +1329,7 @@ public partial class MainWindow
         ["cockpit-radio"] = "📻",
         ["exploration-milestones"] = "🏆",
         ["journal"] = "📖",
+        ["commander-logbook"] = "📓",
         ["commander-profile"] = "🪪",
         ["interface"] = "🎨",
         ["paths"] = "📂",
@@ -1490,11 +1523,12 @@ public partial class MainWindow
     private void TxtSearchBinds_TextChanged(object sender, TextChangedEventArgs e) =>
         DebounceSearch(FilterBindingsDeck);
 
-    internal void BtnReloadFiles_Click(object sender, RoutedEventArgs e)
-    {
-        _bindingsService.ReloadBindings();
-        _fileWatcher.RefreshState();
-        SetStatusBarMessage($"[{DateTime.Now:HH:mm:ss}] {SettingsTranslations.ForLanguage(_uiLanguage)["reloaded"]}");
-    }
+    internal void BtnReloadFiles_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Reload Game Files", () =>
+        {
+            _bindingsService.ReloadBindings();
+            _fileWatcher.RefreshState();
+            SetStatusBarMessage($"[{DateTime.Now:HH:mm:ss}] {SettingsTranslations.ForLanguage(_uiLanguage)["reloaded"]}");
+        });
 
 }

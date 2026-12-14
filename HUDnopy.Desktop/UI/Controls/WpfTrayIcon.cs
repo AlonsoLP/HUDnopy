@@ -11,9 +11,11 @@
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace HUDnopy.UI.Controls;
 
@@ -56,10 +58,11 @@ internal sealed partial class WpfTrayIcon : IDisposable
 
     private readonly Icon _icon;
     private readonly HwndSource _hwndSource;
+    private readonly IntPtr _windowHandle;
     private readonly int _taskbarCreatedMessage;
-    private string _toolTipText;
-    private bool _iconAdded;
-    private bool _disposed;
+    private volatile string _toolTipText;
+    private volatile bool _iconAdded;
+    private int _disposed;
 
     public ContextMenu? ContextMenu { get; set; }
 
@@ -72,13 +75,13 @@ internal sealed partial class WpfTrayIcon : IDisposable
             if (string.Equals(_toolTipText, normalized, StringComparison.Ordinal))
                 return;
             _toolTipText = normalized;
-            if (_disposed)
+            if (Volatile.Read(ref _disposed) != 0)
                 return;
             var disp = _hwndSource.Dispatcher;
             if (!disp.CheckAccess())
             {
                 if (!disp.HasShutdownFinished)
-                    disp.BeginInvoke(() => { if (!_disposed && _iconAdded) ModifyToolTip(); });
+                    disp.BeginInvoke(() => { if (Volatile.Read(ref _disposed) == 0 && _iconAdded) ModifyToolTip(); });
                 return;
             }
             if (_iconAdded)
@@ -102,16 +105,17 @@ internal sealed partial class WpfTrayIcon : IDisposable
             ExtendedWindowStyle = WsExToolWindow
         };
         _hwndSource = new HwndSource(parameters);
+        _windowHandle = _hwndSource.Handle;
         _hwndSource.AddHook(WndProc);
-        if (_taskbarCreatedMessage != 0 && _hwndSource.Handle != IntPtr.Zero)
-            ChangeWindowMessageFilterEx(_hwndSource.Handle, unchecked((uint)_taskbarCreatedMessage), MsgfltAllow, IntPtr.Zero);
+        if (_taskbarCreatedMessage != 0 && _windowHandle != IntPtr.Zero)
+            ChangeWindowMessageFilterEx(_windowHandle, unchecked((uint)_taskbarCreatedMessage), MsgfltAllow, IntPtr.Zero);
 
         AddTrayIcon();
     }
 
     public unsafe void ShowBalloonTip(string title, string message, TrayBalloonIcon icon = TrayBalloonIcon.Info)
     {
-        if (_disposed || !_iconAdded)
+        if (Volatile.Read(ref _disposed) != 0 || !_iconAdded)
             return;
 
         var disp = _hwndSource.Dispatcher;
@@ -132,37 +136,53 @@ internal sealed partial class WpfTrayIcon : IDisposable
 
     public unsafe void Dispose()
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
 
         var disp = _hwndSource.Dispatcher;
         if (!disp.CheckAccess() && !disp.HasShutdownStarted && !disp.HasShutdownFinished)
         {
-            disp.Invoke(Dispose);
-            return;
+            try
+            {
+                disp.Invoke(Dispose, DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(2));
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+            }
+            catch
+            {
+            }
         }
 
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
 
-        if (_hwndSource.Handle != IntPtr.Zero)
+        if (_windowHandle != IntPtr.Zero)
         {
             NOTIFYICONDATAW nid = CreateBaseData(0);
             ShellNotifyIcon(NimDelete, &nid);
         }
         _iconAdded = false;
 
-        if (ContextMenu is { IsOpen: true } menu)
-            menu.IsOpen = false;
-        ContextMenu = null;
+        if (disp.CheckAccess())
+        {
+            if (ContextMenu is { IsOpen: true } menu)
+                menu.IsOpen = false;
+            ContextMenu = null;
 
-        _hwndSource.RemoveHook(WndProc);
-        _hwndSource.Dispose();
+            _hwndSource.RemoveHook(WndProc);
+            _hwndSource.Dispose();
+        }
+        else
+        {
+            ContextMenu = null;
+        }
+
         _icon.Dispose();
     }
 
     private unsafe void AddTrayIcon(bool deleteFirst = false)
     {
-        if (_disposed || _hwndSource.Handle == IntPtr.Zero)
+        if (Volatile.Read(ref _disposed) != 0 || _windowHandle == IntPtr.Zero)
             return;
 
         if (deleteFirst)
@@ -188,7 +208,7 @@ internal sealed partial class WpfTrayIcon : IDisposable
     private unsafe NOTIFYICONDATAW CreateBaseData(uint flags) => new()
     {
         cbSize = (uint)sizeof(NOTIFYICONDATAW),
-        hWnd = _hwndSource.Handle,
+        hWnd = _windowHandle,
         uID = TrayIconId,
         uFlags = flags
     };
@@ -207,7 +227,7 @@ internal sealed partial class WpfTrayIcon : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
             return IntPtr.Zero;
 
         if (_taskbarCreatedMessage != 0 && msg == _taskbarCreatedMessage)

@@ -81,6 +81,19 @@ public sealed class CommanderLogbookService
             return EnsureLoadedLocked().ToList();
     }
 
+    /// <summary>
+    /// Invalidates the in-memory cache and reloads entries from disk (e.g. after importing a profile bundle).
+    /// </summary>
+    public void ReloadFromDisk()
+    {
+        lock (_sync)
+        {
+            _cachedEntries = null;
+            _ = EnsureLoadedLocked();
+        }
+        EntriesChanged?.Invoke();
+    }
+
     public bool DeleteEntry(string? id)
     {
         if (string.IsNullOrWhiteSpace(id))

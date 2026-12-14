@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,8 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.UI.Controls;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -109,9 +106,7 @@ public partial class MainWindow
             new("banner", text["visualStyleBanner"])
         };
 
-        var soundProfiles = _alertSoundService.Profiles
-            .Select(profile => new AlertSoundProfileOption(profile.Id, SoundProfileTranslations.Name(profile.Id, profile.Name, _uiLanguage)))
-            .ToList();
+        var soundProfiles = _alertSoundService.GetProfilesForLanguage(_uiLanguage).ToList();
 
         sv.AlertSettingsGrid.Children.Clear();
 
@@ -124,7 +119,7 @@ public partial class MainWindow
             ("catExploration", new(StringComparer.OrdinalIgnoreCase) { "exploration-activity", "first-discovery", "high-value-body", "exploration-anomaly", "hge-candidate", "exobio-sample-ready", "exobio-radius-reentry", "surface-touchdown", "odyssey-vitals", "odyssey-temp-warn", "odyssey-combat-alert" }),
             ("catMining", new(StringComparer.OrdinalIgnoreCase) { "cargo-activity", "cargo-full", "limpets-reminder", "mining-prospect", "mining-hotspot", "wishlist-material", "material-full", "synthesis-complete" }),
             ("catDockingCarrier", new(StringComparer.OrdinalIgnoreCase) { "docking", "docking-pad", "docking-denied", "carrier-activity", "carrier-jump-countdown", "carrier-tritium-low" }),
-            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "mission-redirected", "passenger-alert", "bounty-reward", "community-goal-update", "rank-promotion", "transfer-complete", "player-message", "external-service-error", "galnet-news", "plugin-alert" })
+            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "mission-redirected", "passenger-alert", "bounty-reward", "community-goal-update", "rank-promotion", "transfer-complete", "player-message", "external-service-error", "galnet-news", "plugin-alert", "bgs-watchlist-change", "outfitting-match", "rebuy-risk" })
         };
 
         string query = _alertSearchText.Trim();
@@ -150,7 +145,13 @@ public partial class MainWindow
                         d.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
             .ToList();
         if (remaining.Count > 0)
-            orderedGroups.Add(("catOperations", remaining));
+        {
+            int opsIdx = orderedGroups.FindIndex(static g => string.Equals(g.CategoryKey, "catOperations", StringComparison.Ordinal));
+            if (opsIdx >= 0)
+                orderedGroups[opsIdx].Items.AddRange(remaining);
+            else
+                orderedGroups.Add(("catOperations", remaining));
+        }
 
         if (orderedGroups.Count == 0)
         {
@@ -635,6 +636,8 @@ public partial class MainWindow
             return;
 
         bool visualChanged = false;
+        bool visualEnabled = false;
+        bool soundEnabled = false;
         lock (ConfigService.StateSyncRoot)
         {
             var preference = GetOrCreateAlertPreference(tag.AlertId);
@@ -642,18 +645,23 @@ public partial class MainWindow
             {
                 case "VisualEnabled":
                     preference.VisualEnabled = checkBox.IsChecked == true;
-                    ApplyAlertVisualRowVisualState(tag.AlertId, preference.VisualEnabled);
+                    visualEnabled = preference.VisualEnabled;
                     visualChanged = true;
                     break;
                 case "SoundEnabled":
                     preference.SoundEnabled = checkBox.IsChecked == true;
-                    ApplyAlertSoundRowVisualState(tag.AlertId, preference.SoundEnabled);
+                    soundEnabled = preference.SoundEnabled;
                     break;
                 case "VoiceEnabled":
                     preference.VoiceEnabled = checkBox.IsChecked == true;
                     break;
             }
         }
+
+        if (tag.Channel == "VisualEnabled")
+            ApplyAlertVisualRowVisualState(tag.AlertId, visualEnabled);
+        else if (tag.Channel == "SoundEnabled")
+            ApplyAlertSoundRowVisualState(tag.AlertId, soundEnabled);
 
         TrySaveConfig("Alert Preference");
         RefreshAlertCategoryHeaderCounts();
@@ -709,7 +717,10 @@ public partial class MainWindow
     private void RefreshSoundDirectories()
     {
         if (_settingsView is not { } sv) return;
-        sv.LstSoundDirectories.ItemsSource = _configService.Current.AlertSoundDirectories.ToArray();
+        lock (ConfigService.StateSyncRoot)
+        {
+            sv.LstSoundDirectories.ItemsSource = _configService.Current.AlertSoundDirectories.ToArray();
+        }
         var text = SettingsTranslations.ForLanguage(_uiLanguage);
         var messages = new List<string>();
         if (_alertSoundService.MigratedProfileCount > 0)
@@ -729,12 +740,17 @@ public partial class MainWindow
         if (dialog.ShowDialog(this) != true)
             return;
         string directory = Path.GetFullPath(dialog.FolderName);
-        if (_configService.Current.AlertSoundDirectories.Contains(directory, StringComparer.OrdinalIgnoreCase))
+        List<string> updatedDirs;
+        lock (ConfigService.StateSyncRoot)
         {
-            SetStatusBarMessage($"⚠ {text["soundDirDuplicate"]}");
-            return;
+            if (_configService.Current.AlertSoundDirectories.Contains(directory, StringComparer.OrdinalIgnoreCase))
+            {
+                SetStatusBarMessage($"⚠ {text["soundDirDuplicate"]}");
+                return;
+            }
+            updatedDirs = _configService.Current.AlertSoundDirectories.Append(directory).ToList();
         }
-        SaveSoundDirectories(_configService.Current.AlertSoundDirectories.Append(directory));
+        SaveSoundDirectories(updatedDirs);
     }
 
     internal void BtnRemoveSoundDirectory_Click(object sender, RoutedEventArgs e)
@@ -746,8 +762,14 @@ public partial class MainWindow
             SetStatusBarMessage($"⚠ {msg}");
             return;
         }
-        SaveSoundDirectories(_configService.Current.AlertSoundDirectories
-            .Where(item => !string.Equals(item, directory, StringComparison.OrdinalIgnoreCase)));
+        List<string> updatedDirs;
+        lock (ConfigService.StateSyncRoot)
+        {
+            updatedDirs = _configService.Current.AlertSoundDirectories
+                .Where(item => !string.Equals(item, directory, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+        SaveSoundDirectories(updatedDirs);
     }
 
     private void SaveSoundDirectories(IEnumerable<string> directories)
@@ -782,7 +804,9 @@ public partial class MainWindow
             svPre.TxtAlertVoiceStatus.Text = SettingsTranslations.ForLanguage(_uiLanguage)["searchingVoices"];
         }
         _installedVoiceNames = await Task.Run(_alertSpeechService.GetInstalledVoiceNames);
-        ApplySpeechVoiceOptions(selectedVoice);
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        ApplySpeechVoiceOptions(_configService.Current.SpeechVoiceName ?? selectedVoice);
     }
 
     private void ApplySpeechVoiceOptions(string selectedVoice)
@@ -1020,7 +1044,7 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null)
             return;
         _configService.Current.HighGravityThresholdG = grav;
-        TrySaveConfig("High Gravity Threshold");
+        ScheduleDebouncedConfigSave("High Gravity Threshold");
     }
 
     internal void SldAlertToastDuration_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1033,7 +1057,7 @@ public partial class MainWindow
         if (_suppressEvents || _configService is null)
             return;
         _configService.Current.AlertToastDurationSeconds = sec;
-        TrySaveConfig("Alert Toast Duration");
+        ScheduleDebouncedConfigSave("Alert Toast Duration");
     }
 
     private void PreviewAlertSound_Click(object sender, RoutedEventArgs e)
@@ -1068,10 +1092,11 @@ public partial class MainWindow
         if (sv.TxtAlertSoundVolume is null || _configService is null)
             return;
 
-        int volume = (int)sv.SldAlertSoundVolume.Value;
-        sv.TxtAlertSoundVolume.Text = $"{volume} %";
         if (_suppressEvents || _configService.Current.AudioAlertsMuted)
             return;
+
+        int volume = (int)sv.SldAlertSoundVolume.Value;
+        sv.TxtAlertSoundVolume.Text = $"{volume} %";
 
         _configService.Current.AlertSoundVolumePercent = volume;
         bool prevSuppress = _suppressEvents;
@@ -1085,7 +1110,7 @@ public partial class MainWindow
         {
             _suppressEvents = prevSuppress;
         }
-        TrySaveConfig("Alert Sound Volume");
+        ScheduleDebouncedConfigSave("Alert Sound Volume");
         SetStatusBarMessage(volume == 0
             ? SettingsTranslations.ForLanguage(_uiLanguage)["muted"]
             : string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["volumeChanged"], volume));
@@ -1102,27 +1127,8 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
 
-        int previous = _configService.Current.SpeechRate;
-        try
-        {
-            _configService.SetSpeechRate(rate);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
-        {
-            bool prevSuppress = _suppressEvents;
-            _suppressEvents = true;
-            try
-            {
-                sv.SldSpeechRate.Value = previous;
-                sv.TxtSpeechRate.Text = previous.ToString("+0;-0;0");
-            }
-            finally
-            {
-                _suppressEvents = prevSuppress;
-            }
-            AppDiagnosticsLogger.Warn("Speech", $"Failed to save speech rate: {ex.Message}");
-            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["voiceRateSaveError"], ex.Message)}");
-        }
+        _configService.Current.SpeechRate = rate;
+        ScheduleDebouncedConfigSave("Speech Rate");
     }
 
     private void UpdateSpeechQueueUi()
@@ -1169,7 +1175,7 @@ public partial class MainWindow
             return;
 
         _configService.Current.SpeechQueueExpirationSeconds = seconds;
-        TrySaveConfig("Speech Queue Expiration");
+        ScheduleDebouncedConfigSave("Speech Queue Expiration");
     }
 
     private void RefreshAlertsUi()
@@ -1310,8 +1316,9 @@ public partial class MainWindow
 
     internal void ChkStartMinimizedToTray_Click(object sender, RoutedEventArgs e)
     {
-        if (_settingsView is not { } sv) return;
-        _configService.Current.StartMinimizedToTray = sv.ChkStartMinimizedToTray.IsChecked == true;
+        if (_suppressEvents || _settingsView is not { } sv) return;
+        lock (ConfigService.StateSyncRoot)
+            _configService.Current.StartMinimizedToTray = sv.ChkStartMinimizedToTray.IsChecked == true;
         TrySaveConfig("Start Minimized To Tray");
     }
 
@@ -1452,7 +1459,7 @@ public partial class MainWindow
             else if (el is UniformGrid uGrid && uGrid.ActualWidth > 0 &&
                      double.TryParse(uGrid.Tag?.ToString(), out double minW) && minW > 0)
             {
-                uGrid.Columns = Math.Max(1, (int)(uGrid.ActualWidth / (minW * Math.Max(1.0, _desktopFontScale))));
+                uGrid.Columns = Math.Clamp((int)(uGrid.ActualWidth / (minW * Math.Max(1.0, _desktopFontScale))), 1, 8);
             }
         }
     }
@@ -1695,6 +1702,7 @@ public partial class MainWindow
                 _bindingsService.ReloadBindings();
             else
                 UpdateBindingsProfileInfo();
+            _bindsLauncher?.RefreshConfig();
             await _webServer.BroadcastStateAsync();
             SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["pathsSaved"]}");
         });
@@ -1881,7 +1889,8 @@ public partial class MainWindow
                     finally
                     {
                         _isPiperBusy = false;
-                        SetPiperButtonsEnabled(true);
+                        if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                            SetPiperButtonsEnabled(true);
                     }
                 }
             }
@@ -1963,7 +1972,8 @@ public partial class MainWindow
             finally
             {
                 _isPiperBusy = false;
-                SetPiperButtonsEnabled(true);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetPiperButtonsEnabled(true);
             }
         });
 
@@ -1988,7 +1998,8 @@ public partial class MainWindow
             finally
             {
                 _isPiperBusy = false;
-                SetPiperButtonsEnabled(true);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetPiperButtonsEnabled(true);
             }
         });
 
@@ -2080,6 +2091,8 @@ public partial class MainWindow
                         try { output.Stop(); } catch { }
                     }
                 }, cancelToken);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 SetStatusBarMessage($"✓ Piper ({resolved.DisplayName})");
             }
             catch (OperationCanceledException)
@@ -2088,13 +2101,16 @@ public partial class MainWindow
             }
             catch (Exception ex)
             {
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 AppDiagnosticsLogger.Warn("PiperTts", $"Failed to play Piper voice sample: {ex.Message}");
                 SetStatusBarMessage($"⚠ {string.Format(st["piperPlayError"], ex.Message)}");
             }
             finally
             {
                 _isPiperBusy = false;
-                SetPiperButtonsEnabled(true);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetPiperButtonsEnabled(true);
             }
         });
 
@@ -2130,48 +2146,91 @@ public partial class MainWindow
             cfg.AnomalyHighGravityThresholdG = Math.Clamp(hg, 1.5, 10.0);
         if (double.TryParse(sv.TxtAnomalyEccentricity.Text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ecc) && double.IsFinite(ecc))
             cfg.AnomalyEccentricityThreshold = Math.Clamp(ecc, 0.50, 0.99);
-        TrySaveConfig("Anomaly Predictor Thresholds");
+        ScheduleDebouncedConfigSave("Anomaly Predictor Thresholds");
     }
 
-    internal void BtnExportProfileBundle_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.SaveFileDialog
+    internal async void BtnExportProfileBundle_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Export Profile Bundle", async () =>
         {
-            FileName = $"HUDnopy-Profile-{DateTime.Now:yyyyMMdd}.zip",
-            Filter = "HUDnopy Profile Bundle (*.zip)|*.zip"
-        };
-        if (dlg.ShowDialog(this) != true)
-            return;
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"HUDnopy-Profile-{DateTime.Now:yyyyMMdd}.zip",
+                Filter = "HUDnopy Profile Bundle (*.zip)|*.zip"
+            };
+            if (dlg.ShowDialog(this) != true)
+                return;
 
-        var (ok, msg, _) = ProfileBundleService.ExportBundleZip(dlg.FileName, _configService);
-        if (_settingsView?.TxtProfileBundleStatus is { } st)
-            st.Text = msg;
-        SetStatusBarMessage((ok ? "📤 " : "⚠ ") + msg);
-    }
+            var sv = _settingsView;
+            if (sv?.BtnExportProfileBundle is { } btnExp) btnExp.IsEnabled = false;
+            if (sv?.BtnImportProfileBundle is { } btnImp) btnImp.IsEnabled = false;
+            try
+            {
+                var (ok, msg, _) = await Task.Run(() => ProfileBundleService.ExportBundleZip(dlg.FileName, _configService));
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                if (_settingsView?.TxtProfileBundleStatus is { } st)
+                    st.Text = msg;
+                SetStatusBarMessage((ok ? "📤 " : "⚠ ") + msg);
+            }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && _settingsView is { } svPost)
+                {
+                    if (svPost.BtnExportProfileBundle is not null) svPost.BtnExportProfileBundle.IsEnabled = true;
+                    if (svPost.BtnImportProfileBundle is not null) svPost.BtnImportProfileBundle.IsEnabled = true;
+                }
+            }
+        });
 
-    internal void BtnImportProfileBundle_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.OpenFileDialog
+    internal async void BtnImportProfileBundle_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Import Profile Bundle", async () =>
         {
-            Filter = "HUDnopy Profile Bundle (*.zip)|*.zip"
-        };
-        if (dlg.ShowDialog(this) != true)
-            return;
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Filter = "HUDnopy Profile Bundle (*.zip)|*.zip"
+            };
+            if (dlg.ShowDialog(this) != true)
+                return;
 
-        var (ok, msg, _) = ProfileBundleService.ImportBundleZip(dlg.FileName, _configService);
-        if (_settingsView?.TxtProfileBundleStatus is { } st)
-            st.Text = msg;
-        if (ok)
-        {
-            _declarativePlugins.ReloadPlugins();
-            LoadConfigToUi();
-            RefreshTacticalEncountersUi();
-            RefreshSessionLedgerUi();
-            RefreshDeclarativePluginsUi();
-            RefreshPluginWidgetsUi(_fileWatcher.State);
-        }
-        SetStatusBarMessage((ok ? "📥 " : "⚠ ") + msg);
-    }
+            var sv = _settingsView;
+            if (sv?.BtnExportProfileBundle is { } btnExp) btnExp.IsEnabled = false;
+            if (sv?.BtnImportProfileBundle is { } btnImp) btnImp.IsEnabled = false;
+            try
+            {
+                var (ok, msg, _) = await Task.Run(() => ProfileBundleService.ImportBundleZip(dlg.FileName, _configService));
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                if (_settingsView?.TxtProfileBundleStatus is { } st)
+                    st.Text = msg;
+                if (ok)
+                {
+                    _tacticalEncounters.ReloadFromDisk();
+                    _sessionLedger.ReloadFromDisk();
+                    _commanderLogbook.ReloadFromDisk();
+                    _declarativePlugins.ReloadPlugins();
+                    LoadConfigToUi();
+                    _uiLanguage = _configService.Current.InterfaceLanguage;
+                    ApplyAllLocalizedLabels();
+                    _bindingsService.ReloadBindings();
+                    _headTracking.ConfigureFromConfig();
+                    RefreshTacticalEncountersUi();
+                    RefreshSessionLedgerUi();
+                    RefreshLogbookEntriesUi();
+                    RefreshDeclarativePluginsUi();
+                    RefreshPluginWidgetsUi(_fileWatcher.State);
+                    ObserveBackgroundTask("Import Profile Bundle Web Sync", _webServer.BroadcastStateAsync());
+                }
+                SetStatusBarMessage((ok ? "📥 " : "⚠ ") + msg);
+            }
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && _settingsView is { } svPost)
+                {
+                    if (svPost.BtnExportProfileBundle is not null) svPost.BtnExportProfileBundle.IsEnabled = true;
+                    if (svPost.BtnImportProfileBundle is not null) svPost.BtnImportProfileBundle.IsEnabled = true;
+                }
+            }
+        });
 
     internal void RefreshFlightRecorderUi()
     {
@@ -2186,45 +2245,61 @@ public partial class MainWindow
         sv.TxtRecorderStatus.Text = st.StatusText;
     }
 
-    internal void BtnToggleRecording_Click(object sender, RoutedEventArgs e)
-    {
-        var cur = _flightRecorder.GetStatus();
-        if (cur.IsRecording)
+    internal void BtnToggleRecording_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Toggle Flight Recording", () =>
         {
-            var (ok, filePath, frames) = _flightRecorder.StopRecording();
-            SetStatusBarMessage(ok
-                ? $"💾 Saved {Path.GetFileName(filePath)} ({frames} frames)."
-                : "Recorder idle.");
-        }
-        else
-        {
-            var (ok, msg, _) = _flightRecorder.StartRecording();
-            SetStatusBarMessage((ok ? "⏺ " : "⚠ ") + msg);
-        }
-        RefreshFlightRecorderUi();
-    }
+            var cur = _flightRecorder.GetStatus();
+            if (cur.IsRecording)
+            {
+                var (ok, filePath, frames) = _flightRecorder.StopRecording();
+                SetStatusBarMessage(ok
+                    ? $"💾 Saved {Path.GetFileName(filePath)} ({frames} frames)."
+                    : "Recorder idle.");
+            }
+            else
+            {
+                var (ok, msg, _) = _flightRecorder.StartRecording();
+                SetStatusBarMessage((ok ? "⏺ " : "⚠ ") + msg);
+            }
+            RefreshFlightRecorderUi();
+        });
 
     internal async void BtnLoadReplayFile_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Start Flight Replay", async () =>
         {
-            Directory.CreateDirectory(_flightRecorder.RecordingsDirectory);
-            var dlg = new Microsoft.Win32.OpenFileDialog
-            {
-                InitialDirectory = _flightRecorder.RecordingsDirectory,
-                Filter = "HUDnopy Recording (*.hudrec.gz)|*.hudrec.gz|All Files (*.*)|*.*"
-            };
-            if (dlg.ShowDialog(this) != true)
+            var svDlg = _settingsView;
+            if (svDlg?.BtnLoadReplayFile is { IsEnabled: false })
                 return;
-
-            double speed = 1.0;
-            if (_settingsView?.CmbReplaySpeed.SelectedItem is ComboBoxItem { Tag: string rawSpeed } &&
-                double.TryParse(rawSpeed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed))
+            if (svDlg?.BtnLoadReplayFile is not null)
+                svDlg.BtnLoadReplayFile.IsEnabled = false;
+            try
             {
-                speed = parsed;
+                Directory.CreateDirectory(_flightRecorder.RecordingsDirectory);
+                var dlg = new Microsoft.Win32.OpenFileDialog
+                {
+                    InitialDirectory = _flightRecorder.RecordingsDirectory,
+                    Filter = "HUDnopy Recording (*.hudrec.gz)|*.hudrec.gz|All Files (*.*)|*.*"
+                };
+                if (dlg.ShowDialog(this) != true)
+                    return;
+
+                double speed = 1.0;
+                if (_settingsView?.CmbReplaySpeed.SelectedItem is ComboBoxItem { Tag: string rawSpeed } &&
+                    double.TryParse(rawSpeed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed))
+                {
+                    speed = parsed;
+                }
+                var (ok, msg) = await _flightRecorder.StartReplayAsync(dlg.FileName, speed);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                SetStatusBarMessage((ok ? "▶ " : "⚠ ") + msg);
+                RefreshFlightRecorderUi();
             }
-            var (ok, msg) = await _flightRecorder.StartReplayAsync(dlg.FileName, speed);
-            SetStatusBarMessage((ok ? "▶ " : "⚠ ") + msg);
-            RefreshFlightRecorderUi();
+            finally
+            {
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && svDlg?.BtnLoadReplayFile is not null)
+                    svDlg.BtnLoadReplayFile.IsEnabled = true;
+            }
         });
 
     internal void BtnReplayPauseResume_Click(object sender, RoutedEventArgs e)
@@ -2276,22 +2351,24 @@ public partial class MainWindow
         TrySaveConfig("Allow Plugin Webhooks");
     }
 
-    internal void BtnToggleSelectedPlugin_Click(object sender, RoutedEventArgs e)
-    {
-        if (_settingsView?.GridDeclarativePlugins.SelectedItem is not PluginSummaryItem selected)
-            return;
-        _declarativePlugins.SetPluginEnabled(selected.Id, !selected.Enabled);
-        RefreshDeclarativePluginsUi();
-        RefreshPluginWidgetsUi(_fileWatcher.State);
-    }
+    internal void BtnToggleSelectedPlugin_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Toggle Declarative Plugin", () =>
+        {
+            if (_settingsView?.GridDeclarativePlugins.SelectedItem is not PluginSummaryItem selected)
+                return;
+            _declarativePlugins.SetPluginEnabled(selected.Id, !selected.Enabled);
+            RefreshDeclarativePluginsUi();
+            RefreshPluginWidgetsUi(_fileWatcher.State);
+        });
 
-    internal void BtnReloadPlugins_Click(object sender, RoutedEventArgs e)
-    {
-        _declarativePlugins.ReloadPlugins();
-        RefreshDeclarativePluginsUi();
-        RefreshPluginWidgetsUi(_fileWatcher.State);
-        SetStatusBarMessage("🔄 Declarative plugins reloaded.");
-    }
+    internal void BtnReloadPlugins_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Reload Declarative Plugins", () =>
+        {
+            _declarativePlugins.ReloadPlugins();
+            RefreshDeclarativePluginsUi();
+            RefreshPluginWidgetsUi(_fileWatcher.State);
+            SetStatusBarMessage("🔄 Declarative plugins reloaded.");
+        });
 
     internal void BtnOpenPluginsFolder_Click(object sender, RoutedEventArgs e)
     {
@@ -2310,12 +2387,13 @@ public partial class MainWindow
         }
     }
 
-    internal void BtnCreateSamplePlugin_Click(object sender, RoutedEventArgs e)
-    {
-        string path = _declarativePlugins.CreateSamplePlugin();
-        RefreshDeclarativePluginsUi();
-        SetStatusBarMessage($"✨ Created sample plugin (disabled by default): {Path.GetFileName(path)}");
-    }
+    internal void BtnCreateSamplePlugin_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Create Sample Plugin", () =>
+        {
+            string path = _declarativePlugins.CreateSamplePlugin();
+            RefreshDeclarativePluginsUi();
+            SetStatusBarMessage($"✨ Created sample plugin (disabled by default): {Path.GetFileName(path)}");
+        });
 
     internal void ChkEnableHaptics_Click(object sender, RoutedEventArgs e)
     {
@@ -2335,7 +2413,7 @@ public partial class MainWindow
         if (_suppressEvents)
             return;
         _configService.Current.HapticGainPercent = gain;
-        TrySaveConfig("Haptic Gain");
+        ScheduleDebouncedConfigSave("Haptic Gain");
     }
 
     internal void BtnTestHaptics_Click(object sender, RoutedEventArgs e)
@@ -2395,12 +2473,12 @@ public partial class MainWindow
 
         if (sv.CmbColorAccessibilityMode.SelectedValue is string mode && !string.IsNullOrWhiteSpace(mode))
         {
-            _configService.Current.ColorAccessibilityMode = ColorAccessibilityCatalog.NormalizeMode(mode);
+            lock (ConfigService.StateSyncRoot)
+                _configService.Current.ColorAccessibilityMode = ColorAccessibilityCatalog.NormalizeMode(mode);
             TrySaveConfig("Color Accessibility Mode");
-            _configService.ApplyThemeToApplication();
             _fileWatcher.RefreshState();
             RenderCockpitSystemCards(_fileWatcher.State);
-            _ = _webServer.BroadcastStateAsync();
+            ObserveBackgroundTask("Accessibility Palette Broadcast", _webServer.BroadcastStateAsync());
         }
     }
 
@@ -2431,7 +2509,7 @@ public partial class MainWindow
             return;
 
         _configService.Current.HeadTrackingDimOpacityPercent = pct;
-        TrySaveConfig("Head Tracking Dim Percent");
+        ScheduleDebouncedConfigSave("Head Tracking Dim Percent");
         _headTracking.ConfigureFromConfig();
         ApplyHeadTrackingStateToUi(_headTracking.CurrentState);
     }

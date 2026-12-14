@@ -5,15 +5,11 @@
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
 // Description: Regression suites for Fleet Carrier analytics, navigation orrery, glide helper, route feeder, and engineering.
-//              BGS, Ardent, EDAstro/Canonn, Discord, Galpedia, GalNet, UpdateCheck) and Block E.
 // -----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -23,7 +19,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using HUDnopy.Services.AiCopilot;
 using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Tests;
@@ -248,7 +243,7 @@ internal static partial class Program
 
             // 6. Kestrel endpoints /api/wishlist/shopping-trip & /api/exploration/boxel
             cfg.Current.EngineeringWishlistBlueprints = ["fsd_range_g5"];
-            using var webScope = await TestWebServerScope.StartAsync(cfg);
+            await using var webScope = await TestWebServerScope.StartAsync(cfg);
             webScope.Stack.Watcher.ApplyCapiEnrichment(s =>
             {
                 s.CurrentSystem = "Sol";
@@ -442,12 +437,6 @@ internal static partial class Program
                 s.CargoValueAtRiskCredits = 1_500_000;
             });
 
-            static JsonElement ParseJson(string json)
-            {
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.Clone();
-            }
-
             hub.Publish(new GameJournalEvent("MarketBuy", DateTimeOffset.UtcNow, ParseJson(
                 """{"Type":"gold","Count":30,"BuyPrice":50000,"TotalCost":1500000}"""), IsHistorical: false, IsReplay: true));
             Assert(rebuyRiskCount == 0, "Replay journal event must not fire RebuyAudit RiskDetected alert.");
@@ -474,7 +463,7 @@ internal static partial class Program
                    cmpJson.Contains("Jameson Memorial", StringComparison.Ordinal),
                 $"Category 9 REST GET mismatch: aut={autJson}, reb={rebJson}, cmp={cmpJson}");
 
-            var postReq = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/outfitting/target")
+            using var postReq = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/outfitting/target")
             {
                 Content = new StringContent(JsonSerializer.Serialize(new { clear = true }), Encoding.UTF8, "application/json")
             };
@@ -586,14 +575,8 @@ internal static partial class Program
                    copied.LastOrDefault() == "Dahan",
                 $"RouteFeeder CSV parse/aggregation mismatch: count={feeder.Current.TotalCount}, b='{feeder.Current.Items.FirstOrDefault()?.TargetBodies}'.");
 
-            static JsonElement ParseEv(string json)
-            {
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.Clone();
-            }
-
             // Live FSDJump into Dahan must advance to Asellus Primus and auto-copy + announce
-            hub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, ParseEv("""{"StarSystem":"Dahan"}"""), IsHistorical: false));
+            hub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, ParseJson("""{"StarSystem":"Dahan"}"""), IsHistorical: false));
             Assert(feeder.Current.CompletedCount == 1 &&
                    feeder.Current.NextSystemName == "Asellus Primus" &&
                    copied.LastOrDefault() == "Asellus Primus" &&
@@ -625,16 +608,27 @@ internal static partial class Program
             // Sub-150ms sample burst + 360->0 deg bearing wrap check on PlanetaryNavigationAssistService
             nav.SetTarget(10.0, 0.0, "North Pole");
             clock = clock.AddSeconds(10);
-            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.0; s.Longitude = -0.001; s.Heading = 0; s.Altitude = 1000; });
+            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.0; s.Longitude = +0.001; s.Heading = 0; s.Altitude = 1000; });
             clock = clock.AddMilliseconds(50);
-            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.01; s.Longitude = -0.001; });
+            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.01; s.Longitude = +0.001; });
             clock = clock.AddSeconds(1);
-            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.02; s.Longitude = -0.001; });
+            watcher.ApplyCapiEnrichment(s => { s.Latitude = 0.02; s.Longitude = +0.001; });
             Assert(nav.Current.VerticalSpeedMps != 0 || nav.Current.HorizontalSpeedMps > 0,
                 "Sub-150ms surface telemetry burst must not starve subsequent velocity estimation.");
-            Assert(nav.Current.SummaryText.Contains("BRG 0°", StringComparison.Ordinal) ||
+            Assert(nav.Current.SummaryText.Contains("BRG 0°", StringComparison.Ordinal) &&
                    !nav.Current.SummaryText.Contains("BRG 360°", StringComparison.Ordinal),
                 $"Bearing wrap near 360 deg must display BRG 0° instead of 360° (got '{nav.Current.SummaryText}').");
+
+            // Planetary arrival (<= 150 m) & RouteFeederService.StepNext() verification
+            clock = clock.AddSeconds(1);
+            watcher.ApplyCapiEnrichment(s => { s.Latitude = 10.0; s.Longitude = 0.0; s.Altitude = 50; });
+            Assert(nav.Current.DistanceMeters <= 150.0,
+                $"Arrival at exact target coordinates must compute <= 150 m distance (got {nav.Current.DistanceMeters}).");
+
+            feeder.ImportRouteText("Sol\nDahan\nEranin", "StepTest");
+            var steppedNext = feeder.StepNext();
+            Assert(feeder.Current.NextSystemName == "Dahan" && steppedNext.CompletedCount == 1 && steppedNext.NextSystemName == "Dahan",
+                "RouteFeederService.StepNext() must advance active waypoint cursor.");
 
             // 3. Zero-LLM COVAS commands for PlanetaryNav & RouteFeeder + Kestrel REST endpoints
             using var galpedia = new GalpediaService(null, Path.Combine(tempDir, "galpedia.json"));
@@ -656,7 +650,7 @@ internal static partial class Program
                 s.RouteFeeder = feeder;
             }))
             {
-                var postTarget = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/surface/target")
+                using var postTarget = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/surface/target")
                 {
                     Content = new StringContent("""{"latitude":33.12,"longitude":-55.44,"label":"Web Target"}""", Encoding.UTF8, "application/json")
                 };
@@ -665,7 +659,7 @@ internal static partial class Program
                 Assert(targetRes.StatusCode == HttpStatusCode.OK && Math.Abs((nav.Current.TargetLatitude ?? 0) - 33.12) < 0.001,
                     $"POST /api/surface/target failed: {targetRes.StatusCode}");
 
-                var postImport = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/route-feeder/import")
+                using var postImport = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/route-feeder/import")
                 {
                     Content = new StringContent(JsonSerializer.Serialize(new { text = "Colonia\nSagittarius A*", sourceName = "Web List" }), Encoding.UTF8, "application/json")
                 };
@@ -768,17 +762,11 @@ internal static partial class Program
             Assert(!arbDisabled.Success && ardentHttpCalls == 0,
                 $"RefreshArbitrageAsync must not perform network calls when Ardent is disabled (calls={ardentHttpCalls}).");
 
-            static JsonElement ParseEv(string json)
-            {
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.Clone();
-            }
-
             // Place Buy order for Tritium (500t @ 65,000 CR) and Sell order for Platinum (40t @ 240,000 CR -> low stock <= 50)
-            hub.Publish(new GameJournalEvent("CarrierTradeOrder", DateTimeOffset.UtcNow, ParseEv("""
+            hub.Publish(new GameJournalEvent("CarrierTradeOrder", DateTimeOffset.UtcNow, ParseJson("""
                 {"CarrierID":3700001234,"Commodity":"tritium","Commodity_Localised":"Tritium","PurchaseOrder":500,"Price":65000}
                 """), IsHistorical: false));
-            hub.Publish(new GameJournalEvent("CarrierTradeOrder", DateTimeOffset.UtcNow, ParseEv("""
+            hub.Publish(new GameJournalEvent("CarrierTradeOrder", DateTimeOffset.UtcNow, ParseJson("""
                 {"CarrierID":3700001234,"Commodity":"platinum","Commodity_Localised":"Platinum","SaleOrder":40,"Price":240000}
                 """), IsHistorical: false));
 
@@ -835,7 +823,7 @@ internal static partial class Program
                        getAnalytics.Contains("Tritium", StringComparison.Ordinal),
                     $"GET /api/carrier/analytics mismatch: {getAnalytics}");
 
-                var postArb = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/carrier/arbitrage")
+                using var postArb = new HttpRequestMessage(HttpMethod.Post, $"{lease.BaseUrl}/api/carrier/arbitrage")
                 {
                     Content = new StringContent("{}", Encoding.UTF8, "application/json")
                 };

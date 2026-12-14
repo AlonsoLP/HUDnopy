@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,8 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.UI.Controls;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -130,7 +127,10 @@ public partial class MainWindow
         _suppressEvents = true;
         try { sv.TxtCustomSecondaryHex.Text = selectedHex; }
         finally { _suppressEvents = prevSuppress; }
-        ApplyCustomAccentHex(sv.TxtCustomAccentHex.Text, selectedHex);
+        string accentHex = ConfigService.NormalizeHex6(sv.TxtCustomAccentHex.Text) is { } validAccent
+            ? validAccent
+            : _configService.Current.ThemeAccentHex;
+        ApplyCustomAccentHex(accentHex, selectedHex);
     }
 
     internal void BtnImportGameHudTheme_Click(object sender, RoutedEventArgs e)
@@ -310,7 +310,7 @@ public partial class MainWindow
 
         try
         {
-            var result = await UpdateCheckService.CheckLatestReleaseAsync();
+            var result = await UpdateCheckService.CheckLatestReleaseAsync(_windowLifetimeCts.Token);
             if (_isExplicitExit || Dispatcher.HasShutdownStarted)
                 return;
             _pendingUpdateResult = result.Success ? result : null;
@@ -326,11 +326,17 @@ public partial class MainWindow
                 SetStatusBarMessage(result.Success ? $"✓ {result.Message}" : $"⚠ {result.Message}");
             }
         }
+        catch (OperationCanceledException) when (_isExplicitExit || _windowLifetimeCts.IsCancellationRequested)
+        {
+        }
         finally
         {
             Interlocked.Exchange(ref _checkingUpdates, 0);
-            if (_settingsView?.BtnCheckUpdates is { } checkBtnPost && manualTrigger)
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted &&
+                _settingsView?.BtnCheckUpdates is { } checkBtnPost && manualTrigger)
+            {
                 checkBtnPost.IsEnabled = true;
+            }
         }
     }
 
@@ -365,16 +371,23 @@ public partial class MainWindow
                     "Updates");
                 var progress = new Progress<double>(pct =>
                 {
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
                     if (sv?.PbUpdateDownload is { } bar)
                         bar.Value = Math.Clamp(pct * 100.0, 0.0, 100.0);
                 });
 
-                var dl = await UpdateCheckService.DownloadInstallerAsync(release, updatesDir, progress);
+                var dl = await UpdateCheckService.DownloadInstallerAsync(release, updatesDir, progress, _windowLifetimeCts.Token);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+
                 if (!dl.Success)
                 {
                     SetStatusBarMessage($"⚠ {dl.Message}");
                     if (sv?.TxtUpdateNotesStatus is { } stErr)
                         stErr.Text = dl.Message;
+                    if (sv?.PbUpdateDownload is { } pbErr)
+                        pbErr.Visibility = Visibility.Collapsed;
                     return;
                 }
 
@@ -389,6 +402,9 @@ public partial class MainWindow
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Question);
 
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+
                 if (answer == MessageBoxResult.Yes)
                 {
                     var (launched, launchMsg) = UpdateCheckService.LaunchDownloadedInstaller(dl.LocalFilePath, updatesDir);
@@ -398,14 +414,21 @@ public partial class MainWindow
                         return;
                     }
 
-                    _isExplicitExit = true;
-                    Close();
+                    ExitApplicationDefinitively();
                 }
+            }
+            catch (OperationCanceledException) when (_isExplicitExit || _windowLifetimeCts.IsCancellationRequested)
+            {
             }
             finally
             {
                 Interlocked.Exchange(ref _downloadingUpdate, 0);
-                if (sv?.BtnDownloadAndInstallUpdate is { } btnPost) btnPost.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                {
+                    if (sv?.BtnDownloadAndInstallUpdate is { } btnPost) btnPost.IsEnabled = true;
+                    if (sv?.PbUpdateDownload is { } pbPost)
+                        pbPost.Visibility = Visibility.Collapsed;
+                }
             }
         });
 
@@ -430,6 +453,11 @@ public partial class MainWindow
 
     private async Task SyncWebServerAfterWizardAsync()
     {
+        if (_applyingWebSettings)
+            return;
+        _applyingWebSettings = true;
+        if (_settingsView is { } svPre)
+            SetWebSettingsControlsEnabled(svPre, enabled: false);
         try
         {
             if (_configService.Current.AutoStartWebServer && !_webServer.IsRunning)
@@ -445,7 +473,13 @@ public partial class MainWindow
         }
         finally
         {
-            RefreshWebServerUi();
+            _applyingWebSettings = false;
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+            {
+                if (_settingsView is { } svPost)
+                    SetWebSettingsControlsEnabled(svPost, enabled: true);
+                RefreshWebServerUi();
+            }
         }
     }
 
@@ -647,6 +681,8 @@ public partial class MainWindow
             sv.LblExpDiagUnhandled.Text = $"{text["diagnosticsTitle"]} ({distinctCount})";
     }
 
+    private int _unhandledScanInFlight;
+
     internal async void ChkCaptureUnhandledEvents_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Capture Unhandled Events", async () =>
         {
@@ -657,13 +693,25 @@ public partial class MainWindow
             bool enabled = sv.ChkCaptureUnhandledEvents.IsChecked == true;
             _configService.Current.CaptureUnhandledEvents = enabled;
             TrySaveConfig("Capture Unhandled Events");
-            if (enabled)
+            if (enabled && Interlocked.CompareExchange(ref _unhandledScanInFlight, 1, 0) == 0)
             {
-                await Task.Run(() => _fileWatcher.ScanCurrentFolderForUnhandledMessages(), _windowLifetimeCts.Token);
-                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-                    return;
+                if (sv.BtnScanUnhandledFiles is not null)
+                    sv.BtnScanUnhandledFiles.IsEnabled = false;
+                try
+                {
+                    await Task.Run(() => _fileWatcher.ScanCurrentFolderForUnhandledMessages(), _windowLifetimeCts.Token);
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _unhandledScanInFlight, 0);
+                    if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && _settingsView?.BtnScanUnhandledFiles is { } scanPost)
+                        scanPost.IsEnabled = true;
+                }
             }
-            RefreshUnhandledMessagesUi();
+            if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                RefreshUnhandledMessagesUi();
         });
 
     internal void ChkWriteUnhandledEventsFile_Click(object sender, RoutedEventArgs e)
@@ -710,6 +758,8 @@ public partial class MainWindow
     internal async void BtnScanUnhandledFiles_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Scan Unhandled Events", async () =>
         {
+            if (Interlocked.CompareExchange(ref _unhandledScanInFlight, 1, 0) != 0)
+                return;
             var scanBtn = (_settingsView?.BtnScanUnhandledFiles) ?? sender as System.Windows.Controls.Button;
             if (scanBtn is not null)
                 scanBtn.IsEnabled = false;
@@ -726,7 +776,8 @@ public partial class MainWindow
             }
             finally
             {
-                if (scanBtn is not null)
+                Interlocked.Exchange(ref _unhandledScanInFlight, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && scanBtn is not null)
                     scanBtn.IsEnabled = true;
             }
         });
@@ -825,7 +876,7 @@ public partial class MainWindow
             }
             finally
             {
-                if (exportBtn is not null)
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && exportBtn is not null)
                     exportBtn.IsEnabled = true;
             }
         });
@@ -869,8 +920,8 @@ public partial class MainWindow
         var diagText = SettingsTranslations.ForLanguage(_uiLanguage);
         sv.LblExpDiagIssues.Text = $"{diagText["diagIssuesTitle"]} ({issues.Count})";
         sv.TxtDiagnosticIssuesStatus.Text = issues.Count == 0
-            ? "✓ 0 incidencias registradas en esta sesión."
-            : $"⚠ {issues.Count} incidencia(s) única(s) ({totalOccurrences} total) en esta sesión (doble clic para copiar).";
+            ? diagText["diagIssuesZero"]
+            : string.Format(UiCulture, diagText["diagIssuesSummary"], issues.Count, totalOccurrences);
         RefreshDiagSystemSummary();
     }
 
@@ -896,16 +947,10 @@ public partial class MainWindow
         if (!string.IsNullOrWhiteSpace(entry.Details))
             payload += Environment.NewLine + entry.Details;
 
-        try
-        {
-            System.Windows.Clipboard.SetText(payload);
-            SetStatusBarMessage("✓ Incidencia copiada al portapapeles.");
-        }
-        catch (System.Runtime.InteropServices.ExternalException ex)
-        {
-            var text = SettingsTranslations.ForLanguage(_uiLanguage);
-            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
-        }
+        if (TrySetClipboardText(payload))
+            SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["diagIssueCopied"]);
+        else
+            SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
     }
 
     private string BuildDiagnosticEnvironmentSummary()
@@ -928,16 +973,11 @@ public partial class MainWindow
 
     internal void BtnCopyDiagEnvSummary_Click(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            System.Windows.Clipboard.SetText(BuildDiagnosticEnvironmentSummary());
-            SetStatusBarMessage("✓ Resumen del entorno copiado al portapapeles.");
-        }
-        catch (System.Runtime.InteropServices.ExternalException ex)
-        {
-            var text = SettingsTranslations.ForLanguage(_uiLanguage);
-            SetStatusBarMessage($"⚠ {string.Format(text["clipboardError"], ex.Message)}");
-        }
+        var text = SettingsTranslations.ForLanguage(_uiLanguage);
+        if (TrySetClipboardText(BuildDiagnosticEnvironmentSummary()))
+            SetStatusBarMessage(text["diagEnvCopied"]);
+        else
+            SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
     }
 
     internal void BtnReportLastError_Click(object sender, RoutedEventArgs e)
@@ -957,7 +997,7 @@ public partial class MainWindow
     {
         AppDiagnosticsLogger.ClearRecentIssues();
         RefreshDiagnosticIssuesUi();
-        SetStatusBarMessage("✓ Registro de incidencias recientes limpiado.");
+        SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["diagIssuesCleared"]);
     }
 
     // =========================================================================
@@ -977,7 +1017,7 @@ public partial class MainWindow
         if (sv.TxtAboutFontScale is not null)
             sv.TxtAboutFontScale.Text = $"{_configService.Current.DesktopFontScalePercent}%";
         if (sv.TxtAboutConfigPath is not null)
-            sv.TxtAboutConfigPath.Text = AppDiagnosticsLogger.SanitizeText(Path.Combine(AppContext.BaseDirectory, "config.json"));
+            sv.TxtAboutConfigPath.Text = AppDiagnosticsLogger.SanitizeText(_configService.ConfigFilePath);
     }
 
     internal void ConfigAboutSection_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -1093,8 +1133,10 @@ public partial class MainWindow
                 $"Runtime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}\n" +
                 $"OS: {System.Runtime.InteropServices.RuntimeInformation.OSDescription} ({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})\n" +
                 $"Language: {_uiLanguage} | UI Scale: {_configService.Current.DesktopFontScalePercent}%";
-            System.Windows.Clipboard.SetText(info);
-            SetStatusBarMessage("✓ System info copied to clipboard.");
+            if (TrySetClipboardText(info))
+                SetStatusBarMessage("✓ System info copied to clipboard.");
+            else
+                SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
         }
         catch (Exception ex)
         {

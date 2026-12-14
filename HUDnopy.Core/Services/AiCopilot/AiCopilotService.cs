@@ -954,7 +954,7 @@ public sealed partial class AiCopilotService : IDisposable
         }
     }
 
-    private void CancelAllActiveRequests()
+    public void CancelAllActiveRequests()
     {
         CancellationTokenSource[] snapshot;
         lock (_activeRequestCtsLock)

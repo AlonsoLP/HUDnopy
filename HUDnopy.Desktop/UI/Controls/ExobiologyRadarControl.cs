@@ -95,12 +95,16 @@ public sealed class ExobiologyRadarControl : Border
         var dangerBrush = TryFindResource("HudDangerBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.OrangeRed;
         var accentBrush = TryFindResource("HudAccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Orange;
         string accentKey = accentBrush is SolidColorBrush scb ? scb.Color.ToString() : "";
+        string okKey = okBrush is SolidColorBrush okScb ? okScb.Color.ToString() : "";
+        string dangerKey = dangerBrush is SolidColorBrush dngScb ? dngScb.Color.ToString() : "";
 
         double safeReq = double.IsFinite(tracker.RequiredDistanceMeters) ? Math.Max(100, tracker.RequiredDistanceMeters) : 500;
         double safeHeading = double.IsFinite(tracker.PlayerHeadingDegrees) ? tracker.PlayerHeadingDegrees : 0;
 
-        var sigBuilder = new System.Text.StringBuilder(64);
+        var sigBuilder = new System.Text.StringBuilder(96);
         sigBuilder.Append(accentKey).Append('|')
+                  .Append(okKey).Append('|')
+                  .Append(dangerKey).Append('|')
                   .Append(safeReq.ToString("0")).Append('|')
                   .Append(tracker.SamplesCollected).Append('|')
                   .Append(safeHeading.ToString("0")).Append('|');

@@ -40,8 +40,6 @@ public sealed partial class HudOverlayWindow : Window
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpFrameChanged = 0x0020;
 
-    private const uint MonitorDefaultToNearest = 2;
-
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
     {
@@ -316,9 +314,15 @@ public sealed partial class HudOverlayWindow : Window
         }
 
         var watchedFaction = s.SystemFactions.FirstOrDefault(static f => f.IsWatched);
-        var topCargo = s.CargoUsed > 0 && s.CargoInventory.Count > 0
-            ? s.CargoInventory.OrderByDescending(static c => c.Count).FirstOrDefault()
-            : null;
+        CargoItem? topCargo = null;
+        if (s.CargoUsed > 0 && s.CargoInventory.Count > 0)
+        {
+            foreach (var c in s.CargoInventory)
+            {
+                if (topCargo is null || c.Count > topCargo.Count)
+                    topCargo = c;
+            }
+        }
 
         string sig = string.Concat(
             s.CurrentSystem, "|", s.ShipName, "|", s.ShipType, "|",
@@ -337,7 +341,9 @@ public sealed partial class HudOverlayWindow : Window
                 : "", "|",
             s.UnsoldExobiologyCredits.ToString(CultureInfo.InvariantCulture), "|",
             watchedFaction is not null ? $"{watchedFaction.Name}:{watchedFaction.InfluencePercent:0.0}:{watchedFaction.FactionState}" : "", "|",
-            s.CargoUsed.ToString(CultureInfo.InvariantCulture), ":", topCargo?.Name ?? "", ":", s.Market?.Timestamp?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) ?? "", "|",
+            s.CargoUsed.ToString(CultureInfo.InvariantCulture), "/", s.CargoCapacity.ToString(CultureInfo.InvariantCulture), ":",
+            topCargo?.Name ?? "", ":", topCargo?.Count.ToString(CultureInfo.InvariantCulture) ?? "", ":",
+            s.Market?.Timestamp?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) ?? "", "|",
             nextWp is not null ? $"{nextWp.StarSystem}:{curIdx}:{s.NavRoute.Count}" : "", "|",
             uiLanguage);
 
@@ -420,7 +426,6 @@ public sealed partial class HudOverlayWindow : Window
         if (!string.Equals(context, _lastContextText, StringComparison.Ordinal))
         {
             _lastContextText = context;
-            _txtContext.Text = context;
             UpdateContextVisibility();
         }
     }

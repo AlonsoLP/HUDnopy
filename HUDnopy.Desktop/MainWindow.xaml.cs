@@ -8,6 +8,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -28,8 +29,6 @@ using HUDnopy.Services;
 using HUDnopy.Services.Integrations;
 using HUDnopy.UI.Controls;
 using HUDnopy.UI.Views;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -39,6 +38,7 @@ namespace HUDnopy;
 /// </summary>
 public partial class MainWindow : Window
 {
+    private readonly ApplicationServices _services;
     private readonly ConfigService _configService;
     private readonly BindingsService _bindingsService;
     private readonly InputSimulatorService _inputSimulator;
@@ -124,7 +124,6 @@ public partial class MainWindow : Window
     private bool _shipUiUpdateQueued;
     private volatile bool _isOverlayOpen;
     private readonly CancellationTokenSource _windowLifetimeCts = new();
-    private ContextMenu? _trayMenu;
     private MenuItem? _trayItemOpen;
     private MenuItem? _trayItemWeb;
     private MenuItem? _trayItemReload;
@@ -193,6 +192,32 @@ public partial class MainWindow : Window
     private int _pendingFontScalePercent;
     private System.Windows.Threading.DispatcherTimer? _searchDebounceTimer;
     private Action? _pendingSearchAction;
+    private System.Windows.Threading.DispatcherTimer? _debouncedConfigSaveTimer;
+    private string _pendingDebouncedSaveLabel = "Settings";
+
+    private void ScheduleDebouncedConfigSave(string label, int delayMs = 400)
+    {
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted || _configService is null)
+            return;
+        _pendingDebouncedSaveLabel = label;
+        if (_debouncedConfigSaveTimer is null)
+        {
+            _debouncedConfigSaveTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(delayMs)
+            };
+            _debouncedConfigSaveTimer.Tick += (_, _) =>
+            {
+                _debouncedConfigSaveTimer.Stop();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                TrySaveConfig(_pendingDebouncedSaveLabel);
+            };
+        }
+        _debouncedConfigSaveTimer.Stop();
+        _debouncedConfigSaveTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        _debouncedConfigSaveTimer.Start();
+    }
 
     private void DebounceSearch(Action action, int delayMs = 150)
     {
@@ -225,6 +250,7 @@ public partial class MainWindow : Window
     private bool _refreshingVpnInterfaces;
     private bool _applyingWebSettings;
     private bool _materialFilterControlsReady;
+    private bool _materialsRefreshDeferred;
     private bool _updatingTableFilters;
     private bool _isFullscreen;
     private bool _wasInFsdJump;
@@ -295,12 +321,14 @@ public partial class MainWindow : Window
         InitializeComponent();
         ViewNavigation.AttachHost(this);
         ViewInventory.AttachHost(this);
+        ViewInventory.GridMaterials.LostKeyboardFocus += GridMaterials_LostKeyboardFocus;
         ViewActivity.AttachHost(this);
         Title = $"{HttpClientHeaderDefaults.ProductName} v{HttpClientHeaderDefaults.ProductVersion} // SHIP CONTROL SYSTEM";
         _readyStatusText = TxtStatusBarLeft.Text;
         _materialFilterControlsReady = true;
 
         _configService = services.Configuration;
+        _services = services;
         _configService.ApplyThemeToApplication();
 
         _bindingsService = services.Bindings;
@@ -465,9 +493,9 @@ public partial class MainWindow : Window
         _aiCopilot.VoiceTranscriptReady += aiVoiceTranscriptHandler;
         TrackUnsubscribe(() => _aiCopilot.VoiceTranscriptReady -= aiVoiceTranscriptHandler);
 
-        Action<AiConfigProposal> aiProposalSuggestedHandler = proposal => BeginUiDispatch(() =>
+        Action<AiConfigProposal> aiProposalSuggestedHandler = _ => BeginUiDispatch(() =>
         {
-            ShowCovasProposalPopup(proposal);
+            RefreshCovasProposalPopup();
             ObserveBackgroundTask("COVAS Proposal Broadcast", _webServer.BroadcastStateAsync());
         });
         _aiCopilot.ConfigProposalSuggested += aiProposalSuggestedHandler;
@@ -701,6 +729,10 @@ public partial class MainWindow : Window
         _commanderProfiles.SnapshotUpdated += cmdrProfilesHandler;
         TrackUnsubscribe(() => _commanderProfiles.SnapshotUpdated -= cmdrProfilesHandler);
 
+        Action<string, string, bool> activeCmdrChangedHandler = (_, _, _) => BeginUiDispatch(ResetCommanderScopedUiCaches);
+        _commanderProfiles.ActiveCommanderChanged += activeCmdrChangedHandler;
+        TrackUnsubscribe(() => _commanderProfiles.ActiveCommanderChanged -= activeCmdrChangedHandler);
+
         Action<FieldNotesSnapshot> fieldNotesHandler = _ => BeginUiDispatch(ApplyFieldNotesToUi);
         _fieldNotes.SnapshotUpdated += fieldNotesHandler;
         TrackUnsubscribe(() => _fieldNotes.SnapshotUpdated -= fieldNotesHandler);
@@ -822,7 +854,6 @@ public partial class MainWindow : Window
             contextMenu.SetResourceReference(BackgroundProperty, "HudPanelBrush");
             contextMenu.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
             contextMenu.SetResourceReference(ForegroundProperty, "HudTextBrush");
-            _trayMenu = contextMenu;
 
             var itemOpen = new MenuItem { Header = "Abrir Panel Principal", FontWeight = FontWeights.Bold, MinHeight = 38 };
             itemOpen.SetResourceReference(ForegroundProperty, "HudTextBrush");
@@ -945,12 +976,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnRecentIssuesChanged()
-    {
-        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
-            return;
-        Dispatcher.BeginInvoke(RefreshDiagnosticIssuesUi);
-    }
+    private void OnRecentIssuesChanged() =>
+        BeginUiDispatch(RefreshDiagnosticIssuesUi);
 
     private System.Windows.Threading.DispatcherTimer? _headerClockTimer;
 
@@ -963,6 +990,7 @@ public partial class MainWindow : Window
 
         _isExplicitExit = true;
         AppDiagnosticsLogger.TechnicalStateSnapshotProvider = null;
+        SafeStep(() => ViewInventory.GridMaterials.LostKeyboardFocus -= GridMaterials_LostKeyboardFocus);
         SafeStep(() => AppDiagnosticsLogger.RecentIssuesChanged -= OnRecentIssuesChanged);
         SafeStep(() => _fileWatcher.StateUpdated -= OnShipStateUpdated);
         SafeStep(() => _spanshSystemDataService.StateChanged -= OnSpanshDataChanged);
@@ -999,6 +1027,11 @@ public partial class MainWindow : Window
             SafeStep(() => _alertThresholdSaveTimer.Stop());
             flushPendingSave = true;
         }
+        if (_debouncedConfigSaveTimer is { IsEnabled: true })
+        {
+            SafeStep(() => _debouncedConfigSaveTimer.Stop());
+            flushPendingSave = true;
+        }
         SafeStep(() => _alertBannerPreviewTimer?.Stop());
         SafeStep(() => _alertToastTimer?.Stop());
         SafeStep(() => _aiStreamUiFlushTimer?.Stop());
@@ -1007,7 +1040,6 @@ public partial class MainWindow : Window
 
         SafeStep(() => _trayIcon?.Dispose());
         _trayIcon = null;
-        _trayMenu = null;
         _trayItemOpen = null;
         _trayItemWeb = null;
         _trayItemReload = null;
@@ -1022,12 +1054,12 @@ public partial class MainWindow : Window
         _activeAiTurnCts = null;
 
         // UI-thread-bound cleanup
+        SafeStep(StopAboutOrbitalAnimation);
         SafeStep(StopAiHandsFree);
         SafeStep(StopMicrophonePresenceMonitor);
         SafeStep(CleanupAiVoiceRecorder);
         SafeStep(UnregisterGlobalPttHotkey);
         SafeStep(CloseOverlayWindow);
-        SafeStep(() => _hotkeyHwndSource?.Dispose());
         _hotkeyHwndSource = null;
     }
 
@@ -1041,38 +1073,13 @@ public partial class MainWindow : Window
             Hide();
             CleanupUiResourcesOnShutdown();
 
-            // Stop and dispose Kestrel FIRST so in-flight HTTP/WS handlers never hit disposed dependencies
+            // Stop Kestrel FIRST so in-flight HTTP/WS handlers never hit disposed dependencies
             try { await _webServer.StopAsync(); } catch { }
-            try { _webServer.Dispose(); } catch { }
 
             await Task.Run(() =>
             {
-                static void SafeDispose(IDisposable? d) { try { d?.Dispose(); } catch { } }
-                SafeDispose(_aiCopilot);
-                SafeDispose(_spanshSystemDataService);
-                SafeDispose(_communitySync);
-                SafeDispose(_frontierCapi);
-                SafeDispose(_galaxyStatus);
-                SafeDispose(_galnetService);
-                SafeDispose(_galpedia);
-                SafeDispose(_eliteBgsWatchlist);
-                SafeDispose(_spanshFactionsDump);
-                SafeDispose(_wingSync);
-                SafeDispose(_rebuyAudit);
-                SafeDispose(_shipAutonomy);
-                SafeDispose(_outfittingComparator);
-                SafeDispose(_powerplayTactical);
-                SafeDispose(_ardentMarket);
-                SafeDispose(_edastroCanonn);
-                SafeDispose(_discord);
-                // Stop telemetry first so late Journal/Status updates cannot re-trigger audio/speech during teardown
-                SafeDispose(_fileWatcher);
-                SafeDispose(_alertSoundService);
-                SafeDispose(_alertSpeechService);
-                SafeDispose(_cockpitRadio);
-                SafeDispose(_whisperStt);
-                SafeDispose(_piperTts);
-                SafeDispose(_windowLifetimeCts);
+                try { _services.Dispose(); } catch { }
+                try { _windowLifetimeCts.Dispose(); } catch { }
             });
             System.Windows.Application.Current?.Shutdown();
         }
@@ -1399,7 +1406,7 @@ public partial class MainWindow : Window
         {
             var entry = text[key];
             if (button.Content is not StackPanel item || item.Children.Count < 2 || item.Children[1] is not TextBlock label)
-                throw new InvalidOperationException($"Contenido de navegación no válido: {key}.");
+                throw new InvalidOperationException($"Invalid navigation content: {key}.");
             label.Text = entry.Label;
             button.Language = System.Windows.Markup.XmlLanguage.GetLanguage(_uiLanguage);
             button.ToolTip = entry.Tooltip;
@@ -1648,6 +1655,7 @@ public partial class MainWindow : Window
     private void ApplyDesktopFontScale(double scale, DependencyObject root)
     {
         double newScale = Math.Clamp(scale, 0.5, 2.0);
+        bool scaleChanged = Math.Abs(_desktopFontScale - newScale) > 1e-6;
         var elements = EnumerateVisualElements(root).ToArray();
 
         foreach (FrameworkElement element in elements)
@@ -1688,25 +1696,28 @@ public partial class MainWindow : Window
             }
         }
 
-        foreach (var radioButton in NavigationItems.Children.OfType<System.Windows.Controls.RadioButton>())
+        if (ReferenceEquals(root, this) || scaleChanged)
         {
-            radioButton.FontSize = 13 * newScale;
-            radioButton.Padding = _configService.Current.HideNavigationMenuText
-                ? new Thickness(0, 12 * newScale, 0, 12 * newScale)
-                : new Thickness(16 * newScale, 12 * newScale, 16 * newScale, 12 * newScale);
+            foreach (var radioButton in NavigationItems.Children.OfType<System.Windows.Controls.RadioButton>())
+            {
+                radioButton.FontSize = 13 * newScale;
+                radioButton.Padding = _configService.Current.HideNavigationMenuText
+                    ? new Thickness(0, 12 * newScale, 0, 12 * newScale)
+                    : new Thickness(16 * newScale, 12 * newScale, 16 * newScale, 12 * newScale);
+            }
+
+            ViewNavigation.ApplyControlWidths(newScale);
+            ViewInventory.ApplyControlWidths(newScale);
+            ViewActivity.ApplyControlWidths(newScale);
+            TxtMiningTargets.Width = 260 * newScale;
+            TxtMiningMinPercent.Width = 56 * newScale;
+            TxtMiningTargetCores.Width = 170 * newScale;
+            _settingsView?.ApplyControlWidths(newScale);
+
+            _desktopFontScale = newScale;
+            UpdateNavigationActionsColumns();
         }
-
-        ViewNavigation.ApplyControlWidths(newScale);
-        ViewInventory.ApplyControlWidths(newScale);
-        ViewActivity.ApplyControlWidths(newScale);
-        TxtMiningTargets.Width = 260 * newScale;
-        TxtMiningMinPercent.Width = 56 * newScale;
-        TxtMiningTargetCores.Width = 170 * newScale;
-        _settingsView?.ApplyControlWidths(newScale);
-
-        _desktopFontScale = newScale;
         UpdateAllResponsiveSplits(root);
-        UpdateNavigationActionsColumns();
     }
 
     internal void ApplySettingsComboWidths(SettingsView sv)
@@ -1959,6 +1970,22 @@ public partial class MainWindow : Window
     }
 
 
+    private void GridMaterials_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (!_materialsRefreshDeferred || _isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        if (ViewInventory.GridMaterials.IsKeyboardFocusWithin)
+            return;
+        _materialsRefreshDeferred = false;
+        var s = _fileWatcher.State;
+        var targetMaterials = s.HasMaterialsTelemetry ? s.MaterialsInventory : null;
+        if (!ReferenceEquals(ViewInventory.GridMaterials.ItemsSource, targetMaterials))
+        {
+            ViewInventory.GridMaterials.ItemsSource = targetMaterials;
+            ApplyMaterialFilters();
+        }
+    }
+
     private void UpdateShipUi(ShipState s)
     {
         if (_isExplicitExit || Dispatcher.HasShutdownStarted)
@@ -1978,10 +2005,18 @@ public partial class MainWindow : Window
             ViewInventory.GridCargo.ItemsSource = s.CargoInventory;
 
         var targetMaterials = s.HasMaterialsTelemetry ? s.MaterialsInventory : null;
-        if (!ReferenceEquals(ViewInventory.GridMaterials.ItemsSource, targetMaterials) && !ViewInventory.GridMaterials.IsKeyboardFocusWithin)
+        if (!ReferenceEquals(ViewInventory.GridMaterials.ItemsSource, targetMaterials))
         {
-            ViewInventory.GridMaterials.ItemsSource = targetMaterials;
-            ApplyMaterialFilters();
+            if (ViewInventory.GridMaterials.IsKeyboardFocusWithin)
+            {
+                _materialsRefreshDeferred = true;
+            }
+            else
+            {
+                _materialsRefreshDeferred = false;
+                ViewInventory.GridMaterials.ItemsSource = targetMaterials;
+                ApplyMaterialFilters();
+            }
         }
         UpdateMaterialTraderSummary(s);
         UpdateShipLockerUi(s);
@@ -2057,6 +2092,17 @@ public partial class MainWindow : Window
             UpdateCarrierUi(s);
     }
 
+    private static readonly FrozenSet<string> ExplorationJournalEventTypes = FrozenSet.ToFrozenSet(
+    [
+        "FSSDiscoveryScan",
+        "FSSAllBodiesFound",
+        "SAAScanComplete",
+        "ScanOrganic",
+        "CodexEntry",
+        "SellExplorationData",
+        "MultiSellExplorationData"
+    ], StringComparer.Ordinal);
+
     private void UpdateJournalUi(ShipState s)
     {
         _lastRecentEventsSource = s.RecentEvents;
@@ -2068,18 +2114,8 @@ public partial class MainWindow : Window
             ViewActivity.GridJournal.ItemsSource = rows;
             ViewActivity.GridJournal.SelectedItem = rows.FirstOrDefault(row => ReferenceEquals(row.Entry, journalSelected));
         }
-        string[] explorationEventTypes =
-        {
-            "FSSDiscoveryScan",
-            "FSSAllBodiesFound",
-            "SAAScanComplete",
-            "ScanOrganic",
-            "CodexEntry",
-            "SellExplorationData",
-            "MultiSellExplorationData"
-        };
         var explorationRows = rows
-            .Where(entry => explorationEventTypes.Contains(entry.EventType, StringComparer.Ordinal))
+            .Where(entry => ExplorationJournalEventTypes.Contains(entry.EventType))
             .ToList();
         if (ViewActivity.GridExplorationEvents.ItemsSource is not IReadOnlyList<JournalEntryView> curExpRows ||
             curExpRows.Count != explorationRows.Count ||

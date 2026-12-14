@@ -8,8 +8,8 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -44,8 +44,8 @@ internal static class NavigationTranslations
                 navigation.Values.Any(item => item is null || string.IsNullOrWhiteSpace(item.Label) ||
                     string.IsNullOrWhiteSpace(item.AccessibleName) || string.IsNullOrWhiteSpace(item.Tooltip)))
                 throw new InvalidDataException($"Navigation catalog is incomplete for '{language}'.");
-            catalog.Add(language, new ReadOnlyDictionary<string, NavigationText>(navigation));
+            catalog.Add(language, navigation.ToFrozenDictionary(StringComparer.Ordinal));
         }
-        return catalog;
+        return catalog.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 }

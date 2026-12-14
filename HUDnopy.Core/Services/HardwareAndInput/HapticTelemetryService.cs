@@ -55,6 +55,7 @@ public sealed class HapticTelemetryService : IDisposable
     private DateTimeOffset _lastImpactUtc = DateTimeOffset.MinValue;
     private int _activePulses;
     private int _disposed;
+    internal Action<HapticEffectKind, double>? PulseEmittedForTest { get; set; }
 
     public HapticTelemetryService(
         ConfigService configService,
@@ -153,23 +154,30 @@ public sealed class HapticTelemetryService : IDisposable
 
             if (s.HasStatusTelemetry)
             {
-                DateTimeOffset now = DateTimeOffset.UtcNow;
-                if (_prevShieldsUp && !s.ShieldsUp && s.InMainShip && !s.Docked &&
-                    (now - _lastImpactUtc).TotalMilliseconds >= 250)
+                bool triggeredMechanical =
+                    s.LandingGearDown != _prevGearDown ||
+                    s.HardpointsDeployed != _prevHardpoints ||
+                    s.CargoScoopDeployed != _prevScoop;
+                bool shieldLost = _prevShieldsUp && !s.ShieldsUp && s.InMainShip && !s.Docked;
+
+                var cfg = _configService.Current;
+                if (cfg.EnableHaptics && cfg.HapticGainPercent > 0)
                 {
-                    _lastImpactUtc = now;
-                    triggered = HapticEffectKind.Impact;
-                }
-                else if (s.LandingGearDown != _prevGearDown ||
-                         s.HardpointsDeployed != _prevHardpoints ||
-                         s.CargoScoopDeployed != _prevScoop)
-                {
-                    triggered = HapticEffectKind.Mechanical;
-                }
-                else if (s.OverHeating && (now - _lastHeatPulseUtc).TotalSeconds >= 4.0)
-                {
-                    _lastHeatPulseUtc = now;
-                    triggered = HapticEffectKind.HeatPulse;
+                    DateTimeOffset now = DateTimeOffset.UtcNow;
+                    if (shieldLost && (now - _lastImpactUtc).TotalMilliseconds >= 250)
+                    {
+                        _lastImpactUtc = now;
+                        triggered = HapticEffectKind.Impact;
+                    }
+                    else if (triggeredMechanical)
+                    {
+                        triggered = HapticEffectKind.Mechanical;
+                    }
+                    else if (s.OverHeating && (now - _lastHeatPulseUtc).TotalSeconds >= 4.0)
+                    {
+                        _lastHeatPulseUtc = now;
+                        triggered = HapticEffectKind.HeatPulse;
+                    }
                 }
 
                 _prevGearDown = s.LandingGearDown;
@@ -186,6 +194,10 @@ public sealed class HapticTelemetryService : IDisposable
     private void OnJournalEventReceived(GameJournalEvent gameEvent)
     {
         if (Volatile.Read(ref _disposed) != 0 || (gameEvent.IsHistorical && !gameEvent.IsReplay))
+            return;
+
+        var cfg = _configService.Current;
+        if (!cfg.EnableHaptics || cfg.HapticGainPercent <= 0)
             return;
 
         HapticEffectKind? kind = gameEvent.EventType switch
@@ -225,6 +237,11 @@ public sealed class HapticTelemetryService : IDisposable
             return;
 
         double gain = Math.Clamp(cfg.HapticGainPercent, 0, 100) / 100.0;
+        if (PulseEmittedForTest is { } hook)
+        {
+            hook(kind, gain);
+            return;
+        }
         PlayPulseAsync(kind, gain, cfg.HapticOutputDeviceId);
     }
 

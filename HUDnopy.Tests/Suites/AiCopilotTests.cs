@@ -14,7 +14,6 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -299,39 +298,30 @@ internal static partial class Program
                 Assert(js.Contains(fn, StringComparison.Ordinal), $"Web HUD JS modules missing '{fn}'.");
 
             // 4. Loopback HTTP test for /api/ai/config-proposal/{dismiss,apply,apply-all}
-            using var piper = new PiperTtsService();
-            using var speech = new AlertSpeechService(alerts, cfg, piper);
-            using var spansh = new SpanshSystemDataService(cfg, watcher);
-            using var comm = new CommunitySyncService(cfg, watcher, hub);
-            using var galnet = new GalnetService();
-            using var galStatus = new GalaxyStatusService();
-            using var ai = new AiCopilotService(cfg, watcher, bindings, inputSim, spansh, comm, galnet, galStatus, speech, hub);
-            using var server = new WebServerService(cfg, watcher, bindings, inputSim, alerts, spansh, ai, galStatus, galnet);
-
-            await server.StartAsync();
-            Assert(server.IsRunning, $"WebServerService failed to start on port {port}: {server.StatusMessage}");
+            await using var webScope = await TestWebServerScope.StartAsync(cfg);
+            var ai = webScope.Stack.Ai;
 
             string rawProposals = "[[PROPOSE_CONFIG|AudioVoiceVolumePercent|70|¿Voz 70%?]] [[PROPOSE_CONFIG|AudioMasterVolumePercent|60|¿Maestro 60%?]] [[PROPOSE_CONFIG|RadioVolumePercent|55|¿Radio 55%?]]";
             ai.ExtractConfigProposals(ref rawProposals);
             var queued = ai.GetPendingConfigProposals();
             Assert(queued.Count == 3, $"Expected 3 queued proposals, got {queued.Count}.");
 
-            using var http = CreateLoopbackHttpClient(TimeSpan.FromSeconds(5));
-            http.BaseAddress = new Uri($"https://localhost:{port}");
-            http.DefaultRequestHeaders.Add("Origin", $"https://localhost:{port}");
+            webScope.Http.BaseAddress = new Uri(webScope.BaseUrl);
+            webScope.Http.DefaultRequestHeaders.Add("Origin", webScope.BaseUrl);
 
-            var resDismiss = await http.PostAsync("/api/ai/config-proposal/dismiss", new StringContent($"{{\"id\":\"{queued[0].Id}\"}}", Encoding.UTF8, "application/json"));
+            using var dismissContent = new StringContent($"{{\"id\":\"{queued[0].Id}\"}}", Encoding.UTF8, "application/json");
+            using var resDismiss = await webScope.Http.PostAsync("/api/ai/config-proposal/dismiss", dismissContent);
             Assert(resDismiss.IsSuccessStatusCode, $"POST /api/ai/config-proposal/dismiss failed: {resDismiss.StatusCode}");
 
-            var resApply = await http.PostAsync("/api/ai/config-proposal/apply", new StringContent($"{{\"id\":\"{queued[1].Id}\"}}", Encoding.UTF8, "application/json"));
+            using var applyContent = new StringContent($"{{\"id\":\"{queued[1].Id}\"}}", Encoding.UTF8, "application/json");
+            using var resApply = await webScope.Http.PostAsync("/api/ai/config-proposal/apply", applyContent);
             Assert(resApply.IsSuccessStatusCode, $"POST /api/ai/config-proposal/apply failed: {resApply.StatusCode}");
             Assert(cfg.Current.AudioMasterVolumePercent == 60, $"Expected AudioMasterVolumePercent=60 after /apply, got {cfg.Current.AudioMasterVolumePercent}.");
 
-            var resAll = await http.PostAsync("/api/ai/config-proposal/apply-all", new StringContent("{}", Encoding.UTF8, "application/json"));
+            using var allContent = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var resAll = await webScope.Http.PostAsync("/api/ai/config-proposal/apply-all", allContent);
             Assert(resAll.IsSuccessStatusCode, $"POST /api/ai/config-proposal/apply-all failed: {resAll.StatusCode}");
             Assert(cfg.Current.RadioVolumePercent == 55 && ai.GetPendingConfigProposals().Count == 0, "Expected RadioVolumePercent=55 and empty queue after /apply-all.");
-
-            await server.StopAsync();
         }
     }
 
@@ -833,7 +823,7 @@ internal static partial class Program
 
             using var spanshSvc = new SpanshSystemDataService(cfg, fw);
             using var commSvc = new CommunitySyncService(cfg, fw, dummyHub);
-            using var gStatusSvc = new GalaxyStatusService();
+            using var gStatusSvc = new GalaxyStatusService(autoStart: false);
             using var ardentSvc = new ArdentMarketService(cfg, fw);
             using var galnetSvc = new GalnetService();
 
@@ -982,21 +972,23 @@ internal static partial class Program
             fx.Ai.CopilotMessageAdded += (src, body) =>
             {
                 msgEvents.Add($"{src}:{body}");
-                if (src.Contains("Evento", StringComparison.OrdinalIgnoreCase))
+                if (body.Contains("Taking fire", StringComparison.OrdinalIgnoreCase))
                     dynDone.TrySetResult(true);
             };
             cfg.Current.AiDynamicEvents = true;
             cfg.Current.AiDynamicEventCooldownSeconds = 10;
             int callsBeforeReplay = stub.TextCalls.Count;
+            using var replayFireDoc = JsonDocument.Parse("{}");
             fx.Hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow,
-                JsonDocument.Parse("{}").RootElement, IsHistorical: false, IsReplay: true));
+                replayFireDoc.RootElement.Clone(), IsHistorical: false, IsReplay: true));
             await Task.Delay(40);
             Assert(stub.TextCalls.Count == callsBeforeReplay && msgEvents.Count == 0,
                 "Replay journal events must be ignored by AiCopilotService.");
 
             stub.OnText = (_, _, _, _, _) => (true, "Taking fire! [[PROPOSE_CONFIG|EnableEdsmSync|true|Enable EDSM?]]");
+            using var liveFireDoc = JsonDocument.Parse("{}");
             fx.Hub.Publish(new GameJournalEvent("UnderAttack", DateTimeOffset.UtcNow,
-                JsonDocument.Parse("{}").RootElement, IsHistorical: false, IsReplay: false));
+                liveFireDoc.RootElement.Clone(), IsHistorical: false, IsReplay: false));
             await dynDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert(fx.Ai.GetPendingConfigProposals().Count == 0,
                 "Unsolicited dynamic event (allowActions: false) must not enqueue [[PROPOSE_CONFIG]] proposals.");

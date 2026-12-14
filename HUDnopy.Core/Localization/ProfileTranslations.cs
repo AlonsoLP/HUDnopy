@@ -34,14 +34,41 @@ internal static class ProfileTranslations
         string resolvedLang = LanguageCatalog.ResolveOrDefault(language);
         var text = DictionaryTranslationCatalog.GetOrFallback(Catalog, resolvedLang);
         var fields = DictionaryTranslationCatalog.GetOrFallback(FieldCatalog, resolvedLang);
-        string category = text.TryGetValue(item.CategoryKey, out var translated) ? translated : item.Category;
+        string categoryKey = item.CategoryKey ?? "";
+        string category = text.TryGetValue(categoryKey, out var translated) ? translated : (item.Category ?? "");
+        CultureInfo culture = LanguageCatalog.GetCulture(resolvedLang);
+        string rawValue = item.Value ?? "";
         string value = item.BooleanValue.HasValue ? text[item.BooleanValue.Value ? "yes" : "no"] :
-            item.IsNumber ? item.Value.Replace(".", LanguageCatalog.GetCulture(resolvedLang).NumberFormat.NumberDecimalSeparator, StringComparison.Ordinal) :
-            item.Value;
-        string name = item.CategoryKey is "Rank" or "Progress" or "Reputation" or "Statistics"
-            ? string.Join(" / ", item.Name.Split(" / ").Select(part => TranslateField(part, fields)))
-            : item.Name;
+            item.IsNumber ? FormatLocalizedNumber(rawValue, culture) :
+            rawValue;
+        string rawName = item.Name ?? "";
+        string name = categoryKey is "Rank" or "Progress" or "Reputation" or "Statistics"
+            ? string.Join(" / ", rawName.Split(" / ").Select(part => TranslateField(part, fields)))
+            : rawName;
         return new(item, category, name, value);
+    }
+
+    private static string FormatLocalizedNumber(string raw, CultureInfo culture)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return raw;
+
+        if (!raw.Contains(',', StringComparison.Ordinal) &&
+            double.TryParse(raw, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _))
+        {
+            return raw.Replace(".", culture.NumberFormat.NumberDecimalSeparator, StringComparison.Ordinal);
+        }
+
+        if (decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal parsed))
+        {
+            int dotIdx = raw.IndexOf('.', StringComparison.Ordinal);
+            int decimals = dotIdx >= 0 ? Math.Clamp(raw.Length - dotIdx - 1, 0, 8) : 0;
+            bool hasGrouping = raw.Contains(',', StringComparison.Ordinal);
+            string format = hasGrouping ? $"N{decimals}" : (decimals > 0 ? "0." + new string('#', decimals) : "0");
+            return parsed.ToString(format, culture);
+        }
+
+        return raw;
     }
 
     private static string TranslateField(string part, IReadOnlyDictionary<string, string> fields)

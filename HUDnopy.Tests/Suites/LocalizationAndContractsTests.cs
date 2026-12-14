@@ -9,13 +9,13 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
 using System.Xml.Linq;
 using HUDnopy.Localization;
 using HUDnopy.Models;
@@ -132,20 +132,33 @@ internal static partial class Program
             "Unexpected en-GB Armour decode.");
     }
 
+    private static readonly ConcurrentDictionary<string, string> CachedRepoTextFiles = new(StringComparer.OrdinalIgnoreCase);
+    private static IReadOnlyList<(string RelativeName, string Content)>? _cachedWebHudJsFiles;
+    private static IReadOnlyList<(string RelativeName, string Content)>? _cachedWpfXamlFiles;
+
+    private static string ReadRepoTextCached(params string[] relativeParts)
+    {
+        string rel = Path.Combine(relativeParts);
+        return CachedRepoTextFiles.GetOrAdd(rel, static path =>
+            File.ReadAllText(Path.Combine(FindRepoRoot(), path), Encoding.UTF8));
+    }
+
     private static IReadOnlyList<(string RelativeName, string Content)> LoadWebHudJsFiles()
     {
-        string webDir = Path.Combine(FindRepoRoot(), "Web");
+        if (_cachedWebHudJsFiles is not null)
+            return _cachedWebHudJsFiles;
+
         var list = new List<(string RelativeName, string Content)>
         {
-            ("Web/app.js", File.ReadAllText(Path.Combine(webDir, "app.js"), Encoding.UTF8))
+            ("Web/app.js", ReadRepoTextCached("Web", "app.js"))
         };
         foreach (string moduleFile in WebServerService.JsModuleFiles)
         {
-            string modulePath = Path.Combine(webDir, "js", moduleFile);
+            string modulePath = Path.Combine(FindRepoRoot(), "Web", "js", moduleFile);
             Assert(File.Exists(modulePath), $"Missing Web ES module: Web/js/{moduleFile}");
-            list.Add(($"Web/js/{moduleFile}", File.ReadAllText(modulePath, Encoding.UTF8)));
+            list.Add(($"Web/js/{moduleFile}", ReadRepoTextCached("Web", "js", moduleFile)));
         }
-        return list;
+        return _cachedWebHudJsFiles = list;
     }
 
     private static void TestWebAssetsIntegrity()
@@ -159,8 +172,8 @@ internal static partial class Program
         Assert(File.Exists(cssPath), "Web/styles.css missing.");
         Assert(File.Exists(jsPath), "Web/app.js missing.");
 
-        string html = File.ReadAllText(htmlPath);
-        string css = File.ReadAllText(cssPath);
+        string html = ReadRepoTextCached("Web", "index.html");
+        string css = ReadRepoTextCached("Web", "styles.css");
         var jsFiles = LoadWebHudJsFiles();
         string allJs = string.Join("\n", jsFiles.Select(f => f.Content));
 
@@ -258,8 +271,7 @@ internal static partial class Program
 
     private static void TestDesktopWebSectionParity()
     {
-        string repo = FindRepoRoot();
-        string webHtml = File.ReadAllText(Path.Combine(repo, "Web", "index.html"));
+        string webHtml = ReadRepoTextCached("Web", "index.html");
         var webSections = Regex.Matches(webHtml, @"data-section-key=""([^""]+)""")
             .Select(m => m.Groups[1].Value)
             .Distinct(StringComparer.Ordinal)
@@ -274,35 +286,46 @@ internal static partial class Program
         }
     }
 
-    private static IEnumerable<(string RelativeName, string Content)> LoadWpfXamlFiles()
+    private static IReadOnlyList<(string RelativeName, string Content)> LoadWpfXamlFiles()
     {
+        if (_cachedWpfXamlFiles is not null)
+            return _cachedWpfXamlFiles;
+
         string desktopRoot = Path.Combine(FindRepoRoot(), "HUDnopy.Desktop");
-        yield return ("App.xaml", File.ReadAllText(Path.Combine(desktopRoot, "App.xaml"), Encoding.UTF8));
-        yield return ("MainWindow.xaml", File.ReadAllText(Path.Combine(desktopRoot, "MainWindow.xaml"), Encoding.UTF8));
+        var list = new List<(string RelativeName, string Content)>
+        {
+            ("App.xaml", ReadRepoTextCached("HUDnopy.Desktop", "App.xaml")),
+            ("MainWindow.xaml", ReadRepoTextCached("HUDnopy.Desktop", "MainWindow.xaml"))
+        };
 
         string viewsDir = Path.Combine(desktopRoot, "UI", "Views");
         if (Directory.Exists(viewsDir))
         {
             foreach (string path in Directory.GetFiles(viewsDir, "*.xaml").OrderBy(p => p, StringComparer.Ordinal))
-                yield return ($"UI/Views/{Path.GetFileName(path)}", File.ReadAllText(path, Encoding.UTF8));
+            {
+                string fileName = Path.GetFileName(path);
+                list.Add(($"UI/Views/{fileName}", ReadRepoTextCached("HUDnopy.Desktop", "UI", "Views", fileName)));
+            }
         }
 
         string themesDir = Path.Combine(desktopRoot, "UI", "Themes");
         if (Directory.Exists(themesDir))
         {
             foreach (string path in Directory.GetFiles(themesDir, "*.xaml").OrderBy(p => p, StringComparer.Ordinal))
-                yield return ($"UI/Themes/{Path.GetFileName(path)}", File.ReadAllText(path, Encoding.UTF8));
+            {
+                string fileName = Path.GetFileName(path);
+                list.Add(($"UI/Themes/{fileName}", ReadRepoTextCached("HUDnopy.Desktop", "UI", "Themes", fileName)));
+            }
         }
+        return _cachedWpfXamlFiles = list;
     }
 
     private static void TestWpfXamlContracts()
     {
         string desktopRoot = Path.Combine(FindRepoRoot(), "HUDnopy.Desktop");
-        string locCsPath = Path.Combine(desktopRoot, "UI", "MainWindow", "MainWindow.Localization.cs");
-        string enJsonPath = Path.Combine(GetLanguagesDirectory(), "en-GB.json");
 
-        var xamlFiles = LoadWpfXamlFiles().ToList();
-        string locCsText = File.ReadAllText(locCsPath, Encoding.UTF8);
+        var xamlFiles = LoadWpfXamlFiles();
+        string locCsText = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Localization.cs");
         var xdocs = xamlFiles.Select(f => (f.RelativeName, Doc: XDocument.Parse(f.Content))).ToList();
 
         // 1. Never allow IsEditable="True" on custom-templated WPF ComboBox controls (AGENTS.md rule #5)
@@ -312,27 +335,43 @@ internal static partial class Program
                 $"{relName} must never set IsEditable=\"True\" on custom-templated ComboBox controls.");
         }
 
-        // 2. Collect all valid localization keys from en-GB.json
-        var allUiKeys = new HashSet<string>(StringComparer.Ordinal);
-        using (var enDoc = JsonDocument.Parse(File.ReadAllText(enJsonPath, Encoding.UTF8)))
-        {
-            foreach (var section in enDoc.RootElement.EnumerateObject())
-            {
-                if (section.Value.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var prop in section.Value.EnumerateObject())
-                        allUiKeys.Add(prop.Name);
-                }
-            }
-        }
+        // 2. Collect localization keys by section from cached en-GB.json
+        var enSections = LoadLanguageSections("en-GB");
 
-        // 3. Every local:UiText.Key="..." and local:UiText.TooltipKey="..." across MainWindow and extracted views must exist in en-GB.json
-        foreach (var (relName, content) in xamlFiles)
+        // 3. Every local:UiText.Key="..." and local:UiText.TooltipKey="..." across MainWindow and extracted views must exist
+        //    in the exact localization section dictionary used at runtime by MainWindow.ApplyTextTree(...)
+        XNamespace xNs = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XNamespace localNs = "clr-namespace:HUDnopy";
+        static string ResolveUiTextSection(string relName, XElement el, XNamespace xNs)
         {
-            foreach (Match m in Regex.Matches(content, @"local:UiText\.(?:Key|TooltipKey)=""([^""]+)"""))
+            if (relName == "UI/Views/NavigationView.xaml") return "flight";
+            if (relName == "UI/Views/SettingsView.xaml") return "settings";
+            if (relName is "UI/Views/InventoryView.xaml" or "UI/Views/ActivityView.xaml") return "operations";
+            for (XElement? cur = el; cur is not null; cur = cur.Parent)
             {
-                string key = m.Groups[1].Value;
-                Assert(allUiKeys.Contains(key), $"{relName} references missing UiText key/tooltip: '{key}'.");
+                string? name = cur.Attribute(xNs + "Name")?.Value;
+                if (name is "CockpitResourcesSection" or "CockpitSystemsSection" or "CockpitOnFootSection" or "CockpitModulesSection")
+                    return "flight";
+                if (name is "ViewOperations" or "OperationsCombatSection")
+                    return "operations";
+                if (name == "ViewControls")
+                    return "deck";
+            }
+            return "";
+        }
+        foreach (var (relName, xdoc) in xdocs)
+        {
+            foreach (var el in xdoc.Descendants())
+            {
+                foreach (var attrName in new[] { localNs + "UiText.Key", localNs + "UiText.TooltipKey" })
+                {
+                    string? key = el.Attribute(attrName)?.Value;
+                    if (key is null)
+                        continue;
+                    string section = ResolveUiTextSection(relName, el, xNs);
+                    Assert(!string.IsNullOrEmpty(section) && enSections.TryGetValue(section, out var dict) && dict.ContainsKey(key),
+                        $"{relName} references missing UiText key/tooltip '{key}' in runtime section '{section}'.");
+                }
             }
         }
 
@@ -360,15 +399,20 @@ internal static partial class Program
             .ToHashSet(StringComparer.Ordinal);
         Assert(registeredGrids.Count >= 20, $"Expected >= 20 localized DataGrids, found {registeredGrids.Count}.");
 
-        XNamespace xNs = "http://schemas.microsoft.com/winfx/2006/xaml";
-        XNamespace localNs = "clr-namespace:HUDnopy";
-        foreach (var (_, xdoc) in xdocs)
+        var customHeaderOnlyGrids = new HashSet<string>(StringComparer.Ordinal) { "GridCarrier", "GridSpanshStations" };
+        foreach (var (relName, xdoc) in xdocs)
         {
             foreach (var dg in xdoc.Descendants().Where(static e => e.Name.LocalName == "DataGrid"))
             {
                 string? name = dg.Attribute(xNs + "Name")?.Value;
-                if (string.IsNullOrWhiteSpace(name) || !registeredGrids.Contains(name))
+                if (string.IsNullOrWhiteSpace(name))
                     continue;
+                if (!registeredGrids.Contains(name))
+                {
+                    Assert(customHeaderOnlyGrids.Contains(name),
+                        $"{relName} declares DataGrid '{name}' not registered in InitializeTableHeaderKeys() or view GetTables().");
+                    continue;
+                }
 
                 foreach (var col in dg.Descendants().Where(static e => e.Name.LocalName.EndsWith("Column", StringComparison.Ordinal)))
                 {
@@ -427,10 +471,9 @@ internal static partial class Program
             "SettingsView.xaml must not share Click handlers between EDSM and Inara.");
 
         // 7. GitHub workflows and Dependabot alignment after HUDnopy.Desktop move
-        string repoRoot = FindRepoRoot();
-        string dependabotYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "dependabot.yml"), Encoding.UTF8);
-        string releaseYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "release.yml"), Encoding.UTF8);
-        string ciYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "ci.yml"), Encoding.UTF8);
+        string dependabotYml = ReadRepoTextCached(".github", "dependabot.yml");
+        string releaseYml = ReadRepoTextCached(".github", "workflows", "release.yml");
+        string ciYml = ReadRepoTextCached(".github", "workflows", "ci.yml");
         Assert(dependabotYml.Contains("\"/HUDnopy.Desktop\"", StringComparison.Ordinal) &&
                !dependabotYml.Contains("      - \"/\"", StringComparison.Ordinal),
             ".github/dependabot.yml must target /HUDnopy.Desktop for NuGet updates.");
@@ -517,11 +560,20 @@ internal static partial class Program
                     continue;
                 }
                 braceDepth--;
+                Assert(braceDepth >= 0, $"Unexpected closing '}}' in {relName} at index {i}.");
             }
             else if (c == '(') parenDepth++;
-            else if (c == ')') parenDepth--;
+            else if (c == ')')
+            {
+                parenDepth--;
+                Assert(parenDepth >= 0, $"Unexpected closing ')' in {relName} at index {i}.");
+            }
             else if (c == '[') bracketDepth++;
-            else if (c == ']') bracketDepth--;
+            else if (c == ']')
+            {
+                bracketDepth--;
+                Assert(bracketDepth >= 0, $"Unexpected closing ']' in {relName} at index {i}.");
+            }
 
             if (!char.IsWhiteSpace(c))
             {
@@ -530,6 +582,8 @@ internal static partial class Program
                 lastNonWs = c;
             }
         }
+        Assert(!inSingle && !inDouble && !inTemplate && !inBlockComment && !inRegex,
+            $"Unterminated literal/comment/regex in {relName} (single={inSingle}, double={inDouble}, template={inTemplate}, block={inBlockComment}, regex={inRegex}).");
         Assert(braceDepth == 0, $"Unbalanced braces in {relName} (depth={braceDepth}).");
         Assert(parenDepth == 0, $"Unbalanced parentheses in {relName} (depth={parenDepth}).");
         Assert(bracketDepth == 0, $"Unbalanced brackets in {relName} (depth={bracketDepth}).");
@@ -537,12 +591,11 @@ internal static partial class Program
 
     private static void TestWebHudContracts()
     {
-        string repoRoot = FindRepoRoot();
-        string html = File.ReadAllText(Path.Combine(repoRoot, "Web", "index.html"), Encoding.UTF8);
+        string html = ReadRepoTextCached("Web", "index.html");
         var jsFiles = LoadWebHudJsFiles();
         string appJs = jsFiles[0].Content;
         string combinedWebSources = html + "\n" + string.Join("\n", jsFiles.Select(f => f.Content));
-        using var enDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(GetLanguagesDirectory(), "en-GB.json"), Encoding.UTF8));
+        var enSections = LoadLanguageSections("en-GB");
 
         var sectionMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -564,7 +617,8 @@ internal static partial class Program
             string attrSection = m.Groups[1].Value;
             string key = m.Groups[2].Value;
             string jsonSection = sectionMap[attrSection];
-            Assert(enDoc.RootElement.TryGetProperty(jsonSection, out var secObj) && secObj.TryGetProperty(key, out _),
+            Assert(enSections.TryGetValue(jsonSection, out var secDict) &&
+                   (secDict.ContainsKey(key) || secDict.Keys.Any(k => k.StartsWith(key + ".", StringComparison.Ordinal))),
                 $"Web HUD references missing localization key '{jsonSection}.{key}' (attr: data-{attrSection}-*).");
         }
 
@@ -604,9 +658,17 @@ internal static partial class Program
                 $"{relName} must not use dynamic eval/Function.");
             AssertJsBalanced(relName, content);
         }
+
+        foreach (string extraJsRel in new[] { "Web/obs-overlay.js", "Web/sw.js", "docs/app.js", "docs/i18n.js", "docs/callback.js" })
+        {
+            string[] parts = extraJsRel.Split('/');
+            string extraJsPath = Path.Combine(FindRepoRoot(), extraJsRel.Replace('/', Path.DirectorySeparatorChar));
+            Assert(File.Exists(extraJsPath), $"Missing JS file '{extraJsRel}'.");
+            AssertJsBalanced(extraJsRel, ReadRepoTextCached(parts));
+        }
     }
 
-    private static Task TestBlockHDesktopUiLocalizationAndDocsAsync()
+    private static void TestBlockHDesktopUiLocalizationAndDocs()
     {
         // 1. LanguageCatalog boundary normalization & ResolveOrDefault safety
         Assert(!LanguageCatalog.TryNormalize("default", out _), "LanguageCatalog must reject 'default' instead of matching 'de-DE'.");
@@ -674,8 +736,8 @@ internal static partial class Program
         // 5. Static contracts: docs/callback.html, CI/release workflows, installer & MainWindow safe tree walk
         string repoRoot = FindRepoRoot();
 
-        string callbackHtml = File.ReadAllText(Path.Combine(repoRoot, "docs", "callback.html"));
-        string callbackJs = File.ReadAllText(Path.Combine(repoRoot, "docs", "callback.js"));
+        string callbackHtml = ReadRepoTextCached("docs", "callback.html");
+        string callbackJs = ReadRepoTextCached("docs", "callback.js");
         Assert(callbackHtml.Contains("Content-Security-Policy", StringComparison.Ordinal) &&
                callbackHtml.Contains("<script src=\"callback.js\"></script>", StringComparison.Ordinal) &&
                callbackJs.Contains(@"^([1-9]\d{3,4})\.([A-Za-z0-9_-]{24,128})$", StringComparison.Ordinal) &&
@@ -684,22 +746,26 @@ internal static partial class Program
                callbackJs.Contains("error_description", StringComparison.Ordinal),
             "docs/callback.html + callback.js must enforce CSP, anti-framing, strict state format, prototype guard, and allowlisted OAuth parameters.");
 
-        string ciYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "ci.yml"));
-        string relYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "release.yml"));
+        string ciYml = ReadRepoTextCached(".github", "workflows", "ci.yml");
+        string relYml = ReadRepoTextCached(".github", "workflows", "release.yml");
         Assert(ciYml.Contains("Web/sw.js", StringComparison.Ordinal) &&
                relYml.Contains("Web/sw.js", StringComparison.Ordinal),
             "Both ci.yml and release.yml must verify Web/sw.js JS syntax.");
 
-        string iss = File.ReadAllText(Path.Combine(repoRoot, "installer", "HUDnopy.iss"));
+        string iss = ReadRepoTextCached("installer", "HUDnopy.iss");
         Assert(iss.Contains("[UninstallDelete]", StringComparison.Ordinal) &&
                iss.Contains("[InstallDelete]", StringComparison.Ordinal) &&
                iss.Contains("AppMutex=", StringComparison.Ordinal),
             "installer/HUDnopy.iss must declare AppMutex, [InstallDelete], and [UninstallDelete].");
 
-        var wpfXamlFiles = LoadWpfXamlFiles().ToList();
+        var wpfXamlFiles = LoadWpfXamlFiles();
         Assert(wpfXamlFiles.First(f => f.RelativeName == "MainWindow.xaml").Content.Contains("x:Name=\"ViewConfigHost\"", StringComparison.Ordinal),
             "MainWindow.xaml must host lazy-loaded SettingsView via ViewConfigHost.");
-        string[] dynamicBrushes = ["HudAccentBrush", "HudSecondaryBrush", "HudAccentDimBrush", "HudBorderBrush", "HudGlowBrush"];
+        string[] dynamicBrushes =
+        [
+            "HudAccentBrush", "HudSecondaryBrush", "HudAccentDimBrush", "HudBorderBrush", "HudGlowBrush",
+            "HudOkBrush", "HudDangerBrush", "HudBgBrush", "HudPanelBrush", "HudPanelAltBrush", "HudTextBrush", "HudMutedBrush"
+        ];
         foreach (var (relName, content) in wpfXamlFiles)
         {
             foreach (string brushName in dynamicBrushes)
@@ -730,13 +796,28 @@ internal static partial class Program
             Assert(converted is string s && s == "", $"OperationsValueConverter must return empty string for virtualized sentinel, got '{converted}'.");
         }
 
-        string certFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web-certificate.dat");
+        string certFile = WebHttpsCertificate.GetResolvedCertificatePathForTest();
         bool certExistedBefore = File.Exists(certFile);
         DateTime certWriteBefore = certExistedBefore ? File.GetLastWriteTimeUtc(certFile) : DateTime.MinValue;
         using (var probeCert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating()) { }
         Assert(File.Exists(certFile) == certExistedBefore &&
                (!certExistedBefore || File.GetLastWriteTimeUtc(certFile) == certWriteBefore),
-            "WebHttpsCertificate.TryLoadExistingWithoutRegenerating must not create or mutate web-certificate.dat.");
+            "WebHttpsCertificate.TryLoadExistingWithoutRegenerating must not mutate existing web-certificate.dat.");
+        string certBackup = certFile + ".b10_bak";
+        WebHttpsCertificate.DisposeCachedCertificate();
+        if (certExistedBefore)
+            File.Move(certFile, certBackup, overwrite: true);
+        try
+        {
+            using var missingProbeCert = WebHttpsCertificate.TryLoadExistingWithoutRegenerating();
+            Assert(missingProbeCert is null && !File.Exists(certFile),
+                "WebHttpsCertificate.TryLoadExistingWithoutRegenerating must return null and never create a missing web-certificate.dat.");
+        }
+        finally
+        {
+            if (certExistedBefore && File.Exists(certBackup))
+                File.Move(certBackup, certFile, overwrite: true);
+        }
 
         string settingsXaml = wpfXamlFiles.First(f => f.RelativeName == "UI/Views/SettingsView.xaml").Content;
         foreach (string secretName in new[] { "TxtEdsmApiKey", "TxtInaraApiKey", "TxtDiscordWebhookUrl", "TxtAiGeminiApiKey", "TxtAiOpenAiApiKey" })
@@ -755,7 +836,7 @@ internal static partial class Program
         Assert(idxTradeCard > 0 && idxArdentCard > idxTradeCard && idxGridMarket > idxArdentCard,
             "InventoryView.xaml must place DockPanel.Dock='Bottom' market cards before GridMarket (LastChildFill).");
 
-        string locCsText = File.ReadAllText(Path.Combine(desktopRoot, "UI", "MainWindow", "MainWindow.Localization.cs"));
+        string locCsText = ReadRepoTextCached("HUDnopy.Desktop", "UI", "MainWindow", "MainWindow.Localization.cs");
         Assert(locCsText.Contains("SetColumn(ViewInventory.GridMarket, 10, OperationsValue.MarketFlags);", StringComparison.Ordinal),
             "MainWindow.Localization.cs must bind OperationsValue.MarketFlags to GridMarket column index 10.");
 
@@ -771,8 +852,6 @@ internal static partial class Program
                actXaml.Contains("x:Name=\"ActivityScrollViewer\" VerticalScrollBarVisibility=\"Auto\" HorizontalScrollBarVisibility=\"Disabled\" PanningMode=\"VerticalOnly\"", StringComparison.Ordinal) &&
                settingsXaml.Contains("x:Name=\"SettingsScrollViewer\" VerticalScrollBarVisibility=\"Auto\" HorizontalScrollBarVisibility=\"Disabled\" PanningMode=\"VerticalOnly\"", StringComparison.Ordinal),
             "All primary Desktop WPF ScrollViewers must enable touch PanningMode and Auto scrollbar visibility.");
-
-        return Task.CompletedTask;
     }
 
     private static void TestCoreArchitectureIsolation()
@@ -824,11 +903,15 @@ internal static partial class Program
         Assert(!desktopRefs.Any(r => string.Equals(r, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase)),
             "Desktop HUDnopy shell must stay free of System.Windows.Forms assembly references.");
 
-        string spectrumJson = System.Text.Json.JsonSerializer.Serialize(
-            new SpectrumBroadcastDto("radio_spectrum", [10, 50, 100]),
-            CoreJsonContext.Default.SpectrumBroadcastDto);
-        Assert(string.Equals(spectrumJson, "{\"type\":\"radio_spectrum\",\"bands\":[10,50,100]}", StringComparison.Ordinal),
-            $"CoreJsonContext.SpectrumBroadcastDto serialization mismatch: {spectrumJson}");
+        string fieldNotesJson = System.Text.Json.JsonSerializer.Serialize(
+            new FieldNotesPersistenceDto
+            {
+                Notes = [new FieldNotePersistedItem { Id = "fn-1", StarSystem = "Sol", NoteText = "Beacon" }]
+            },
+            CoreJsonContext.Default.FieldNotesPersistenceDto);
+        Assert(fieldNotesJson.Contains("\"starSystem\":\"Sol\"", StringComparison.Ordinal) &&
+               fieldNotesJson.Contains("\"noteText\":\"Beacon\"", StringComparison.Ordinal),
+            $"CoreJsonContext.FieldNotesPersistenceDto serialization mismatch: {fieldNotesJson}");
 
         using (var wavStream = new MemoryStream())
         {
@@ -874,7 +957,7 @@ internal static partial class Program
             using var spansh = new SpanshSystemDataService(cfgSvc, watcher);
             using var comm = new CommunitySyncService(cfgSvc, watcher, hub);
             using var galnet = new GalnetService();
-            using var galStatus = new GalaxyStatusService();
+            using var galStatus = new GalaxyStatusService(autoStart: false);
             using var alerts = new AlertService(cfgSvc, watcher, hub);
             using var piper = new PiperTtsService();
             using var speech = new AlertSpeechService(alerts, cfgSvc, piper);
@@ -925,7 +1008,7 @@ internal static partial class Program
 
         // 3. Single-instance Mutex + Installer script hardening parity
         string repoRoot = FindRepoRoot();
-        string iss = File.ReadAllText(Path.Combine(repoRoot, "installer", "HUDnopy.iss"));
+        string iss = ReadRepoTextCached("installer", "HUDnopy.iss");
         Assert(HUDnopy.App.SingleInstanceMutexName.EndsWith("HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108", StringComparison.Ordinal) &&
                iss.Contains("AppMutex=HUDnopy_8D6B4F39-7E12-4A4E-B7F9-2B9E44C3A108", StringComparison.Ordinal) &&
                iss.Contains("MinVersion=10.0.14393", StringComparison.Ordinal) &&
@@ -936,17 +1019,17 @@ internal static partial class Program
             "installer/HUDnopy.iss must match App single-instance mutex and include MinVersion, VersionInfoVersion, WorkingDir, [InstallDelete], and post-uninstall prompt.");
 
         // 4. Docs OAuth callback & README/Wiki factual parity
-        string docsIndex = File.ReadAllText(Path.Combine(repoRoot, "docs", "index.html"));
-        string docsJs = File.ReadAllText(Path.Combine(repoRoot, "docs", "app.js"));
-        string callbackJs = File.ReadAllText(Path.Combine(repoRoot, "docs", "callback.js"));
+        string docsIndex = ReadRepoTextCached("docs", "index.html");
+        string docsJs = ReadRepoTextCached("docs", "app.js");
+        string callbackJs = ReadRepoTextCached("docs", "callback.js");
         Assert(docsIndex.Contains("Content-Security-Policy", StringComparison.Ordinal) &&
                docsJs.Contains("prefers-reduced-motion", StringComparison.Ordinal) &&
                callbackJs.Contains("history.replaceState", StringComparison.Ordinal),
             "docs/ site must enforce CSP, reduced-motion pause, and query history scrubbing.");
 
-        string readme = File.ReadAllText(Path.Combine(repoRoot, "README.md"));
-        string wikiIntegrations = File.ReadAllText(Path.Combine(repoRoot, "wiki", "Frontier-cAPI-and-Integrations.md"));
-        string wikiArch = File.ReadAllText(Path.Combine(repoRoot, "wiki", "Architecture-and-Testing.md"));
+        string readme = ReadRepoTextCached("README.md");
+        string wikiIntegrations = ReadRepoTextCached("wiki", "Frontier-cAPI-and-Integrations.md");
+        string wikiArch = ReadRepoTextCached("wiki", "Architecture-and-Testing.md");
         Assert(!wikiIntegrations.Contains("../docs/callback.html", StringComparison.Ordinal),
             "wiki/Frontier-cAPI-and-Integrations.md must not use broken ../docs/callback.html relative link.");
         Assert(readme.Contains("hudnopy-shell-v1", StringComparison.Ordinal) &&
@@ -955,10 +1038,11 @@ internal static partial class Program
                !wikiArch.Contains("UseWindowsForms", StringComparison.Ordinal),
             "README.md and wiki/Architecture-and-Testing.md must reflect hudnopy-shell-v1 and zero WinForms.");
 
-        // 5. Release version parity across Directory.Build.props, installer, docs, and single active .github/releases note
+        // 5. Release version parity across Directory.Build.props, SettingsView.xaml, installer, docs, and single active .github/releases note
         var propsDoc = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
         string? propsVersion = propsDoc.Descendants("Version").FirstOrDefault()?.Value.Trim();
         Assert(!string.IsNullOrWhiteSpace(propsVersion), "Directory.Build.props must declare <Version>.");
+        string settingsViewXaml = ReadRepoTextCached("HUDnopy.Desktop", "UI", "Views", "SettingsView.xaml");
         string legacyReleasesDir = Path.Combine(repoRoot, "docs", "releases");
         string releasesDir = Path.Combine(repoRoot, ".github", "releases");
         string notesPath = Path.Combine(releasesDir, $"v{propsVersion}.md");
@@ -966,8 +1050,192 @@ internal static partial class Program
         Assert(!Directory.Exists(legacyReleasesDir) &&
                iss.Contains($"#define MyAppVersion \"{propsVersion}\"", StringComparison.Ordinal) &&
                docsIndex.Contains($"\"softwareVersion\": \"{propsVersion}\"", StringComparison.Ordinal) &&
+               settingsViewXaml.Contains($"x:Name=\"TxtAboutVersion\" Text=\"v{propsVersion}\"", StringComparison.Ordinal) &&
                File.Exists(notesPath) &&
                releaseFiles.Length == 1,
-            $"Release version parity mismatch or stale release notes across Directory.Build.props ({propsVersion}), installer/HUDnopy.iss, docs/index.html, and {notesPath} (count={releaseFiles.Length}).");
+            $"Release version parity mismatch or stale release notes across Directory.Build.props ({propsVersion}), SettingsView.xaml, installer/HUDnopy.iss, docs/index.html, and {notesPath} (count={releaseFiles.Length}).");
+
+        // 6. Block 9 localization resilience & v0.8.0 speech previews
+        var nullNanBody = new ExplorationBodyItem
+        {
+            BodyName = "Corrupt Body",
+            StarType = null!,
+            PlanetClass = null!,
+            TerraformState = null!,
+            RadiusMeters = double.NaN,
+            SurfaceGravity = double.PositiveInfinity,
+            SurfaceTemperatureKelvin = double.NegativeInfinity,
+            Eccentricity = double.NaN,
+            AxialTilt = double.NaN,
+            SurfacePressure = double.PositiveInfinity,
+            Materials = null!,
+            AtmosphereComposition = null!,
+            Composition = null!,
+            Anomalies = null!
+        };
+        var nullNanView = ExplorationTranslations.Present(nullNanBody, "en-GB");
+        Assert(nullNanView.Radius == "---" && nullNanView.Gravity == "---" && nullNanView.Temperature == "---" &&
+               !nullNanView.Orbital.Contains("NaN", StringComparison.Ordinal) && !nullNanView.Orbital.Contains("∞", StringComparison.Ordinal),
+            "ExplorationTranslations.Present must handle null collections/strings and non-finite numbers cleanly.");
+
+        string nullArgsSummary = JournalTranslations.Summary(new JournalEntryItem
+        {
+            SummaryKey = "fssCount",
+            SummaryArguments = null!,
+            Summary = "Safe NullArgs Fallback"
+        }, "en-GB");
+        Assert(nullArgsSummary == "Safe NullArgs Fallback",
+            $"JournalTranslations.Summary must fall back safely when SummaryArguments is null (got '{nullArgsSummary}').");
+
+        var groupedProfile = ProfileTranslations.Present(new ProfileValueItem
+        {
+            CategoryKey = "Statistics",
+            Name = "Total Credits",
+            Value = "1,234.56",
+            IsNumber = true
+        }, "es-ES");
+        Assert(!groupedProfile.Value.Contains("1,234,56", StringComparison.Ordinal) &&
+               groupedProfile.Value.Contains(",56", StringComparison.Ordinal),
+            $"ProfileTranslations.Present must preserve thousand separators when formatting in es-ES (got '{groupedProfile.Value}').");
+
+        Assert(ActivityAlertTranslations.Format("en-GB", "nonExistentKey") == "nonExistentKey",
+            "ActivityAlertTranslations.Format must degrade gracefully on unknown keys.");
+        string badCoreSpeech = AlertSpeechTranslations.FormatAlert(
+            new AlertNotification("n1", "fuel-low", "Low Fuel", "Safe fallback", AlertSeverity.Warning, DateTimeOffset.UtcNow)
+            {
+                Localization = new AlertLocalization("fuelLow", "a", "b", "not-a-number", 0)
+            },
+            "en-GB");
+        Assert(!string.IsNullOrWhiteSpace(badCoreSpeech),
+            "AlertSpeechTranslations.FormatAlert must not throw on non-numeric CoreAlert arguments.");
+
+        var previewCfg = new AppConfig();
+        foreach (string alertId in new[]
+        {
+            "exploration-anomaly", "hge-candidate", "exobio-radius-reentry", "pip-advisor",
+            "target-massacre", "target-known-pilot", "plugin-alert", "bgs-watchlist-change",
+            "outfitting-match", "rebuy-risk"
+        })
+        {
+            var def = new AlertDefinition(alertId, "GenericTitle", "GenericDesc");
+            string spoken = AlertSpeechTranslations.FormatPreview(def, previewCfg, "en-GB");
+            Assert(spoken != "GenericTitle. GenericDesc" && !string.IsNullOrWhiteSpace(spoken),
+                $"AlertSpeechTranslations.FormatPreview must return a dedicated v0.8.0 speech sample for '{alertId}' (got '{spoken}').");
+        }
+
+        // 7. Block 9 installer 6-language [CustomMessages] & docs/i18n.js 79-alert parity contracts
+        Assert(iss.Contains("[CustomMessages]", StringComparison.Ordinal),
+            "installer/HUDnopy.iss must define [CustomMessages] for localized uninstall prompts.");
+        foreach (string issLang in new[] { "english", "spanish", "french", "german", "russian", "brazilianportuguese" })
+        {
+            Assert(iss.Contains($"{issLang}.RemoveUserDataPrompt=", StringComparison.Ordinal),
+                $"installer/HUDnopy.iss missing {issLang}.RemoveUserDataPrompt.");
+        }
+
+        int alertCount = AlertDefinitions.ForLanguage("en-GB").Count;
+        string docsI18n = ReadRepoTextCached("docs", "i18n.js");
+        Assert(docsIndex.Contains($"{alertCount} Alerts", StringComparison.Ordinal) &&
+               !docsIndex.Contains("69 Alerts", StringComparison.Ordinal) &&
+               !docsIndex.Contains("69 native alerts", StringComparison.Ordinal),
+            $"docs/index.html must report {alertCount} alerts rather than stale 69 alerts.");
+
+        var expectedI18nAlerts = new (string Lang, string Phrase)[]
+        {
+            ("en", $"{alertCount} Alerts"),
+            ("es", $"{alertCount} Alertas"),
+            ("fr", $"{alertCount} Alertes"),
+            ("de", $"{alertCount} Alarme"),
+            ("ru", $"{alertCount} оповещений"),
+            ("pt", $"{alertCount} Alertas")
+        };
+        foreach (var (lang, phrase) in expectedI18nAlerts)
+        {
+            var blockMatch = Regex.Match(docsI18n, $@"\b{lang}:\s*\{{(.*?)\n  \}},?", RegexOptions.Singleline);
+            Assert(blockMatch.Success &&
+                   blockMatch.Groups[1].Value.Contains(phrase, StringComparison.Ordinal) &&
+                   !Regex.IsMatch(blockMatch.Groups[1].Value, @"\b69\s+(?:Alerts|Alertas|Alertes|Alarme|оповещений|alertas|alerta|Alarmen)\b"),
+                $"docs/i18n.js section '{lang}' must list '{phrase}' without stale 69 alerts.");
+        }
+
+        // Alert sound library parity: every alert ID & target profile ID resolves cleanly
+        string soundLibPath = Path.Combine(repoRoot, "HUDnopy.Core", "Audio", "alert-sound-library.json");
+        using (var soundDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(soundLibPath, Encoding.UTF8)))
+        {
+            var profilesEl = soundDoc.RootElement.GetProperty("profiles");
+            var soundProfileIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in profilesEl.EnumerateArray())
+                soundProfileIds.Add(p.GetProperty("id").GetString() ?? "");
+
+            var autoProfile = profilesEl.EnumerateArray().First(p => string.Equals(p.GetProperty("id").GetString(), "Auto", StringComparison.OrdinalIgnoreCase));
+            var autoRulesEl = autoProfile.GetProperty("automaticRules");
+            var allAlertIds = AlertDefinitions.ForLanguage("en-GB").Select(static a => a.Id).ToHashSet(StringComparer.Ordinal);
+            var mappedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var prop in autoRulesEl.EnumerateObject())
+            {
+                Assert(allAlertIds.Contains(prop.Name), $"alert-sound-library.json Auto.automaticRules contains unknown alert ID '{prop.Name}'.");
+                string targetProfile = prop.Value.GetString() ?? "";
+                Assert(soundProfileIds.Contains(targetProfile) && !string.Equals(targetProfile, "Auto", StringComparison.OrdinalIgnoreCase),
+                    $"alert-sound-library.json Auto rule '{prop.Name}' points to invalid target profile '{targetProfile}'.");
+                mappedIds.Add(prop.Name);
+            }
+            Assert(mappedIds.SetEquals(allAlertIds),
+                $"alert-sound-library.json Auto.automaticRules must cover all {allAlertIds.Count} AlertDefinitions (mapped {mappedIds.Count}).");
+        }
+
+        // CarrierTranslations normalization parity for short/regional/unknown language tags
+        foreach (string carrierLang in new[] { "en", "es-MX", "zz-ZZ", "" })
+        {
+            var carrierDisp = CarrierTranslations.Present(null, carrierLang);
+            Assert(!string.IsNullOrWhiteSpace(carrierDisp.Title),
+                $"CarrierTranslations.Present must normalize language '{carrierLang}' without throwing.");
+        }
+
+        // 8. Block 10 Web JS runtime translation key references & comma-decimal culture parity smoke-check
+        var jsSectionMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["nav"] = "navigation",
+            ["flight"] = "flight",
+            ["dashboard"] = "dashboard",
+            ["input"] = "input",
+            ["deck"] = "deck",
+            ["operations"] = "operations",
+            ["spansh"] = "spansh",
+            ["settings"] = "settings",
+            ["carrier"] = "carrier"
+        };
+        var enSectionsB10 = LoadLanguageSections("en-GB");
+        foreach (var (relName, jsContent) in LoadWebHudJsFiles())
+        {
+            foreach (Match m in Regex.Matches(jsContent, @"\bstate\.(nav|flight|dashboard|input|deck|operations|spansh|settings|carrier)Translations\??\.([A-Za-z0-9_]+)"))
+            {
+                string targetSec = jsSectionMap[m.Groups[1].Value];
+                string targetKey = m.Groups[2].Value;
+                Assert(enSectionsB10.TryGetValue(targetSec, out var secDict) &&
+                       (secDict.ContainsKey(targetKey) || secDict.Keys.Any(k => k.StartsWith(targetKey + ".", StringComparison.Ordinal))),
+                    $"{relName} references missing runtime key state.{m.Groups[1].Value}Translations.{targetKey} (expected {targetSec}.{targetKey} in en-GB.json).");
+            }
+        }
+
+        CultureInfo prevCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("es-ES");
+            var esProfile = ProfileTranslations.Present(new ProfileValueItem
+            {
+                CategoryKey = "Statistics",
+                Name = "Total Credits",
+                Value = "9,876.50",
+                IsNumber = true
+            }, "en-GB");
+            Assert(esProfile.Value.Contains(".50", StringComparison.Ordinal),
+                $"ProfileTranslations.Present with en-GB target must not corrupt digits under es-ES CurrentCulture (got '{esProfile.Value}').");
+            var routeParsed = RouteFeederService.ParseRouteText("\"System\",\"Dist\"\n\"Sol\",\"1,234.56\"");
+            Assert(routeParsed.Count == 1 && Math.Abs(routeParsed[0].DistanceLy - 1234.56) < 0.01,
+                "RouteFeederService.ParseRouteText must parse invariant/dot distances accurately under es-ES CurrentCulture.");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = prevCulture;
+        }
     }
 }

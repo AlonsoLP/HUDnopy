@@ -9,7 +9,6 @@
 
 using HUDnopy.Models;
 using System.Collections.Generic;
-using System.Globalization;
 
 namespace HUDnopy.Localization;
 
@@ -54,10 +53,29 @@ internal static class CoreAlertTranslations
         string title = alert.AlertId == "danger"
             ? text["dangerTitle"]
             : AlertTranslations.GetName(alert.AlertId, normLang);
+        if (!text.TryGetValue(localization.MessageKey, out string? template))
+            return alert with { Title = title };
+
+        string message;
+        if (localization.Arguments is not { Length: > 0 } args)
+        {
+            message = template;
+        }
+        else
+        {
+            try
+            {
+                message = string.Format(LanguageCatalog.GetCulture(normLang), template, args);
+            }
+            catch (FormatException)
+            {
+                message = string.IsNullOrWhiteSpace(alert.Message) ? template : alert.Message;
+            }
+        }
         return alert with
         {
             Title = title,
-            Message = string.Format(LanguageCatalog.GetCulture(normLang), text[localization.MessageKey], localization.Arguments)
+            Message = message
         };
     }
 }

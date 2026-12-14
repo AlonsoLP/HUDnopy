@@ -127,7 +127,6 @@ export const hooks = {
 
 export const SECTION_ICONS = {
   'summary': '📊',
-  'alerts-activity': '🔔',
   'status-resources': '🚀',
   'ship-systems': '⚡',
   'ship-modules': '🔧',
@@ -155,6 +154,7 @@ export const SECTION_ICONS = {
   'cockpit-radio': '📻',
   'exploration-milestones': '🏆',
   'journal': '📖',
+  'commander-logbook': '📓',
   'commander-profile': '🪪'
 };
 

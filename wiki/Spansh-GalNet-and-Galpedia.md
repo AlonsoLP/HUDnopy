@@ -34,7 +34,9 @@ Import `.csv` exports generated externally from [spansh.co.uk](https://spansh.co
 - **Deep Body Material Search (`SearchBodiesAsync`):** Find planetary bodies near your system rich in specific raw surface materials (*Polonium*, *Selenium*, *Antimony*, etc.).
 - **Fleet Carrier Services Search (`SearchFleetCarriersAsync`) + EDAstro DSSA:**
   - Filters Spansh Fleet Carriers across **5 services**: `Vista Genomics`, `Universal Cartographics`, `Repair`, `Refuel`, and `Shipyard`.
-  - **Nearest DSSA Carriers (`EdastroCanonnService`):** Fetches deep-space permanent Fleet Carrier outposts sorted by 3D distance (strictly dropping incomplete entries lacking finite 3D coordinates rather than defaulting to Sol `0,0,0`).
+  - **Spansh Multi-System L1/L2 GZip Cache & Search Cache (`SpanshSystemDataService`):** Maintains an L1 RAM cache (`20` systems) + L2 GZip LRU disk cache under `Spansh/systems/{id64}.json.gz` (up to `100` systems / `20 MiB`), plus a shared bounded POST search cache (`30 min` static / `5 min` dynamic TTL + `forceRefresh`). Includes live cache inspection and clearing (`SpanshCachePanel` in **Settings → Integrations**).
+  - **Opt-In Offline `factions.json.gz` Index (`SpanshFactionsDumpService`):** Disabled by default (`EnableSpanshFactionsDump`, `SpanshFactionsAutoUpdate`). Streams Spansh's compressed faction dump with `ETag` / `If-Modified-Since` `304 Not Modified` support, bounded decompression (`factions-index.json.gz`), instant local search (`SpanshFactionSearchBox` in Desktop, `GET /api/spansh/factions` & `#webFactionSearchBox` in Web HUD), 1-click **`★ BGS`** watchlist pinning, and automatic fallback into `EliteBgsWatchlistService` whenever the live EliteBGS API returns HTTP 429/503.
+- **Nearest DSSA Carriers (`EdastroCanonnService`):** Fetches deep-space permanent Fleet Carrier outposts from EDAstro's daily POI dataset (`https://edastro.com/mapcharts/files/edsmPOI.csv`) sorted by 3D distance.
 
 ### 4. Trade, Pristine Mining & Colonisation (**Operations** / **Inventory → Market**)
 - **Trade Route Planner (`Inventory → Market`):** 4-hop profit route planner (`15–80 LY` max hop), automatically requiring Large Landing Pads whenever `CargoCapacity >= 200`.
@@ -46,7 +48,7 @@ Import `.csv` exports generated externally from [spansh.co.uk](https://spansh.co
 ## GalNet News (**Activity → GalNet**)
 
 - Fetches official multi-language Frontier **GalNet News** feeds (`en-GB`, `es-ES`, `fr-FR`, `de-DE`, `ru-RU`, `pt-BR`), falling back cleanly to `en-GB` whenever a localized regional feed returns empty.
-- Strips HTML comments/scripts/styles cleanly, triggers optional **`galnet-news`** notifications for fresh breaking articles, and supports 1-tap **Read Aloud / Stop TTS** from both Desktop and Web HUD (and full article reading in the Touch Detail Inspector).
+- Strips HTML comments/scripts/styles cleanly using lock-free `Volatile` article snapshots, triggers optional **`galnet-news`** notifications for fresh breaking articles, and feeds the sequential **GalNet Voice Player** (`GalnetVoiceReaderService`: *Play / Pause / Next / Previous / Stop*, chunked speech streaming via `AlertSpeechService`, and zero-LLM COVAS voice commands `read galnet` / `next galnet`) synced across Desktop and Web HUD.
 
 ---
 
@@ -55,5 +57,5 @@ Import `.csv` exports generated externally from [spansh.co.uk](https://spansh.co
 Located inside **`Navigation → Current System`** (right alongside live system factions & discovery intel) on both Desktop WPF and Web HUD, and queryable directly through **COVAS** (`[[QUERY:GALPEDIA|...]]`):
 - **Built-In Curated Elite Lore:** Instant offline encyclopedia entries for iconic systems, starports, and factions (*Jameson Memorial / Shinrarta Dezhra*, *Colonia*, *Beagle Point*, *Hutton Orbital*, *Sagittarius A\**, etc.) checked **prior to** external cache/network calls.
 - **Opt-In Wikipedia & Inara Station Lore (`EnableGalpedia`):**
-  - Strictly enforces HTTPS domain allowlists (`wikipedia.org`, `inara.cz`) when parsing or loading cached articles from `%LocalAppData%\HUDnopy\cache\galpedia.json`.
-  - Transient network errors never poison the disk cache, atomic `.tmp` saves protect cache integrity, and lookup sequence tokens keep Desktop/Web views consistent.
+  - Strictly enforces HTTPS domain allowlists (`wikipedia.org`, `inara.cz`, max 2 same-host summary redirects) when parsing or loading cached articles from `%LocalAppData%\HUDnopy\galpedia_cache.json`.
+  - Skips Fleet Carrier callsigns cleanly, never lets transient network errors poison the disk cache, uses atomic `.tmp` saves, and applies sequence tokens so slow lookups never overwrite newer selections.

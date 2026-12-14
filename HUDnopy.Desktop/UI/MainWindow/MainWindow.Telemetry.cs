@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -25,8 +24,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -455,6 +452,21 @@ public partial class MainWindow
     }
 
     private string _lastFactionsSignature = "";
+    private IReadOnlyList<SystemFactionItem>? _lastUnifiedFactionsSysRef;
+    private IReadOnlyList<EliteBgsFactionWatchItem>? _lastUnifiedFactionsWatchRef;
+    private PowerplayTacticalSnapshot? _lastPpSnap;
+    private string _lastPpLang = "";
+    private WingSyncSnapshot? _lastWingSnap;
+    private string _lastWingLang = "";
+    private FuelAutonomySnapshot? _lastAutonomySnap;
+    private RebuyAuditSnapshot? _lastRebuySnap;
+    private string _lastAutonomyLang = "";
+    private OutfittingComparatorSnapshot? _lastOutfittingCompSnap;
+    private string _lastOutfittingCompLang = "";
+    private (string System, string Body, double FuelMain, double FuelMax, double Hull, bool HasHull, CanopyBreachSnapshot Canopy, string Lang)? _lastRescueUiKey;
+    private GroundConflictZoneSnapshot? _lastGczSnap;
+    private string _lastGczLang = "";
+    private FlightChecklistSnapshot? _lastChecklistSnap;
 
     private void UpdateBgsAndSystemNoteUi(ShipState s)
     {
@@ -471,8 +483,12 @@ public partial class MainWindow
             }
         }
 
-        if (ViewNavigation.GridSystemFactions is not null)
+        if (ViewNavigation.GridSystemFactions is not null &&
+            (!ReferenceEquals(s.SystemFactions, _lastUnifiedFactionsSysRef) ||
+             !ReferenceEquals(s.WatchedBgsFactions, _lastUnifiedFactionsWatchRef)))
         {
+            _lastUnifiedFactionsSysRef = s.SystemFactions;
+            _lastUnifiedFactionsWatchRef = s.WatchedBgsFactions;
             var unifiedFactions = UnifiedDataMerger.BuildUnifiedFactions(s, s.WatchedBgsFactions, includeRemoteWatchlist: true);
             string sig = string.Join('|', unifiedFactions.Select(static f => $"{f.Name}:{f.InfluenceDisplay}:{f.FactionState}:{f.SystemName}:{f.DataSource}"));
             if (!string.Equals(sig, _lastFactionsSignature, StringComparison.Ordinal))
@@ -494,12 +510,24 @@ public partial class MainWindow
             ViewNavigation.TxtSystemNote.Text = validSystem ? (s.CurrentSystemNote ?? "") : "";
         }
 
-        if (validSystem &&
-            !string.Equals(_lastEdsmIntelSystem, s.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
-            _configService.Current.EnableEdsmSync)
+        if (validSystem && _configService.Current.EnableEdsmSync)
         {
-            _lastEdsmIntelSystem = s.CurrentSystem;
-            ObserveBackgroundTask("EDSM System Intel", _communitySync.FetchEdsmSystemIntelAsync(s.CurrentSystem));
+            if (!string.Equals(_lastEdsmIntelSystem, s.CurrentSystem, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastEdsmIntelSystem = s.CurrentSystem;
+                if (ViewNavigation.TxtEdsmSystemIntel is not null)
+                {
+                    ViewNavigation.TxtEdsmSystemIntel.Text = "";
+                    ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
+                }
+                ObserveBackgroundTask("EDSM System Intel", FetchAndApplyEdsmIntelForSystemAsync(s.CurrentSystem));
+            }
+        }
+        else if (ViewNavigation.TxtEdsmSystemIntel is not null &&
+                 ViewNavigation.TxtEdsmSystemIntel.Visibility == Visibility.Visible)
+        {
+            ViewNavigation.TxtEdsmSystemIntel.Text = "";
+            ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
         }
 
         if (validSystem &&
@@ -537,8 +565,8 @@ public partial class MainWindow
             {
                 var latest = changes[0];
                 string deltaStr = latest.DeltaPercent > 0
-                    ? $"+{latest.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
-                    : $"{latest.DeltaPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%";
+                    ? $"+{latest.DeltaPercent.ToString("0.0", UiCulture)}%"
+                    : $"{latest.DeltaPercent.ToString("0.0", UiCulture)}%";
                 ViewNavigation.TxtBgsRecentChanges.Text = string.Format(
                     flight["bgsWatchLatestChange"],
                     latest.FactionName,
@@ -563,6 +591,10 @@ public partial class MainWindow
     {
         if (ViewNavigation.PowerplayTacticalCard is null)
             return;
+        if (ReferenceEquals(pp, _lastPpSnap) && string.Equals(_uiLanguage, _lastPpLang, StringComparison.Ordinal))
+            return;
+        _lastPpSnap = pp;
+        _lastPpLang = _uiLanguage;
 
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
         if (ViewNavigation.TxtPowerplayRankSummary is not null)
@@ -573,7 +605,9 @@ public partial class MainWindow
         }
 
         if (ViewNavigation.BarPowerplayRank is not null)
-            ViewNavigation.BarPowerplayRank.Value = Math.Clamp(pp.RankProgressPercent, 0, 100);
+            ViewNavigation.BarPowerplayRank.Value = double.IsFinite(pp.RankProgressPercent)
+                ? Math.Clamp(pp.RankProgressPercent, 0, 100)
+                : 0;
 
         if (ViewNavigation.TxtPowerplayMeritsRate is not null)
         {
@@ -589,7 +623,7 @@ public partial class MainWindow
         {
             var sys = pp.CurrentSystem;
             string ctrlPct = sys.ControlProgressPercent.HasValue
-                ? $"{sys.ControlProgressPercent.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}%"
+                ? $"{sys.ControlProgressPercent.Value.ToString("0.0", UiCulture)}%"
                 : "—";
             ViewNavigation.TxtPowerplaySystemRole.Text = string.IsNullOrWhiteSpace(sys.ControllingPower) && string.IsNullOrWhiteSpace(sys.PowerplayState)
                 ? flight["ppSystemNeutral"]
@@ -611,6 +645,10 @@ public partial class MainWindow
     {
         if (ViewNavigation.WingSyncCard is null)
             return;
+        if (ReferenceEquals(wing, _lastWingSnap) && string.Equals(_uiLanguage, _lastWingLang, StringComparison.Ordinal))
+            return;
+        _lastWingSnap = wing;
+        _lastWingLang = _uiLanguage;
 
         bool visible = wing.Enabled || wing.Members.Count > 0;
         ViewNavigation.WingSyncCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -644,17 +682,29 @@ public partial class MainWindow
 
     private void UpdateAutonomyAndRebuyUi(FuelAutonomySnapshot autonomy, RebuyAuditSnapshot rebuy)
     {
+        if (ReferenceEquals(autonomy, _lastAutonomySnap) &&
+            ReferenceEquals(rebuy, _lastRebuySnap) &&
+            string.Equals(_uiLanguage, _lastAutonomyLang, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastAutonomySnap = autonomy;
+        _lastRebuySnap = rebuy;
+        _lastAutonomyLang = _uiLanguage;
+
         var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
         if (TxtAutonomySummary is not null)
         {
             TxtAutonomySummary.Text = string.Format(
+                culture,
                 flight["autonomySummaryLine"],
                 autonomy.AutonomyDisplay,
-                autonomy.BurnRateTonsPerHour.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
-                autonomy.CurrentJumpRangeLy.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
+                autonomy.BurnRateTonsPerHour.ToString("0.00", culture),
+                autonomy.CurrentJumpRangeLy.ToString("0.0", culture),
                 autonomy.MaxJumpsRemaining,
-                autonomy.TotalRangeRemainingLy.ToString("0", System.Globalization.CultureInfo.InvariantCulture),
-                autonomy.ActivePowerMw.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
+                autonomy.TotalRangeRemainingLy.ToString("0", culture),
+                autonomy.ActivePowerMw.ToString("0.0", culture),
                 autonomy.ThermalState);
         }
 
@@ -668,11 +718,12 @@ public partial class MainWindow
             else
             {
                 TxtRebuyAuditBadge.Text = string.Format(
+                    culture,
                     flight["rebuyAuditLine"],
-                    rebuy.RebuyCost.ToString("N0", System.Globalization.CultureInfo.InvariantCulture),
-                    rebuy.CoverageRatio.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
+                    rebuy.RebuyCost.ToString("N0", culture),
+                    rebuy.CoverageRatio.ToString("0.0", culture),
                     rebuy.MinimumSafeMultiplier,
-                    rebuy.CargoValueAtRisk.ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
+                    rebuy.CargoValueAtRisk.ToString("N0", culture));
                 string brushKey = rebuy.RiskLevel switch
                 {
                     "critical" => "HudDangerBrush",
@@ -686,6 +737,14 @@ public partial class MainWindow
 
     private void UpdateOutfittingComparatorUi(OutfittingComparatorSnapshot snap)
     {
+        if (ReferenceEquals(snap, _lastOutfittingCompSnap) &&
+            string.Equals(_uiLanguage, _lastOutfittingCompLang, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastOutfittingCompSnap = snap;
+        _lastOutfittingCompLang = _uiLanguage;
+
         var ops = OperationsTranslations.ForLanguage(_uiLanguage);
         if (ViewInventory.TxtOutfittingCompareSummary is not null)
         {
@@ -744,10 +803,25 @@ public partial class MainWindow
             if (string.IsNullOrWhiteSpace(sys) || string.Equals(sys.Trim(), "---", StringComparison.Ordinal))
                 return;
             _lastEdsmIntelSystem = sys;
-            var intel = await _communitySync.FetchEdsmSystemIntelAsync(sys);
-            if (intel is not null)
-                ApplyEdsmSystemIntel(intel);
+            await FetchAndApplyEdsmIntelForSystemAsync(sys);
         });
+
+    private async Task FetchAndApplyEdsmIntelForSystemAsync(string systemName)
+    {
+        var intel = await _communitySync.FetchEdsmSystemIntelAsync(systemName);
+        if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        if (intel is not null)
+        {
+            ApplyEdsmSystemIntel(intel);
+        }
+        else if (string.Equals(systemName, _fileWatcher.State.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
+                 ViewNavigation.TxtEdsmSystemIntel is not null)
+        {
+            ViewNavigation.TxtEdsmSystemIntel.Text = "";
+            ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
+        }
+    }
 
     private void ApplyEdsmSystemIntel(EdsmSystemIntel intel)
     {
@@ -824,22 +898,25 @@ public partial class MainWindow
 
         var snap = _sessionLedger.GetSnapshot();
         var culture = UiCulture;
+        var dash = DashboardTranslations.ForLanguage(_uiLanguage);
         GridSessionLedger.ItemsSource = snap.Activities;
 
         if (TxtSessionLedgerComparison is not null)
         {
+            string deltaVal = $"{(snap.DeltaVsAveragePercent >= 0 ? "+" : "")}{(snap.DeltaVsAveragePercent ?? 0).ToString("0.0", culture)}";
             string deltaStr = snap.DeltaVsAveragePercent.HasValue
-                ? $" ({(snap.DeltaVsAveragePercent.Value >= 0 ? "+" : "")}{snap.DeltaVsAveragePercent.Value.ToString("0.0", culture)}% vs avg {snap.HistoricalAvgCreditsPerHour.ToString("N0", culture)} CR/h)"
+                ? string.Format(culture, dash["ledgerDeltaAvg"], deltaVal, snap.HistoricalAvgCreditsPerHour.ToString("N0", culture))
                 : "";
+            string archivedText = string.Format(culture, dash["ledgerArchivedCount"], snap.RecentSessions.Count);
             TxtSessionLedgerComparison.Text =
-                $"{snap.TotalNetCredits.ToString("N0", culture)} CR · {snap.TotalCreditsPerHour.ToString("N0", culture)} CR/h{deltaStr} · {snap.RecentSessions.Count} archived";
+                $"{snap.TotalNetCredits.ToString("N0", culture)} CR · {snap.TotalCreditsPerHour.ToString("N0", culture)} CR/h{deltaStr} · {archivedText}";
         }
 
         if (TxtSessionLedgerRareMats is not null)
         {
             if (snap.RareMaterialsCollected > 0 || snap.TopRareMaterials.Count > 0)
             {
-                TxtSessionLedgerRareMats.Text = $"★ G4/G5 Rare: {snap.RareMaterialsCollected} ({string.Join(", ", snap.TopRareMaterials)})";
+                TxtSessionLedgerRareMats.Text = string.Format(culture, dash["ledgerRareMats"], snap.RareMaterialsCollected, string.Join(", ", snap.TopRareMaterials));
                 TxtSessionLedgerRareMats.Visibility = Visibility.Visible;
             }
             else
@@ -853,26 +930,26 @@ public partial class MainWindow
     {
         bool archived = _sessionLedger.ArchiveAndResetSession();
         RefreshSessionLedgerUi();
-        SetStatusBarMessage(archived
-            ? "💾 Session profitability archived."
-            : "Session ledger reset.");
+        var dash = DashboardTranslations.ForLanguage(_uiLanguage);
+        SetStatusBarMessage(dash[archived ? "ledgerArchivedOk" : "ledgerResetOk"]);
     }
 
-    private void BtnExportSessionLedgerCsv_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.SaveFileDialog
+    private void BtnExportSessionLedgerCsv_Click(object sender, RoutedEventArgs e) =>
+        RunUi("Export Session Ledger", () =>
         {
-            FileName = $"hudnopy-session-ledger-{DateTime.Now:yyyyMMdd-HHmm}.csv",
-            Filter = "CSV (*.csv)|*.csv|Markdown (*.md)|*.md"
-        };
-        if (dlg.ShowDialog(this) != true)
-            return;
-        string content = dlg.FileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
-            ? _sessionLedger.ExportMarkdown()
-            : _sessionLedger.ExportCsv();
-        File.WriteAllText(dlg.FileName, content, System.Text.Encoding.UTF8);
-        SetStatusBarMessage($"⬇ Exported: {Path.GetFileName(dlg.FileName)}");
-    }
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"hudnopy-session-ledger-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+                Filter = "CSV (*.csv)|*.csv|Markdown (*.md)|*.md"
+            };
+            if (dlg.ShowDialog(this) != true)
+                return;
+            string content = dlg.FileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+                ? _sessionLedger.ExportMarkdown()
+                : _sessionLedger.ExportCsv();
+            File.WriteAllText(dlg.FileName, content, System.Text.Encoding.UTF8);
+            SetStatusBarMessage($"⬇ Exported: {Path.GetFileName(dlg.FileName)}");
+        });
 
     private void RefreshJournalHistoryList()
     {
@@ -948,7 +1025,8 @@ public partial class MainWindow
             }
             finally
             {
-                ViewActivity.CmbJournalHistoryFiles.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.CmbJournalHistoryFiles is not null)
+                    ViewActivity.CmbJournalHistoryFiles.IsEnabled = true;
             }
         });
 
@@ -1051,11 +1129,13 @@ public partial class MainWindow
             try
             {
                 var snap = await _galaxyStatus.RefreshAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 UpdateGalaxyStatusUi(snap);
             }
             finally
             {
-                if (BtnRefreshGalaxyStatus is not null)
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && BtnRefreshGalaxyStatus is not null)
                     BtnRefreshGalaxyStatus.IsEnabled = true;
             }
         });
@@ -1190,6 +1270,42 @@ public partial class MainWindow
         RefreshDesktopDeckLiveStatesIfVisible(s);
     }
 
+    private void ResetCommanderScopedUiCaches()
+    {
+        _lastSystemNoteLoaded = "";
+        _lastEdsmIntelSystem = "";
+        _lastEdsmDiscoverySystem = "";
+        _lastExpeditionStats = null;
+
+        var state = _fileWatcher.State;
+        bool validSystem = !string.IsNullOrWhiteSpace(state.CurrentSystem) &&
+                           !string.Equals(state.CurrentSystem.Trim(), "---", StringComparison.Ordinal);
+        if (ViewNavigation.TxtSystemNote is not null)
+        {
+            _lastSystemNoteLoaded = state.CurrentSystem ?? "";
+            ViewNavigation.TxtSystemNote.Text = validSystem ? (state.CurrentSystemNote ?? "") : "";
+        }
+        if (ViewNavigation.TxtEdsmSystemIntel is not null)
+        {
+            ViewNavigation.TxtEdsmSystemIntel.Text = "";
+            ViewNavigation.TxtEdsmSystemIntel.Visibility = Visibility.Collapsed;
+        }
+        if (ViewActivity.TxtExpeditionSummary is not null)
+        {
+            ViewActivity.TxtExpeditionSummary.Text = "";
+            ViewActivity.TxtExpeditionSummary.Visibility = Visibility.Collapsed;
+        }
+        if (ViewActivity.BtnExportExpeditionMarkdown is not null)
+            ViewActivity.BtnExportExpeditionMarkdown.IsEnabled = false;
+        if (ViewActivity.GridCareerTrophies is not null)
+            ViewActivity.GridCareerTrophies.ItemsSource = null;
+        ViewActivity.GalaxyHeatmapView?.SetHeatmap(null);
+        if (ViewActivity.CareerTrophyHeatmapPanel is not null)
+            ViewActivity.CareerTrophyHeatmapPanel.Visibility = Visibility.Collapsed;
+
+        ApplyMultiCmdrToUi();
+    }
+
     internal async void BtnAnalyzeExpeditionHistory_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Analyze Expedition History", async () =>
         {
@@ -1200,7 +1316,13 @@ public partial class MainWindow
             try
             {
                 string folder = _configService.Current.JournalFolderPath;
-                var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(folder, commanderFidFilter: _commanderProfiles.ActiveFid);
+                string startFid = _commanderProfiles.ActiveFid;
+                var stats = await ExpeditionAnalyticsService.AnalyzeFolderAsync(folder, commanderFidFilter: startFid);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                    !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
                 _lastExpeditionStats = stats;
 
                 ViewActivity.TxtExpeditionSummary.Text = FormatExpeditionSummary(stats);
@@ -1210,7 +1332,8 @@ public partial class MainWindow
             }
             finally
             {
-                ViewActivity.BtnAnalyzeExpeditionHistory.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnAnalyzeExpeditionHistory is not null)
+                    ViewActivity.BtnAnalyzeExpeditionHistory.IsEnabled = true;
             }
         });
 
@@ -1298,14 +1421,31 @@ public partial class MainWindow
 
     private void UpdateEmergencyRescueAndCanopyUi(ShipState state, CanopyBreachSnapshot canopy)
     {
+        var rescueKey = (state.CurrentSystem ?? "", state.BodyName ?? "", state.FuelMain, state.FuelMax, state.HullHealth, state.HasHullTelemetry, canopy, _uiLanguage);
+        if (_lastRescueUiKey is { } prevKey &&
+            ReferenceEquals(prevKey.Canopy, canopy) &&
+            string.Equals(prevKey.System, rescueKey.Item1, StringComparison.Ordinal) &&
+            string.Equals(prevKey.Body, rescueKey.Item2, StringComparison.Ordinal) &&
+            prevKey.FuelMain.Equals(rescueKey.Item3) &&
+            prevKey.FuelMax.Equals(rescueKey.Item4) &&
+            prevKey.Hull.Equals(rescueKey.Item5) &&
+            prevKey.HasHull == rescueKey.Item6 &&
+            string.Equals(prevKey.Lang, rescueKey.Item8, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastRescueUiKey = rescueKey;
+
         _overlayWindow?.UpdateCanopyProtocol(canopy);
         if (TxtEmergencyStatus is null || TxtCanopyProtocol is null)
             return;
 
         var rescue = EmergencyRescueService.BuildSnapshot(state, canopy);
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
         TxtEmergencyStatus.Text = rescue.IsDistress
             ? $"⚠ {rescue.DistressReason} · {rescue.StarSystem} ({rescue.NearestBody})"
-            : $"{rescue.StarSystem} · {rescue.NearestBody} · Fuel {rescue.FuelPercent:0.#}% · Hull {rescue.HullPercent:0.#}%";
+            : string.Format(culture, fl["rescueStatusLine"], rescue.StarSystem, rescue.NearestBody, rescue.FuelPercent.ToString("0.#", culture), rescue.HullPercent.ToString("0.#", culture));
         TxtEmergencyStatus.SetResourceReference(
             TextBlock.ForegroundProperty,
             rescue.IsCodeRed ? "HudDangerBrush" : (rescue.IsDistress ? "HudSecondaryBrush" : "HudMutedBrush"));
@@ -1327,9 +1467,23 @@ public partial class MainWindow
     {
         if (TxtGczStatus is null || TxtGczStats is null)
             return;
+        if (ReferenceEquals(gcz, _lastGczSnap) && string.Equals(_uiLanguage, _lastGczLang, StringComparison.Ordinal))
+            return;
+        _lastGczSnap = gcz;
+        _lastGczLang = _uiLanguage;
 
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        var culture = UiCulture;
         TxtGczStatus.Text = gcz.StatusText;
-        TxtGczStats.Text = $"Rounds: {gcz.SessionRounds} ({gcz.Wins}W / {gcz.Losses}L) · Kills: {gcz.SessionKills} · Bonds: {gcz.SessionBondCredits:N0} CR ({gcz.CreditsPerHour:N0} CR/h)";
+        TxtGczStats.Text = string.Format(
+            culture,
+            ops["gczStatsLine"],
+            gcz.SessionRounds,
+            gcz.Wins,
+            gcz.Losses,
+            gcz.SessionKills,
+            gcz.SessionBondCredits.ToString("N0", culture),
+            gcz.CreditsPerHour.ToString("N0", culture));
         TxtGczStatus.SetResourceReference(
             TextBlock.ForegroundProperty,
             gcz.Active ? "HudAccentBrush" : "HudSecondaryBrush");
@@ -1339,6 +1493,9 @@ public partial class MainWindow
     {
         if (LstFlightChecklist is null || TxtChecklistSummary is null)
             return;
+        if (ReferenceEquals(snap, _lastChecklistSnap))
+            return;
+        _lastChecklistSnap = snap;
 
         if (CmbChecklistProfile is not null)
         {
@@ -1394,15 +1551,27 @@ public partial class MainWindow
             try
             {
                 string folder = _configService.Current.JournalFolderPath;
-                var snap = await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(folder, commanderFidFilter: _commanderProfiles.ActiveFid);
+                string startFid = _commanderProfiles.ActiveFid;
+                var snap = await ExpeditionAnalyticsService.AnalyzeTrophiesAndHeatmapAsync(folder, commanderFidFilter: startFid);
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted ||
+                    !string.Equals(startFid, _commanderProfiles.ActiveFid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
                 ViewActivity.CareerTrophyHeatmapPanel.Visibility = Visibility.Visible;
                 ViewActivity.GridCareerTrophies.ItemsSource = snap.Trophies;
                 ViewActivity.GalaxyHeatmapView.SetHeatmap(snap);
-                SetStatusBarMessage($"🏆 {snap.Trophies.Count} trofeos · {snap.HeatmapCells.Count} sectores ({snap.JournalsScanned} diarios)");
+                SetStatusBarMessage(string.Format(
+                    UiCulture,
+                    OperationsTranslations.ForLanguage(_uiLanguage)["trophiesSummaryStatus"],
+                    snap.Trophies.Count,
+                    snap.HeatmapCells.Count,
+                    snap.JournalsScanned));
             }
             finally
             {
-                ViewActivity.BtnAnalyzeTrophies.IsEnabled = true;
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && ViewActivity.BtnAnalyzeTrophies is not null)
+                    ViewActivity.BtnAnalyzeTrophies.IsEnabled = true;
             }
         });
 }

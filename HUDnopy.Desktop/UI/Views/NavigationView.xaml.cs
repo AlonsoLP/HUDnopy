@@ -45,7 +45,8 @@ public partial class NavigationView : System.Windows.Controls.UserControl, IHudV
     public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
     [
         GridNavRoute, GridExplorationBodies, GridSurfaceBookmarks, GridSurfaceEvents,
-        GridSystemFactions, GridSpanshFactionSearch, GridCarrierMaterials, GridCarrierUpkeepServices, GridCarrierMarketOrders,
+        GridSystemFactions, GridBgsWatchDeltas, GridSpanshFactionSearch, GridPowerplaySuggestions, GridWingMembers,
+        GridCarrierMaterials, GridCarrierUpkeepServices, GridCarrierMarketOrders,
         GridSpanshServices, GridSpanshRoute,
         GridCarrierCargo, GridSpanshBodiesSearch, GridSupportCarriers, GridBoxelCandidates
     ];

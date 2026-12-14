@@ -11,7 +11,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -26,8 +25,6 @@ using System.Windows.Media;
 using HUDnopy.Models;
 using HUDnopy.Services;
 using HUDnopy.UI.Controls;
-using WpfBinding = System.Windows.Data.Binding;
-using WpfControl = System.Windows.Controls.Control;
 using HUDnopy.Localization;
 
 namespace HUDnopy;
@@ -55,7 +52,10 @@ public partial class MainWindow
         string profile = string.Equals(selected, _configService.Current.BindingsFolderPath, StringComparison.OrdinalIgnoreCase)
             ? _configService.Current.SelectedBindsFile : "";
         if (ApplySelectedPaths(_configService.Current.JournalFolderPath, selected, profile, reloadBindings: true))
+        {
+            _displayedBindsFile = null;
             sv.TxtConfigBindingsPath.Text = selected;
+        }
     }
 
     private string? BrowseForFolder(string currentPath, string descriptionKey)
@@ -146,15 +146,10 @@ public partial class MainWindow
         string url = sv.LstWebUrls.SelectedItem as string ?? $"https://localhost:{_webServer.CurrentPort}";
         if (!string.IsNullOrEmpty(url))
         {
-            try
-            {
-                System.Windows.Clipboard.SetText(url);
+            if (TrySetClipboardText(url))
                 SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["urlCopied"], url)}");
-            }
-            catch (System.Runtime.InteropServices.ExternalException ex)
-            {
-                SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["clipboardError"], ex.Message)}");
-            }
+            else
+                SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
         }
     }
 
@@ -167,60 +162,115 @@ public partial class MainWindow
     {
         if (_webServer.SessionCode is not string code)
             return;
-        try
-        {
-            System.Windows.Clipboard.SetText(code);
+        if (TrySetClipboardText(code))
             SetStatusBarMessage($"✓ {SettingsTranslations.ForLanguage(_uiLanguage)["sessionCodeCopied"]}");
-        }
-        catch (System.Runtime.InteropServices.ExternalException ex)
-        {
-            SetStatusBarMessage($"⚠ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["clipboardError"], ex.Message)}");
-        }
+        else
+            SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
     }
 
     internal void TxtConfigPort_TextChanged(object sender, TextChangedEventArgs e) =>
         UpdatePendingPortIndicator();
 
+    private int _webClientOpsInFlight;
+
     internal async void BtnRegenerateWebCode_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Regenerate Web Session Code", async () =>
         {
-            string? newCode = await _webServer.RegenerateSessionCodeAsync();
-            if (!string.IsNullOrEmpty(newCode))
+            if (Interlocked.CompareExchange(ref _webClientOpsInFlight, 1, 0) != 0)
+                return;
+            var btn = sender as System.Windows.Controls.Button;
+            if (btn is not null) btn.IsEnabled = false;
+            try
             {
-                RefreshWebServerUi();
-                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webCodeRegenerated"], newCode)}");
+                string? newCode = await _webServer.RegenerateSessionCodeAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                if (!string.IsNullOrEmpty(newCode))
+                {
+                    RefreshWebServerUi();
+                    SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webCodeRegenerated"], newCode)}");
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _webClientOpsInFlight, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && btn is not null)
+                    btn.IsEnabled = true;
             }
         });
 
     internal async void BtnDisconnectWebClients_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Disconnect Web Clients", async () =>
         {
-            int closed = await _webServer.DisconnectAllClientsAsync();
-            RefreshWebServerUi();
-            SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webDisconnectedCount"], closed)}");
+            if (Interlocked.CompareExchange(ref _webClientOpsInFlight, 1, 0) != 0)
+                return;
+            var btn = sender as System.Windows.Controls.Button;
+            if (btn is not null) btn.IsEnabled = false;
+            try
+            {
+                int closed = await _webServer.DisconnectAllClientsAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
+                RefreshWebServerUi();
+                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webDisconnectedCount"], closed)}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _webClientOpsInFlight, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted && btn is not null)
+                    btn.IsEnabled = true;
+            }
         });
 
     private async void BtnDisconnectSingleWebClient_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Disconnect Web Client", async () =>
         {
-            if (sender is not System.Windows.Controls.Button { Tag: Guid clientId })
+            if (sender is not System.Windows.Controls.Button { Tag: Guid clientId } btn)
                 return;
-            if (await _webServer.DisconnectClientAsync(clientId))
+            if (Interlocked.CompareExchange(ref _webClientOpsInFlight, 1, 0) != 0)
+                return;
+            btn.IsEnabled = false;
+            try
             {
-                RefreshWebServerUi();
-                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webDisconnectedCount"], 1)}");
+                if (await _webServer.DisconnectClientAsync(clientId))
+                {
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
+                    RefreshWebServerUi();
+                    SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webDisconnectedCount"], 1)}");
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _webClientOpsInFlight, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    btn.IsEnabled = true;
             }
         });
 
     private async void BtnBlockWebIp_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Block Web Client IP", async () =>
         {
-            if (sender is not System.Windows.Controls.Button { Tag: string ip })
+            if (sender is not System.Windows.Controls.Button { Tag: string ip } btn)
                 return;
-            if (await _webServer.BlockIpAsync(ip))
+            if (Interlocked.CompareExchange(ref _webClientOpsInFlight, 1, 0) != 0)
+                return;
+            btn.IsEnabled = false;
+            try
             {
-                RefreshWebServerUi();
-                SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webIpBlockedMsg"], ip)}");
+                if (await _webServer.BlockIpAsync(ip))
+                {
+                    if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                        return;
+                    RefreshWebServerUi();
+                    SetStatusBarMessage($"✓ {string.Format(SettingsTranslations.ForLanguage(_uiLanguage)["webIpBlockedMsg"], ip)}");
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _webClientOpsInFlight, 0);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    btn.IsEnabled = true;
             }
         });
 
@@ -296,6 +346,8 @@ public partial class MainWindow
             if (mode == "vpn" && vpnInterfaceId.Length == 0)
             {
                 await _webServer.StopAsync();
+                if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                    return;
                 RefreshWebServerUi();
                 SetStatusBarMessage($"⚠ {text["vpnRequired"]}");
                 return;
@@ -306,15 +358,18 @@ public partial class MainWindow
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
             {
+                bool prevSuppress = _suppressEvents;
                 _suppressEvents = true;
                 try { sv.CmbWebAccessMode.SelectedValue = _configService.Current.WebAccessMode; }
-                finally { _suppressEvents = false; }
+                finally { _suppressEvents = prevSuppress; }
                 AppDiagnosticsLogger.Warn("WebHUD", $"Failed to save web settings: {ex.Message}");
                 SetStatusBarMessage($"⚠ {string.Format(text["webSaveError"], ex.Message)}");
                 return;
             }
             if (_configService.Current.AutoStartWebServer)
                 await _webServer.RestartAsync();
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
             RefreshWebServerUi();
             SetStatusBarMessage(_configService.Current.AutoStartWebServer && !_webServer.IsRunning
                 ? $"⚠ {string.Format(text["webError"], _webServer.StatusMessage)}"
@@ -324,7 +379,8 @@ public partial class MainWindow
         {
             if (!callerOwnsGate)
             {
-                SetWebSettingsControlsEnabled(sv, enabled: true);
+                if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
+                    SetWebSettingsControlsEnabled(sv, enabled: true);
                 _applyingWebSettings = false;
             }
         }
@@ -476,6 +532,9 @@ public partial class MainWindow
 
         string search = ViewInventory.TxtMaterialSearch.Text.Trim();
         int categoryIndex = ViewInventory.CmbMaterialCategory.SelectedIndex;
+        string? selectedCategoryTag = categoryIndex > 0 && categoryIndex < ViewInventory.CmbMaterialCategory.Items.Count
+            ? (ViewInventory.CmbMaterialCategory.Items[categoryIndex] as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString()
+            : null;
         int rarityIndex = ViewInventory.CmbMaterialRarity.SelectedIndex;
         var view = System.Windows.Data.CollectionViewSource.GetDefaultView(ViewInventory.GridMaterials.ItemsSource);
         view.Filter = item =>
@@ -488,8 +547,8 @@ public partial class MainWindow
                 material.Name.IndexOf(search, StringComparison.CurrentCultureIgnoreCase) < 0)
                 return false;
 
-            if (categoryIndex > 0 &&
-                !string.Equals(material.Category, ((System.Windows.Controls.ComboBoxItem)ViewInventory.CmbMaterialCategory.Items[categoryIndex]).Tag?.ToString(), StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(selectedCategoryTag) &&
+                !string.Equals(material.Category, selectedCategoryTag, StringComparison.Ordinal))
                 return false;
 
             if (rarityIndex is >= 1 and <= 5 && material.Grade != rarityIndex)
