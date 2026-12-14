@@ -623,9 +623,15 @@ public partial class WebServerService
                         action = JsonElementExtensions.GetStr(doc.RootElement, "action");
                 }
 
-                BuckyballTimerSnapshot snap = string.Equals(action, "reset", StringComparison.OrdinalIgnoreCase)
-                    ? BuckyballTimer.ResetRun()
-                    : BuckyballTimer.StartManualRun();
+                if (string.Equals(action, "reset", StringComparison.OrdinalIgnoreCase))
+                    _ = BuckyballTimer.ResetRun();
+                else
+                    _ = BuckyballTimer.StartManualRun();
+
+                var privacy = _streamerPrivacy;
+                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
+                                    privacy.GetSettings().HideLocation;
+                var snap = BuckyballTimer.GetSnapshot(hideSensitiveLocation: hideLocation, language: _configService.Current.InterfaceLanguage);
 
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, buckyballTimer = snap }, camelCase: true);

@@ -1292,6 +1292,9 @@ public partial class WebServerService : IDisposable
             _edastroCanonn.StatusChanged += OnBroadcastRequested;
     }
 
+    /// <summary>Requests an immediate WebSocket state broadcast to connected Web HUD clients.</summary>
+    public void RequestImmediateBroadcast() => OnBroadcastRequested();
+
     private void OnBroadcastRequested() => _ = BroadcastStateAsync();
     private void OnShipStateUpdated(ShipState state) => OnBroadcastRequested();
     private void OnBindingsUpdated(List<GameBinding> bindings)

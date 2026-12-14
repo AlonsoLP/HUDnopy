@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/ShipLoadoutExportService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP

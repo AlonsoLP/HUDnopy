@@ -337,11 +337,23 @@ public partial class MainWindow
 
     private async void BtnCommsPreset_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is System.Windows.Controls.Button btn && btn.Tag is string presetId)
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string presetId)
+            return;
+        btn.IsEnabled = false;
+        try
         {
             var (ok, status) = await _commsHub.SendQuickReplyByIdAsync(presetId);
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
             SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CommsHub", $"Quick-reply send failed: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+        finally
+        {
+            btn.IsEnabled = true;
         }
     }
 
@@ -364,13 +376,28 @@ public partial class MainWindow
 
     internal async void BtnSendCommsCustom_Click(object sender, RoutedEventArgs e)
     {
-        string channel = (ViewActivity.CmbCommsChannel?.SelectedValue as string) ?? "/l";
-        string msg = ViewActivity.TxtCommsCustomMsg?.Text ?? "";
-        var (ok, status) = await _commsHub.SendCustomChatAsync(channel, msg);
-        if (ok && ViewActivity.TxtCommsCustomMsg is not null)
-            ViewActivity.TxtCommsCustomMsg.Text = "";
-        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-        SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
+        if (ViewActivity.BtnSendCommsCustom is not null)
+            ViewActivity.BtnSendCommsCustom.IsEnabled = false;
+        try
+        {
+            string channel = (ViewActivity.CmbCommsChannel?.SelectedValue as string) ?? "/l";
+            string msg = ViewActivity.TxtCommsCustomMsg?.Text ?? "";
+            var (ok, status) = await _commsHub.SendCustomChatAsync(channel, msg);
+            if (ok && ViewActivity.TxtCommsCustomMsg is not null)
+                ViewActivity.TxtCommsCustomMsg.Text = "";
+            var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+            SetStatusBarMessage(ok ? string.Format(ops["commsSentToast"], status) : status);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CommsHub", $"Custom chat send failed: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
+        finally
+        {
+            if (ViewActivity.BtnSendCommsCustom is not null)
+                ViewActivity.BtnSendCommsCustom.IsEnabled = true;
+        }
     }
 
     internal void BtnSaveCommsPreset_Click(object sender, RoutedEventArgs e)
@@ -416,7 +443,8 @@ public partial class MainWindow
     {
         if (ViewInventory.GridQuickFlips is null || ViewInventory.TxtQuickFlipSummary is null)
             return;
-        var snap = StationQuickFlipEvaluator.Evaluate(state, _uiLanguage);
+        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        var snap = StationQuickFlipEvaluator.Evaluate(state, _uiLanguage, hideLocation);
         _topQuickFlipItem = snap.Items.FirstOrDefault();
         ViewInventory.TxtQuickFlipSummary.Text = snap.Summary;
         ViewInventory.GridQuickFlips.ItemsSource = snap.Items;

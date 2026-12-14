@@ -172,12 +172,15 @@ internal static partial class Program
 
         // 1. Bulk Sales Tax Evaluator (25% warn / 50% critical, undocked / carrier / zero-demand skips)
         var bulkSnap = BulkSalesTaxEvaluator.Evaluate(rawState);
+        string bulkJson = JsonSerializer.Serialize(bulkSnap, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         Assert(bulkSnap.HasWarnings && bulkSnap.HasCritical && bulkSnap.AffectedCount == 2 &&
                bulkSnap.Items[0].CommodityKey.Contains("platinum", StringComparison.OrdinalIgnoreCase) &&
                bulkSnap.Items[0].Severity == "critical" &&
                bulkSnap.Items[0].RecommendedMinDemand == 240 &&
                bulkSnap.Items[1].CommodityKey.Contains("painite", StringComparison.OrdinalIgnoreCase) &&
-               bulkSnap.Items[1].Severity == "warning",
+               bulkSnap.Items[1].Severity == "warning" &&
+               bulkJson.Contains("\"demandPercentDisplay\":", StringComparison.Ordinal) &&
+               bulkJson.Contains("\"recommendedMinDemandDisplay\":", StringComparison.Ordinal),
             $"BulkSalesTaxEvaluator mismatch: hasWarn={bulkSnap.HasWarnings}, count={bulkSnap.AffectedCount}, summary='{bulkSnap.Summary}'");
 
         var undockedCopy = rawState.Snapshot();
@@ -486,7 +489,37 @@ internal static partial class Program
             Assert(webScope.Stack.Alerts.Alerts.Any(a => a.AlertId == "passenger-alert" && a.Message.Contains("Robigo Mines", StringComparison.Ordinal)),
                 "DockingRequested with Wanted/Secretive passenger must emit passenger-alert scan warning.");
 
-            // 4. Zero-LLM COVAS queries
+            // 4. Zero-LLM COVAS queries & Web camelCase JSON display-property serialization checks
+            var webJsonOpts = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+            string modJson = JsonSerializer.Serialize(modAll, webJsonOpts);
+            string paxJson = JsonSerializer.Serialize(paxSnap, webJsonOpts);
+            Assert(modJson.Contains("\"priceDisplay\":\"5", StringComparison.Ordinal) &&
+                   paxJson.Contains("\"stopsCountDisplay\":\"2 / 6 pax\"", StringComparison.Ordinal),
+                $"Web camelCase JSON must serialize StoredModules priceDisplay and PassengerAdvisor stopsCountDisplay: mod={modJson}, pax={paxJson}");
+
+            // Streamer Privacy redaction for StoredModules (no false "Here") & PassengerManifest
+            cfg.Current.StreamerPrivacyEnabled = true;
+            cfg.Current.StreamerPrivacyScope = "global";
+            cfg.Current.StreamerPrivacyHideLocation = true;
+            cfg.Current.StreamerPrivacyHideCarrier = true;
+            try
+            {
+                var privSvc = new StreamerPrivacyService(cfg);
+                var maskedState = privSvc.CreateSanitizedSnapshot(rawState, "web");
+                var modMasked = StoredModulesOptimizerService.Analyze(maskedState, hideSensitiveLocation: true);
+                var paxMasked = PassengerAdvisorService.Evaluate(maskedState);
+                Assert(modMasked.FilteredRows.All(r => r.StarSystem == StreamerPrivacyService.RedactedTag &&
+                                                       (r.StationName == "—" || r.StationName == StreamerPrivacyService.RedactedTag) &&
+                                                       r.TransferDisplay != "Here") &&
+                       paxMasked.GroupedStops.All(st => st.DestinationSystem == StreamerPrivacyService.RedactedTag &&
+                                                        st.DestinationStation == StreamerPrivacyService.RedactedTag),
+                    "Streamer Privacy must redact StoredModules/PassengerAdvisor locations and suppress false 'Here' status.");
+            }
+            finally
+            {
+                cfg.Current.StreamerPrivacyEnabled = false;
+            }
+
             var (okInt, repInt) = await webScope.Stack.Ai.AskAsync("ship integrity", speakOverride: false);
             var (okMod, repMod) = await webScope.Stack.Ai.AskAsync("stored modules", speakOverride: false);
             var (okPax, repPax) = await webScope.Stack.Ai.AskAsync("passenger advisor", speakOverride: false);

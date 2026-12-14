@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/Mining/AsteroidRespawnService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -310,7 +310,7 @@ public sealed class AsteroidRespawnService : ICommanderScopedService, IDisposabl
         int readyCount = ordered.Count - activeCount;
         string summaryTpl = ops.TryGetValue("asteroidRespawnSummaryFmt", out var fmt)
             ? fmt
-            : "{0} active cooldown(s) Â· {1} ready";
+            : "{0} active cooldown(s) · {1} ready";
         string summary = string.Format(CultureInfo.InvariantCulture, summaryTpl, activeCount, readyCount);
 
         return new AsteroidRespawnSnapshot(

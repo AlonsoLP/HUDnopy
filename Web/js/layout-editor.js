@@ -365,7 +365,7 @@ export function copyDesktopLayoutToWeb() {
   const preset = typeof desk.preset === 'string' && desk.preset ? desk.preset : 'default';
   const order = Array.isArray(desk.order) ? [...desk.order] : [];
   const hidden = Array.isArray(desk.hidden) ? [...desk.hidden] : [];
-  const wide = Array.isArray(desk.wide) && desk.wide.length > 0 ? [...desk.wide] : null;
+  const wide = Array.isArray(desk.wide) ? [...desk.wide] : null;
   if (order.length === 0 && hidden.length === 0 && !wide && preset === 'default') {
     safeStorageSet(STORAGE_KEY, '');
   } else {

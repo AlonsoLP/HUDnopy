@@ -11,6 +11,38 @@ import { state } from './state.js';
 import { formatCount, renderTableRows } from './utils.js';
 import { renderMemoized } from './render-helpers.js';
 
+function formatUtcDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad2 = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+function formatUtcTimeHms(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad2 = n => String(n).padStart(2, '0');
+  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+function formatLocalTimeHms(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad2 = n => String(n).padStart(2, '0');
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function formatLocalDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad2 = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 export function renderWebCommsHub(comms, langKey, operations) {
   const trEl = document.getElementById('chkWebCommsTranslator');
   const ttsEl = document.getElementById('chkWebCommsSpeakTts');
@@ -170,8 +202,11 @@ export function renderWebCombatPostMortem(pm, langKey, operations) {
   sumEl.textContent = summary;
   const latest = pm.LatestReport || pm.latestReport || null;
   if (latest) {
-    const ts = latest.TimestampDisplay || latest.timestampDisplay || '';
-    const loc = latest.LocationShipDisplay || latest.locationShipDisplay || '';
+    const ts = latest.TimestampDisplay || latest.timestampDisplay || formatUtcDateTime(latest.TimestampUtc || latest.timestampUtc);
+    const sysName = latest.SystemName || latest.systemName || '—';
+    const shipName = latest.ShipName || latest.shipName || '';
+    const shipType = latest.ShipType || latest.shipType || '';
+    const loc = latest.LocationShipDisplay || latest.locationShipDisplay || (shipType ? `${sysName} · ${shipName} (${shipType})` : sysName);
     const rebuy = formatCount(latest.RebuyCostCredits ?? latest.rebuyCostCredits ?? 0);
     const carto = formatCount(latest.LostCartographyCredits ?? latest.lostCartographyCredits ?? 0);
     const exo = formatCount(latest.LostExobiologyCredits ?? latest.lostExobiologyCredits ?? 0);
@@ -188,13 +223,20 @@ export function renderWebCombatPostMortem(pm, langKey, operations) {
       modEl.hidden = false;
     }
     const timeline = latest.Timeline || latest.timeline || [];
-    const sig = `${langKey}|${summary}|` + timeline.map(e => `${e.TimeDisplay || e.timeDisplay}:${e.EventType || e.eventType}:${e.Summary || e.summary}`).join('|');
+    const entryTimeOf = e => e.TimeDisplay || e.timeDisplay || formatUtcTimeHms(e.TimestampUtc || e.timestampUtc);
+    const entryValueOf = e => {
+      const explicit = e.ValueDisplay || e.valueDisplay;
+      if (explicit) return explicit;
+      const val = e.ValuePercent ?? e.valuePercent;
+      return val != null ? `${Math.round(Number(val))}%` : '—';
+    };
+    const sig = `${langKey}|${summary}|` + timeline.map(e => `${entryTimeOf(e)}:${e.EventType || e.eventType}:${e.Summary || e.summary}:${entryValueOf(e)}`).join('|');
     renderMemoized('webPostMortemTimelineBody', sig, () => {
       renderTableRows('webPostMortemTimelineBody', timeline, [
-        e => e.TimeDisplay || e.timeDisplay || '—',
+        entryTimeOf,
         e => e.EventType || e.eventType || '—',
         e => e.Summary || e.summary || '',
-        e => e.ValueDisplay || e.valueDisplay || '—'
+        entryValueOf
       ], '—');
     });
   } else {
@@ -335,10 +377,11 @@ export function renderWebCadetTutor(cadet, langKey) {
   const ltBody = cadet.LatestTipText || cadet.latestTipText || '';
   if (latest) latest.textContent = ltTitle ? `${ltTitle}: ${ltBody}` : '';
   const rows = cadet.RecentTips || cadet.recentTips || [];
+  const tipTimeOf = t => t.TimeDisplay || t.timeDisplay || formatLocalTimeHms(t.TriggeredAtUtc || t.triggeredAtUtc);
   const sig = `${langKey}|${summary}|` + rows.map(t => `${t.MilestoneId || t.milestoneId}:${t.TriggeredAtUtc || t.triggeredAtUtc}`).join('|');
   renderMemoized('webCadetTipsTableBody', sig, () => {
     renderTableRows('webCadetTipsTableBody', rows, [
-      t => t.TimeDisplay || t.timeDisplay || '—',
+      tipTimeOf,
       t => t.Title || t.title || '',
       t => t.Explanation || t.explanation || ''
     ], '—');
@@ -364,14 +407,17 @@ export function renderWebCqcTracker(cqc, langKey, operations) {
   const live = (cqc.InCqcSessionNow ?? cqc.inCqcSessionNow) ? ' · LIVE ARENA' : '';
   if (det) det.textContent = `Credits: ${cr} CR · Time: ${tm} · Session: ${sk}K/${sd}D${live}`;
   const rows = cqc.RecentMatches || cqc.recentMatches || [];
-  const sig = `${langKey}|${summary}|` + rows.map(m => `${m.TimeDisplay || m.timeDisplay}:${m.MapName || m.mapName}:${m.Kills ?? m.kills}:${m.Deaths ?? m.deaths}`).join('|');
+  const matchTimeOf = m => m.TimeDisplay || m.timeDisplay || formatLocalDateTime(m.TimestampUtc || m.timestampUtc);
+  const matchScoreOf = m => m.ScoreDisplay || m.scoreDisplay || `${m.Kills ?? m.kills ?? 0}K / ${m.Deaths ?? m.deaths ?? 0}D`;
+  const matchOutcomeOf = m => m.OutcomeDisplay || m.outcomeDisplay || ((m.Won ?? m.won) ? 'WIN' : 'LOSS');
+  const sig = `${langKey}|${summary}|` + rows.map(m => `${matchTimeOf(m)}:${m.MapName || m.mapName}:${m.Kills ?? m.kills}:${m.Deaths ?? m.deaths}:${m.Won ?? m.won}`).join('|');
   renderMemoized('webCqcMatchesTableBody', sig, () => {
     renderTableRows('webCqcMatchesTableBody', rows, [
-      m => m.TimeDisplay || m.timeDisplay || '—',
+      matchTimeOf,
       m => m.ModeName || m.modeName || 'CQC',
       m => m.MapName || m.mapName || '',
-      m => m.ScoreDisplay || m.scoreDisplay || '',
-      m => m.OutcomeDisplay || m.outcomeDisplay || ''
+      matchScoreOf,
+      matchOutcomeOf
     ], (operations && operations.cqcEmptyMatches) || 'No CQC match notes recorded');
   });
 }

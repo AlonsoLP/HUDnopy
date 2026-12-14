@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/Trade/CarrierOperationsAnalyticsService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -128,7 +128,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         DateTimeOffset now = utcNow ?? DateTimeOffset.UtcNow;
         string depletionUtc = balance > 0
             ? now.AddDays(Math.Min(36500.0, runwayWeeks * 7.0)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            : "â€”";
+            : "—";
         bool isLowWarning = carrier.Balance.HasValue && runwayWeeks < safeWarnWeeks;
 
         long cap = carrier.Capacity ?? 0;
@@ -153,10 +153,10 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
         }
 
         string runwayText = balance > 0
-            ? $"{runwayWeeks.ToString("0.0", CultureInfo.InvariantCulture)} wk ({runwayMonths.ToString("0.0", CultureInfo.InvariantCulture)} mo Â· until {depletionUtc})"
-            : (carrier.Balance.HasValue ? "0.0 wk (0.0 mo Â· depleted)" : "Balance unknown");
-        string summary = $"Upkeep {totalWeekly:N0} CR/wk Â· Runway {runwayText}" +
-                         (potentialSavings > 0 ? $" Â· Suspend saves {potentialSavings:N0} CR/wk" : "");
+            ? $"{runwayWeeks.ToString("0.0", CultureInfo.InvariantCulture)} wk ({runwayMonths.ToString("0.0", CultureInfo.InvariantCulture)} mo · until {depletionUtc})"
+            : (carrier.Balance.HasValue ? "0.0 wk (0.0 mo · depleted)" : "Balance unknown");
+        string summary = $"Upkeep {totalWeekly:N0} CR/wk · Runway {runwayText}" +
+                         (potentialSavings > 0 ? $" · Suspend saves {potentialSavings:N0} CR/wk" : "");
 
         return new CarrierUpkeepForecastSnapshot(
             true,
@@ -511,7 +511,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                 if (t.RemainingQuantity == 0 && t.WasPositive)
                 {
                     alertState = "filled";
-                    badge = "âœ“ Filled (Ready to jump)";
+                    badge = "✓ Filled (Ready to jump)";
                     filledCount++;
                     if (!t.FilledAlertSent)
                     {
@@ -527,7 +527,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                          t.RemainingQuantity <= lowStockThreshold)
                 {
                     alertState = "low-stock";
-                    badge = $"âš  Low stock ({t.RemainingQuantity:N0}t)";
+                    badge = $"⚠ Low stock ({t.RemainingQuantity:N0}t)";
                     lowStockCount++;
                     if (!t.LowStockAlertSent)
                     {
@@ -541,7 +541,7 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
                 else if (unitSpread >= ArbitrageHighlightThresholdCredits)
                 {
                     alertState = "arbitrage";
-                    badge = $"ðŸ’¹ +{unitSpread.Value:N0} CR/t";
+                    badge = $"💹 +{unitSpread.Value:N0} CR/t";
                     arbCount++;
                 }
 
@@ -579,10 +579,10 @@ public sealed class CarrierOperationsAnalyticsService : IDisposable
 
             string summary = built.Count == 0
                 ? "No active carrier market orders tracked."
-                : $"Buy: {buyCount} Â· Sell: {sellCount}" +
-                  (filledCount > 0 ? $" Â· Filled: {filledCount}" : "") +
-                  (lowStockCount > 0 ? $" Â· Low Stock: {lowStockCount}" : "") +
-                  (arbCount > 0 ? $" Â· Arbitrage: {arbCount}" : "");
+                : $"Buy: {buyCount} · Sell: {sellCount}" +
+                  (filledCount > 0 ? $" · Filled: {filledCount}" : "") +
+                  (lowStockCount > 0 ? $" · Low Stock: {lowStockCount}" : "") +
+                  (arbCount > 0 ? $" · Arbitrage: {arbCount}" : "");
 
             marketSnap = new CarrierMarketMonitorSnapshot(
                 built.Count > 0,

@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/ShipIntegrityService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -454,19 +454,19 @@ public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
         bool dockedReminder = state.Docked && needsMaint;
         string repairedDisp = record?.LastRepairedUtc is { } rep
             ? rep.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)
-            : "â€”";
+            : "—";
 
         string status = dockedReminder
-            ? string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% Â· Hull {hullRes:0.0}% Â· Visit Advanced Maintenance (Repair Ship Integrity)")
+            ? string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% · Hull {hullRes:0.0}% · Visit Advanced Maintenance (Repair Ship Integrity)")
             : needsMaint
-                ? string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% Â· Hull {hullRes:0.0}% Â· Supercruise wear (~{ls:N0} Ls)")
-                : string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% Â· Hull resistance {hullRes:0.0}% (Nominal)");
+                ? string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% · Hull {hullRes:0.0}% · Supercruise wear (~{ls:N0} Ls)")
+                : string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% · Hull resistance {hullRes:0.0}% (Nominal)");
 
         bool protectPaint = record?.ProtectZeroPaintjob == true;
         bool paintDockedWarning = protectPaint && state.Docked;
         string paintMsg = paintDockedWarning
-            ? "âš  0% Paint Trophy Guard active â€” do NOT click Repair Paint in Advanced Maintenance!"
-            : (protectPaint ? "ðŸ›¡ 0% Paint Trophy Guard active" : "");
+            ? "⚠ 0% Paint Trophy Guard active — do NOT click Repair Paint in Advanced Maintenance!"
+            : (protectPaint ? "🛡 0% Paint Trophy Guard active" : "");
 
         var snap = new ShipIntegritySnapshot(
             shipKey,

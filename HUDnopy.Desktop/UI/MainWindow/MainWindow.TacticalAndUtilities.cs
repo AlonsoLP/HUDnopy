@@ -613,6 +613,11 @@ public partial class MainWindow
             UpdateSlfCrewUi();
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["slfCrewAuditDoneToast"]);
         }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("SlfCrewTracker", $"SLF crew audit failed: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
         finally
         {
             if (BtnAuditSlfCrewHistory is not null)
@@ -625,9 +630,14 @@ public partial class MainWindow
         if (GridPostMortemTimeline is null || TxtPostMortemSummary is null)
             return;
 
-        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") &&
-                            _streamerPrivacy.GetSettings().HideLocation;
-        var snap = _combatPostMortem.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        bool privacyDesktop = _streamerPrivacy.IsActiveForSurface("desktop");
+        var privacySettings = _streamerPrivacy.GetSettings();
+        bool hideLocation = privacyDesktop && privacySettings.HideLocation;
+        bool hideTargets = privacyDesktop && privacySettings.HideTargetsAndCmdr;
+        var snap = _combatPostMortem.GetSnapshot(
+            hideSensitiveLocation: hideLocation,
+            language: _uiLanguage,
+            hideTargetsAndCmdr: hideTargets);
         TxtPostMortemSummary.Text = snap.Summary;
 
         if (snap.LatestReport is { } rep)
@@ -775,6 +785,11 @@ public partial class MainWindow
                 _commanderProfiles.ActiveFid);
             UpdateCqcTrackerUi();
             SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cqcAuditDoneToast"]);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CqcTracker", $"CQC history audit failed: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {

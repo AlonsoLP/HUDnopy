@@ -600,7 +600,14 @@ public partial class WebServerService
                     return;
                 }
 
-                var snap = CombatPostMortem.ClearHistory();
+                var privacy = _streamerPrivacy;
+                bool privacyActive = privacy?.IsActiveForSurface("web") == true;
+                var privacySettings = privacy?.GetSettings();
+                bool hideLoc = privacyActive && privacySettings?.HideLocation == true;
+                bool hideTargets = privacyActive && privacySettings?.HideTargetsAndCmdr == true;
+
+                _ = CombatPostMortem.ClearHistory();
+                var snap = CombatPostMortem.GetSnapshot(hideLoc, _configService.Current.InterfaceLanguage, hideTargets);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, ok = true, combatPostMortem = snap }, camelCase: true);
             });

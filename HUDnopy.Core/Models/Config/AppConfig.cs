@@ -42,7 +42,7 @@ public class AppConfig
     public string DashboardLayoutPreset { get; set; } = "default";
     public List<string> DashboardCardOrder { get; set; } = [];
     public List<string> DashboardHiddenCards { get; set; } = [];
-    public List<string> DashboardWideCards { get; set; } = [];
+    public List<string>? DashboardWideCards { get; set; }
     public int GameProcessExitGraceSeconds { get => field; set => field = Math.Clamp(value, 1, 300); } = 15;
     public int FuelLowThresholdPercent { get => field; set => field = Math.Clamp(value, 1, 95); } = 20;
     public int FuelCriticalThresholdPercent { get => field; set => field = Math.Clamp(value, 1, 90); } = 10;

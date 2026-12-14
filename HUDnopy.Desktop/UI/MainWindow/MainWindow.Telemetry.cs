@@ -85,6 +85,7 @@ public partial class MainWindow
             ViewNavigation.GridSpanshStations.ItemsSource = unifiedStations;
         }
         ViewNavigation.GridSpanshStations.Visibility = unifiedStations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePadSizeGuardUi(_fileWatcher.State);
         RefreshServiceHealthUi();
         RefreshSpanshCacheUi();
     }

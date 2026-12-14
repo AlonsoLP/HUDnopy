@@ -151,7 +151,7 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
     }
 
     /// <summary>Returns an immutable snapshot of post-mortem reports, optionally applying streamer privacy redaction.</summary>
-    public CombatPostMortemSnapshot GetSnapshot(bool hideSensitiveLocation = false, string? language = null)
+    public CombatPostMortemSnapshot GetSnapshot(bool hideSensitiveLocation = false, string? language = null, bool hideTargetsAndCmdr = false)
     {
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
         var ops = OperationsTranslations.ForLanguage(lang);
@@ -167,9 +167,9 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
             reportsCopy = _reports.ToList();
         }
 
-        if (hideSensitiveLocation && reportsCopy.Count > 0)
+        if ((hideSensitiveLocation || hideTargetsAndCmdr) && reportsCopy.Count > 0)
         {
-            reportsCopy = reportsCopy.Select(r => RedactReport(r, rawState)).ToList();
+            reportsCopy = reportsCopy.Select(r => RedactReport(r, rawState, hideSensitiveLocation, hideTargetsAndCmdr)).ToList();
         }
 
         CombatPostMortemReport? latest = reportsCopy.Count > 0 ? reportsCopy[0] : null;
@@ -524,32 +524,58 @@ public sealed class CombatPostMortemService : ICommanderScopedService, IDisposab
         return "";
     }
 
-    private static CombatPostMortemReport RedactReport(CombatPostMortemReport r, ShipState state)
+    private static CombatPostMortemReport RedactReport(CombatPostMortemReport r, ShipState state, bool hideLocation, bool hideTargetsAndCmdr)
     {
+        string systemName = hideLocation ? StreamerPrivacyService.RedactedTag : r.SystemName;
+        string shipName = (hideLocation || hideTargetsAndCmdr) ? StreamerPrivacyService.RedactedTag : r.ShipName;
+        string primaryAttacker = hideTargetsAndCmdr && !string.IsNullOrWhiteSpace(r.PrimaryAttacker)
+            ? StreamerPrivacyService.RedactedTag
+            : RedactSensitiveTokens(r.PrimaryAttacker, state, r, hideLocation, hideTargetsAndCmdr);
+
         return r with
         {
-            SystemName = StreamerPrivacyService.RedactedTag,
-            ShipName = StreamerPrivacyService.RedactedTag,
-            PrimaryAttacker = RedactSensitiveTokens(r.PrimaryAttacker, state),
+            SystemName = systemName,
+            ShipName = shipName,
+            PrimaryAttacker = primaryAttacker,
             Timeline = r.Timeline.Select(t => t with
             {
-                Target = string.IsNullOrWhiteSpace(t.Target) ? null : StreamerPrivacyService.RedactedTag,
-                Summary = RedactSensitiveTokens(t.Summary, state)
+                Target = string.IsNullOrWhiteSpace(t.Target)
+                    ? null
+                    : ((hideLocation || hideTargetsAndCmdr) ? StreamerPrivacyService.RedactedTag : t.Target),
+                Summary = RedactSensitiveTokens(t.Summary, state, r, hideLocation, hideTargetsAndCmdr)
             }).ToList()
         };
     }
 
-    private static string RedactSensitiveTokens(string? text, ShipState state)
+    private static string RedactSensitiveTokens(string? text, ShipState state, CombatPostMortemReport report, bool hideLocation, bool hideTargetsAndCmdr)
     {
         if (string.IsNullOrWhiteSpace(text))
             return "";
         string result = text;
-        if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
-            result = result.Replace(state.CurrentSystem, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(state.ShipName))
-            result = result.Replace(state.ShipName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(state.CommanderName))
-            result = result.Replace(state.CommanderName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+        if (hideLocation)
+        {
+            if (!string.IsNullOrWhiteSpace(state.CurrentSystem))
+                result = result.Replace(state.CurrentSystem, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(report.SystemName))
+                result = result.Replace(report.SystemName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+        }
+        if (hideLocation || hideTargetsAndCmdr)
+        {
+            if (!string.IsNullOrWhiteSpace(state.ShipName))
+                result = result.Replace(state.ShipName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(report.ShipName))
+                result = result.Replace(report.ShipName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+        }
+        if (hideTargetsAndCmdr)
+        {
+            if (!string.IsNullOrWhiteSpace(state.CommanderName))
+                result = result.Replace(state.CommanderName, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(report.PrimaryAttacker) &&
+                !string.Equals(report.PrimaryAttacker, "Unknown", StringComparison.OrdinalIgnoreCase))
+            {
+                result = result.Replace(report.PrimaryAttacker, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+            }
+        }
         return result;
     }
 

@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/TacticalAndSurvival/NotorietyTrackerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -219,16 +219,16 @@ public sealed class NotorietyTrackerService : ICommanderScopedService, IDisposab
         {
             statusBadge = ops.TryGetValue("notorietyCleanBadge", out var cBadge)
                 ? cBadge
-                : "Notoriety 0 â€” Interstellar Factors ready";
+                : "Notoriety 0 — Interstellar Factors ready";
             summary = statusBadge;
         }
         else
         {
             string fmt = ops.TryGetValue("notorietyCooldownFmt", out var cFmt)
                 ? cFmt
-                : "Notoriety {0}/10 Â· Next point: {1} (Total {2})";
+                : "Notoriety {0}/10 · Next point: {1} (Total {2})";
             summary = string.Format(CultureInfo.InvariantCulture, fmt, level, curDisplay, totalDisplay);
-            statusBadge = isTicking ? $"â± {level}/10 Â· {curDisplay}" : $"â¸ {level}/10 Â· {curDisplay}";
+            statusBadge = isTicking ? $"⏱ {level}/10 · {curDisplay}" : $"⏸ {level}/10 · {curDisplay}";
         }
 
         return new NotorietySnapshot(

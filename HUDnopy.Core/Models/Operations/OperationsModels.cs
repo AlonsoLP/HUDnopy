@@ -574,18 +574,14 @@ public sealed record BulkSalesTaxItem(
     string Severity,
     int RecommendedMinDemand)
 {
-    [JsonIgnore]
     public string DemandPercentDisplay => string.Create(CultureInfo.InvariantCulture, $"{DemandPercent:0.0}%");
 
-    [JsonIgnore]
     public string DemandDisplay => StationDemand.ToString("N0", ShipState.EsCulture);
 
-    [JsonIgnore]
     public string SellPriceDisplay => StationSellPrice > 0
         ? $"{StationSellPrice.ToString("N0", ShipState.EsCulture)} CR"
         : "—";
 
-    [JsonIgnore]
     public string RecommendedMinDemandDisplay => $">= {RecommendedMinDemand.ToString("N0", ShipState.EsCulture)} t";
 }
 

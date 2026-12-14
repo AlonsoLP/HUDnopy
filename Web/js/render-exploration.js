@@ -84,7 +84,7 @@ export function renderWebLoreRadar(lore, langKey) {
     rows.forEach(r => {
       const tr = document.createElement('tr');
       const distRaw = Number(r.DistanceLy ?? r.distanceLy ?? 999999);
-      const distText = Number.isFinite(distRaw) && distRaw < 999999 ? `${distRaw.toFixed(1)} AL` : '—';
+      const distText = Number.isFinite(distRaw) && distRaw < 999999 ? `${distRaw.toFixed(1)} LY` : '—';
       const isVisited = !!(r.IsVisited ?? r.isVisited);
       const isNear = !!(r.WithinAlertRadius ?? r.withinAlertRadius);
       const badge = isVisited ? '✓ Visited' : (isNear ? '📡 NEARBY (<50 LY)' : 'Unvisited');
@@ -141,26 +141,47 @@ export function renderWebBuckyballTimer(bucky, langKey, flight) {
     dockEl.textContent = `${ship} · ${station} · Dock: ${dockDisp}`;
   }
 
+  const formatBuckySec = sec => `${Math.max(0, Number(sec || 0)).toFixed(1)} s`;
+  const formatBuckyElapsed = sec => {
+    const safe = Math.max(0, Number(sec || 0));
+    const hrs = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const rem = safe - (hrs * 3600) - (mins * 60);
+    const whole = Math.floor(rem);
+    const tenths = Math.floor((rem - whole) * 10 + 1e-6);
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
+  };
+  const splitDisplayOf = sp => sp.SplitDisplay || sp.splitDisplay || formatBuckySec(sp.SplitSeconds ?? sp.splitSeconds);
+  const elapsedDisplayOf = sp => sp.ElapsedDisplay || sp.elapsedDisplay || formatBuckyElapsed(sp.ElapsedSeconds ?? sp.elapsedSeconds);
+  const pbScopeOf = pb => {
+    const raw = pb.ScopeDisplay || pb.scopeDisplay;
+    if (raw) return raw;
+    const ship = pb.ShipType || pb.shipType || '';
+    const st = pb.StationType || pb.stationType || '';
+    return st ? `${ship} · ${st}` : ship;
+  };
+  const pbBestTimeOf = pb => pb.BestTimeDisplay || pb.bestTimeDisplay || formatBuckySec(pb.BestDockingSeconds ?? pb.bestDockingSeconds);
+
   const splits = bucky.CurrentSplits || bucky.currentSplits || [];
-  const splitsSig = `${langKey}|${summary}|` + splits.map(sp => `${sp.JumpIndex ?? sp.jumpIndex}:${sp.SystemName || sp.systemName}:${sp.SplitDisplay || sp.splitDisplay}`).join('|');
+  const splitsSig = `${langKey}|${summary}|` + splits.map(sp => `${sp.JumpIndex ?? sp.jumpIndex}:${sp.SystemName || sp.systemName}:${splitDisplayOf(sp)}:${elapsedDisplayOf(sp)}`).join('|');
   renderMemoized('webBuckyballSplitsBody', splitsSig, () => {
     renderTableRows('webBuckyballSplitsBody', splits, [
       sp => String(sp.JumpIndex ?? sp.jumpIndex ?? ''),
       sp => sp.SystemName || sp.systemName || '—',
       sp => sp.StarClass || sp.starClass || '—',
-      sp => sp.SplitDisplay || sp.splitDisplay || '0.0 s',
-      sp => sp.ElapsedDisplay || sp.elapsedDisplay || '00:00:00.0'
+      splitDisplayOf,
+      elapsedDisplayOf
     ], (flight && flight.buckyballEmptySplits) || 'No splits recorded yet');
   });
 
   const pbs = bucky.PersonalBests || bucky.personalBests || [];
-  const pbsSig = `${langKey}|` + pbs.map(pb => `${pb.ScopeDisplay || pb.scopeDisplay}:${pb.BestStationName || pb.bestStationName}:${pb.BestTimeDisplay || pb.bestTimeDisplay}`).join('|');
+  const pbsSig = `${langKey}|` + pbs.map(pb => `${pbScopeOf(pb)}:${pb.BestStationName || pb.bestStationName}:${pbBestTimeOf(pb)}`).join('|');
   renderMemoized('webBuckyballPbsBody', pbsSig, () => {
     renderTableRows('webBuckyballPbsBody', pbs, [
-      pb => pb.ScopeDisplay || pb.scopeDisplay || '',
+      pbScopeOf,
       pb => pb.BestStationName || pb.bestStationName || '—',
       pb => pb.BestSystemName || pb.bestSystemName || '—',
-      pb => pb.BestTimeDisplay || pb.bestTimeDisplay || '—'
+      pbBestTimeOf
     ], (flight && flight.buckyballEmptyPbs) || 'No docking records saved yet');
   });
 }

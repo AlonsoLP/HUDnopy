@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/LandingPadLocatorService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -40,29 +40,29 @@ public sealed record LandingPadInfo(
             return isEs ? $"Plataforma {PadNumber}" :
                    isFr ? $"Plateforme {PadNumber}" :
                    isDe ? $"Landeplatz {PadNumber}" :
-                   isRu ? $"ÐŸÐ»Ð¾Ñ‰Ð°Ð´ÐºÐ° {PadNumber}" :
+                   isRu ? $"Площадка {PadNumber}" :
                    isPt ? $"Plataforma {PadNumber}" :
                           $"Landing Pad {PadNumber}";
         }
 
         string depth = DepthRow switch
         {
-            1 => isEs ? "Entrada (delante)" : isFr ? "EntrÃ©e (avant)" : isDe ? "Eingang (vorne)" : isRu ? "Ð£ Ð²Ñ…Ð¾Ð´Ð° (Ð±Ð»Ð¸Ð¶Ð½ÑÑ)" : isPt ? "Entrada (frente)" : "Near entrance (front)",
-            2 => isEs ? "Mitad delantera" : isFr ? "Milieu avant" : isDe ? "Vordere Mitte" : isRu ? "Ð‘Ð»Ð¸Ð¶Ðµ Ðº Ð²Ñ…Ð¾Ð´Ñƒ" : isPt ? "Meio-frente" : "Mid-front",
-            3 => isEs ? "Mitad trasera" : isFr ? "Milieu arriÃ¨re" : isDe ? "Hintere Mitte" : isRu ? "Ð‘Ð»Ð¸Ð¶Ðµ Ðº ÐºÐ¾Ð½Ñ†Ñƒ" : isPt ? "Meio-fundo" : "Mid-back",
-            _ => isEs ? "Fondo (atrÃ¡s)" : isFr ? "Fond (arriÃ¨re)" : isDe ? "Hinten (Ende)" : isRu ? "Ð’ Ð³Ð»ÑƒÐ±Ð¸Ð½Ðµ (Ð´Ð°Ð»ÑŒÐ½ÑÑ)" : isPt ? "Fundo (atrÃ¡s)" : "Far end (back)"
+            1 => isEs ? "Entrada (delante)" : isFr ? "Entrée (avant)" : isDe ? "Eingang (vorne)" : isRu ? "У входа (ближняя)" : isPt ? "Entrada (frente)" : "Near entrance (front)",
+            2 => isEs ? "Mitad delantera" : isFr ? "Milieu avant" : isDe ? "Vordere Mitte" : isRu ? "Ближе к входу" : isPt ? "Meio-frente" : "Mid-front",
+            3 => isEs ? "Mitad trasera" : isFr ? "Milieu arrière" : isDe ? "Hintere Mitte" : isRu ? "Ближе к концу" : isPt ? "Meio-fundo" : "Mid-back",
+            _ => isEs ? "Fondo (atrás)" : isFr ? "Fond (arrière)" : isDe ? "Hinten (Ende)" : isRu ? "В глубине (дальняя)" : isPt ? "Fundo (atrás)" : "Far end (back)"
         };
 
         string clock = isEs ? $"a las {ClockHour}" :
-                       isFr ? $"Ã  {ClockHour} h" :
+                       isFr ? $"à {ClockHour} h" :
                        isDe ? $"auf {ClockHour} Uhr" :
-                       isRu ? $"Ð½Ð° {ClockHour} Ñ‡Ð°ÑÐ¾Ð²" :
-                       isPt ? $"Ã s {ClockHour}h" :
+                       isRu ? $"на {ClockHour} часов" :
+                       isPt ? $"às {ClockHour}h" :
                               $"at {ClockHour} o'clock";
 
         return isRu
-            ? $"ÐŸÐ»Ð¾Ñ‰Ð°Ð´ÐºÐ° {PadNumber} ({PadSize}) â€” {clock}, {depth}"
-            : $"Pad {PadNumber} ({PadSize}) â€” {clock}, {depth}";
+            ? $"Площадка {PadNumber} ({PadSize}) — {clock}, {depth}"
+            : $"Pad {PadNumber} ({PadSize}) — {clock}, {depth}";
     }
 
     /// <summary>
@@ -73,10 +73,10 @@ public sealed record LandingPadInfo(
         if (!IsStandardStarport)
             return $"[ PAD {PadNumber:00} ]";
 
-        string[] rows = { "Â·", "Â·", "Â·", "Â·" };
+        string[] rows = { "·", "·", "·", "·" };
         int idx = Math.Clamp(DepthRow - 1, 0, 3);
         rows[idx] = $"[{PadNumber:00}]";
-        return $"MAILSLOT â–¸ {rows[0]}  {rows[1]}  {rows[2]}  {rows[3]} â—‚ BACK  |  CLOCK: {ClockHour:00}h  |  SIZE: {PadSize}";
+        return $"MAILSLOT ▸ {rows[0]}  {rows[1]}  {rows[2]}  {rows[3]} ◂ BACK  |  CLOCK: {ClockHour:00}h  |  SIZE: {PadSize}";
     }
 }
 

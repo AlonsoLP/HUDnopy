@@ -234,7 +234,7 @@ public partial class MainWindow
     private HashSet<string> GetConfiguredWideCardsSet()
     {
         var wideCfg = _configService.Current.DashboardWideCards;
-        return wideCfg is { Count: > 0 }
+        return wideCfg is not null
             ? wideCfg.ToHashSet(StringComparer.Ordinal)
             : DefaultDesktopWideCards.ToHashSet(StringComparer.Ordinal);
     }
@@ -400,6 +400,7 @@ public partial class MainWindow
     {
         TrySaveConfig("Dashboard Layout");
         ApplyDesktopDashboardLayout();
+        _webServer?.RequestImmediateBroadcast();
     }
 
     private void MoveDesktopDashboardCard(string cardId, int delta)
@@ -463,7 +464,7 @@ public partial class MainWindow
             _configService.Current.DashboardLayoutPreset = "default";
             _configService.Current.DashboardCardOrder = [];
             _configService.Current.DashboardHiddenCards = [];
-            _configService.Current.DashboardWideCards = [];
+            _configService.Current.DashboardWideCards = null;
             SaveDesktopDashboardLayoutChanges();
             SetStatusBarMessage($"⊞ {string.Format(CultureInfo.InvariantCulture, fl["webLayoutPresetAppliedToast"], fl["webLayoutPresetDefault"])}");
             return;

@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text.Json.Serialization;
 
 namespace HUDnopy.Models;
 
@@ -31,7 +30,6 @@ public sealed record UnlockRoadmapRow(
     string MissingDisplay,
     string PrereqDisplay)
 {
-    [JsonIgnore]
     public string CompletionDisplay => string.Create(CultureInfo.InvariantCulture, $"{CompletionPercent:0}%");
 }
 

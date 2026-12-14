@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text.Json.Serialization;
 
 namespace HUDnopy.Models;
 
@@ -30,16 +29,12 @@ public sealed record StationQuickFlipItem(
     int SuggestedTons,
     int RecommendedMinDemand)
 {
-    [JsonIgnore]
     public string BuyPriceDisplay => $"{BuyPrice.ToString("N0", ShipState.EsCulture)} CR";
 
-    [JsonIgnore]
     public string MeanPriceDisplay => $"{MeanPrice.ToString("N0", ShipState.EsCulture)} CR";
 
-    [JsonIgnore]
     public string DiscountDisplay => string.Create(CultureInfo.InvariantCulture, $"-{DiscountPercent:0.0}% (-{UnitDiscountCredits:N0} CR)");
 
-    [JsonIgnore]
     public string ProfitDisplay => $"{EstimatedLoadProfitCredits.ToString("N0", ShipState.EsCulture)} CR";
 }
 

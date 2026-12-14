@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/PadSizeGuardEvaluator.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -21,7 +21,11 @@ namespace HUDnopy.Services;
 /// </summary>
 public static class PadSizeGuardEvaluator
 {
-    public static PadSizeGuardSnapshot Evaluate(ShipState? state, string? language = null)
+    public static PadSizeGuardSnapshot Evaluate(
+        ShipState? state,
+        string? language = null,
+        SpanshSystemSnapshot? spansh = null,
+        bool hideSensitiveLocation = false)
     {
         if (state is null)
             return PadSizeGuardSnapshot.Empty;
@@ -31,7 +35,7 @@ public static class PadSizeGuardEvaluator
 
         string shipType = !string.IsNullOrWhiteSpace(state.ShipType) && state.ShipType != "---"
             ? state.ShipType.Trim()
-            : (!string.IsNullOrWhiteSpace(state.ShipTypeInternal) ? state.ShipTypeInternal.Trim() : "â€”");
+            : (!string.IsNullOrWhiteSpace(state.ShipTypeInternal) ? state.ShipTypeInternal.Trim() : "—");
         string shipPad = ShipPadSizeCatalog.ResolveShipPadSize(state.ShipTypeInternal, state.ShipType);
 
         var conflicts = new List<PadCompatibilityConflict>();
@@ -41,24 +45,27 @@ public static class PadSizeGuardEvaluator
             string destName = !string.IsNullOrWhiteSpace(state.DestinationName)
                 ? state.DestinationName.Trim()
                 : state.AssignedLandingStation.Trim();
-            string destType = !string.IsNullOrWhiteSpace(state.AssignedLandingStationType)
-                ? state.AssignedLandingStationType
-                : (destName.Contains("outpost", StringComparison.OrdinalIgnoreCase) ? "Outpost" : "");
+            string destType = ResolveStationType(destName, state.AssignedLandingStationType, spansh);
 
             if (!string.IsNullOrWhiteSpace(destName) && !string.IsNullOrWhiteSpace(destType))
             {
                 string maxPad = ShipPadSizeCatalog.InferStationMaxPadSize(destType);
                 if (!ShipPadSizeCatalog.IsCompatible(shipPad, maxPad))
                 {
+                    string visibleStation = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : destName;
+                    string rawSystem = string.IsNullOrWhiteSpace(state.DestinationSystem) ? state.CurrentSystem : state.DestinationSystem;
+                    string visibleSystem = hideSensitiveLocation && !string.IsNullOrWhiteSpace(rawSystem) && rawSystem != "—"
+                        ? StreamerPrivacyService.RedactedTag
+                        : rawSystem;
                     conflicts.Add(new PadCompatibilityConflict(
                         Context: "Destination",
-                        TargetSystem: string.IsNullOrWhiteSpace(state.DestinationSystem) ? state.CurrentSystem : state.DestinationSystem,
-                        TargetStation: destName,
+                        TargetSystem: visibleSystem,
+                        TargetStation: visibleStation,
                         StationType: destType,
                         StationMaxPad: maxPad,
                         ShipPadRequired: shipPad,
                         Severity: "critical",
-                        Detail: $"Ship requires {shipPad} pad; {destName} max pad is {maxPad}"));
+                        Detail: $"Ship requires {shipPad} pad; {visibleStation} max pad is {maxPad}"));
                 }
             }
 
@@ -68,33 +75,37 @@ public static class PadSizeGuardEvaluator
                 if (string.IsNullOrWhiteSpace(mission.DestinationStation))
                     continue;
                 string mStation = mission.DestinationStation.Trim();
-                string mType = mStation.Contains("outpost", StringComparison.OrdinalIgnoreCase) ? "Outpost" : "";
+                string mType = ResolveStationType(mStation, "", spansh);
                 if (string.IsNullOrWhiteSpace(mType))
                     continue;
 
                 string maxPad = ShipPadSizeCatalog.InferStationMaxPadSize(mType);
                 if (!ShipPadSizeCatalog.IsCompatible(shipPad, maxPad))
                 {
+                    string visibleStation = hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : mStation;
+                    string visibleSystem = string.IsNullOrWhiteSpace(mission.DestinationSystem)
+                        ? "—"
+                        : (hideSensitiveLocation ? StreamerPrivacyService.RedactedTag : mission.DestinationSystem);
                     conflicts.Add(new PadCompatibilityConflict(
                         Context: "Mission",
-                        TargetSystem: string.IsNullOrWhiteSpace(mission.DestinationSystem) ? "â€”" : mission.DestinationSystem,
-                        TargetStation: mStation,
+                        TargetSystem: visibleSystem,
+                        TargetStation: visibleStation,
                         StationType: mType,
                         StationMaxPad: maxPad,
                         ShipPadRequired: shipPad,
                         Severity: "warning",
-                        Detail: $"Mission '{mission.Name}' targets {mStation} (max pad {maxPad}, ship is {shipPad})"));
+                        Detail: $"Mission '{mission.Name}' targets {visibleStation} (max pad {maxPad}, ship is {shipPad})"));
                 }
             }
         }
 
-        string badge = conflicts.Count > 0 ? $"âš  PAD {shipPad} CONFLICT" : $"PAD {shipPad}";
+        string badge = conflicts.Count > 0 ? $"⚠ PAD {shipPad} CONFLICT" : $"PAD {shipPad}";
         string summary;
         if (conflicts.Count > 0)
         {
             string fmt = flight.TryGetValue("padGuardConflictFmt", out var cf)
                 ? cf
-                : "âš  Pad Size Alert ({0} ship): {1} incompatible target(s) â€” {2}";
+                : "⚠ Pad Size Alert ({0} ship): {1} incompatible target(s) — {2}";
             summary = string.Format(
                 CultureInfo.InvariantCulture,
                 fmt,
@@ -106,7 +117,7 @@ public static class PadSizeGuardEvaluator
         {
             string fmt = flight.TryGetValue("padGuardOkFmt", out var okf)
                 ? okf
-                : "Pad Size Guard: {0} (Pad {1}) Â· No outpost conflicts";
+                : "Pad Size Guard: {0} (Pad {1}) · No outpost conflicts";
             summary = string.Format(CultureInfo.InvariantCulture, fmt, shipType, shipPad);
         }
 
@@ -118,5 +129,26 @@ public static class PadSizeGuardEvaluator
             StatusBadge: badge,
             Summary: summary,
             Conflicts: conflicts);
+    }
+
+    private static string ResolveStationType(string stationName, string knownType, SpanshSystemSnapshot? spansh)
+    {
+        if (!string.IsNullOrWhiteSpace(knownType))
+            return knownType.Trim();
+
+        if (!string.IsNullOrWhiteSpace(stationName) && spansh?.Stations is { Count: > 0 } stations)
+        {
+            foreach (var st in stations)
+            {
+                if (!string.IsNullOrWhiteSpace(st.Name) &&
+                    string.Equals(st.Name.Trim(), stationName, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(st.Type))
+                {
+                    return st.Type.Trim();
+                }
+            }
+        }
+
+        return stationName.Contains("outpost", StringComparison.OrdinalIgnoreCase) ? "Outpost" : "";
     }
 }

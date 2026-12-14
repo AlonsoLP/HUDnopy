@@ -750,7 +750,7 @@ public partial class WebServerService
                 preset = cfg.DashboardLayoutPreset ?? "default",
                 order = cfg.DashboardCardOrder ?? [],
                 hidden = cfg.DashboardHiddenCards ?? [],
-                wide = cfg.DashboardWideCards ?? []
+                wide = cfg.DashboardWideCards
             },
             headTracking = _headTracking?.CurrentState,
             missionBoardScan = _specializedVision?.LastMissionScan,
@@ -777,7 +777,7 @@ public partial class WebServerService
                 entry = Galpedia.CurrentEntry
             },
             bulkSalesTax,
-            storedModulesAnalysis = StoredModulesOptimizerService.Analyze(state),
+            storedModulesAnalysis = StoredModulesOptimizerService.Analyze(state, hideSensitiveLocation: privacyHideLocationWeb),
             shipIntegrity = _shipIntegrity?.Current ?? ShipIntegritySnapshot.Empty,
             passengerAdvisor = PassengerAdvisorService.Evaluate(state),
             asteroidRespawns = BuildWebAsteroidRespawnsSnapshot(rawState, privacy, privacyHideLocationWeb, language),
@@ -786,13 +786,13 @@ public partial class WebServerService
             synthesisAdvisor = SynthesisAdvisorService.Evaluate(rawState, language),
             notorietyTracker = _notorietyTracker?.GetSnapshot(language) ?? NotorietySnapshot.Empty,
             slfCrew = _slfCrewTracker?.GetSnapshot(language) ?? SlfCrewSnapshot.Empty,
-            combatPostMortem = _combatPostMortem?.GetSnapshot(privacyHideLocationWeb, language) ?? CombatPostMortemSnapshot.Empty,
+            combatPostMortem = _combatPostMortem?.GetSnapshot(privacyHideLocationWeb, language, privacyActiveWeb && privacySettings.HideTargetsAndCmdr) ?? CombatPostMortemSnapshot.Empty,
             buckyballTimer = _buckyballTimer?.GetSnapshot(privacyHideLocationWeb, language) ?? BuckyballTimerSnapshot.Empty,
             unlockRoadmap = UnlockRoadmapService.Evaluate(rawState, language),
             afkGuardian = _afkGuardian?.GetSnapshot(language) ?? AfkGuardianSnapshot.Empty,
             jumpSandbox = ShipAutonomyService.BuildJumpSandboxTelemetry(rawState),
-            stationQuickFlip = StationQuickFlipEvaluator.Evaluate(rawState, language),
-            padSizeGuard = PadSizeGuardEvaluator.Evaluate(rawState, language),
+            stationQuickFlip = StationQuickFlipEvaluator.Evaluate(state, language, privacyHideLocationWeb),
+            padSizeGuard = PadSizeGuardEvaluator.Evaluate(rawState, language, spanshState.Snapshot, privacyHideLocationWeb),
             cadetTutor = _cadetTutor?.GetSnapshot(language) ?? CadetTutorSnapshot.Empty,
             cqcTracker = _cqcTracker?.GetSnapshot(language) ?? CqcTrackerSnapshot.Empty,
             codexTracker = _codexTracker?.GetSnapshot(privacyHideLocationWeb, language) ?? CodexTrackerSnapshot.Empty,
@@ -1575,11 +1575,19 @@ public partial class WebServerService
             return snap;
 
         var maskedOps = snap.Opportunities
-            .Select(o => o with
+            .Select(o =>
             {
-                PrimaryBody = StreamerPrivacyService.RedactedTag,
-                SecondaryBody = StreamerPrivacyService.RedactedTag,
-                Summary = privacy.RedactFreeText(o.Summary, rawState, "web")
+                string maskedSummary = o.Summary;
+                if (!string.IsNullOrWhiteSpace(o.PrimaryBody))
+                    maskedSummary = maskedSummary.Replace(o.PrimaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                if (!string.IsNullOrWhiteSpace(o.SecondaryBody))
+                    maskedSummary = maskedSummary.Replace(o.SecondaryBody, StreamerPrivacyService.RedactedTag, StringComparison.OrdinalIgnoreCase);
+                return o with
+                {
+                    PrimaryBody = StreamerPrivacyService.RedactedTag,
+                    SecondaryBody = StreamerPrivacyService.RedactedTag,
+                    Summary = privacy.RedactFreeText(maskedSummary, rawState, "web")
+                };
             })
             .ToList();
 

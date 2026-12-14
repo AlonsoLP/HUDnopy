@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/StoredModulesOptimizerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -32,7 +32,8 @@ public static partial class StoredModulesOptimizerService
         ShipState? state,
         string? query = null,
         bool onlyEngineered = false,
-        bool onlyDuplicates = false)
+        bool onlyDuplicates = false,
+        bool hideSensitiveLocation = false)
     {
         if (state?.StoredModules is not { Count: > 0 })
             return StoredModulesAnalysisSnapshot.Empty;
@@ -105,7 +106,7 @@ public static partial class StoredModulesOptimizerService
             if (!string.IsNullOrEmpty(q) && !MatchesQuery(item, q))
                 continue;
 
-            string station = item.StationName ?? "â€”";
+            string station = item.StationName ?? "—";
             bool isCarrier = CarrierCallsignRegex().IsMatch(station.Trim()) ||
                              (!string.IsNullOrWhiteSpace(carrierCallsign) &&
                               station.Contains(carrierCallsign, StringComparison.OrdinalIgnoreCase));
@@ -115,14 +116,15 @@ public static partial class StoredModulesOptimizerService
             {
                 transferDisplay = "In Transit";
             }
-            else if (!string.IsNullOrEmpty(currentSys) &&
+            else if (!hideSensitiveLocation &&
+                     !string.IsNullOrEmpty(currentSys) &&
                      string.Equals((item.StarSystem ?? "").Trim(), currentSys, StringComparison.OrdinalIgnoreCase))
             {
                 transferDisplay = "Here";
             }
             else if (item.TransferCost > 0 || item.TransferTimeSeconds > 0)
             {
-                transferDisplay = $"{item.TransferCostDisplay} Â· {item.TransferTimeDisplay}";
+                transferDisplay = $"{item.TransferCostDisplay} · {item.TransferTimeDisplay}";
             }
             else
             {
@@ -130,13 +132,13 @@ public static partial class StoredModulesOptimizerService
             }
 
             string dupBadge = !isDup
-                ? "â€”"
-                : (isEng ? $"Ã—{groupCount} Eng" : $"âš  Ã—{groupCount} Uneng dup");
+                ? "—"
+                : (isEng ? $"×{groupCount} Eng" : $"⚠ ×{groupCount} Uneng dup");
 
             rows.Add(new StoredModuleRow(
                 item.Name,
                 item.DisplayName,
-                string.IsNullOrWhiteSpace(item.Engineering) ? "â€”" : item.Engineering,
+                string.IsNullOrWhiteSpace(item.Engineering) ? "—" : item.Engineering,
                 string.IsNullOrWhiteSpace(item.StarSystem) ? "---" : item.StarSystem,
                 station,
                 isCarrier,
@@ -157,7 +159,7 @@ public static partial class StoredModulesOptimizerService
 
         string summary = string.Create(
             CultureInfo.InvariantCulture,
-            $"{items.Count} / {MaxStorageSlots} slots ({usagePct:0.0}%) Â· Engineered: {engineeredCount} Â· Uneng duplicates: {unengineeredDupExcess}{(hotCount > 0 ? $" Â· Hot: {hotCount}" : "")}");
+            $"{items.Count} / {MaxStorageSlots} slots ({usagePct:0.0}%) · Engineered: {engineeredCount} · Uneng duplicates: {unengineeredDupExcess}{(hotCount > 0 ? $" · Hot: {hotCount}" : "")}");
 
         return new StoredModulesAnalysisSnapshot(
             TotalCount: items.Count,

@@ -11,7 +11,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text.Json.Serialization;
 
 namespace HUDnopy.Models;
 
@@ -36,7 +35,6 @@ public sealed record StoredModuleRow(
     string TransferDisplay,
     string DuplicateBadge)
 {
-    [JsonIgnore]
     public string PriceDisplay => BuyPrice > 0
         ? $"{BuyPrice.ToString("N0", ShipState.EsCulture)} CR"
         : "—";
@@ -153,7 +151,6 @@ public sealed record PassengerTourismStop(
     double? EstimatedDistanceLy,
     string RiskSummary)
 {
-    [JsonIgnore]
     public string StopsCountDisplay => string.Create(
         CultureInfo.InvariantCulture,
         $"{MissionCount} / {PassengerCount} pax");

@@ -391,17 +391,22 @@ public sealed partial class AiCopilotService
             return (true, string.IsNullOrWhiteSpace(crewSnap.WarningBanner) ? crewSnap.ActivePilotSummary : $"{crewSnap.WarningBanner} {crewSnap.ActivePilotSummary}");
         }
 
+        bool privacyDesktop = StreamerPrivacy?.IsActiveForSurface("desktop") == true;
+        var privacySettings = StreamerPrivacy?.GetSettings();
+        bool hideLocDesktop = privacyDesktop && privacySettings?.HideLocation == true;
+        bool hideTargetsDesktop = privacyDesktop && privacySettings?.HideTargetsAndCmdr == true;
+
         if (CombatPostMortem is not null &&
             norm is "post mortem" or "post-mortem" or "postmortem" or "combat report" or "informe combate" or "informe post mortem")
         {
-            var pmSnap = CombatPostMortem.GetSnapshot(hideSensitiveLocation: false, language: cfg.InterfaceLanguage);
+            var pmSnap = CombatPostMortem.GetSnapshot(hideSensitiveLocation: hideLocDesktop, language: cfg.InterfaceLanguage, hideTargetsAndCmdr: hideTargetsDesktop);
             return (true, pmSnap.Summary);
         }
 
         if (BuckyballTimer is not null &&
             norm is "buckyball" or "splits" or "speedrun" or "docking record" or "record atraque" or "cronometro")
         {
-            var buckySnap = BuckyballTimer.GetSnapshot(hideSensitiveLocation: false, language: cfg.InterfaceLanguage);
+            var buckySnap = BuckyballTimer.GetSnapshot(hideSensitiveLocation: hideLocDesktop, language: cfg.InterfaceLanguage);
             return (true, buckySnap.Summary);
         }
 
@@ -432,12 +437,12 @@ public sealed partial class AiCopilotService
 
         if (norm is "quick flip" or "gangas" or "bargains")
         {
-            return (true, StationQuickFlipEvaluator.Evaluate(s, cfg.InterfaceLanguage).Summary);
+            return (true, StationQuickFlipEvaluator.Evaluate(s, cfg.InterfaceLanguage, hideSensitiveLocation: hideLocDesktop).Summary);
         }
 
         if (norm is "pad size" or "tamaño pista" or "tamano pista" or "outpost")
         {
-            return (true, PadSizeGuardEvaluator.Evaluate(s, cfg.InterfaceLanguage).Summary);
+            return (true, PadSizeGuardEvaluator.Evaluate(s, cfg.InterfaceLanguage, _spanshService.State.Snapshot, hideSensitiveLocation: hideLocDesktop).Summary);
         }
 
         if (norm is "jump sandbox" or "simulador salto")
@@ -465,13 +470,13 @@ public sealed partial class AiCopilotService
         if (CodexTracker is not null &&
             norm is "codex" or "codice" or "codex tracker" or "rastreador codice")
         {
-            return (true, CodexTracker.GetSnapshot(StreamerPrivacy?.IsActiveForSurface("desktop") == true, cfg.InterfaceLanguage).Summary);
+            return (true, CodexTracker.GetSnapshot(hideLocDesktop, cfg.InterfaceLanguage).Summary);
         }
 
         if (LoreRadar is not null &&
             norm is "lore radar" or "lore" or "generation ship" or "inra" or "radar de lore")
         {
-            return (true, LoreRadar.GetSnapshot(StreamerPrivacy?.IsActiveForSurface("desktop") == true, cfg.InterfaceLanguage).Summary);
+            return (true, LoreRadar.GetSnapshot(hideLocDesktop, cfg.InterfaceLanguage).Summary);
         }
 
         var farmMatch = FarmMaterialRegex().Match(rawPrompt);

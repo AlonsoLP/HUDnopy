@@ -176,8 +176,10 @@ public partial class WebServerService
 
             app.MapGet("/api/mining/respawns", async (HttpContext context) =>
             {
-                var svc = AsteroidRespawns;
-                var snap = svc?.GetSnapshot(language: _configService.Current.InterfaceLanguage) ?? AsteroidRespawnSnapshot.Empty;
+                var privacy = _streamerPrivacy;
+                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
+                                    privacy.GetSettings().HideLocation;
+                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, privacy, hideLocation, _configService.Current.InterfaceLanguage);
                 await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
             });
 
@@ -231,7 +233,10 @@ public partial class WebServerService
                         return;
                 }
 
-                var snap = svc.GetSnapshot(language: _configService.Current.InterfaceLanguage);
+                var privacy = _streamerPrivacy;
+                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
+                                    privacy.GetSettings().HideLocation;
+                var snap = BuildWebAsteroidRespawnsSnapshot(_fileWatcher.State, privacy, hideLocation, _configService.Current.InterfaceLanguage);
                 OnBroadcastRequested();
                 await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
             });

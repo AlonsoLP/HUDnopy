@@ -918,11 +918,13 @@ public partial class WebServerService
                     ? await svc.SendQuickReplyByIdAsync(presetId, context.RequestAborted).ConfigureAwait(false)
                     : await svc.SendCustomChatAsync(channel, message ?? "", context.RequestAborted).ConfigureAwait(false);
 
+                bool maskSender = _streamerPrivacy?.IsActiveForSurface("web") == true &&
+                                  _streamerPrivacy.GetSettings().HideTargetsAndCmdr;
                 await WriteJsonAsync(context, new
                 {
                     success = ok,
                     message = status,
-                    commsHub = svc.GetSnapshot()
+                    commsHub = svc.GetSnapshot(maskSender, _fileWatcher.State)
                 }, camelCase: true);
             });
 
@@ -982,7 +984,9 @@ public partial class WebServerService
                     svc.SaveQuickReplyPreset(null, addLabel ?? "", addChannel ?? "/l", addMessage, addVoiceTrigger);
 
                 OnBroadcastRequested();
-                await WriteJsonAsync(context, new { success = true, commsHub = svc.GetSnapshot() }, camelCase: true);
+                bool maskSender = _streamerPrivacy?.IsActiveForSurface("web") == true &&
+                                  _streamerPrivacy.GetSettings().HideTargetsAndCmdr;
+                await WriteJsonAsync(context, new { success = true, commsHub = svc.GetSnapshot(maskSender, _fileWatcher.State) }, camelCase: true);
             });
 
             app.MapPost("/api/screenshots/discovery-card", async (HttpContext context) =>

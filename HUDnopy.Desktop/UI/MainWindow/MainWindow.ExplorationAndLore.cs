@@ -103,6 +103,11 @@ public partial class MainWindow
             UpdateCodexTrackerUi();
             SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["codexScanDoneToast"]);
         }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CodexTracker", $"Codex history scan failed: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
+        }
         finally
         {
             if (ViewNavigation.BtnScanCodexHistory is not null)
@@ -292,7 +297,8 @@ public partial class MainWindow
     {
         if (ViewNavigation.TxtPadGuardSummary is null || ViewNavigation.TxtPadGuardBadge is null)
             return;
-        var snap = PadSizeGuardEvaluator.Evaluate(state, _uiLanguage);
+        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") && _streamerPrivacy.GetSettings().HideLocation;
+        var snap = PadSizeGuardEvaluator.Evaluate(state, _uiLanguage, _spanshSystemDataService.State.Snapshot, hideLocation);
         ViewNavigation.TxtPadGuardBadge.Text = snap.StatusBadge;
         ViewNavigation.TxtPadGuardBadge.SetResourceReference(
             TextBlock.ForegroundProperty,
@@ -322,6 +328,11 @@ public partial class MainWindow
             if (ViewActivity.BtnOpenLastDiscoveryCard is not null)
                 ViewActivity.BtnOpenLastDiscoveryCard.Visibility = res.Success ? Visibility.Visible : Visibility.Collapsed;
             SetStatusBarMessage(res.Message);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Discovery Card generation failed: {ex.Message}");
+            SetStatusBarMessage($"⚠ {ex.Message}");
         }
         finally
         {

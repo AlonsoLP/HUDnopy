@@ -43,6 +43,7 @@ public sealed class AfkGuardianService : IDisposable
     private DateTimeOffset? _triggeredAtUtc;
     private double _fuelThresholdPercent = DefaultFuelThresholdPercent;
     private bool? _lastShieldsUp;
+    private bool _fuelLowLatched;
     private int _lastLimpetCount = -1;
     private int _disposed;
 
@@ -77,6 +78,7 @@ public sealed class AfkGuardianService : IDisposable
             if (!enabled)
             {
                 _alarmActive = false;
+                _fuelLowLatched = false;
                 _activeReason = "";
                 _triggeredAtUtc = null;
                 _triggeredReasons.Clear();
@@ -130,7 +132,10 @@ public sealed class AfkGuardianService : IDisposable
             return GetSnapshot();
 
         lock (_syncLock)
+        {
             _fuelThresholdPercent = Math.Clamp(Math.Round(thresholdPercent, 1), 5.0, 50.0);
+            _fuelLowLatched = false;
+        }
 
         Changed?.Invoke();
         return GetSnapshot();
@@ -268,6 +273,7 @@ public sealed class AfkGuardianService : IDisposable
     private void CaptureBaselineLocked(ShipState state)
     {
         _lastShieldsUp = state.HasStatusTelemetry && state.InMainShip ? state.ShieldsUp : null;
+        _fuelLowLatched = false;
         _lastLimpetCount = state.HasLimpetController ? state.LimpetCount : -1;
         _lastAmmoTotals.Clear();
         foreach (var mod in state.ShipModules)
@@ -287,23 +293,26 @@ public sealed class AfkGuardianService : IDisposable
         if (!state.InMainShip || !state.HasStatusTelemetry)
             return false;
 
-        // 1. Shields collapsed transition (True -> False) or explicitly offline while AFK armed
+        // Evaluate all conditions and keep baselines updated even if an earlier trigger fires.
+
+        // 1. Shields collapsed transition (True -> False) while AFK armed
         if (_lastShieldsUp == true && !state.ShieldsUp)
-        {
-            _lastShieldsUp = false;
-            triggerReason = "Shields dropped below safety";
-            return true;
-        }
+            triggerReason ??= "Shields dropped below safety";
         _lastShieldsUp = state.ShieldsUp;
 
-        // 2. Fuel threshold / reserve tank warning
+        // 2. Fuel threshold / reserve tank warning with recovery hysteresis so Acknowledge silences re-triggers
         if (state.HasFuelTelemetry && state.HasFuelCapacity && state.FuelMax > 0)
         {
             double pct = ((state.FuelMain + state.FuelReservoir) / state.FuelMax) * 100.0;
-            if (pct <= _fuelThresholdPercent || state.FuelMain <= 0.1)
+            bool isLowFuel = pct <= _fuelThresholdPercent || state.FuelMain <= 0.1;
+            if (isLowFuel && !_fuelLowLatched)
             {
-                triggerReason = string.Create(CultureInfo.InvariantCulture, $"Fuel critical ({pct:0.0}% remaining)");
-                return true;
+                _fuelLowLatched = true;
+                triggerReason ??= string.Create(CultureInfo.InvariantCulture, $"Fuel critical ({pct:0.0}% remaining)");
+            }
+            else if (!isLowFuel && pct > _fuelThresholdPercent + 2.0 && state.FuelMain > 0.2)
+            {
+                _fuelLowLatched = false;
             }
         }
 
@@ -322,8 +331,7 @@ public sealed class AfkGuardianService : IDisposable
             if (depleted)
             {
                 string modName = string.IsNullOrWhiteSpace(mod.DisplayName) ? key : mod.DisplayName;
-                triggerReason = $"Turret/weapon ammo depleted ({modName})";
-                return true;
+                triggerReason ??= $"Turret/weapon ammo depleted ({modName})";
             }
         }
 
@@ -333,13 +341,10 @@ public sealed class AfkGuardianService : IDisposable
             bool limpetsEmpty = _lastLimpetCount > 0 && state.LimpetCount == 0;
             _lastLimpetCount = state.LimpetCount;
             if (limpetsEmpty)
-            {
-                triggerReason = "Collector/limpet supply depleted";
-                return true;
-            }
+                triggerReason ??= "Collector/limpet supply depleted";
         }
 
-        return false;
+        return triggerReason is not null;
     }
 
     private bool RaiseAlarmLocked(string reason)

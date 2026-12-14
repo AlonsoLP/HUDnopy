@@ -209,7 +209,10 @@ public sealed class ApplicationServices : IDisposable
             {
                 if (string.IsNullOrWhiteSpace(hit?.Name))
                     return;
-                Alerts?.NotifyPluginAlert($"Lore Radar: {hit.Name}", $"{hit.SystemName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}");
+                bool hideLoc = StreamerPrivacy?.IsActiveForSurface("desktop") == true &&
+                               StreamerPrivacy.GetSettings().HideLocation;
+                string sysName = hideLoc ? StreamerPrivacyService.RedactedTag : hit.SystemName;
+                Alerts?.NotifyPluginAlert($"Lore Radar: {hit.Name}", $"{sysName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}");
             };
             LoreRadar.NearbyLoreDetected += _onNearbyLoreDetected;
             _onSpeakingStateChanged = isSpeaking => CockpitRadio?.SetDucked(isSpeaking);

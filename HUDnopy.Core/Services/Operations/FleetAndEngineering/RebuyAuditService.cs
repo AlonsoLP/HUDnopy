@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/RebuyAuditService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -96,11 +96,11 @@ public sealed class RebuyAuditService : IDisposable
         bool highGravWarn = approachGravityG is >= 1.5 && totalAtRisk >= 10_000_000;
 
         string gravSuffix = highGravWarn
-            ? string.Create(CultureInfo.InvariantCulture, $" Â· âš  High-G ({approachGravityG!.Value:0.0}G)")
+            ? string.Create(CultureInfo.InvariantCulture, $" · ⚠ High-G ({approachGravityG!.Value:0.0}G)")
             : "";
         string atRiskSummary = totalAtRisk > 0
             ? string.Create(CultureInfo.InvariantCulture,
-                $"At-Risk Capital: {totalAtRisk:N0} CR (Carto {safeCarto:N0} Â· Exo {safeExo:N0} Â· Bounties {safeBounties:N0} Â· Cargo {safeCargo:N0} Â· Rebuy {safeRebuy:N0}){gravSuffix}")
+                $"At-Risk Capital: {totalAtRisk:N0} CR (Carto {safeCarto:N0} · Exo {safeExo:N0} · Bounties {safeBounties:N0} · Cargo {safeCargo:N0} · Rebuy {safeRebuy:N0}){gravSuffix}")
             : "At-Risk Capital: 0 CR";
 
         if (safeRebuy <= 0)
@@ -129,11 +129,11 @@ public sealed class RebuyAuditService : IDisposable
             : (rawRatio < safeMult ? "warning" : "safe");
 
         string cargoSuffix = safeCargo > 0
-            ? string.Create(CultureInfo.InvariantCulture, $" Â· Cargo at risk: {safeCargo:N0} CR")
+            ? string.Create(CultureInfo.InvariantCulture, $" · Cargo at risk: {safeCargo:N0} CR")
             : "";
         string summary = string.Create(
             CultureInfo.InvariantCulture,
-            $"Rebuy: {safeRebuy:N0} CR Â· Coverage: {ratio:0.0}x (target {safeMult}x){cargoSuffix}");
+            $"Rebuy: {safeRebuy:N0} CR · Coverage: {ratio:0.0}x (target {safeMult}x){cargoSuffix}");
 
         return new RebuyAuditSnapshot(
             Math.Max(0, credits),

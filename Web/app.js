@@ -475,9 +475,7 @@ const INPUT_ACTIONS = {
   'preview-radio-volume': el => previewWebRadioVolume(el.value),
   'cheatsheet-filter': () => refreshWebMaterialCheatsheet(150),
   'stored-modules-filter': () => renderWebStoredModulesRows(),
-  'jump-sandbox-input': () => recalculateWebJumpSandbox(),
-  'toggle-cadet-tutor': async el => { if (await controlWebCadetTutor({ enabled: !!el.checked }) && state.lastPayload) renderState(state.lastPayload); },
-  'toggle-cadet-tts': async el => { if (await controlWebCadetTutor({ speakTts: !!el.checked }) && state.lastPayload) renderState(state.lastPayload); }
+  'jump-sandbox-input': () => recalculateWebJumpSandbox()
 };
 
 const ENTER_ACTIONS = {

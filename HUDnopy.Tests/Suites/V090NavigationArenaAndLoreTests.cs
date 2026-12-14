@@ -93,15 +93,40 @@ internal static partial class Program
                simBoosted.ReachesNextRouteJump,
             $"Jump Sandbox mismatch: light={simLight.SingleJumpLy}, heavy={simHeavy.SingleJumpLy}, boosted={simBoosted.SingleJumpLy}");
 
-        // 2. E.2 Station Quick-Flip Bargains
+        // 2. E.2 Station Quick-Flip Bargains + JSON *Display fields + Streamer Privacy redaction
         var qf = StationQuickFlipEvaluator.Evaluate(state, "en-GB");
+        string qfJson = JsonSerializer.Serialize(qf, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         Assert(qf.HasMarket && qf.FreeCargoTons == 100 && qf.BargainCount == 1 &&
                qf.Items[0].DisplayName == "Tritium" &&
                qf.Items[0].EstimatedLoadProfitCredits == 2_200_000 &&
-               qf.Items[0].RecommendedMinDemand == 400,
+               qf.Items[0].RecommendedMinDemand == 400 &&
+               qfJson.Contains("\"buyPriceDisplay\":", StringComparison.Ordinal) &&
+               qfJson.Contains("\"meanPriceDisplay\":", StringComparison.Ordinal) &&
+               qfJson.Contains("\"discountDisplay\":", StringComparison.Ordinal) &&
+               qfJson.Contains("\"profitDisplay\":", StringComparison.Ordinal),
             $"StationQuickFlip mismatch: {qf.Summary} (profit={qf.BestPotentialProfitCredits})");
 
-        // 3. E.3 Pad Size Guard (including SCO catalog checks)
+        var qfPrivacy = StationQuickFlipEvaluator.Evaluate(state, "en-GB", hideSensitiveLocation: true);
+        Assert(qfPrivacy.StationName == StreamerPrivacyService.RedactedTag &&
+               !qfPrivacy.Summary.Contains("Jameson Memorial", StringComparison.Ordinal),
+            $"StationQuickFlip privacy redaction failed: station='{qfPrivacy.StationName}', summary='{qfPrivacy.Summary}'");
+
+        webScope.Stack.Config.Current.StreamerPrivacyEnabled = true;
+        webScope.Stack.Config.Current.StreamerPrivacyScope = "global";
+        webScope.Stack.Config.Current.StreamerPrivacyHideLocation = true;
+        try
+        {
+            var webPrivacySvc = new StreamerPrivacyService(webScope.Stack.Config);
+            var maskedState = webPrivacySvc.CreateSanitizedSnapshot(state, "web");
+            Assert(maskedState.Market.StationName == StreamerPrivacyService.RedactedTag,
+                $"StreamerPrivacyService.CreateSanitizedSnapshot must redact Market.StationName, got '{maskedState.Market.StationName}'.");
+        }
+        finally
+        {
+            webScope.Stack.Config.Current.StreamerPrivacyEnabled = false;
+        }
+
+        // 3. E.3 Pad Size Guard (including SCO catalog checks, Spansh Outpost station lookup, and privacy redaction)
         Assert(ShipPadSizeCatalog.ResolveShipPadSize("mandalay") == "M" &&
                ShipPadSizeCatalog.ResolveShipPadSize("cobramkv") == "S" &&
                ShipPadSizeCatalog.ResolveShipPadSize("panthermkii") == "L" &&
@@ -111,6 +136,30 @@ internal static partial class Program
         var padSnap = PadSizeGuardEvaluator.Evaluate(state, "en-GB");
         Assert(padSnap.ShipPadSize == "L" && padSnap.HasConflicts && padSnap.ConflictCount == 2,
             $"PadSizeGuard expected 2 conflicts for L ship at Outposts, got {padSnap.ConflictCount}: {padSnap.Summary}");
+
+        // Mission station without literal "outpost" in name must still be flagged via SpanshSystemSnapshot station type
+        var spanshWithHutton = new SpanshSystemSnapshot
+        {
+            Name = "Alpha Centauri",
+            Stations =
+            [
+                new SpanshStationSummary("Hutton Orbital", "Outpost", "Eden", 6_784_404, "Alpha Centauri For The Mug")
+            ]
+        };
+        var huttonState = state.Snapshot();
+        huttonState.DestinationName = "";
+        huttonState.AssignedLandingStation = "";
+        huttonState.AssignedLandingStationType = "";
+        huttonState.ActiveMissions =
+        [
+            new MissionItem { Name = "Special Delivery", DestinationSystem = "Alpha Centauri", DestinationStation = "Hutton Orbital" }
+        ];
+        var padSpansh = PadSizeGuardEvaluator.Evaluate(huttonState, "en-GB", spanshWithHutton, hideSensitiveLocation: true);
+        Assert(padSpansh.HasConflicts && padSpansh.ConflictCount == 1 &&
+               padSpansh.Conflicts[0].TargetStation == StreamerPrivacyService.RedactedTag &&
+               padSpansh.Conflicts[0].TargetSystem == StreamerPrivacyService.RedactedTag &&
+               !padSpansh.Summary.Contains("Hutton Orbital", StringComparison.Ordinal),
+            $"PadSizeGuard must flag Spansh-resolved Outpost 'Hutton Orbital' and honor privacy redaction, got count={padSpansh.ConflictCount}, summary='{padSpansh.Summary}'.");
 
         // 4. Zero-LLM COVAS queries
         var (okSb, repSb) = await webScope.Stack.Ai.AskAsync("jump sandbox", speakOverride: false);
@@ -265,6 +314,24 @@ internal static partial class Program
                    cqcAudit.TotalKills == 140 && cqcAudit.CreditsEarned == 1250000 &&
                    Math.Abs(cqcAudit.KdRatio - 2.15) < 0.01,
                 $"CQC historical ZIP audit mismatch: {cqcAudit.Summary}");
+
+            // Promotion followed by Progress=0 must reset rank progress instead of leaving pre-promotion % stuck
+            string cqcPromoDir = Path.Combine(tempDir, "cqc-promo-journals");
+            Directory.CreateDirectory(cqcPromoDir);
+            File.WriteAllLines(Path.Combine(cqcPromoDir, "Journal.2026-12-10T100000.01.log"),
+            [
+                """{"timestamp":"2026-12-10T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2026-12-10T10:00:01Z","event":"Commander","FID":"F800222","Name":"Valkyrie"}""",
+                """{"timestamp":"2026-12-10T10:05:00Z","event":"Progress","CQC":95}""",
+                """{"timestamp":"2026-12-10T10:10:00Z","event":"Promotion","CQC":6}""",
+                """{"timestamp":"2026-12-10T10:10:01Z","event":"Progress","CQC":0}"""
+            ]);
+            using (var cqcPromoSvc = new CqcTrackerService(Path.Combine(tempDir, "cqc-promo-store"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB"))
+            {
+                var promoSnap = await cqcPromoSvc.AuditHistoricalCqcAsync(cqcPromoDir, "F800222");
+                Assert(promoSnap.RankLevel == 6 && promoSnap.RankProgressPercent == 0,
+                    $"CQC audit must accept 0% progress after Promotion, got rank={promoSnap.RankLevel}, progress={promoSnap.RankProgressPercent}%.");
+            }
 
             PublishTestJournalEvent(webScope.Stack.Hub, "LoadGame", DateTimeOffset.UtcNow, """{"GameMode":"CQC"}""");
             PublishTestJournalEvent(webScope.Stack.Hub, "PVPKill", DateTimeOffset.UtcNow.AddSeconds(2), """{"Victim":"Rival1"}""");

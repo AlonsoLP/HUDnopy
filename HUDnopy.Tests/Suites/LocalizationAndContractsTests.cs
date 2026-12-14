@@ -1237,5 +1237,37 @@ internal static partial class Program
         {
             CultureInfo.CurrentCulture = prevCulture;
         }
+
+        // 9. Anti-mojibake contract across Core, Desktop, Web, and Tests sources
+        string[] mojibakeSequences =
+        [
+            "\u00E2\u20AC",
+            "\u00C2\u00B7",
+            "\u00E2\u0161",
+            "\u00E2\u0153",
+            "\u00C3\u2014",
+            "\u00E2\u2020",
+            "\u00F0\u0178"
+        ];
+        string[] scanRoots = ["HUDnopy.Core", "HUDnopy.Desktop", "Web", "HUDnopy.Tests"];
+        var mojibakeHits = new List<string>();
+        foreach (string rootRel in scanRoots)
+        {
+            string rootAbs = Path.Combine(repoRoot, rootRel);
+            foreach (string filePath in Directory.EnumerateFiles(rootAbs, "*.*", SearchOption.AllDirectories))
+            {
+                if (filePath.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                    filePath.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string ext = Path.GetExtension(filePath);
+                if (ext is not (".cs" or ".xaml" or ".js" or ".html" or ".css" or ".json"))
+                    continue;
+                string text = File.ReadAllText(filePath, Encoding.UTF8);
+                if (mojibakeSequences.Any(seq => text.Contains(seq, StringComparison.Ordinal)))
+                    mojibakeHits.Add(Path.GetRelativePath(repoRoot, filePath));
+            }
+        }
+        Assert(mojibakeHits.Count == 0,
+            $"UTF-8 mojibake sequence(s) detected in: {string.Join(", ", mojibakeHits.Take(10))}");
     }
 }

@@ -177,7 +177,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
 
         int filesScanned = 0;
         int bestRank = -1;
-        int bestProgress = 0;
+        int latestProgress = -1;
         long bestKills = 0;
         long bestCredits = 0;
         long bestTime = 0;
@@ -222,11 +222,13 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
                         else if (string.Equals(evType, "Progress", StringComparison.OrdinalIgnoreCase) &&
                                  root.TryGetProperty("CQC", out var pProp) && pProp.TryGetInt32(out int pr))
                         {
-                            bestProgress = Math.Clamp(pr, 0, 100);
+                            latestProgress = Math.Clamp(pr, 0, 100);
                         }
                         else if (string.Equals(evType, "Promotion", StringComparison.OrdinalIgnoreCase) &&
                                  root.TryGetProperty("CQC", out var pmProp) && pmProp.TryGetInt32(out int pm))
                         {
+                            if (pm > bestRank)
+                                latestProgress = 0;
                             bestRank = Math.Max(bestRank, pm);
                         }
                         else if (string.Equals(evType, "Statistics", StringComparison.OrdinalIgnoreCase) &&
@@ -253,7 +255,7 @@ public sealed class CqcTrackerService : ICommanderScopedService, IDisposable
         {
             _auditFilesScanned = Math.Max(_auditFilesScanned, filesScanned);
             if (bestRank >= 0) _rankLevel = Math.Max(_rankLevel, Math.Clamp(bestRank, 0, CqcRankNames.Length - 1));
-            if (bestProgress > 0) _rankProgressPercent = bestProgress;
+            if (latestProgress >= 0) _rankProgressPercent = latestProgress;
             _totalKills = Math.Max(_totalKills, bestKills);
             _creditsEarned = Math.Max(_creditsEarned, bestCredits);
             _timePlayedSeconds = Math.Max(_timePlayedSeconds, bestTime);

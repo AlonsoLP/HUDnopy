@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/SynthesisAdvisorService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -97,7 +97,7 @@ public static class SynthesisAdvisorService
             new("sulphur", "Sulphur", 2),
             new("phosphorus", "Phosphorus", 1)
         ]),
-        new("limpets-basic", "Drones", "Limpets (Ã—4)", "Basic",
+        new("limpets-basic", "Drones", "Limpets (×4)", "Basic",
         [
             new("iron", "Iron", 10),
             new("nickel", "Nickel", 10)
@@ -202,6 +202,8 @@ public static class SynthesisAdvisorService
             string ingDisplay = string.Join(", ", def.Ingredients.Select(i =>
             {
                 counts.TryGetValue(i.MaterialKey, out int avail);
+                if (avail == 0 && !string.Equals(i.DisplayName, i.MaterialKey, StringComparison.OrdinalIgnoreCase))
+                    counts.TryGetValue(i.DisplayName, out avail);
                 return $"{i.DisplayName} {avail}/{i.Required}";
             }));
 
@@ -212,7 +214,7 @@ public static class SynthesisAdvisorService
                 def.Name,
                 def.Tier,
                 minCharges,
-                $"Ã—{minCharges}",
+                $"×{minCharges}",
                 limiting.DisplayName,
                 limitingAvail,
                 limiting.Required,
@@ -249,7 +251,7 @@ public static class SynthesisAdvisorService
 
         string fmt = ops.TryGetValue("synthesisSummaryFmt", out var sFmt)
             ? sFmt
-            : "FSD +{0}/+{1}/+{2} Â· AFMU Ã—{3} Â· O2 Ã—{4} ({5}/{6} ready)";
+            : "FSD +{0}/+{1}/+{2} · AFMU ×{3} · O2 ×{4} ({5}/{6} ready)";
         string summary = string.Format(
             CultureInfo.InvariantCulture,
             fmt,

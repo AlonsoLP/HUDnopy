@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/TacticalAndSurvival/SlfCrewTrackerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -156,9 +156,10 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
         var parsedEvents = await Task.Run(() =>
         {
             var collected = new List<(DateTimeOffset TimestampUtc, string EventType, string RawLine)>();
+            // EnumerateAllJournals returns entries newest-first; cap to the newest maxFiles before chronological replay.
             var entries = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true)
-                .OrderBy(static e => e.LastWriteUtc)
                 .Take(Math.Clamp(maxFiles, 1, 1000))
+                .OrderBy(static e => e.LastWriteUtc)
                 .ToList();
 
             foreach (var entry in entries)
@@ -321,7 +322,7 @@ public sealed class SlfCrewTrackerService : ICommanderScopedService, IDisposable
             string activeDesc = active is not null ? $"{active.Name} ({active.RankName})" : "None";
             string fmt = ops.TryGetValue("slfCrewSummaryFmt", out var sFmt)
                 ? sFmt
-                : "Active: {0} Â· Lifetime wages: {1}";
+                : "Active: {0} · Lifetime wages: {1}";
             summary = string.Format(CultureInfo.InvariantCulture, fmt, activeDesc, wagesDisplay);
         }
 

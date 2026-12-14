@@ -156,6 +156,34 @@ internal static partial class Program
             Assert(afterAssign.HasActivePilot && !afterAssign.UndockWithoutPilotWarning,
                 "CrewAssign Active must clear undock pilot warning.");
 
+            // Verify maxFiles keeps newest journals when archives exceed maxFiles cap
+            string recencyDir = Path.Combine(tempDir, "RecencyCap");
+            Directory.CreateDirectory(recencyDir);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2024-01-01T100000.01.log"),
+            [
+                """{"timestamp":"2024-01-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2024-01-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
+                """{"timestamp":"2024-01-01T10:05:00Z","event":"CrewHire","Name":"Ancient Crew","CrewID":7701,"Faction":"Test","Cost":50000,"CombatRank":1}"""
+            ]);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2025-06-01T100000.01.log"),
+            [
+                """{"timestamp":"2025-06-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2025-06-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}"""
+            ]);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2026-12-10T100000.01.log"),
+            [
+                """{"timestamp":"2026-12-10T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2026-12-10T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
+                """{"timestamp":"2026-12-10T10:05:00Z","event":"CrewHire","Name":"Newest Crew","CrewID":7702,"Faction":"Test","Cost":50000,"CombatRank":2}"""
+            ]);
+            using (var recencyCrewSvc = new SlfCrewTrackerService(Path.Combine(tempDir, "recency-crew"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB"))
+            {
+                var cappedSnap = await recencyCrewSvc.AuditHistoricalJournalsAsync(recencyDir, "F900111", maxFiles: 2);
+                Assert(cappedSnap.CrewMembers.Any(c => c.Name == "Newest Crew") &&
+                       !cappedSnap.CrewMembers.Any(c => c.Name == "Ancient Crew"),
+                    "SlfCrewTrackerService.AuditHistoricalJournalsAsync must scan newest maxFiles logs before oldest.");
+            }
+
             // 4. Zero-LLM COVAS queries
             var (okSyn, repSyn) = await webScope.Stack.Ai.AskAsync("jumponium", speakOverride: false);
             var (okNot, repNot) = await webScope.Stack.Ai.AskAsync("notoriety", speakOverride: false);
@@ -191,8 +219,17 @@ internal static partial class Program
         Assert(reloadedCfg.Current.DashboardLayoutPreset == "combat" &&
                reloadedCfg.Current.DashboardCardOrder.SequenceEqual(["vitals", "alerts", "commander", "location"]) &&
                reloadedCfg.Current.DashboardHiddenCards.SequenceEqual(["session"]) &&
+               reloadedCfg.Current.DashboardWideCards is not null &&
                reloadedCfg.Current.DashboardWideCards.SequenceEqual(["vitals", "alerts"]),
             "AppConfig must persist Desktop Dashboard layout order, hidden cards, wide cards, and preset.");
+
+        cfg.Current.DashboardWideCards = [];
+        cfg.Save();
+        var emptyWideReloaded = new ConfigService(Path.Combine(tempDir, "config.json"));
+        Assert(emptyWideReloaded.Current.DashboardWideCards is { Count: 0 },
+            "AppConfig must distinguish explicit empty DashboardWideCards ([]) from unset default (null).");
+        cfg.Current.DashboardWideCards = ["vitals", "alerts"];
+        cfg.Save();
 
         // 1. NightModeEvaluator overnight and daytime schedule + manual modes
         Assert(NightModeEvaluator.IsActive(cfg.Current, new DateTimeOffset(2026, 12, 14, 23, 30, 0, TimeSpan.Zero)) &&
@@ -369,6 +406,12 @@ internal static partial class Program
                    pmRedacted.LatestReport?.ShipName == StreamerPrivacyService.RedactedTag,
                 "PostMortem must redact location and ship name under Streamer Privacy.");
 
+            var pmTargetRedacted = pmSvc.GetSnapshot(hideSensitiveLocation: false, language: "en-GB", hideTargetsAndCmdr: true);
+            Assert(pmTargetRedacted.LatestReport?.SystemName == "Deciat" &&
+                   pmTargetRedacted.LatestReport?.ShipName == StreamerPrivacyService.RedactedTag &&
+                   pmTargetRedacted.LatestReport?.PrimaryAttacker == StreamerPrivacyService.RedactedTag,
+                $"PostMortem hideTargetsAndCmdr must redact PrimaryAttacker & ShipName while keeping SystemName, got sys='{pmTargetRedacted.LatestReport?.SystemName}', attacker='{pmTargetRedacted.LatestReport?.PrimaryAttacker}'.");
+
             pmSvc.SwitchCommanderDirectory(cmdrBetaDir, isInitialAdoption: false);
             Assert(!pmSvc.GetSnapshot().HasReport, "PostMortem must isolate per commander directory.");
             pmSvc.SwitchCommanderDirectory(cmdrAlphaDir, isInitialAdoption: false);
@@ -410,17 +453,30 @@ internal static partial class Program
             Assert(csvGet.Contains("Abraham Lincoln", StringComparison.Ordinal) && csvGet.Contains("14.5", StringComparison.Ordinal),
                 $"GET /api/buckyball/export-csv unexpected body: {csvGet}");
 
-            // REST start/reset & post-mortem clear
-            using (var postStart = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/buckyball/control"))
+            // REST start/reset & post-mortem clear (also verify Buckyball REST respects Streamer Privacy)
+            webScope.Stack.Config.Current.StreamerPrivacyEnabled = true;
+            webScope.Stack.Config.Current.StreamerPrivacyScope = "global";
+            webScope.Stack.Config.Current.StreamerPrivacyHideLocation = true;
+            try
             {
+                using var postStart = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/buckyball/control");
                 postStart.Headers.Add("Origin", webScope.BaseUrl);
                 postStart.Content = new StringContent("""{"action":"start"}""", Encoding.UTF8, "application/json");
                 using var res = await webScope.Http.SendAsync(postStart);
-                Assert(res.StatusCode == HttpStatusCode.OK && buckySvc.GetSnapshot().IsRunActive, "POST /api/buckyball/control start failed.");
+                string body = await res.Content.ReadAsStringAsync();
+                Assert(res.StatusCode == HttpStatusCode.OK && buckySvc.GetSnapshot().IsRunActive &&
+                       !body.Contains("Abraham Lincoln", StringComparison.Ordinal) &&
+                       body.Contains(StreamerPrivacyService.RedactedTag, StringComparison.Ordinal),
+                    $"POST /api/buckyball/control start must activate run and redact location under Streamer Privacy: {body}");
+            }
+            finally
+            {
+                webScope.Stack.Config.Current.StreamerPrivacyEnabled = false;
             }
 
-            // 3. UnlockRoadmapService evaluation across Engineers + Tech Broker + Locker
+            // 3. UnlockRoadmapService evaluation across Engineers + Tech Broker + Locker & JSON completionDisplay
             var road = UnlockRoadmapService.Evaluate(webScope.Stack.Watcher.State, "en-GB");
+            string roadJson = JsonSerializer.Serialize(road, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var martuukRow = road.Rows.First(static r => r.Id == "eng-martuuk");
             var fsdBoosterRow = road.Rows.First(static r => r.Id == "tb-fsd-booster");
             var navarroRow = road.Rows.First(static r => r.Id == "eng-navarro");
@@ -428,8 +484,62 @@ internal static partial class Program
                    road.UnlockedCount >= 1 &&
                    martuukRow.ReadyNow &&
                    navarroRow.ReadyNow &&
+                   roadJson.Contains("\"completionDisplay\":\"100%\"", StringComparison.Ordinal) &&
                    fsdBoosterRow.MissingDisplay.Contains("HN Shock Mount", StringComparison.Ordinal),
                 $"UnlockRoadmapService mismatch: unlocked={road.UnlockedCount}, ready={road.ReadyToUnlockCount}, fsd={fsdBoosterRow.MissingDisplay}");
+
+            // Guard against 2x double-counting & verify real Journal keys (unknownfragment, shieldsoakanalysis, etc.)
+            var antiDupState = webScope.Stack.Watcher.State.Snapshot();
+            antiDupState.CargoInventory =
+            [
+                new CargoItem { Name = "soontillrelics", DisplayName = "Soontill Relics", Count = 1 },
+                new CargoItem { Name = "reinforcedmountingplate", DisplayName = "Reinforced Mounting Plate", Count = 8 }
+            ];
+            antiDupState.MaterialsInventory =
+            [
+                new MaterialItem { Name = "unknownfragment", DisplayName = "Sensor Fragments", Category = "Manufactured", Count = 25 },
+                new MaterialItem { Name = "shieldsoakanalysis", DisplayName = "Untypical Shield Scans", Category = "Encoded", Count = 18 }
+            ];
+            var antiDupRoad = UnlockRoadmapService.Evaluate(antiDupState, "en-GB");
+            var martuukSingle = antiDupRoad.Rows.First(static r => r.Id == "eng-martuuk");
+            var palinRow = antiDupRoad.Rows.First(static r => r.Id == "eng-palin");
+            var enzymeRow = antiDupRoad.Rows.First(static r => r.Id == "tb-enzyme-rack");
+            var modReinfRow = antiDupRoad.Rows.First(static r => r.Id == "tb-module-reinf");
+            Assert(!martuukSingle.ReadyNow && Math.Abs(martuukSingle.CompletionPercent - 33.0) < 0.1 &&
+                   martuukSingle.MissingDisplay.Contains("2", StringComparison.Ordinal) &&
+                   palinRow.ReadyNow &&
+                   enzymeRow.MissingDisplay.Contains("Tungsten", StringComparison.Ordinal) &&
+                   !enzymeRow.MissingDisplay.Contains("Untypical", StringComparison.Ordinal) &&
+                   !modReinfRow.MissingDisplay.Contains("Mounting Plate", StringComparison.Ordinal),
+                $"UnlockRoadmapService key/double-count check failed: martuuk={martuukSingle.CompletionPercent}% missing='{martuukSingle.MissingDisplay}', palin={palinRow.ReadyNow}, modReinf='{modReinfRow.MissingDisplay}'");
+
+            // Verify maxFiles keeps newest journals when archives exceed maxFiles cap
+            string recencyDir = Path.Combine(tempDir, "RecencyCap");
+            Directory.CreateDirectory(recencyDir);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2024-01-01T100000.01.log"),
+            [
+                """{"timestamp":"2024-01-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2024-01-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
+                """{"timestamp":"2024-01-01T10:05:00Z","event":"CrewHire","Name":"Ancient Crew","CrewID":7701,"Faction":"Test","Cost":50000,"CombatRank":1}"""
+            ]);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2025-06-01T100000.01.log"),
+            [
+                """{"timestamp":"2025-06-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2025-06-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}"""
+            ]);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2026-12-10T100000.01.log"),
+            [
+                """{"timestamp":"2026-12-10T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2026-12-10T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
+                """{"timestamp":"2026-12-10T10:05:00Z","event":"CrewHire","Name":"Newest Crew","CrewID":7702,"Faction":"Test","Cost":50000,"CombatRank":2}"""
+            ]);
+            using (var recencyCrewSvc = new SlfCrewTrackerService(Path.Combine(tempDir, "recency-crew"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB"))
+            {
+                var cappedSnap = await recencyCrewSvc.AuditHistoricalJournalsAsync(recencyDir, "F900111", maxFiles: 2);
+                Assert(cappedSnap.CrewMembers.Any(c => c.Name == "Newest Crew") &&
+                       !cappedSnap.CrewMembers.Any(c => c.Name == "Ancient Crew"),
+                    "SlfCrewTrackerService.AuditHistoricalJournalsAsync must scan newest maxFiles logs before oldest.");
+            }
 
             // 4. Zero-LLM COVAS queries
             var (okPm, repPm) = await webScope.Stack.Ai.AskAsync("post mortem", speakOverride: false);
@@ -561,6 +671,21 @@ internal static partial class Program
 
             PublishTestJournalEvent(webScope.Stack.Hub, "FighterDestroyed", DateTimeOffset.UtcNow, """{"ID":1}""");
             Assert(afkSvc.GetSnapshot().AlarmActive, "AFK Guardian must trigger on FighterDestroyed.");
+            afkSvc.AcknowledgeAlarm();
+
+            // Low-fuel latch: triggers once below threshold, stays quiet after Acknowledge until refuel hysteresis recovers
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.FuelMain = 2.0); // (2 + 0) / 32 = 6.25% <= 15%
+            Assert(afkSvc.GetSnapshot().AlarmActive &&
+                   afkSvc.GetSnapshot().ActiveReason.Contains("Fuel critical", StringComparison.OrdinalIgnoreCase),
+                "AFK Guardian must trigger when fuel drops below threshold.");
+            afkSvc.AcknowledgeAlarm();
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.FuelMain = 1.9);
+            Assert(!afkSvc.GetSnapshot().AlarmActive,
+                "Acknowledged low-fuel alarm must remain latched silent while still low.");
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.FuelMain = 10.0); // recovers > 17%
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.FuelMain = 2.0);  // drops again -> re-arms
+            Assert(afkSvc.GetSnapshot().AlarmActive,
+                "AFK Guardian low-fuel latch must re-arm after refueling above hysteresis threshold.");
 
             // 3. 0% Paintjob Trophy Guard: toggle via REST, docked warning + accidental Paint repair detection
             using (var postPaint = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/ship/integrity/paint-guard"))
@@ -578,6 +703,34 @@ internal static partial class Program
 
             PublishTestJournalEvent(webScope.Stack.Hub, "Repair", DateTimeOffset.UtcNow, """{"Item":"Paint","Cost":500}""");
             Assert(!string.IsNullOrWhiteSpace(capturedPaintWarning), "Paint repair event must raise PaintRepairedWarningRaised when guard is active.");
+
+            // Verify maxFiles keeps newest journals when archives exceed maxFiles cap
+            string recencyDir = Path.Combine(tempDir, "RecencyCap");
+            Directory.CreateDirectory(recencyDir);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2024-01-01T100000.01.log"),
+            [
+                """{"timestamp":"2024-01-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2024-01-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
+                """{"timestamp":"2024-01-01T10:05:00Z","event":"CrewHire","Name":"Ancient Crew","CrewID":7701,"Faction":"Test","Cost":50000,"CombatRank":1}"""
+            ]);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2025-06-01T100000.01.log"),
+            [
+                """{"timestamp":"2025-06-01T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2025-06-01T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}"""
+            ]);
+            File.WriteAllLines(Path.Combine(recencyDir, "Journal.2026-12-10T100000.01.log"),
+            [
+                """{"timestamp":"2026-12-10T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+                """{"timestamp":"2026-12-10T10:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
+                """{"timestamp":"2026-12-10T10:05:00Z","event":"CrewHire","Name":"Newest Crew","CrewID":7702,"Faction":"Test","Cost":50000,"CombatRank":2}"""
+            ]);
+            using (var recencyCrewSvc = new SlfCrewTrackerService(Path.Combine(tempDir, "recency-crew"), webScope.Stack.Watcher, webScope.Stack.Hub, () => "en-GB"))
+            {
+                var cappedSnap = await recencyCrewSvc.AuditHistoricalJournalsAsync(recencyDir, "F900111", maxFiles: 2);
+                Assert(cappedSnap.CrewMembers.Any(c => c.Name == "Newest Crew") &&
+                       !cappedSnap.CrewMembers.Any(c => c.Name == "Ancient Crew"),
+                    "SlfCrewTrackerService.AuditHistoricalJournalsAsync must scan newest maxFiles logs before oldest.");
+            }
 
             // 4. Zero-LLM COVAS queries
             var (okRisk, repRisk) = await webScope.Stack.Ai.AskAsync("at risk", speakOverride: false);

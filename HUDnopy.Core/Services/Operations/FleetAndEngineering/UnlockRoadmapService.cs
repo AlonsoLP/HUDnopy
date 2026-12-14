@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/FleetAndEngineering/UnlockRoadmapService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -81,11 +81,11 @@ public static class UnlockRoadmapService
         ]),
         new("eng-palin", "Engineer", "Professor Palin", "Arque (Bubble)", "Professor Palin", "5,000 LY Trip (Marco Qwent G3+)",
         [
-            new("unknownresin", "Sensor Fragments", 25, ItemSource.Material)
+            new("unknownfragment", "Sensor Fragments", 25, ItemSource.Material)
         ]),
         new("eng-ramtah", "Engineer", "Ram Tah", "Meene (Bubble)", "Ram Tah", "Lei Chung G3+",
         [
-            new("classifiedscandatabanks", "Classified Scan Databanks", 50, ItemSource.Material)
+            new("scandatabanks", "Classified Scan Databanks", 50, ItemSource.Material)
         ]),
         new("eng-jameson", "Engineer", "Lori Jameson", "Shinrarta Dezhra", "Lori Jameson", "Dangerous Combat (Qwent G3+)",
         [
@@ -121,7 +121,7 @@ public static class UnlockRoadmapService
             new("niobium", "Niobium", 24, ItemSource.Material),
             new("mechanicalcomponents", "Mechanical Components", 28, ItemSource.Material),
             new("germanium", "Germanium", 22, ItemSource.Material),
-            new("abnormalcompactemissiondata", "Abnormal Compact Emissions", 26, ItemSource.Material)
+            new("compactemissionsdata", "Abnormal Compact Emissions", 26, ItemSource.Material)
         ]),
         new("tb-shield-reinf", "Guardian Tech", "Guardian Shield Reinforcement", "Guardian Tech Broker", null, "Guardian Site Blueprint",
         [
@@ -129,14 +129,14 @@ public static class UnlockRoadmapService
             new("guardian_powercell", "Guardian Power Cell", 17, ItemSource.Material),
             new("guardian_techcomponent", "Guardian Tech Component", 20, ItemSource.Material),
             new("embeddedfirmware", "Modified Embedded Firmware", 10, ItemSource.Material),
-            new("hardware_diagnostics", "Hardware Diagnostic Sensor", 8, ItemSource.Cargo)
+            new("diagnosticsensor", "Hardware Diagnostic Sensor", 8, ItemSource.Cargo)
         ]),
         new("tb-module-reinf", "Guardian Tech", "Guardian Module Reinforcement", "Guardian Tech Broker", null, "Guardian Site Blueprint",
         [
             new("guardian_moduleblueprint", "Guardian Module Blueprint", 1, ItemSource.Material),
-            new("guardian_wreckagecomponents", "Guardian Wreckage Components", 18, ItemSource.Material),
-            new("guardian_sentineltotal", "Guardian Sentinel Weapon Parts", 18, ItemSource.Material),
-            new("tg_biomechanicalconduits", "Reinforced Mounting Plate", 8, ItemSource.Cargo)
+            new("guardian_sentinel_wreckagecomponents", "Guardian Wreckage Components", 18, ItemSource.Material),
+            new("guardian_sentinel_weaponparts", "Guardian Sentinel Weapon Parts", 18, ItemSource.Material),
+            new("reinforcedmountingplate", "Reinforced Mounting Plate", 8, ItemSource.Cargo)
         ]),
         new("tb-gauss-cannon", "Guardian Tech", "Guardian Gauss Cannon (Class 2)", "Guardian Tech Broker", null, "Guardian Weapon Blueprint",
         [
@@ -150,7 +150,7 @@ public static class UnlockRoadmapService
         [
             new("tungsten", "Tungsten", 16, ItemSource.Material),
             new("molybdenum", "Molybdenum", 16, ItemSource.Material),
-            new("untypicalshieldscans", "Untypical Shield Scans", 18, ItemSource.Material),
+            new("shieldsoakanalysis", "Untypical Shield Scans", 18, ItemSource.Material),
             new("thargoidcarapace", "Thargoid Carapace", 4, ItemSource.Cargo)
         ]),
         new("tb-corrosion-rack", "Human Tech", "Corrosion Resistant Cargo Rack (4E)", "Human Tech Broker", null, "Direct Unlock",
@@ -220,8 +220,8 @@ public static class UnlockRoadmapService
                     100.0,
                     IsUnlocked: true,
                     ReadyNow: false,
-                    RequirementsDisplay: string.Join(", ", def.Requirements.Select(static r => $"{r.Required}Ã— {r.DisplayName}")),
-                    MissingDisplay: "â€”",
+                    RequirementsDisplay: string.Join(", ", def.Requirements.Select(static r => $"{r.Required}× {r.DisplayName}")),
+                    MissingDisplay: "—",
                     PrereqDisplay: def.PrereqDisplay));
                 continue;
             }
@@ -250,7 +250,7 @@ public static class UnlockRoadmapService
 
                 int missing = req.Required - cappedHave;
                 if (missing > 0)
-                    missingParts.Add($"{missing}Ã— {req.DisplayName}");
+                    missingParts.Add($"{missing}× {req.DisplayName}");
             }
 
             double pct = totalReq > 0 ? Math.Round((sumRatio / totalReq) * 100.0, 0) : 0.0;
@@ -289,12 +289,12 @@ public static class UnlockRoadmapService
         string nextAction = topActionable is null
             ? unlockedLabel
             : (topActionable.ReadyNow
-                ? $"{topActionable.TargetName} ({topActionable.RegionOrBroker}) â€” {readyLabel}"
+                ? $"{topActionable.TargetName} ({topActionable.RegionOrBroker}) — {readyLabel}"
                 : $"{topActionable.TargetName} ({topActionable.CompletionPercent:0}%): {topActionable.MissingDisplay}");
 
         string summaryFmt = ops.TryGetValue("unlockRoadmapSummaryFmt", out var sf)
             ? sf
-            : "{0}/{1} unlocked Â· {2} ready now Â· Next: {3}";
+            : "{0}/{1} unlocked · {2} ready now · Next: {3}";
         string summary = string.Format(
             CultureInfo.InvariantCulture,
             summaryFmt,
@@ -320,21 +320,25 @@ public static class UnlockRoadmapService
         {
             if (count <= 0)
                 continue;
-            AddNormalizedKey(counts, name, count);
-            AddNormalizedKey(counts, displayName, count);
+
+            var keysForItem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectNormalizedKeys(keysForItem, name);
+            CollectNormalizedKeys(keysForItem, displayName);
+            foreach (string k in keysForItem)
+                counts[k] = counts.TryGetValue(k, out int existing) ? existing + count : count;
         }
         return counts;
     }
 
-    private static void AddNormalizedKey(Dictionary<string, int> counts, string? raw, int count)
+    private static void CollectNormalizedKeys(HashSet<string> keys, string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return;
         string trimmed = raw.Trim();
-        counts[trimmed] = counts.TryGetValue(trimmed, out int c1) ? c1 + count : count;
+        keys.Add(trimmed);
         string compact = NormalizeCompact(trimmed);
-        if (!string.IsNullOrEmpty(compact) && !string.Equals(compact, trimmed, StringComparison.OrdinalIgnoreCase))
-            counts[compact] = counts.TryGetValue(compact, out int c2) ? c2 + count : count;
+        if (!string.IsNullOrEmpty(compact))
+            keys.Add(compact);
     }
 
     private static int LookupCount(Dictionary<string, int> counts, string key, string displayName)

@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
 // File:        Services/Operations/Trade/StationQuickFlipEvaluator.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
@@ -26,7 +26,7 @@ public static class StationQuickFlipEvaluator
     public const long MinUnitDiscountCredits = 2_000;
     public const int MaxReturnedItems = 12;
 
-    public static StationQuickFlipSnapshot Evaluate(ShipState? state, string? language = null)
+    public static StationQuickFlipSnapshot Evaluate(ShipState? state, string? language = null, bool hideSensitiveLocation = false)
     {
         if (state?.Market?.Items is not { Count: > 0 } marketItems)
             return StationQuickFlipSnapshot.Empty;
@@ -36,9 +36,11 @@ public static class StationQuickFlipEvaluator
 
         int capacity = ShipAutonomyService.EstimateCargoCapacityTons(state);
         int freeCargo = Math.Max(0, capacity - Math.Max(0, state.CargoUsed));
-        string stationName = !string.IsNullOrWhiteSpace(state.Market.StationName)
-            ? state.Market.StationName
-            : (!string.IsNullOrWhiteSpace(state.StationName) ? state.StationName : "â€”");
+        string stationName = hideSensitiveLocation
+            ? StreamerPrivacyService.RedactedTag
+            : (!string.IsNullOrWhiteSpace(state.Market.StationName)
+                ? state.Market.StationName
+                : (!string.IsNullOrWhiteSpace(state.StationName) ? state.StationName : "—"));
 
         var bargains = new List<StationQuickFlipItem>();
         foreach (var item in marketItems)
@@ -90,7 +92,7 @@ public static class StationQuickFlipEvaluator
         {
             string fmt = ops.TryGetValue("quickFlipSummaryFmt", out var sf)
                 ? sf
-                : "{0} bargain(s) in {1} Â· Best est. +{2} CR ({3}t free)";
+                : "{0} bargain(s) in {1} · Best est. +{2} CR ({3}t free)";
             summary = string.Format(
                 CultureInfo.InvariantCulture,
                 fmt,

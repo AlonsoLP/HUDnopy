@@ -119,6 +119,17 @@ public sealed class StreamerPrivacyService
             masked.Longitude = 0;
             masked.Heading = 0;
 
+            if (source.Market is not null &&
+                (!string.IsNullOrWhiteSpace(source.Market.StationName) || !string.IsNullOrWhiteSpace(source.Market.StarSystem)))
+            {
+                var marketCopy = source.Market.Snapshot();
+                if (!string.IsNullOrWhiteSpace(marketCopy.StationName))
+                    marketCopy.StationName = RedactedTag;
+                if (!string.IsNullOrWhiteSpace(marketCopy.StarSystem))
+                    marketCopy.StarSystem = RedactedTag;
+                masked.Market = marketCopy;
+            }
+
             if (source.NavRoute.Count > 0)
             {
                 var hiddenRoute = new List<RouteWaypoint>(source.NavRoute.Count);
@@ -148,6 +159,44 @@ public sealed class StreamerPrivacyService
                 }
                 masked.ExplorationBodies = hiddenBodies;
             }
+
+            if (source.PassengerManifest.Count > 0)
+            {
+                var hiddenPax = new List<PassengerItem>(source.PassengerManifest.Count);
+                foreach (var pax in source.PassengerManifest)
+                {
+                    var pCopy = pax.Snapshot();
+                    if (!string.IsNullOrWhiteSpace(pCopy.DestinationSystem))
+                        pCopy.DestinationSystem = RedactedTag;
+                    if (!string.IsNullOrWhiteSpace(pCopy.DestinationStation))
+                        pCopy.DestinationStation = RedactedTag;
+                    hiddenPax.Add(pCopy);
+                }
+                masked.PassengerManifest = hiddenPax;
+            }
+        }
+
+        if ((hideLocation || hideCarrier) && source.StoredModules.Count > 0)
+        {
+            string? ownCallsign = source.Carrier?.Callsign?.Trim();
+            var hiddenModules = new List<StoredModuleItem>(source.StoredModules.Count);
+            foreach (var mod in source.StoredModules)
+            {
+                var mCopy = mod.Snapshot();
+                if (hideLocation && !string.IsNullOrWhiteSpace(mCopy.StarSystem))
+                    mCopy.StarSystem = RedactedTag;
+
+                bool isCarrierStation = LooksLikeCarrierCallsign(mCopy.StationName) ||
+                    (!string.IsNullOrWhiteSpace(ownCallsign) &&
+                     mCopy.StationName.Contains(ownCallsign, StringComparison.OrdinalIgnoreCase));
+                if ((hideLocation || (hideCarrier && isCarrierStation)) &&
+                    !string.IsNullOrWhiteSpace(mCopy.StationName))
+                {
+                    mCopy.StationName = RedactedTag;
+                }
+                hiddenModules.Add(mCopy);
+            }
+            masked.StoredModules = hiddenModules;
         }
 
         if (hideCarrier && source.Carrier is not null)
@@ -325,5 +374,22 @@ public sealed class StreamerPrivacyService
         return input.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
             ? input.Replace(trimmed, replacement, StringComparison.OrdinalIgnoreCase)
             : input;
+    }
+
+    private static bool LooksLikeCarrierCallsign(string? stationName)
+    {
+        if (string.IsNullOrWhiteSpace(stationName))
+            return false;
+        ReadOnlySpan<char> span = stationName.AsSpan().Trim();
+        if (span.Length != 7 || span[3] != '-')
+            return false;
+        for (int i = 0; i < 7; i++)
+        {
+            if (i == 3)
+                continue;
+            if (!char.IsAsciiLetterOrDigit(span[i]))
+                return false;
+        }
+        return true;
     }
 }
