@@ -39,6 +39,10 @@ public class AppConfig
     public bool StartMinimizedToTray { get; set; }
     public string NavigationMenuPosition { get; set; } = "left";
     public List<string> HeaderModules { get; set; } = ["system", "credits"];
+    public string DashboardLayoutPreset { get; set; } = "default";
+    public List<string> DashboardCardOrder { get; set; } = [];
+    public List<string> DashboardHiddenCards { get; set; } = [];
+    public List<string> DashboardWideCards { get; set; } = [];
     public int GameProcessExitGraceSeconds { get => field; set => field = Math.Clamp(value, 1, 300); } = 15;
     public int FuelLowThresholdPercent { get => field; set => field = Math.Clamp(value, 1, 95); } = 20;
     public int FuelCriticalThresholdPercent { get => field; set => field = Math.Clamp(value, 1, 90); } = 10;
@@ -265,6 +269,27 @@ public class AppConfig
     public string ActiveCommanderFid { get; set; } = "";
     public bool EnableCockpitSoundboard { get; set; } = true;
     public int CockpitSoundboardGainPercent { get => field; set => field = Math.Clamp(value, 0, 100); } = 35;
+    // v0.9.0 Block 1 — Streamer Privacy Mode & Journal Auto-Archiver
+    public bool StreamerPrivacyEnabled { get; set; }
+    public string StreamerPrivacyScope { get; set; } = "global"; // "global" | "obs-only"
+    public bool StreamerPrivacyHideLocation { get; set; } = true;
+    public bool StreamerPrivacyHideCarrier { get; set; } = true;
+    public bool StreamerPrivacyHideTargetsAndCmdr { get; set; } = true;
+    public bool StreamerPrivacyHideCredits { get; set; }
+    public bool StreamerPrivacyRedactAlertsAndTts { get; set; } = true;
+    public int JournalArchiveRetainDays { get => field; set => field = Math.Clamp(value, 7, 3650); } = 30;
+    public int JournalArchiveRetainMinFiles { get => field; set => field = Math.Clamp(value, 5, 500); } = 20;
+    // v0.9.0 Block 4 — Local Chat Translator & Comms Quick-Reply Presets
+    public bool EnableCommsTranslator { get; set; }
+    public bool CommsTranslatorSpeakTts { get; set; }
+    public List<CommsQuickReplyPreset> CommsQuickReplies { get; set; } = CommsQuickReplyPreset.CreateDefaults();
+    // v0.9.0 Block B — Automatic Cockpit Red Shift (Night Mode)
+    public string NightModeSetting { get; set; } = "off"; // "off" | "on" | "auto"
+    public int NightModeStartHour { get => field; set => field = Math.Clamp(value, 0, 23); } = 22;
+    public int NightModeEndHour { get => field; set => field = Math.Clamp(value, 0, 23); } = 6;
+    // v0.9.0 Block F — New Commander / Cadet Tutor Mode
+    public bool EnableCadetTutorMode { get; set; }
+    public bool CadetTutorSpeakTts { get; set; } = true;
     public Dictionary<string, string> SettingsExpandedPanels { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, AlertChannelPreferences> AlertPreferences { get; set; } =
         AlertDefinitions.CreateDefaultPreferences();

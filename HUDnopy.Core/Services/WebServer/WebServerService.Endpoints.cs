@@ -117,9 +117,14 @@ public partial class WebServerService
                 }
 
                 var cfg = _configService.Current;
-                var st = _fileWatcher.State;
+                var rawSt = _fileWatcher.State;
+                var privacy = _streamerPrivacy;
+                bool privacyActive = privacy?.IsActiveForSurface("obs") == true;
+                var st = privacy is not null ? privacy.CreateSanitizedSnapshot(rawSt, "obs") : rawSt;
                 var radio = CockpitRadio?.GetStatus();
-                var (prompt, reply, replyUtc) = _aiCopilot.LastCovasExchange;
+                var (rawPrompt, rawReply, replyUtc) = _aiCopilot.LastCovasExchange;
+                string prompt = privacy is not null ? privacy.RedactFreeText(rawPrompt, rawSt, "obs") : rawPrompt;
+                string reply = privacy is not null ? privacy.RedactFreeText(rawReply, rawSt, "obs") : rawReply;
                 int hullPct = st.HasHullTelemetry && double.IsFinite(st.HullHealth)
                     ? (int)Math.Round(Math.Clamp(st.HullHealth, 0, 100))
                     : -1;
@@ -131,6 +136,7 @@ public partial class WebServerService
                 {
                     accentHex = cfg.ThemeAccentHex,
                     secondaryHex = cfg.ThemeSecondaryHex,
+                    privacyActive,
                     isGameDetected = st.IsGameDetected,
                     shipName = st.ShipName,
                     shipType = st.ShipType,
@@ -206,6 +212,23 @@ public partial class WebServerService
                 }
                 return webUiIconSvg.WriteAsync(context);
             });
+            foreach (string pngName in new[] { "icon-192.png", "icon-512.png", "apple-touch-icon.png" })
+            {
+                string capturedPng = pngName;
+                app.MapGet($"/{capturedPng}", async context =>
+                {
+                    string pngPath = Path.Combine(webDir, capturedPng);
+                    if (!File.Exists(pngPath))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status404NotFound;
+                        return;
+                    }
+                    byte[] bytes = await File.ReadAllBytesAsync(pngPath, context.RequestAborted);
+                    context.Response.ContentType = "image/png";
+                    context.Response.Headers["Cache-Control"] = "public, max-age=86400";
+                    await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
+                });
+            }
 
             app.MapPost("/api/radio", async (HttpContext context) =>
             {

@@ -1,0 +1,122 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/FleetAndEngineering/PadSizeGuardEvaluator.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Cross-references current ship pad requirement (S/M/L) against
+//              targeted stations, active missions, and cached Spansh station info.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using HUDnopy.Localization;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Evaluates active ship landing pad compatibility against targeted destinations and mission destinations.
+/// </summary>
+public static class PadSizeGuardEvaluator
+{
+    public static PadSizeGuardSnapshot Evaluate(ShipState? state, string? language = null)
+    {
+        if (state is null)
+            return PadSizeGuardSnapshot.Empty;
+
+        string lang = !string.IsNullOrWhiteSpace(language) ? language : "en-GB";
+        var flight = FlightTranslations.ForLanguage(lang);
+
+        string shipType = !string.IsNullOrWhiteSpace(state.ShipType) && state.ShipType != "---"
+            ? state.ShipType.Trim()
+            : (!string.IsNullOrWhiteSpace(state.ShipTypeInternal) ? state.ShipTypeInternal.Trim() : "â€”");
+        string shipPad = ShipPadSizeCatalog.ResolveShipPadSize(state.ShipTypeInternal, state.ShipType);
+
+        var conflicts = new List<PadCompatibilityConflict>();
+        if (shipPad != "?")
+        {
+            // 1. Check active destination / docking station type
+            string destName = !string.IsNullOrWhiteSpace(state.DestinationName)
+                ? state.DestinationName.Trim()
+                : state.AssignedLandingStation.Trim();
+            string destType = !string.IsNullOrWhiteSpace(state.AssignedLandingStationType)
+                ? state.AssignedLandingStationType
+                : (destName.Contains("outpost", StringComparison.OrdinalIgnoreCase) ? "Outpost" : "");
+
+            if (!string.IsNullOrWhiteSpace(destName) && !string.IsNullOrWhiteSpace(destType))
+            {
+                string maxPad = ShipPadSizeCatalog.InferStationMaxPadSize(destType);
+                if (!ShipPadSizeCatalog.IsCompatible(shipPad, maxPad))
+                {
+                    conflicts.Add(new PadCompatibilityConflict(
+                        Context: "Destination",
+                        TargetSystem: string.IsNullOrWhiteSpace(state.DestinationSystem) ? state.CurrentSystem : state.DestinationSystem,
+                        TargetStation: destName,
+                        StationType: destType,
+                        StationMaxPad: maxPad,
+                        ShipPadRequired: shipPad,
+                        Severity: "critical",
+                        Detail: $"Ship requires {shipPad} pad; {destName} max pad is {maxPad}"));
+                }
+            }
+
+            // 2. Check active missions pointing to known Outposts or incompatible Spansh stations
+            foreach (var mission in state.ActiveMissions)
+            {
+                if (string.IsNullOrWhiteSpace(mission.DestinationStation))
+                    continue;
+                string mStation = mission.DestinationStation.Trim();
+                string mType = mStation.Contains("outpost", StringComparison.OrdinalIgnoreCase) ? "Outpost" : "";
+                if (string.IsNullOrWhiteSpace(mType))
+                    continue;
+
+                string maxPad = ShipPadSizeCatalog.InferStationMaxPadSize(mType);
+                if (!ShipPadSizeCatalog.IsCompatible(shipPad, maxPad))
+                {
+                    conflicts.Add(new PadCompatibilityConflict(
+                        Context: "Mission",
+                        TargetSystem: string.IsNullOrWhiteSpace(mission.DestinationSystem) ? "â€”" : mission.DestinationSystem,
+                        TargetStation: mStation,
+                        StationType: mType,
+                        StationMaxPad: maxPad,
+                        ShipPadRequired: shipPad,
+                        Severity: "warning",
+                        Detail: $"Mission '{mission.Name}' targets {mStation} (max pad {maxPad}, ship is {shipPad})"));
+                }
+            }
+        }
+
+        string badge = conflicts.Count > 0 ? $"âš  PAD {shipPad} CONFLICT" : $"PAD {shipPad}";
+        string summary;
+        if (conflicts.Count > 0)
+        {
+            string fmt = flight.TryGetValue("padGuardConflictFmt", out var cf)
+                ? cf
+                : "âš  Pad Size Alert ({0} ship): {1} incompatible target(s) â€” {2}";
+            summary = string.Format(
+                CultureInfo.InvariantCulture,
+                fmt,
+                shipPad,
+                conflicts.Count,
+                conflicts[0].TargetStation);
+        }
+        else
+        {
+            string fmt = flight.TryGetValue("padGuardOkFmt", out var okf)
+                ? okf
+                : "Pad Size Guard: {0} (Pad {1}) Â· No outpost conflicts";
+            summary = string.Format(CultureInfo.InvariantCulture, fmt, shipType, shipPad);
+        }
+
+        return new PadSizeGuardSnapshot(
+            ShipType: shipType,
+            ShipPadSize: shipPad,
+            HasConflicts: conflicts.Count > 0,
+            ConflictCount: conflicts.Count,
+            StatusBadge: badge,
+            Summary: summary,
+            Conflicts: conflicts);
+    }
+}

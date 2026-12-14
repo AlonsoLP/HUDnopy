@@ -1,0 +1,599 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        HUDnopy.Tests/Suites/V090TacticalAndSurvivalTests.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: v0.9.0 regression suites #73-#76: synthesis, notoriety, SLF crew, PWA/Red Shift/Layout editor, post-mortem, unlock roadmap, at-risk capital, AFK guardian, paint guard.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using HUDnopy.Models;
+using HUDnopy.Services;
+using HUDnopy.Services.AiCopilot;
+using HUDnopy.Services.Integrations;
+
+namespace HUDnopy.Tests;
+
+internal static partial class Program
+{
+    private static async Task TestV090BlockASynthesisNotorietyAndSlfCrewAsync()
+    {
+        using var tempScope = new TempTestDir("v090_ba");
+        string tempDir = tempScope.Path;
+        string journalDir = Path.Combine(tempDir, "Journals");
+        string archiveDir = Path.Combine(journalDir, "Archive");
+        string cmdrAlphaDir = Path.Combine(tempDir, "cmdr-alpha");
+        string cmdrBetaDir = Path.Combine(tempDir, "cmdr-beta");
+        Directory.CreateDirectory(journalDir);
+        Directory.CreateDirectory(archiveDir);
+        Directory.CreateDirectory(cmdrAlphaDir);
+        Directory.CreateDirectory(cmdrBetaDir);
+
+        // Archived monthly ZIP with historical CrewHire + NpcCrewPaidWage
+        string zipPath = Path.Combine(archiveDir, "HUDnopy-Journals-2025-02.zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var entry = zip.CreateEntry("Journal.2025-02-10T120000.01.log");
+            using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
+            writer.WriteLine("""{"timestamp":"2025-02-10T12:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""");
+            writer.WriteLine("""{"timestamp":"2025-02-10T12:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""");
+            writer.WriteLine("""{"timestamp":"2025-02-10T12:00:10Z","event":"CrewHire","Name":"Kira Vance","CrewID":8801,"Faction":"Pilots Fed","Cost":150000,"CombatRank":4}""");
+            writer.WriteLine("""{"timestamp":"2025-02-10T12:30:00Z","event":"NpcCrewPaidWage","NpcCrewName":"Kira Vance","NpcCrewId":8801,"Amount":450000}""");
+        }
+
+        // Recent loose journal with materials, Fighter Hangar loadout, StarPos far from Sol, and inactive/no-active SLF wage
+        string recentLog = Path.Combine(journalDir, "Journal.2026-12-14T180000.01.log");
+        File.WriteAllLines(recentLog, new[]
+        {
+            """{"timestamp":"2026-12-14T18:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""",
+            """{"timestamp":"2026-12-14T18:00:01Z","event":"Commander","FID":"F900111","Name":"Deckard"}""",
+            """{"timestamp":"2026-12-14T18:00:02Z","event":"Location","StarSystem":"Beagle Rim","StarPos":[0.0,0.0,15000.0]}""",
+            """{"timestamp":"2026-12-14T18:00:05Z","event":"Materials","Raw":[{"Name":"vanadium","Name_Localised":"Vanadium","Count":4},{"Name":"germanium","Name_Localised":"Germanium","Count":3},{"Name":"carbon","Name_Localised":"Carbon","Count":10},{"Name":"arsenic","Name_Localised":"Arsenic","Count":5},{"Name":"niobium","Name_Localised":"Niobium","Count":5},{"Name":"yttrium","Name_Localised":"Yttrium","Count":5},{"Name":"polonium","Name_Localised":"Polonium","Count":5},{"Name":"iron","Name_Localised":"Iron","Count":6},{"Name":"nickel","Name_Localised":"Nickel","Count":4},{"Name":"zinc","Name_Localised":"Zinc","Count":4},{"Name":"chromium","Name_Localised":"Chromium","Count":2}],"Manufactured":[],"Encoded":[]}""",
+            """{"timestamp":"2026-12-14T18:00:08Z","event":"Loadout","Ship":"KraitMkII","ShipID":9,"Modules":[{"Slot":"Slot02_Size5","Item":"int_fighterbay_size5_class1","On":true,"Priority":1,"Health":1.0}]}""",
+            """{"timestamp":"2026-12-14T18:05:00Z","event":"NpcCrewPaidWage","NpcCrewName":"Kira Vance","NpcCrewId":8801,"Amount":550000}""",
+            """{"timestamp":"2026-12-14T18:06:00Z","event":"NpcCrewRank","NpcCrewName":"Kira Vance","NpcCrewId":8801,"RankCombat":8}"""
+        });
+
+        var cfg = CreateIsolatedConfig(tempDir);
+        cfg.Current.JournalFolderPath = journalDir;
+        cfg.Current.EnableAiCopilot = true;
+        cfg.Current.AiActiveProvider = "gemini";
+        cfg.Current.AiGeminiApiKey = "stub-key";
+        cfg.Current.AiSpeakReplies = false;
+
+        var stubAi = new StubAiProviderClient();
+        NotorietyTrackerService? notorietySvc = null;
+        SlfCrewTrackerService? slfCrewSvc = null;
+        string? capturedUndockWarning = null;
+
+        await using var webScope = await TestWebServerScope.StartAsync(
+            cfg,
+            accessMode: "local",
+            providerClient: stubAi,
+            attachWithStack: (stack, srv) =>
+            {
+                notorietySvc = new NotorietyTrackerService(cmdrAlphaDir, stack.Watcher, stack.Hub, () => "en-GB");
+                slfCrewSvc = new SlfCrewTrackerService(cmdrAlphaDir, stack.Watcher, stack.Hub, () => "en-GB");
+                slfCrewSvc.UndockWithoutPilotDetected += msg => capturedUndockWarning = msg;
+                stack.Ai.NotorietyTracker = notorietySvc;
+                stack.Ai.SlfCrewTracker = slfCrewSvc;
+                srv.NotorietyTracker = notorietySvc;
+                srv.SlfCrewTracker = slfCrewSvc;
+            });
+
+        try
+        {
+            webScope.Stack.Watcher.RefreshStateForTest();
+            var rawState = webScope.Stack.Watcher.State;
+
+            // 1. SynthesisAdvisorService exact charges, limiting reagent & sparse-rim FSD warning
+            var synSnap = SynthesisAdvisorService.Evaluate(rawState, "en-GB");
+            var fsdPremRow = synSnap.Recipes.First(r => r.Id == "fsd-premium");
+            Assert(synSnap.FsdBasicCharges == 2 &&
+                   synSnap.FsdStandardCharges == 0 &&
+                   synSnap.FsdPremiumCharges == 1 &&
+                   synSnap.AfmuCharges == 1 &&
+                   synSnap.LowJumponiumEdgeWarning &&
+                   fsdPremRow.LimitingMaterial == "Niobium",
+                $"SynthesisAdvisorService mismatch: {synSnap.Summary} (limiting={fsdPremRow.LimitingMaterial})");
+
+            // 2. NotorietyTrackerService active-game timer & CommitCrime/Statistics + REST + CMDR isolation
+            Assert(notorietySvc is not null, "NotorietyTrackerService should be initialized.");
+            using (var crimeDoc = JsonDocument.Parse("""{"timestamp":"2026-12-14T18:10:00Z","event":"CommitCrime","CrimeType":"murder"}"""))
+                webScope.Stack.Hub.Publish(new GameJournalEvent("CommitCrime", DateTimeOffset.UtcNow, crimeDoc.RootElement.Clone(), IsHistorical: false));
+            var pausedSnap = notorietySvc!.AdvanceActiveGameSeconds(3600, isGameActive: false);
+            Assert(pausedSnap.NotorietyLevel == 1 && pausedSnap.RemainingCurrentPointSeconds >= 7199.0 && !pausedSnap.CanUseInterstellarFactors,
+                "Notoriety must NOT decay while game is closed.");
+
+            var decayedSnap = notorietySvc.AdvanceActiveGameSeconds(7205, isGameActive: true);
+            Assert(decayedSnap.NotorietyLevel == 0 && decayedSnap.CanUseInterstellarFactors,
+                $"Notoriety must decay to 0 after >2h active play (lvl={decayedSnap.NotorietyLevel}).");
+
+            using (var postNot = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/notoriety/adjust"))
+            {
+                postNot.Headers.Add("Origin", webScope.BaseUrl);
+                postNot.Content = new StringContent("""{"action":"inc"}""", Encoding.UTF8, "application/json");
+                using var res = await webScope.Http.SendAsync(postNot);
+                Assert(res.StatusCode == HttpStatusCode.OK && notorietySvc.GetSnapshot().NotorietyLevel == 1,
+                    $"POST /api/notoriety/adjust failed ({res.StatusCode}).");
+            }
+            notorietySvc.SwitchCommanderDirectory(cmdrBetaDir, isInitialAdoption: false);
+            Assert(notorietySvc.GetSnapshot().NotorietyLevel == 0, "Notoriety must isolate cleanly on CMDR switch.");
+
+            // 3. SlfCrewTrackerService historical audit (ZIP + loose .log + no double-count + Undocked without active pilot warning)
+            Assert(slfCrewSvc is not null, "SlfCrewTrackerService should be initialized.");
+            var auditSnap = await slfCrewSvc!.AuditHistoricalJournalsAsync(journalDir, "F900111");
+            var repeatSnap = await slfCrewSvc.AuditHistoricalJournalsAsync(journalDir, "F900111");
+            Assert(auditSnap.TotalHistoricalWagesAllCrew == 1000000 &&
+                   repeatSnap.TotalHistoricalWagesAllCrew == 1000000 &&
+                   auditSnap.CrewMembers.Count == 1 &&
+                   auditSnap.CrewMembers[0].RankName == "Elite" &&
+                   auditSnap.HasFighterHangarInstalled &&
+                   !auditSnap.HasActivePilot,
+                $"SlfCrew historical ZIP audit mismatch: wages={auditSnap.TotalHistoricalWagesAllCrew}, repeat={repeatSnap.TotalHistoricalWagesAllCrew}, rank={auditSnap.CrewMembers.FirstOrDefault()?.RankName}");
+
+            using (var undockDoc = JsonDocument.Parse("""{"timestamp":"2026-12-14T18:15:00Z","event":"Undocked","StationName":"Station Alpha"}"""))
+                webScope.Stack.Hub.Publish(new GameJournalEvent("Undocked", DateTimeOffset.UtcNow, undockDoc.RootElement.Clone(), IsHistorical: false));
+            var afterUndock = slfCrewSvc.GetSnapshot("en-GB");
+            Assert(afterUndock.UndockWithoutPilotWarning && !string.IsNullOrWhiteSpace(capturedUndockWarning),
+                "Undocking with Fighter Hangar and no active NPC pilot must trigger warning.");
+
+            // Assign pilot Active -> warning clears on CrewAssign Active
+            using (var assignDoc = JsonDocument.Parse("""{"timestamp":"2026-12-14T18:16:00Z","event":"CrewAssign","Name":"Kira Vance","CrewID":8801,"Role":"Active"}"""))
+                webScope.Stack.Hub.Publish(new GameJournalEvent("CrewAssign", DateTimeOffset.UtcNow, assignDoc.RootElement.Clone(), IsHistorical: false));
+            var afterAssign = slfCrewSvc.GetSnapshot("en-GB");
+            Assert(afterAssign.HasActivePilot && !afterAssign.UndockWithoutPilotWarning,
+                "CrewAssign Active must clear undock pilot warning.");
+
+            // 4. Zero-LLM COVAS queries
+            var (okSyn, repSyn) = await webScope.Stack.Ai.AskAsync("jumponium", speakOverride: false);
+            var (okNot, repNot) = await webScope.Stack.Ai.AskAsync("notoriety", speakOverride: false);
+            var (okCrew, repCrew) = await webScope.Stack.Ai.AskAsync("slf crew", speakOverride: false);
+            Assert(okSyn && repSyn.Contains("FSD +2/+0/+1", StringComparison.Ordinal) &&
+                   okNot && repNot.Contains("Interstellar Factors", StringComparison.Ordinal) &&
+                   okCrew && repCrew.Contains("Kira Vance", StringComparison.Ordinal) &&
+                   stubAi.TextCalls.Count == 0,
+                $"Zero-LLM Block A intents failed (calls={stubAi.TextCalls.Count}): syn='{repSyn}', not='{repNot}', crew='{repCrew}'");
+        }
+        finally
+        {
+            notorietySvc?.Dispose();
+            slfCrewSvc?.Dispose();
+        }
+    }
+
+    private static async Task TestV090BlockBPwaNightModeAndLayoutEditorAsync()
+    {
+        using var tempScope = new TempTestDir("v090_bb");
+        string tempDir = tempScope.Path;
+        var cfg = CreateIsolatedConfig(tempDir);
+        cfg.Current.NightModeSetting = NightModeEvaluator.ModeAuto;
+        cfg.Current.NightModeStartHour = 22;
+        cfg.Current.NightModeEndHour = 6;
+        cfg.Current.DashboardLayoutPreset = "combat";
+        cfg.Current.DashboardCardOrder = ["vitals", "alerts", "commander", "location"];
+        cfg.Current.DashboardHiddenCards = ["session"];
+        cfg.Current.DashboardWideCards = ["vitals", "alerts"];
+        cfg.Save();
+
+        var reloadedCfg = new ConfigService(Path.Combine(tempDir, "config.json"));
+        Assert(reloadedCfg.Current.DashboardLayoutPreset == "combat" &&
+               reloadedCfg.Current.DashboardCardOrder.SequenceEqual(["vitals", "alerts", "commander", "location"]) &&
+               reloadedCfg.Current.DashboardHiddenCards.SequenceEqual(["session"]) &&
+               reloadedCfg.Current.DashboardWideCards.SequenceEqual(["vitals", "alerts"]),
+            "AppConfig must persist Desktop Dashboard layout order, hidden cards, wide cards, and preset.");
+
+        // 1. NightModeEvaluator overnight and daytime schedule + manual modes
+        Assert(NightModeEvaluator.IsActive(cfg.Current, new DateTimeOffset(2026, 12, 14, 23, 30, 0, TimeSpan.Zero)) &&
+               NightModeEvaluator.IsActive(cfg.Current, new DateTimeOffset(2026, 12, 14, 3, 15, 0, TimeSpan.Zero)) &&
+               !NightModeEvaluator.IsActive(cfg.Current, new DateTimeOffset(2026, 12, 14, 14, 0, 0, TimeSpan.Zero)),
+            "Overnight NightMode auto window (22..6) evaluation mismatch.");
+
+        cfg.Current.NightModeStartHour = 8;
+        cfg.Current.NightModeEndHour = 17;
+        Assert(NightModeEvaluator.IsActive(cfg.Current, new DateTimeOffset(2026, 12, 14, 12, 0, 0, TimeSpan.Zero)) &&
+               !NightModeEvaluator.IsActive(cfg.Current, new DateTimeOffset(2026, 12, 14, 20, 0, 0, TimeSpan.Zero)),
+            "Daytime NightMode auto window (8..17) evaluation mismatch.");
+
+        cfg.Current.NightModeSetting = NightModeEvaluator.ModeOff;
+
+        // 2. Serve PWA PNG icons, manifest.json PNG entries, layout-editor.js ES module & POST /api/ui/night-mode
+        await using var webScope = await TestWebServerScope.StartAsync(cfg, accessMode: "local");
+        foreach (string pngRoute in new[] { "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png" })
+        {
+            using var resp = await webScope.Http.GetAsync($"{webScope.BaseUrl}{pngRoute}");
+            byte[] bytes = await resp.Content.ReadAsByteArrayAsync();
+            Assert(resp.StatusCode == HttpStatusCode.OK &&
+                   resp.Content.Headers.ContentType?.MediaType == "image/png" &&
+                   bytes.Length > 100 &&
+                   bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47,
+                $"PWA icon route {pngRoute} did not return valid PNG bytes ({resp.StatusCode}, len={bytes.Length}).");
+        }
+
+        string manifestJson = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/manifest.json");
+        Assert(manifestJson.Contains("/icon-192.png", StringComparison.Ordinal) &&
+               manifestJson.Contains("/icon-512.png", StringComparison.Ordinal) &&
+               manifestJson.Contains("\"purpose\": \"any\"", StringComparison.Ordinal),
+            $"Manifest missing PNG icons: {manifestJson}");
+
+        string layoutJs = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/js/layout-editor.js");
+        string detailJs = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/js/detail-popup.js");
+        string indexHtml = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/");
+        Assert(layoutJs.Contains("applyWebLayoutPreset", StringComparison.Ordinal) &&
+               layoutJs.Contains("initWebLayoutEditor", StringComparison.Ordinal) &&
+               layoutJs.Contains("copyDesktopLayoutToWeb", StringComparison.Ordinal) &&
+               layoutJs.Contains("resetWebLayout", StringComparison.Ordinal) &&
+               layoutJs.Contains("refreshWebLayoutLocalization", StringComparison.Ordinal) &&
+               layoutJs.Contains("stopPropagation", StringComparison.Ordinal) &&
+               detailJs.Contains("layout-edit-mode", StringComparison.Ordinal) &&
+               indexHtml.Contains("data-dash-card=\"commander\"", StringComparison.Ordinal) &&
+               !indexHtml.Contains("class=\"dashboard-summary\"", StringComparison.Ordinal),
+            "Web MFD layout editor hardening contracts failed.");
+
+        string apiStateJson = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/api/state");
+        Assert(apiStateJson.Contains("\"desktopDashboardLayout\"", StringComparison.Ordinal) &&
+               apiStateJson.Contains("\"combat\"", StringComparison.Ordinal),
+            "/api/state must expose desktopDashboardLayout for 1-click PC-to-Web layout copy.");
+
+        using (var postNight = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/ui/night-mode"))
+        {
+            postNight.Headers.Add("Origin", webScope.BaseUrl);
+            postNight.Content = new StringContent("""{"toggle":true}""", Encoding.UTF8, "application/json");
+            using var res = await webScope.Http.SendAsync(postNight);
+            string body = await res.Content.ReadAsStringAsync();
+            Assert(res.StatusCode == HttpStatusCode.OK && body.Contains("\"isActiveNow\":true", StringComparison.Ordinal),
+                $"POST /api/ui/night-mode toggle failed: {res.StatusCode} {body}");
+        }
+
+        var paletteAfter = webScope.Stack.Config.ResolveActiveColorPalette();
+        Assert(paletteAfter.Mode == "night-red-shift" && paletteAfter.AccentHex == NightModeEvaluator.RedShiftAccentHex,
+            $"ResolveActiveColorPalette must return night-red-shift when NightMode is ON, got {paletteAfter.Mode}.");
+    }
+
+    private static async Task TestV090BlockCPostMortemBuckyballAndUnlockRoadmapAsync()
+    {
+        using var tempScope = new TempTestDir("v090_bc");
+        string tempDir = tempScope.Path;
+        string cmdrAlphaDir = Path.Combine(tempDir, "cmdr-alpha");
+        string cmdrBetaDir = Path.Combine(tempDir, "cmdr-beta");
+        Directory.CreateDirectory(cmdrAlphaDir);
+        Directory.CreateDirectory(cmdrBetaDir);
+
+        var cfg = CreateIsolatedConfig(tempDir);
+        cfg.Current.EnableAiCopilot = true;
+        cfg.Current.AiActiveProvider = "gemini";
+        cfg.Current.AiGeminiApiKey = "stub-key";
+        cfg.Current.AiSpeakReplies = false;
+
+        var stubAi = new StubAiProviderClient();
+        CombatPostMortemService? pmSvc = null;
+        BuckyballTimerService? buckySvc = null;
+
+        await using var webScope = await TestWebServerScope.StartAsync(
+            cfg,
+            accessMode: "local",
+            providerClient: stubAi,
+            attachWithStack: (stack, srv) =>
+            {
+                pmSvc = new CombatPostMortemService(cmdrAlphaDir, stack.Watcher, stack.Hub, () => "en-GB");
+                buckySvc = new BuckyballTimerService(cmdrAlphaDir, stack.Watcher, stack.Hub, () => "en-GB");
+                stack.Ai.CombatPostMortem = pmSvc;
+                stack.Ai.BuckyballTimer = buckySvc;
+                srv.CombatPostMortem = pmSvc;
+                srv.BuckyballTimer = buckySvc;
+                srv.StreamerPrivacy = new StreamerPrivacyService(stack.Config);
+            });
+
+        try
+        {
+            Assert(pmSvc is not null && buckySvc is not null, "Block C services failed to attach.");
+
+            // Seed realistic ship, pre-death unsold credits, EngineerProgress, Cargo, Materials, and Locker
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CurrentSystem = "Deciat";
+                s.ShipName = "Viper Actual";
+                s.ShipType = "KraitMkII";
+                s.HullHealth = 0.85;
+                s.ShipRebuyCost = 2_500_000;
+                s.UnsoldCartographyCredits = 4_000_000;
+                s.UnsoldExobiologyCredits = 1_500_000;
+                s.CombatSession.PendingCredits = 500_000;
+                s.ShipModules =
+                [
+                    new ShipModuleItem { Slot = "PowerPlant", DisplayName = "Power Plant", HealthPercent = 78 },
+                    new ShipModuleItem { Slot = "FrameShiftDrive", DisplayName = "Frame Shift Drive", HealthPercent = 62 }
+                ];
+                s.Engineers =
+                [
+                    new EngineerProgressItem { Name = "Felicity Farseer", Progress = "Unlocked", Rank = 5, RankProgress = 100 },
+                    new EngineerProgressItem { Name = "Elvira Martuuk", Progress = "Invited" }
+                ];
+                s.CargoInventory =
+                [
+                    new CargoItem { Name = "soontillrelics", DisplayName = "Soontill Relics", Count = 3 }
+                ];
+                s.MaterialsInventory =
+                [
+                    new MaterialItem { Name = "guardian_moduleblueprint", DisplayName = "Guardian Module Blueprint", Category = "Encoded", Count = 1 },
+                    new MaterialItem { Name = "guardian_powercell", DisplayName = "Guardian Power Cell", Category = "Manufactured", Count = 21 },
+                    new MaterialItem { Name = "guardian_techcomponent", DisplayName = "Guardian Tech Component", Category = "Manufactured", Count = 21 },
+                    new MaterialItem { Name = "focuscrystals", DisplayName = "Focus Crystals", Category = "Manufactured", Count = 24 }
+                ];
+                s.ShipLockerInventory =
+                [
+                    new BackpackItem { Name = "geneticrepairmeds", DisplayName = "Genetic Repair Meds", Type = "Data", Count = 5 }
+                ];
+            });
+
+            // 1. CombatPostMortemService: UnderAttack -> ShieldState(false) -> HullDamage -> Died -> Resurrect
+            DateTimeOffset t0 = new(2026, 12, 14, 19, 0, 0, TimeSpan.Zero);
+            PublishTestJournalEvent(webScope.Stack.Hub, "UnderAttack", t0, """{"Target":"You"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "ShieldState", t0.AddSeconds(12.5), """{"ShieldsUp":false}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "HullDamage", t0.AddSeconds(20), """{"Health":0.42}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "Died", t0.AddSeconds(31), """{"KillerName":"CMDR Jameson","KillerShip":"FerDeLance"}""");
+
+            var diedSnap = pmSvc!.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+            Assert(diedSnap.HasReport && diedSnap.LatestReport is not null &&
+                   diedSnap.LatestReport.Outcome == "Ship Destroyed" &&
+                   diedSnap.LatestReport.PrimaryAttacker == "CMDR Jameson (FerDeLance)" &&
+                   Math.Abs((diedSnap.LatestReport.ShieldSurvivalSeconds ?? 0) - 12.5) < 0.05 &&
+                   diedSnap.LatestReport.EstimatedLossCredits == 8_500_000 &&
+                   diedSnap.LatestReport.FailedModulesOrder.Count == 2,
+                $"PostMortem report mismatch: {diedSnap.Summary}");
+
+            // Simulate Resurrect refining exact rebuy cost
+            PublishTestJournalEvent(webScope.Stack.Hub, "Resurrect", t0.AddSeconds(35), """{"Cost":3000000,"Option":"rebuy"}""");
+            var resSnap = pmSvc.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+            Assert(resSnap.LatestReport?.RebuyCostCredits == 3_000_000 &&
+                   resSnap.LatestReport?.EstimatedLossCredits == 9_000_000,
+                $"Resurrect cost update failed: {resSnap.LatestReport?.EstimatedLossCredits}");
+
+            // Persistence + Streamer Privacy redaction + CMDR switch isolation
+            using (var pmReloaded = new CombatPostMortemService(cmdrAlphaDir, webScope.Stack.Watcher, webScope.Stack.Hub))
+                Assert(pmReloaded.GetSnapshot().HasReport, "PostMortem failed to reload from disk.");
+
+            var pmRedacted = pmSvc.GetSnapshot(hideSensitiveLocation: true, language: "en-GB");
+            Assert(pmRedacted.LatestReport?.SystemName == StreamerPrivacyService.RedactedTag &&
+                   pmRedacted.LatestReport?.ShipName == StreamerPrivacyService.RedactedTag,
+                "PostMortem must redact location and ship name under Streamer Privacy.");
+
+            pmSvc.SwitchCommanderDirectory(cmdrBetaDir, isInitialAdoption: false);
+            Assert(!pmSvc.GetSnapshot().HasReport, "PostMortem must isolate per commander directory.");
+            pmSvc.SwitchCommanderDirectory(cmdrAlphaDir, isInitialAdoption: false);
+            Assert(pmSvc.GetSnapshot().HasReport, "PostMortem must restore Alpha commander history.");
+
+            // 2. BuckyballTimerService: Undocked -> FSDJump splits -> DockingGranted -> Docked PB + CWE-1236 CSV
+            PublishTestJournalEvent(webScope.Stack.Hub, "Undocked", t0, """{"StationName":"Garay Terminal"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "FSDJump", t0.AddSeconds(24.0), """{"StarSystem":"Sol","StarClass":"G"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "FSDJump", t0.AddSeconds(49.5), """{"StarSystem":"Barnard's Star","StarClass":"M"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "DockingGranted", t0.AddSeconds(55.0), """{"StationName":"=CMD('calc')","StationType":"Coriolis"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "Docked", t0.AddSeconds(73.2), """{"StationName":"=CMD('calc')","StationType":"Coriolis","StarSystem":"+EvilSystem"}""");
+
+            var bSnap1 = buckySvc!.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+            Assert(!bSnap1.IsRunActive && bSnap1.CurrentSplits.Count == 2 &&
+                   bSnap1.LastDockingWasNewPb && Math.Abs((bSnap1.LastDockingSeconds ?? 0) - 18.2) < 0.05 &&
+                   bSnap1.PersonalBests.Count == 1 &&
+                   Math.Abs(bSnap1.PersonalBests[0].BestDockingSeconds - 18.2) < 0.05,
+                $"Buckyball Run 1 mismatch: {bSnap1.Summary}");
+
+            string csv = buckySvc.ExportSplitsCsv(hideSensitiveLocation: false);
+            Assert(csv.Contains("'=CMD", StringComparison.Ordinal) &&
+                   csv.Contains("'+EvilSystem", StringComparison.Ordinal) &&
+                   !csv.Contains(",=CMD", StringComparison.Ordinal) &&
+                   !csv.Contains(",+EvilSystem", StringComparison.Ordinal),
+                "Buckyball CSV must neutralize formula-leading characters (CWE-1236).");
+
+            // Slower second dock must preserve 18.2s PB; faster third dock must beat it (14.5s)
+            PublishTestJournalEvent(webScope.Stack.Hub, "DockingGranted", t0.AddMinutes(5), """{"StationName":"Abraham Lincoln","StationType":"Coriolis"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "Docked", t0.AddMinutes(5).AddSeconds(25.0), """{"StationName":"Abraham Lincoln","StationType":"Coriolis","StarSystem":"Sol"}""");
+            Assert(Math.Abs(buckySvc.GetSnapshot().PersonalBests[0].BestDockingSeconds - 18.2) < 0.05 && !buckySvc.GetSnapshot().LastDockingWasNewPb,
+                "Slower dock must not overwrite existing PB.");
+
+            PublishTestJournalEvent(webScope.Stack.Hub, "DockingGranted", t0.AddMinutes(7), """{"StationName":"Abraham Lincoln","StationType":"Coriolis"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "Docked", t0.AddMinutes(7).AddSeconds(14.5), """{"StationName":"Abraham Lincoln","StationType":"Coriolis","StarSystem":"Sol"}""");
+            Assert(Math.Abs(buckySvc.GetSnapshot().PersonalBests[0].BestDockingSeconds - 14.5) < 0.05 && buckySvc.GetSnapshot().LastDockingWasNewPb,
+                "Faster dock must update PB.");
+
+            string csvGet = await webScope.Http.GetStringAsync($"{webScope.BaseUrl}/api/buckyball/export-csv");
+            Assert(csvGet.Contains("Abraham Lincoln", StringComparison.Ordinal) && csvGet.Contains("14.5", StringComparison.Ordinal),
+                $"GET /api/buckyball/export-csv unexpected body: {csvGet}");
+
+            // REST start/reset & post-mortem clear
+            using (var postStart = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/buckyball/control"))
+            {
+                postStart.Headers.Add("Origin", webScope.BaseUrl);
+                postStart.Content = new StringContent("""{"action":"start"}""", Encoding.UTF8, "application/json");
+                using var res = await webScope.Http.SendAsync(postStart);
+                Assert(res.StatusCode == HttpStatusCode.OK && buckySvc.GetSnapshot().IsRunActive, "POST /api/buckyball/control start failed.");
+            }
+
+            // 3. UnlockRoadmapService evaluation across Engineers + Tech Broker + Locker
+            var road = UnlockRoadmapService.Evaluate(webScope.Stack.Watcher.State, "en-GB");
+            var martuukRow = road.Rows.First(static r => r.Id == "eng-martuuk");
+            var fsdBoosterRow = road.Rows.First(static r => r.Id == "tb-fsd-booster");
+            var navarroRow = road.Rows.First(static r => r.Id == "eng-navarro");
+            Assert(road.TotalTracked == 23 &&
+                   road.UnlockedCount >= 1 &&
+                   martuukRow.ReadyNow &&
+                   navarroRow.ReadyNow &&
+                   fsdBoosterRow.MissingDisplay.Contains("HN Shock Mount", StringComparison.Ordinal),
+                $"UnlockRoadmapService mismatch: unlocked={road.UnlockedCount}, ready={road.ReadyToUnlockCount}, fsd={fsdBoosterRow.MissingDisplay}");
+
+            // 4. Zero-LLM COVAS queries
+            var (okPm, repPm) = await webScope.Stack.Ai.AskAsync("post mortem", speakOverride: false);
+            var (okBuck, repBuck) = await webScope.Stack.Ai.AskAsync("buckyball", speakOverride: false);
+            var (okRoad, repRoad) = await webScope.Stack.Ai.AskAsync("unlock roadmap", speakOverride: false);
+            Assert(okPm && repPm.Contains("CMDR Jameson", StringComparison.Ordinal) &&
+                   okBuck && repBuck.Contains("RUNNING", StringComparison.Ordinal) &&
+                   okRoad && repRoad.Contains("Elvira Martuuk", StringComparison.Ordinal) &&
+                   stubAi.TextCalls.Count == 0,
+                $"Zero-LLM Block C queries failed (llmCalls={stubAi.TextCalls.Count}): pm='{repPm}', buck='{repBuck}', road='{repRoad}'");
+
+            using (var postClearPm = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/combat/post-mortem/clear"))
+            {
+                postClearPm.Headers.Add("Origin", webScope.BaseUrl);
+                postClearPm.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+                using var res = await webScope.Http.SendAsync(postClearPm);
+                Assert(res.StatusCode == HttpStatusCode.OK && !pmSvc.GetSnapshot().HasReport, "POST /api/combat/post-mortem/clear failed.");
+            }
+        }
+        finally
+        {
+            pmSvc?.Dispose();
+            buckySvc?.Dispose();
+        }
+    }
+
+    private static void PublishTestJournalEvent(GameEventHub hub, string eventType, DateTimeOffset ts, string rawJson)
+    {
+        using var doc = JsonDocument.Parse(rawJson);
+        hub.Publish(new GameJournalEvent(eventType, ts, doc.RootElement.Clone(), IsHistorical: false));
+    }
+
+    private static async Task TestV090BlockDAtRiskAfkGuardianAndPaintGuardAsync()
+    {
+        using var tempScope = new TempTestDir("v090_bd");
+        string tempDir = tempScope.Path;
+        var cfg = CreateIsolatedConfig(tempDir);
+        cfg.Current.EnableAiCopilot = true;
+        cfg.Current.AiActiveProvider = "gemini";
+        cfg.Current.AiGeminiApiKey = "stub-key";
+        cfg.Current.AiSpeakReplies = false;
+
+        var stubAi = new StubAiProviderClient();
+        RebuyAuditService? rebuySvc = null;
+        AfkGuardianService? afkSvc = null;
+        ShipIntegrityService? integritySvc = null;
+        string? capturedAfkPulse = null;
+        string? capturedPaintWarning = null;
+
+        await using var webScope = await TestWebServerScope.StartAsync(
+            cfg,
+            accessMode: "local",
+            providerClient: stubAi,
+            attachWithStack: (stack, srv) =>
+            {
+                rebuySvc = new RebuyAuditService(stack.Config, stack.Watcher, stack.Hub);
+                afkSvc = new AfkGuardianService(stack.Watcher, stack.Hub, () => "en-GB");
+                integritySvc = new ShipIntegrityService(stack.Watcher, stack.Hub, Path.Combine(tempDir, "ship-integrity.json"));
+                afkSvc.AlarmPulseRaised += msg => capturedAfkPulse = msg;
+                integritySvc.PaintRepairedWarningRaised += msg => capturedPaintWarning = msg;
+                stack.Ai.RebuyAudit = rebuySvc;
+                stack.Ai.AfkGuardian = afkSvc;
+                stack.Ai.ShipIntegrity = integritySvc;
+                srv.AfkGuardian = afkSvc;
+                srv.ShipIntegrity = integritySvc;
+            });
+
+        try
+        {
+            Assert(rebuySvc is not null && afkSvc is not null && integritySvc is not null, "Block D services failed to initialize.");
+
+            // 1. RebuyAudit At-Risk Capital + High-G warning
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s =>
+            {
+                s.ShipId = 42;
+                s.ShipName = "Deep Explorer";
+                s.ShipType = "KraitPhantom";
+                s.Credits = 50_000_000;
+                s.ShipRebuyCost = 2_000_000;
+                s.CargoValueAtRiskCredits = 1_000_000;
+                s.UnsoldCartographyCredits = 25_000_000;
+                s.UnsoldExobiologyCredits = 40_000_000;
+                s.CombatSession.PendingCredits = 500_000;
+                s.ApproachBodyGravityG = 2.4;
+                s.RawFlags = (uint)(EliteStatusFlags.InMainShip | EliteStatusFlags.ShieldsUp);
+                s.HasStatusTelemetry = true;
+                s.HasFuelTelemetry = true;
+                s.HasFuelCapacity = true;
+                s.FuelMax = 32.0;
+                s.FuelMain = 28.0;
+                s.ShipModules =
+                [
+                    new ShipModuleItem { Slot = "MediumHardpoint1", DisplayName = "Multi-Cannon Turret", AmmoInClip = 5, AmmoInHopper = 20 }
+                ];
+            });
+
+            var rb = rebuySvc!.Reevaluate(allowAlert: false);
+            Assert(rb.TotalAtRiskCredits == 68_500_000 &&
+                   rb.HighGravityRiskWarning &&
+                   rb.AtRiskSummary.Contains("68,500,000 CR", StringComparison.Ordinal) &&
+                   rb.AtRiskSummary.Contains("2.4G", StringComparison.Ordinal),
+                $"Rebuy At-Risk summary mismatch: {rb.AtRiskSummary}");
+
+            // 2. AfkGuardian Mode: arm, trigger on ammo exhaustion & ShieldState(false), acknowledge, and REST control
+            var armed = afkSvc!.SetEnabled(true);
+            Assert(armed.Enabled && !armed.AlarmActive, "AFK Guardian should arm cleanly when vitals are nominal.");
+
+            // Turret ammo drops from 25 -> 0
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s =>
+            {
+                s.ShipModules =
+                [
+                    new ShipModuleItem { Slot = "MediumHardpoint1", DisplayName = "Multi-Cannon Turret", AmmoInClip = 0, AmmoInHopper = 0 }
+                ];
+            });
+            var ammoAlarm = afkSvc.GetSnapshot("en-GB");
+            Assert(ammoAlarm.AlarmActive &&
+                   ammoAlarm.TriggeredReasons.Any(r => r.Contains("ammo", StringComparison.OrdinalIgnoreCase)) &&
+                   !string.IsNullOrWhiteSpace(capturedAfkPulse),
+                $"AFK Guardian must trigger on turret ammo depletion (active={ammoAlarm.AlarmActive}, reason={ammoAlarm.ActiveReason}).");
+
+            using (var postAck = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/afk-guardian/control"))
+            {
+                postAck.Headers.Add("Origin", webScope.BaseUrl);
+                postAck.Content = new StringContent("""{"acknowledge":true}""", Encoding.UTF8, "application/json");
+                using var res = await webScope.Http.SendAsync(postAck);
+                Assert(res.StatusCode == HttpStatusCode.OK && !afkSvc.GetSnapshot().AlarmActive, "POST /api/afk-guardian/control acknowledge failed.");
+            }
+
+            PublishTestJournalEvent(webScope.Stack.Hub, "FighterDestroyed", DateTimeOffset.UtcNow, """{"ID":1}""");
+            Assert(afkSvc.GetSnapshot().AlarmActive, "AFK Guardian must trigger on FighterDestroyed.");
+
+            // 3. 0% Paintjob Trophy Guard: toggle via REST, docked warning + accidental Paint repair detection
+            using (var postPaint = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/ship/integrity/paint-guard"))
+            {
+                postPaint.Headers.Add("Origin", webScope.BaseUrl);
+                postPaint.Content = new StringContent("""{"enabled":true}""", Encoding.UTF8, "application/json");
+                using var res = await webScope.Http.SendAsync(postPaint);
+                Assert(res.StatusCode == HttpStatusCode.OK && integritySvc!.Current.ProtectZeroPaintjob, "POST /api/ship/integrity/paint-guard failed.");
+            }
+
+            webScope.Stack.Watcher.ApplyCapiEnrichment(s => s.RawFlags |= (uint)EliteStatusFlags.Docked);
+            Assert(integritySvc!.Current.PaintGuardDockedWarningActive &&
+                   integritySvc.Current.PaintGuardMessage.Contains("Repair Paint", StringComparison.Ordinal),
+                $"Expected docked paint guard warning, got: '{integritySvc.Current.PaintGuardMessage}'");
+
+            PublishTestJournalEvent(webScope.Stack.Hub, "Repair", DateTimeOffset.UtcNow, """{"Item":"Paint","Cost":500}""");
+            Assert(!string.IsNullOrWhiteSpace(capturedPaintWarning), "Paint repair event must raise PaintRepairedWarningRaised when guard is active.");
+
+            // 4. Zero-LLM COVAS queries
+            var (okRisk, repRisk) = await webScope.Stack.Ai.AskAsync("at risk", speakOverride: false);
+            var (okAfk, repAfk) = await webScope.Stack.Ai.AskAsync("afk guardian", speakOverride: false);
+            var (okPaint, repPaint) = await webScope.Stack.Ai.AskAsync("paintjob", speakOverride: false);
+            Assert(okRisk && repRisk.Contains("68,500,000 CR", StringComparison.Ordinal) &&
+                   okAfk && repAfk.Contains("ALARM", StringComparison.OrdinalIgnoreCase) &&
+                   okPaint && repPaint.Contains("Paint Trophy Guard", StringComparison.Ordinal) &&
+                   stubAi.TextCalls.Count == 0,
+                $"Zero-LLM Block D queries failed (llmCalls={stubAi.TextCalls.Count}): risk='{repRisk}', afk='{repAfk}', paint='{repPaint}'");
+        }
+        finally
+        {
+            rebuySvc?.Dispose();
+            afkSvc?.Dispose();
+            integritySvc?.Dispose();
+        }
+    }
+}

@@ -1,0 +1,596 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/FleetAndEngineering/ShipIntegrityService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Tracks per-ship structural integrity wear accumulated during
+//              supercruise travel (up to -30% hull resistance), persisted per
+//              commander FID and cleared only by Repair (Wear) / Died / Reset.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Tracks ship structural integrity wear during supercruise and reminds pilots on docking when
+/// integrity drops enough to require Advanced Maintenance repair (unaffected by Repair All).
+/// </summary>
+public sealed class ShipIntegrityService : ICommanderScopedService, IDisposable
+{
+    public const double MaintenanceThresholdPercent = 75.0;
+    private const double WearPercentPerSupercruiseMinute = 0.40;
+    private const double EstimatedLsPerSupercruiseSecond = 450.0;
+    private const double WearPercentPerHyperspaceJump = 0.50;
+    private const double ArrivalSupercruiseBaselineLs = 500.0;
+    private const long MaxFileBytes = 1024L * 1024;
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
+    private readonly EliteFileWatcherService _fileWatcher;
+    private readonly GameEventHub _gameEvents;
+    private readonly Lock _syncLock = new();
+    private readonly Lock _ioLock = new();
+    private readonly Dictionary<string, ShipIntegrityRecord> _records = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Timer _saveTimer;
+
+    private string _storagePath;
+    private ShipIntegritySnapshot _current = ShipIntegritySnapshot.Empty;
+    private string _lastShipKey = "";
+    private bool _lastSupercruiseActive;
+    private DateTimeOffset _lastTickUtc = DateTimeOffset.MinValue;
+    private bool _dirty;
+    private int _disposed;
+
+    public ShipIntegritySnapshot Current => Volatile.Read(ref _current);
+
+    public event Action<ShipIntegritySnapshot>? SnapshotUpdated;
+
+    /// <summary>Raised outside locks when paintjob repair occurs while 0% Paintjob Trophy Guard is active.</summary>
+    public event Action<string>? PaintRepairedWarningRaised;
+
+    public ShipIntegrityService(
+        EliteFileWatcherService fileWatcher,
+        GameEventHub gameEvents,
+        string? storageFilePath = null)
+    {
+        _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
+        _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
+        _storagePath = string.IsNullOrWhiteSpace(storageFilePath)
+            ? HttpClientHeaderDefaults.GetRoamingDataPath("ship-integrity.json")
+            : storageFilePath;
+        _saveTimer = new Timer(_ => FlushPendingSave(), null, Timeout.Infinite, Timeout.Infinite);
+
+        LoadFromDisk();
+        _fileWatcher.StateUpdated += OnShipStateUpdated;
+        _gameEvents.JournalEventReceived += OnJournalEventReceived;
+        RebuildCurrentSnapshot(_fileWatcher.State);
+    }
+
+    public void SwitchCommanderDirectory(string? commanderDirectory, bool isInitialAdoption = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(commanderDirectory))
+            return;
+
+        string targetPath = Path.Combine(Path.GetFullPath(commanderDirectory.Trim()), "ship-integrity.json");
+        string currentPath;
+        lock (_syncLock)
+            currentPath = _storagePath;
+
+        if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        FlushPendingSave();
+
+        string? jsonToAdopt = null;
+        lock (_ioLock)
+        {
+            Dictionary<string, ShipIntegrityRecord>? loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
+            lock (_syncLock)
+            {
+                _storagePath = targetPath;
+                _lastSupercruiseActive = false;
+                _lastTickUtc = DateTimeOffset.MinValue;
+                _dirty = false;
+
+                if (loaded is not null)
+                {
+                    _records.Clear();
+                    foreach (var kv in loaded)
+                        _records[kv.Key] = kv.Value;
+                }
+                else if (isInitialAdoption && _records.Count > 0)
+                {
+                    jsonToAdopt = JsonSerializer.Serialize(_records.Values.ToList(), JsonOptions);
+                }
+                else if (!isInitialAdoption)
+                {
+                    _records.Clear();
+                }
+            }
+
+            if (jsonToAdopt is not null)
+            {
+                try { JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt); }
+                catch (Exception ex) { AppDiagnosticsLogger.Warn("ShipIntegrity", $"Failed adopting integrity state: {ex.Message}"); }
+            }
+        }
+
+        var snap = RebuildCurrentSnapshot(_fileWatcher.State);
+        SnapshotUpdated?.Invoke(snap);
+    }
+
+    /// <summary>
+    /// Manually marks the active ship's structural integrity as repaired to 100% (Advanced Maintenance).
+    /// </summary>
+    public ShipIntegritySnapshot MarkRepaired()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return Current;
+
+        var state = _fileWatcher.State;
+        ResetActiveShipRecord(state, DateTimeOffset.UtcNow);
+        var snap = RebuildCurrentSnapshot(state);
+        SnapshotUpdated?.Invoke(snap);
+        return snap;
+    }
+
+    /// <summary>Toggles per-ship 0% paintjob trophy protection reminding pilots not to repair paint when docked.</summary>
+    public ShipIntegritySnapshot SetProtectZeroPaintjob(bool protect)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return Current;
+
+        var state = _fileWatcher.State;
+        string shipKey = ResolveShipKey(state);
+        if (!string.IsNullOrEmpty(shipKey))
+        {
+            lock (_syncLock)
+            {
+                if (!_records.TryGetValue(shipKey, out var existing))
+                {
+                    existing = new ShipIntegrityRecord(
+                        shipKey,
+                        ResolveShipLabel(state),
+                        0,
+                        0,
+                        100.0,
+                        DateTimeOffset.UtcNow,
+                        null);
+                }
+
+                _records[shipKey] = existing with
+                {
+                    ShipLabel = ResolveShipLabel(state),
+                    ProtectZeroPaintjob = protect,
+                    LastUpdatedUtc = DateTimeOffset.UtcNow
+                };
+                _dirty = true;
+                ScheduleSaveLocked();
+            }
+        }
+
+        var snap = RebuildCurrentSnapshot(state);
+        SnapshotUpdated?.Invoke(snap);
+        return snap;
+    }
+
+    /// <summary>
+    /// Applies deterministic supercruise duration wear (used by automated tests without wall-clock sleeps).
+    /// </summary>
+    internal ShipIntegritySnapshot ApplySupercruiseWear(double minutes, double extraSupercruiseLs = 0)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !double.IsFinite(minutes) || minutes <= 0)
+            return Current;
+
+        var state = _fileWatcher.State;
+        string shipKey = ResolveShipKey(state);
+        if (string.IsNullOrEmpty(shipKey))
+            return Current;
+
+        double seconds = minutes * 60.0;
+        double ls = double.IsFinite(extraSupercruiseLs) && extraSupercruiseLs > 0
+            ? extraSupercruiseLs
+            : seconds * EstimatedLsPerSupercruiseSecond;
+
+        ApplyWearDelta(state, shipKey, seconds, ls, minutes * WearPercentPerSupercruiseMinute, DateTimeOffset.UtcNow);
+        var snap = RebuildCurrentSnapshot(state);
+        SnapshotUpdated?.Invoke(snap);
+        return snap;
+    }
+
+    private void OnShipStateUpdated(ShipState state)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || state is null)
+            return;
+
+        if (_fileWatcher.IsReplayMode)
+        {
+            var idleSnap = RebuildCurrentSnapshot(state);
+            SnapshotUpdated?.Invoke(idleSnap);
+            return;
+        }
+
+        string shipKey = ResolveShipKey(state);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        bool inSc = state.InMainShip && state.HasStatusTelemetry && state.Supercruise && !state.Docked && !state.OnFoot;
+
+        double addSeconds = 0;
+        double addLs = 0;
+        double addWearPct = 0;
+
+        lock (_syncLock)
+        {
+            if (inSc && _lastSupercruiseActive &&
+                !string.IsNullOrEmpty(shipKey) &&
+                string.Equals(shipKey, _lastShipKey, StringComparison.OrdinalIgnoreCase) &&
+                _lastTickUtc > DateTimeOffset.MinValue)
+            {
+                double dt = (now - _lastTickUtc).TotalSeconds;
+                if (dt >= 0.5 && dt <= 60.0)
+                {
+                    addSeconds = dt;
+                    addLs = dt * EstimatedLsPerSupercruiseSecond;
+                    addWearPct = (dt / 60.0) * WearPercentPerSupercruiseMinute;
+                }
+            }
+
+            _lastShipKey = shipKey;
+            _lastSupercruiseActive = inSc;
+            _lastTickUtc = now;
+        }
+
+        if (addWearPct > 0 && !string.IsNullOrEmpty(shipKey))
+            ApplyWearDelta(state, shipKey, addSeconds, addLs, addWearPct, now);
+
+        var snap = RebuildCurrentSnapshot(state);
+        SnapshotUpdated?.Invoke(snap);
+    }
+
+    private void OnJournalEventReceived(GameJournalEvent ev)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay || _fileWatcher.IsReplayMode)
+            return;
+
+        var state = _fileWatcher.State;
+        string shipKey = ResolveShipKey(state);
+
+        if (string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrEmpty(shipKey))
+            {
+                ApplyWearDelta(state, shipKey, 1.0, ArrivalSupercruiseBaselineLs, WearPercentPerHyperspaceJump, ev.Timestamp.ToUniversalTime());
+                var snap = RebuildCurrentSnapshot(state);
+                SnapshotUpdated?.Invoke(snap);
+            }
+            return;
+        }
+
+        if (string.Equals(ev.EventType, "Died", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ev.EventType, "Resurrect", StringComparison.OrdinalIgnoreCase))
+        {
+            ResetActiveShipRecord(state, ev.Timestamp.ToUniversalTime());
+            var snap = RebuildCurrentSnapshot(state);
+            SnapshotUpdated?.Invoke(snap);
+            return;
+        }
+
+        if (string.Equals(ev.EventType, "Repair", StringComparison.OrdinalIgnoreCase))
+        {
+            if (IsWearRepairEvent(ev.Data))
+            {
+                ResetActiveShipRecord(state, ev.Timestamp.ToUniversalTime());
+                var snap = RebuildCurrentSnapshot(state);
+                SnapshotUpdated?.Invoke(snap);
+            }
+            if (IsPaintRepairEvent(ev.Data))
+            {
+                bool wasProtected = false;
+                if (!string.IsNullOrEmpty(shipKey))
+                {
+                    lock (_syncLock)
+                    {
+                        if (_records.TryGetValue(shipKey, out var existing))
+                        {
+                            wasProtected = existing.ProtectZeroPaintjob;
+                            _records[shipKey] = existing with
+                            {
+                                LastPaintRepairedUtc = ev.Timestamp.ToUniversalTime(),
+                                LastUpdatedUtc = DateTimeOffset.UtcNow
+                            };
+                            _dirty = true;
+                            ScheduleSaveLocked();
+                        }
+                    }
+                }
+                var snap = RebuildCurrentSnapshot(state);
+                SnapshotUpdated?.Invoke(snap);
+                if (wasProtected)
+                    PaintRepairedWarningRaised?.Invoke($"Paintjob repaired on {ResolveShipLabel(state)} while 0% Paint Trophy Guard was active!");
+            }
+        }
+    }
+
+    private static bool IsPaintRepairEvent(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (JsonElementExtensions.GetStr(data, "Item") is string item &&
+            item.Contains("paint", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (data.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in items.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.String &&
+                    entry.GetString() is string s &&
+                    s.Contains("paint", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsWearRepairEvent(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (JsonElementExtensions.GetStr(data, "Item") is string item &&
+            item.Contains("wear", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (data.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in items.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.String &&
+                    entry.GetString() is string s &&
+                    s.Contains("wear", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void ApplyWearDelta(
+        ShipState state,
+        string shipKey,
+        double addSeconds,
+        double addLs,
+        double subtractIntegrityPercent,
+        DateTimeOffset nowUtc)
+    {
+        lock (_syncLock)
+        {
+            if (!_records.TryGetValue(shipKey, out var existing))
+            {
+                existing = new ShipIntegrityRecord(
+                    shipKey,
+                    ResolveShipLabel(state),
+                    0,
+                    0,
+                    100.0,
+                    nowUtc,
+                    null);
+            }
+
+            double nextIntegrity = Math.Clamp(existing.EstimatedIntegrityPercent - Math.Max(0, subtractIntegrityPercent), 0.0, 100.0);
+            _records[shipKey] = existing with
+            {
+                ShipLabel = ResolveShipLabel(state),
+                AccumulatedSupercruiseSeconds = existing.AccumulatedSupercruiseSeconds + Math.Max(0, addSeconds),
+                EstimatedSupercruiseLs = existing.EstimatedSupercruiseLs + Math.Max(0, addLs),
+                EstimatedIntegrityPercent = Math.Round(nextIntegrity, 2),
+                LastUpdatedUtc = nowUtc
+            };
+            _dirty = true;
+            ScheduleSaveLocked();
+        }
+    }
+
+    private void ResetActiveShipRecord(ShipState state, DateTimeOffset nowUtc)
+    {
+        string shipKey = ResolveShipKey(state);
+        if (string.IsNullOrEmpty(shipKey))
+            return;
+
+        lock (_syncLock)
+        {
+            bool keepPaintGuard = _records.TryGetValue(shipKey, out var prev) && prev.ProtectZeroPaintjob;
+            DateTimeOffset? keepLastPaint = prev?.LastPaintRepairedUtc;
+            _records[shipKey] = new ShipIntegrityRecord(
+                shipKey,
+                ResolveShipLabel(state),
+                0,
+                0,
+                100.0,
+                nowUtc,
+                nowUtc,
+                keepPaintGuard,
+                keepLastPaint);
+            _dirty = true;
+            ScheduleSaveLocked();
+        }
+    }
+
+    private ShipIntegritySnapshot RebuildCurrentSnapshot(ShipState state)
+    {
+        string shipKey = ResolveShipKey(state);
+        string shipLabel = ResolveShipLabel(state);
+        ShipIntegrityRecord? record = null;
+
+        if (!string.IsNullOrEmpty(shipKey))
+        {
+            lock (_syncLock)
+                _records.TryGetValue(shipKey, out record);
+        }
+
+        double integrity = Math.Clamp(record?.EstimatedIntegrityPercent ?? 100.0, 0.0, 100.0);
+        double hullRes = Math.Round(70.0 + (0.30 * integrity), 1);
+        double ls = record?.EstimatedSupercruiseLs ?? 0.0;
+        double mins = (record?.AccumulatedSupercruiseSeconds ?? 0.0) / 60.0;
+        bool needsMaint = integrity <= MaintenanceThresholdPercent;
+        bool dockedReminder = state.Docked && needsMaint;
+        string repairedDisp = record?.LastRepairedUtc is { } rep
+            ? rep.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)
+            : "â€”";
+
+        string status = dockedReminder
+            ? string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% Â· Hull {hullRes:0.0}% Â· Visit Advanced Maintenance (Repair Ship Integrity)")
+            : needsMaint
+                ? string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% Â· Hull {hullRes:0.0}% Â· Supercruise wear (~{ls:N0} Ls)")
+                : string.Create(CultureInfo.InvariantCulture, $"{integrity:0.0}% Â· Hull resistance {hullRes:0.0}% (Nominal)");
+
+        bool protectPaint = record?.ProtectZeroPaintjob == true;
+        bool paintDockedWarning = protectPaint && state.Docked;
+        string paintMsg = paintDockedWarning
+            ? "âš  0% Paint Trophy Guard active â€” do NOT click Repair Paint in Advanced Maintenance!"
+            : (protectPaint ? "ðŸ›¡ 0% Paint Trophy Guard active" : "");
+
+        var snap = new ShipIntegritySnapshot(
+            shipKey,
+            shipLabel,
+            Math.Round(integrity, 1),
+            hullRes,
+            Math.Round(ls, 0),
+            Math.Round(mins, 1),
+            needsMaint,
+            dockedReminder,
+            status,
+            repairedDisp,
+            protectPaint,
+            paintDockedWarning,
+            paintMsg);
+
+        Volatile.Write(ref _current, snap);
+        return snap;
+    }
+
+    private static string ResolveShipKey(ShipState state)
+    {
+        if (state.ShipId is long id && id > 0)
+            return $"id:{id.ToString(CultureInfo.InvariantCulture)}";
+        if (!string.IsNullOrWhiteSpace(state.ShipTypeInternal) && state.ShipTypeInternal != "---")
+            return $"type:{state.ShipTypeInternal.Trim().ToLowerInvariant()}";
+        if (!string.IsNullOrWhiteSpace(state.ShipType) && state.ShipType != "---")
+            return $"type:{state.ShipType.Trim().ToLowerInvariant()}";
+        return "";
+    }
+
+    private static string ResolveShipLabel(ShipState state)
+    {
+        if (!string.IsNullOrWhiteSpace(state.ShipName) && state.ShipName != "---")
+            return $"{state.ShipName} ({state.ShipType})";
+        return string.IsNullOrWhiteSpace(state.ShipType) ? "---" : state.ShipType;
+    }
+
+    private void ScheduleSaveLocked()
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+            _saveTimer.Change(750, Timeout.Infinite);
+    }
+
+    private void FlushPendingSave()
+    {
+        string path;
+        string? json = null;
+        lock (_syncLock)
+        {
+            if (!_dirty)
+                return;
+            path = _storagePath;
+            json = JsonSerializer.Serialize(_records.Values.ToList(), JsonOptions);
+            _dirty = false;
+        }
+
+        if (json is null)
+            return;
+
+        lock (_ioLock)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                JournalEventHelpers.AtomicWriteUtf8File(path, json);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("ShipIntegrity", $"Failed saving integrity state: {ex.Message}");
+            }
+        }
+    }
+
+    private void LoadFromDisk()
+    {
+        var loaded = ReadFromDisk(_storagePath);
+        if (loaded is null)
+            return;
+
+        lock (_syncLock)
+        {
+            _records.Clear();
+            foreach (var kv in loaded)
+                _records[kv.Key] = kv.Value;
+        }
+    }
+
+    private static Dictionary<string, ShipIntegrityRecord>? ReadFromDisk(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length > MaxFileBytes)
+                return null;
+            string json = File.ReadAllText(path);
+            var list = JsonSerializer.Deserialize<List<ShipIntegrityRecord>>(json);
+            if (list is null)
+                return null;
+            var map = new Dictionary<string, ShipIntegrityRecord>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in list)
+            {
+                if (!string.IsNullOrWhiteSpace(item.ShipKey))
+                    map[item.ShipKey] = item;
+            }
+            return map;
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ShipIntegrity", $"Failed loading '{Path.GetFileName(path)}': {ex.Message}");
+            return null;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _fileWatcher.StateUpdated -= OnShipStateUpdated;
+        _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        FlushPendingSave();
+        _saveTimer.Dispose();
+    }
+}

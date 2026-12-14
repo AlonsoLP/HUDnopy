@@ -230,6 +230,13 @@ fetch('/api/state', { cache: 'no-store' })
 
 }
 
+export function registerPwaServiceWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  const isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  if (!window.isSecureContext && !isLocal) return;
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => { });
+}
+
 export function unregisterLegacyServiceWorkers() {
 
 if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {

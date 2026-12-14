@@ -499,6 +499,38 @@ export async function toggleWebWakeLock() {
   }
 }
 
+let _deferredPwaPrompt = null;
+
+function isIosStandaloneEligible() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return isIos && !navigator.standalone && !window.matchMedia?.('(display-mode: standalone)')?.matches;
+}
+
+function refreshPwaInstallButton() {
+  const btn = document.getElementById('btnWebInstallPwa');
+  if (!btn) return;
+  const standalone = !!window.matchMedia?.('(display-mode: standalone)')?.matches || !!navigator.standalone;
+  btn.hidden = standalone || (!_deferredPwaPrompt && !isIosStandaloneEligible());
+}
+
+export async function promptWebPwaInstall() {
+  triggerWebHaptic('tap');
+  if (_deferredPwaPrompt) {
+    try {
+      await _deferredPwaPrompt.prompt();
+      await _deferredPwaPrompt.userChoice;
+    } catch { }
+    _deferredPwaPrompt = null;
+    refreshPwaInstallButton();
+    return;
+  }
+  const msg = (state.flightTranslations && state.flightTranslations.webInstallIosHint)
+    || 'On Safari / iPadOS: tap Share and "Add to Home Screen".';
+  showToast(msg);
+}
+
 export function initWebPwaTools() {
   state.webLocalSfxEnabled = safeStorageGet('hudnopy_web_local_sfx') === '1';
   state.webLocalRadioMirror = safeStorageGet('hudnopy_web_local_radio') === '1';
@@ -510,6 +542,16 @@ export function initWebPwaTools() {
     hapWrap.hidden = false;
     if (hapChk) hapChk.checked = state.webHapticsEnabled;
   }
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    _deferredPwaPrompt = e;
+    refreshPwaInstallButton();
+  });
+  window.addEventListener('appinstalled', () => {
+    _deferredPwaPrompt = null;
+    refreshPwaInstallButton();
+  });
+  refreshPwaInstallButton();
   refreshWebFullscreenButton();
   refreshWebWakeLockButton();
   document.addEventListener('fullscreenchange', refreshWebFullscreenButton);

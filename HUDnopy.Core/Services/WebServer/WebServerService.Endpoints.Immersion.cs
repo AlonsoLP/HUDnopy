@@ -10,8 +10,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using HUDnopy.Models;
@@ -752,5 +754,316 @@ public partial class WebServerService
                 }, camelCase: true);
             });
 
+            app.MapGet("/api/privacy/streamer-mode", async (HttpContext context) =>
+            {
+                var p = StreamerPrivacy;
+                if (p is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                var s = p.GetSettings();
+                await WriteJsonAsync(context, new
+                {
+                    ok = true,
+                    enabled = s.Enabled,
+                    scope = s.Scope,
+                    hideLocation = s.HideLocation,
+                    hideCarrier = s.HideCarrier,
+                    hideTargetsAndCmdr = s.HideTargetsAndCmdr,
+                    hideCredits = s.HideCredits,
+                    redactAlertsAndTts = s.RedactAlertsAndTts
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/privacy/streamer-mode", async (HttpContext context) =>
+            {
+                var p = StreamerPrivacy;
+                if (p is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                var (parsedOk, doc) = await TryReadOptionalJsonBodyAsync(context);
+                if (!parsedOk)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                    return;
+                }
+
+                using (doc)
+                {
+                    if (doc is null ||
+                        (doc.RootElement.TryGetProperty("toggle", out var tEl) && tEl.ValueKind == JsonValueKind.True))
+                    {
+                        p.Toggle();
+                    }
+                    else
+                    {
+                        var root = doc.RootElement;
+                        p.SetPrivacy(
+                            enabled: GetOptionalBool(root, "enabled"),
+                            scope: JsonElementExtensions.GetStr(root, "scope"),
+                            hideLocation: GetOptionalBool(root, "hideLocation"),
+                            hideCarrier: GetOptionalBool(root, "hideCarrier"),
+                            hideTargetsAndCmdr: GetOptionalBool(root, "hideTargetsAndCmdr"),
+                            hideCredits: GetOptionalBool(root, "hideCredits"),
+                            redactAlertsAndTts: GetOptionalBool(root, "redactAlertsAndTts"));
+                    }
+                }
+
+                var s = p.GetSettings();
+                await WriteJsonAsync(context, new
+                {
+                    ok = true,
+                    enabled = s.Enabled,
+                    scope = s.Scope,
+                    hideLocation = s.HideLocation,
+                    hideCarrier = s.HideCarrier,
+                    hideTargetsAndCmdr = s.HideTargetsAndCmdr,
+                    hideCredits = s.HideCredits,
+                    redactAlertsAndTts = s.RedactAlertsAndTts
+                }, camelCase: true);
+            });
+
+            app.MapGet("/api/journals/archive/preview", async (HttpContext context) =>
+            {
+                var archiver = JournalArchiver;
+                if (archiver is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
+                await WriteJsonAsync(context, new { ok = true, preview }, camelCase: true);
+            });
+
+            app.MapPost("/api/journals/archive/run", async (HttpContext context) =>
+            {
+                var archiver = JournalArchiver;
+                if (archiver is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                var result = await archiver.ArchiveOldJournalsAsync(ct: context.RequestAborted);
+                var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
+                await WriteJsonAsync(context, new { ok = result.Success, result, preview }, camelCase: true);
+            });
+
+            app.MapPost("/api/journals/archive/restore", async (HttpContext context) =>
+            {
+                var archiver = JournalArchiver;
+                if (archiver is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false }, camelCase: true);
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { ok = false, message = "Invalid JSON payload." }, camelCase: true);
+                    return;
+                }
+
+                string archiveFileName = JsonElementExtensions.GetStr(doc.RootElement, "archiveFileName") ?? "";
+                bool deleteAfter = GetOptionalBool(doc.RootElement, "deleteArchiveAfterRestore") == true;
+                var result = await archiver.RestoreArchiveMonthAsync(archiveFileName, deleteArchiveAfterRestore: deleteAfter, ct: context.RequestAborted);
+                if (!result.Success)
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                var preview = await Task.Run(() => archiver.PreviewArchive(), context.RequestAborted);
+                await WriteJsonAsync(context, new { ok = result.Success, result, preview }, camelCase: true);
+            });
+
+
+            app.MapPost("/api/comms/quick-reply", async (HttpContext context) =>
+            {
+                var svc = CommsHub;
+                if (svc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "CommsHub service unavailable." });
+                    return;
+                }
+
+                string? presetId;
+                string? channel;
+                string? message;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    presetId = JsonElementExtensions.GetStr(doc.RootElement, "presetId");
+                    channel = JsonElementExtensions.GetStr(doc.RootElement, "channel");
+                    message = JsonElementExtensions.GetStr(doc.RootElement, "message");
+                }
+
+                var (ok, status) = !string.IsNullOrWhiteSpace(presetId)
+                    ? await svc.SendQuickReplyByIdAsync(presetId, context.RequestAborted).ConfigureAwait(false)
+                    : await svc.SendCustomChatAsync(channel, message ?? "", context.RequestAborted).ConfigureAwait(false);
+
+                await WriteJsonAsync(context, new
+                {
+                    success = ok,
+                    message = status,
+                    commsHub = svc.GetSnapshot()
+                }, camelCase: true);
+            });
+
+            app.MapPost("/api/comms/settings", async (HttpContext context) =>
+            {
+                var svc = CommsHub;
+                if (svc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "CommsHub service unavailable." });
+                    return;
+                }
+
+                bool? translatorEnabled = null;
+                bool? speakTranslations = null;
+                bool clearMessages = false;
+                string? deletePresetId = null;
+                string? addLabel = null;
+                string? addChannel = null;
+                string? addMessage = null;
+                string? addVoiceTrigger = null;
+
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("translatorEnabled", out var trProp) && trProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        translatorEnabled = trProp.GetBoolean();
+                    if (root.TryGetProperty("speakTranslations", out var spProp) && spProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        speakTranslations = spProp.GetBoolean();
+                    if (root.TryGetProperty("clearMessages", out var clProp) && clProp.ValueKind == JsonValueKind.True)
+                        clearMessages = true;
+                    deletePresetId = JsonElementExtensions.GetStr(root, "deletePresetId");
+
+                    if (root.TryGetProperty("addPreset", out var addObj) && addObj.ValueKind == JsonValueKind.Object)
+                    {
+                        addLabel = JsonElementExtensions.GetStr(addObj, "label");
+                        addChannel = JsonElementExtensions.GetStr(addObj, "channel");
+                        addMessage = JsonElementExtensions.GetStr(addObj, "message");
+                        addVoiceTrigger = JsonElementExtensions.GetStr(addObj, "voiceTrigger");
+                    }
+                }
+
+                if (translatorEnabled.HasValue || speakTranslations.HasValue)
+                    svc.UpdateSettings(translatorEnabled, speakTranslations);
+                if (clearMessages)
+                    svc.ClearMessages();
+                if (!string.IsNullOrWhiteSpace(deletePresetId))
+                    svc.DeleteQuickReplyPreset(deletePresetId);
+                if (!string.IsNullOrWhiteSpace(addMessage))
+                    svc.SaveQuickReplyPreset(null, addLabel ?? "", addChannel ?? "/l", addMessage, addVoiceTrigger);
+
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, commsHub = svc.GetSnapshot() }, camelCase: true);
+            });
+
+            app.MapPost("/api/screenshots/discovery-card", async (HttpContext context) =>
+            {
+                if (ScreenshotManager is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false, message = "ScreenshotManager unavailable." }, camelCase: true);
+                    return;
+                }
+
+                bool shareDiscord = false;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("shareDiscord", out var sd) &&
+                        sd.ValueKind == JsonValueKind.True)
+                    {
+                        shareDiscord = true;
+                    }
+                }
+
+                var privacy = _streamerPrivacy;
+                bool hideInfo = privacy?.IsActiveForSurface("web") == true;
+                string accent = _configService.ResolveActiveColorPalette().AccentHex;
+                var result = await ScreenshotManager.GenerateDiscoveryCardAsync(
+                    sourceImagePath: null,
+                    hideSensitiveInfo: hideInfo,
+                    accentHex: accent,
+                    shareToDiscord: shareDiscord,
+                    ct: context.RequestAborted).ConfigureAwait(false);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = result.Success, ok = result.Success, discoveryCard = result }, camelCase: true);
+            });
+
+            app.MapGet("/api/screenshots/discovery-card/latest", async (HttpContext context) =>
+            {
+                string cardPath = ScreenshotManager?.LastDiscoveryCardPath ?? "";
+                if (string.IsNullOrWhiteSpace(cardPath) ||
+                    !File.Exists(cardPath) ||
+                    !string.Equals(Path.GetExtension(cardPath), ".png", StringComparison.OrdinalIgnoreCase))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                context.Response.ContentType = "image/png";
+                context.Response.Headers["Content-Disposition"] = $"inline; filename=\"{Path.GetFileName(cardPath)}\"";
+                await context.Response.SendFileAsync(cardPath, context.RequestAborted);
+            });
+
+            app.MapPost("/api/cadet-tutor/control", async (HttpContext context) =>
+            {
+                if (CadetTutor is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                bool reset = false;
+                bool? enabled = null;
+                bool? speakTts = null;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        var r = doc.RootElement;
+                        if (r.TryGetProperty("reset", out var rs) && rs.ValueKind == JsonValueKind.True)
+                            reset = true;
+                        if (r.TryGetProperty("enabled", out var en) && (en.ValueKind == JsonValueKind.True || en.ValueKind == JsonValueKind.False))
+                            enabled = en.GetBoolean();
+                        if (r.TryGetProperty("speakTts", out var sp) && (sp.ValueKind == JsonValueKind.True || sp.ValueKind == JsonValueKind.False))
+                            speakTts = sp.GetBoolean();
+                    }
+                }
+
+                var snap = reset ? CadetTutor.ResetMilestones() : CadetTutor.SetSettings(enabled, speakTts);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, ok = true, cadetTutor = snap }, camelCase: true);
+            });
     }
 }

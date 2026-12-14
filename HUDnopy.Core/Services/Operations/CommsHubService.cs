@@ -1,0 +1,411 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/CommsHubService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Intercepts live player ReceiveText chat messages for opt-in AI
+//              translation + optional TTS, and dispatches quick-reply presets.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Frozen;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using HUDnopy.Localization;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Manages incoming player comms chat feed (filtering NPC traffic), opt-in AI translation,
+/// optional voice narration, and one-tap / voice quick-reply messages.
+/// </summary>
+public sealed class CommsHubService : IDisposable
+{
+    private const int MaxMessages = 40;
+
+    private static readonly FrozenSet<string> PlayerChannels = new[]
+    {
+        "player", "local", "wing", "squadron", "squadleaders", "starsystem", "friend", "voicechat"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private readonly ConfigService _configService;
+    private readonly GameEventHub _gameEvents;
+    private readonly AiCopilotService _aiCopilot;
+    private readonly InputSimulatorService _inputSimulator;
+    private readonly AlertSpeechService? _alertSpeech;
+    private readonly Func<ShipState>? _getState;
+    private readonly Lock _syncLock = new();
+    private readonly List<CommsChatMessage> _messages = new();
+    private readonly List<Task> _pendingTranslations = new();
+    private readonly SemaphoreSlim _translateGate = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private int _disposed;
+
+    /// <summary>Raised outside locks whenever chat feed, translations, settings, or presets update.</summary>
+    public event Action? Changed;
+
+    public CommsHubService(
+        ConfigService configService,
+        GameEventHub gameEvents,
+        AiCopilotService aiCopilot,
+        InputSimulatorService inputSimulator,
+        AlertSpeechService? alertSpeech = null,
+        Func<ShipState>? getState = null)
+    {
+        _configService = configService ?? throw new ArgumentNullException(nameof(configService));
+        _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
+        _aiCopilot = aiCopilot ?? throw new ArgumentNullException(nameof(aiCopilot));
+        _inputSimulator = inputSimulator ?? throw new ArgumentNullException(nameof(inputSimulator));
+        _alertSpeech = alertSpeech;
+        _getState = getState;
+
+        _gameEvents.JournalEventReceived += OnJournalEventReceived;
+    }
+
+    public CommsHubSnapshot GetSnapshot(bool maskTargetsAndCmdr = false, ShipState? rawState = null)
+    {
+        bool translatorEnabled;
+        bool speakTranslations;
+        string targetLanguage;
+        List<CommsQuickReplyPreset> presets;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            translatorEnabled = cfg.EnableCommsTranslator;
+            speakTranslations = cfg.CommsTranslatorSpeakTts;
+            targetLanguage = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
+            presets = cfg.CommsQuickReplies is { Count: > 0 } list
+                ? new List<CommsQuickReplyPreset>(list)
+                : CommsQuickReplyPreset.CreateDefaults();
+        }
+
+        List<CommsChatMessage> msgs;
+        lock (_syncLock)
+        {
+            msgs = maskTargetsAndCmdr
+                ? _messages.Select(static m => m with { Sender = StreamerPrivacyService.RedactedTag }).ToList()
+                : new List<CommsChatMessage>(_messages);
+        }
+
+        int translatedCount = msgs.Count(static m => m.WasTranslated);
+        return new CommsHubSnapshot(
+            translatorEnabled,
+            speakTranslations,
+            targetLanguage,
+            msgs.Count,
+            translatedCount,
+            msgs,
+            presets);
+    }
+
+    public CommsHubSnapshot UpdateSettings(bool? translatorEnabled = null, bool? speakTranslations = null)
+    {
+        bool changed = false;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            if (translatorEnabled is bool t && cfg.EnableCommsTranslator != t)
+            {
+                cfg.EnableCommsTranslator = t;
+                changed = true;
+            }
+            if (speakTranslations is bool s && cfg.CommsTranslatorSpeakTts != s)
+            {
+                cfg.CommsTranslatorSpeakTts = s;
+                changed = true;
+            }
+        }
+        if (changed)
+            _configService.Save();
+        Changed?.Invoke();
+        return GetSnapshot();
+    }
+
+    public CommsHubSnapshot SaveQuickReplyPreset(string? id, string label, string channel, string message, string? voiceTrigger = null)
+    {
+        string cleanMsg = InputSimulatorService.SanitizeCommsMessage(message);
+        if (string.IsNullOrWhiteSpace(cleanMsg))
+            return GetSnapshot();
+
+        string cleanLabel = string.IsNullOrWhiteSpace(label)
+            ? (cleanMsg.Length > 20 ? cleanMsg[..20] : cleanMsg)
+            : label.Trim();
+        string normChannel = InputSimulatorService.NormalizeCommsChannel(channel);
+        if (string.IsNullOrEmpty(normChannel))
+            normChannel = "/l";
+        string cleanTrigger = (voiceTrigger ?? cleanLabel).Trim().ToLowerInvariant();
+        string presetId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N")[..10] : id.Trim();
+        var preset = new CommsQuickReplyPreset(presetId, cleanLabel, normChannel, cleanMsg, cleanTrigger);
+
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            cfg.CommsQuickReplies ??= CommsQuickReplyPreset.CreateDefaults();
+            int existing = cfg.CommsQuickReplies.FindIndex(p => string.Equals(p.Id, presetId, StringComparison.OrdinalIgnoreCase));
+            if (existing >= 0)
+                cfg.CommsQuickReplies[existing] = preset;
+            else
+                cfg.CommsQuickReplies.Add(preset);
+        }
+        _configService.Save();
+        Changed?.Invoke();
+        return GetSnapshot();
+    }
+
+    public CommsHubSnapshot DeleteQuickReplyPreset(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return GetSnapshot();
+        bool removed;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var list = _configService.Current.CommsQuickReplies;
+            removed = list is not null && list.RemoveAll(p => string.Equals(p.Id, id.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
+        }
+        if (removed)
+        {
+            _configService.Save();
+            Changed?.Invoke();
+        }
+        return GetSnapshot();
+    }
+
+    public void ClearMessages()
+    {
+        lock (_syncLock)
+            _messages.Clear();
+        Changed?.Invoke();
+    }
+
+    public async Task<(bool Ok, string Status)> SendQuickReplyByIdAsync(string? presetId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(presetId))
+            return (false, "Missing quick-reply preset ID.");
+
+        CommsQuickReplyPreset? found;
+        lock (ConfigService.StateSyncRoot)
+        {
+            found = _configService.Current.CommsQuickReplies?
+                .FirstOrDefault(p => string.Equals(p.Id, presetId.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+        if (found is null)
+            return (false, $"Quick-reply preset '{presetId}' not found.");
+
+        return await _inputSimulator.SendCommsChatAsync(found.Channel, found.Message, ct).ConfigureAwait(false);
+    }
+
+    public Task<(bool Ok, string Status)> SendCustomChatAsync(string? channel, string message, CancellationToken ct = default) =>
+        _inputSimulator.SendCommsChatAsync(channel, message, ct);
+
+    public async Task<(bool Matched, string Reply)> TryHandleVoiceQuickReplyAsync(string normalizedPrompt, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedPrompt))
+            return (false, "");
+
+        string q = normalizedPrompt.Trim();
+        foreach (string prefix in new[] { "send ", "chat ", "comms ", "enviar ", "mensaje " })
+        {
+            if (q.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                q = q[prefix.Length..].Trim();
+                break;
+            }
+        }
+        if (q.Length == 0)
+            return (false, "");
+
+        CommsQuickReplyPreset? matched;
+        string lang;
+        lock (ConfigService.StateSyncRoot)
+        {
+            lang = _configService.Current.InterfaceLanguage;
+            var presets = _configService.Current.CommsQuickReplies;
+            matched = presets?.FirstOrDefault(p =>
+                (!string.IsNullOrWhiteSpace(p.VoiceTrigger) && string.Equals(p.VoiceTrigger.Trim(), q, StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(p.Id, q, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.Label, q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (matched is null)
+            return (false, "");
+
+        var (ok, status) = await _inputSimulator.SendCommsChatAsync(matched.Channel, matched.Message, ct).ConfigureAwait(false);
+        var ops = OperationsTranslations.ForLanguage(lang);
+        if (ok)
+        {
+            string sentTpl = ops.TryGetValue("commsSentToast", out var sLbl) ? sLbl : "Comms sent: {0}";
+            return (true, sentTpl.Contains("{0}", StringComparison.Ordinal) ? string.Format(sentTpl, status) : $"{sentTpl} ({status})");
+        }
+        return (true, status);
+    }
+
+    internal async Task WaitForPendingTranslationsAsync(TimeSpan timeout)
+    {
+        Task[] snapshot;
+        lock (_syncLock)
+            snapshot = _pendingTranslations.Where(static t => !t.IsCompleted).ToArray();
+        if (snapshot.Length == 0)
+            return;
+        using var delayCts = new CancellationTokenSource(timeout);
+        try
+        {
+            await Task.WhenAny(Task.WhenAll(snapshot), Task.Delay(timeout, delayCts.Token)).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnJournalEventReceived(GameJournalEvent ev)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || ev.IsHistorical || ev.IsReplay)
+            return;
+        if (!string.Equals(ev.EventType, "ReceiveText", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        string channel = JsonElementExtensions.GetStr(ev.Data, "Channel")?.Trim() ?? "";
+        if (!PlayerChannels.Contains(channel))
+            return;
+
+        string rawFrom = JsonElementExtensions.GetStr(ev.Data, "From") ?? "";
+        string from = (JsonElementExtensions.GetStr(ev.Data, "From_Localised") ?? rawFrom).Trim();
+        string rawMsg = JsonElementExtensions.GetStr(ev.Data, "Message") ?? "";
+        string message = (JsonElementExtensions.GetStr(ev.Data, "Message_Localised") ?? rawMsg).Trim();
+
+        if (string.IsNullOrWhiteSpace(from) ||
+            from.StartsWith("$", StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(message) ||
+            rawMsg.StartsWith("$", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var ts = ev.Timestamp == default ? DateTimeOffset.UtcNow : ev.Timestamp.ToUniversalTime();
+        string tsDisplay = ts.ToLocalTime().ToString("HH:mm:ss");
+        string id = Guid.NewGuid().ToString("N")[..12];
+
+        bool translateActive;
+        string targetLang;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            translateActive = cfg.EnableCommsTranslator && cfg.EnableAiCopilot;
+            targetLang = string.IsNullOrWhiteSpace(cfg.InterfaceLanguage) ? "en-GB" : cfg.InterfaceLanguage;
+        }
+
+        lock (_syncLock)
+        {
+            // Deduplicate identical message within 5s
+            if (_messages.Any(m =>
+                    string.Equals(m.Sender, from, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(m.OriginalText, message, StringComparison.Ordinal) &&
+                    Math.Abs((ts - m.TimestampUtc).TotalSeconds) <= 5.0))
+            {
+                return;
+            }
+
+            _messages.Insert(0, new CommsChatMessage(
+                id,
+                ts,
+                tsDisplay,
+                channel,
+                from,
+                message,
+                "",
+                false,
+                targetLang));
+            if (_messages.Count > MaxMessages)
+                _messages.RemoveRange(MaxMessages, _messages.Count - MaxMessages);
+        }
+
+        Changed?.Invoke();
+
+        if (translateActive && !_disposeCts.IsCancellationRequested)
+        {
+            var task = TranslateInBackgroundAsync(id, from, message, targetLang, _disposeCts.Token);
+            lock (_syncLock)
+            {
+                _pendingTranslations.RemoveAll(static t => t.IsCompleted);
+                _pendingTranslations.Add(task);
+            }
+        }
+    }
+
+    private async Task TranslateInBackgroundAsync(
+        string messageId,
+        string sender,
+        string originalText,
+        string targetLang,
+        CancellationToken ct)
+    {
+        bool gateAcquired = false;
+        try
+        {
+            await _translateGate.WaitAsync(ct).ConfigureAwait(false);
+            gateAcquired = true;
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            var (ok, translated) = await _aiCopilot.TranslateCommsTextAsync(originalText, targetLang, ct).ConfigureAwait(false);
+            if (!ok || string.IsNullOrWhiteSpace(translated) ||
+                string.Equals(translated.Trim(), originalText.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            bool updated = false;
+            lock (_syncLock)
+            {
+                int idx = _messages.FindIndex(m => string.Equals(m.Id, messageId, StringComparison.Ordinal));
+                if (idx >= 0)
+                {
+                    _messages[idx] = _messages[idx] with
+                    {
+                        TranslatedText = translated,
+                        WasTranslated = true,
+                        TargetLanguage = targetLang
+                    };
+                    updated = true;
+                }
+            }
+
+            if (updated)
+            {
+                Changed?.Invoke();
+                bool speak;
+                lock (ConfigService.StateSyncRoot)
+                    speak = _configService.Current.CommsTranslatorSpeakTts;
+                if (speak && _alertSpeech is not null)
+                    _alertSpeech.SpeakCustomText($"{sender}: {translated}");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                try { _translateGate.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _gameEvents.JournalEventReceived -= OnJournalEventReceived;
+        try { _disposeCts.Cancel(); } catch { }
+        try { _disposeCts.Dispose(); } catch { }
+        try { _translateGate.Dispose(); } catch { }
+    }
+}

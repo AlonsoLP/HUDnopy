@@ -4,12 +4,12 @@
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
-// Description: PWA Service Worker caching only the static public icon asset
+// Description: PWA Service Worker caching only static public icon assets
 //              while passing through /api/*, /ws, /login, HTML, CSS, and JS.
 // -----------------------------------------------------------------------------
 
-const CACHE_NAME = 'hudnopy-shell-v1';
-const SHELL_ASSETS = ['/icon.svg'];
+const CACHE_NAME = 'hudnopy-shell-v2';
+const SHELL_ASSETS = ['/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 const STATIC_CACHEABLE = new Set(SHELL_ASSETS);
 
 self.addEventListener('install', event => {

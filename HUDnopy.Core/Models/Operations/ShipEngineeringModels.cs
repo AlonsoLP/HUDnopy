@@ -107,7 +107,13 @@ public sealed record RebuyAuditSnapshot(
     long CargoValueAtRisk,
     string RiskLevel, // "unknown" | "safe" | "warning" | "critical"
     string SummaryText,
-    DateTimeOffset UpdatedAtUtc)
+    DateTimeOffset UpdatedAtUtc,
+    long CartographyAtRisk = 0,
+    long ExobiologyAtRisk = 0,
+    long BountiesAtRisk = 0,
+    long TotalAtRiskCredits = 0,
+    bool HighGravityRiskWarning = false,
+    string AtRiskSummary = "")
 {
     public static RebuyAuditSnapshot Empty { get; } = new(
         0,
@@ -119,3 +125,28 @@ public sealed record RebuyAuditSnapshot(
         "",
         DateTimeOffset.MinValue);
 }
+
+/// <summary>
+/// Live telemetry baseline powering the interactive Jump Range Sandbox simulator.
+/// </summary>
+public sealed record JumpSandboxTelemetrySnapshot(
+    double UnladenMassTons,
+    double MaxJumpRangeLy,
+    double FuelMainTons,
+    double FuelMaxTons,
+    double FuelReserveTons,
+    double FsdMaxFuelPerJumpTons,
+    double FsdBoosterBonusLy,
+    int CurrentCargoTons,
+    int CargoCapacityTons,
+    double NextRouteJumpLy);
+
+/// <summary>
+/// Computed result of simulating arbitrary cargo, fuel, and FSD boost multipliers.
+/// </summary>
+public sealed record JumpSandboxSimulationResult(
+    double SingleJumpLy,
+    int MaxJumpsRemaining,
+    double TotalRangeLy,
+    double BoostMultiplier,
+    bool ReachesNextRouteJump);

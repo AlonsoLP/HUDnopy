@@ -75,15 +75,14 @@ public partial class MainWindow
     {
         System.Windows.Controls.DataGrid[] tables =
         {
-            GridMissions, GridPassengers, GridColonisationResources,
-            GridShipModules, GridMiningRefined,
-            GridCombatFactions, GridMassacreStacks, GridAxKills,
-            GridSpanshMiningRings, GridColonisationSuppliers, GridCommunityGoals,
+            GridShipModules,
+            GridCombatFactions, GridMassacreStacks, GridAxKills, GridSlfCrew, GridPostMortemTimeline, GridCqcMatches,
             GridSessionLedger, GridTacticalEncounters
         };
         RegisterTableHeadersFor(
             tables
                 .Concat(ViewNavigation.GetTables())
+                .Concat(ViewOperations.GetTables())
                 .Concat(ViewInventory.GetTables())
                 .Concat(ViewActivity.GetTables()));
     }
@@ -206,6 +205,7 @@ public partial class MainWindow
         UpdateGalaxyStatusUi(_galaxyStatus.Current);
         if (ViewNavigation.TxtSpanshFactionSearch is not null)
             ViewNavigation.TxtSpanshFactionSearch.ToolTip = text["spanshFactionSearchPlaceholder"];
+        RefreshDesktopDashboardLayoutLocalization();
     }
 
     private void ApplyTextTree(DependencyObject root, IReadOnlyDictionary<string, string> text, bool flightLabels = false, bool uppercaseTitles = false)
@@ -257,6 +257,17 @@ public partial class MainWindow
             TxtStatusBarLeft.Text = _readyStatusText;
         BtnOpenWebHeader.ToolTip = text["openWeb"];
         System.Windows.Automation.AutomationProperties.SetName(BtnOpenWebHeader, text["openWeb"]);
+        if (BtnNightMode is not null)
+        {
+            BtnNightMode.ToolTip = text["nightModeBtnTip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnNightMode, text["nightModeBtnName"]);
+            RefreshNightModeHeaderButton();
+        }
+        if (BtnStreamerPrivacy is not null)
+        {
+            BtnStreamerPrivacy.ToolTip = text["streamerPrivacyBtnTip"];
+            System.Windows.Automation.AutomationProperties.SetName(BtnStreamerPrivacy, text["streamerPrivacyBtnName"]);
+        }
         BtnToggleOverlay.ToolTip = text["overlayTip"];
         System.Windows.Automation.AutomationProperties.SetName(BtnToggleOverlay, text["overlayName"]);
         BtnExitHeader.ToolTip = text["exitApp"];
@@ -365,12 +376,12 @@ public partial class MainWindow
             };
         }
         SetColumn(ViewInventory.GridCargo, 2, OperationsValue.CargoState);
-        SetColumn(GridMissions, 0, OperationsValue.MissionName);
-        SetColumn(GridMissions, 4, OperationsValue.MissionExpiry);
-        SetColumn(GridMissions, 5, OperationsValue.MissionRemaining);
-        SetColumn(GridPassengers, 0, OperationsValue.PassengerType);
-        SetColumn(GridPassengers, 1, OperationsValue.PassengerCount);
-        SetColumn(GridPassengers, 4, OperationsValue.PassengerExpiry);
+        SetColumn(ViewOperations.GridMissions, 0, OperationsValue.MissionName);
+        SetColumn(ViewOperations.GridMissions, 4, OperationsValue.MissionExpiry);
+        SetColumn(ViewOperations.GridMissions, 5, OperationsValue.MissionRemaining);
+        SetColumn(ViewOperations.GridPassengers, 0, OperationsValue.PassengerType);
+        SetColumn(ViewOperations.GridPassengers, 1, OperationsValue.PassengerCount);
+        SetColumn(ViewOperations.GridPassengers, 4, OperationsValue.PassengerExpiry);
         SetColumn(ViewInventory.GridMarket, 10, OperationsValue.MarketFlags);
         SetNumberColumn(ViewInventory.GridMarket, 2, nameof(MarketCommodityItem.BuyPrice), true);
         SetNumberColumn(ViewInventory.GridMarket, 3, nameof(MarketCommodityItem.SellPrice), true);
@@ -380,6 +391,22 @@ public partial class MainWindow
         SetNumberColumn(ViewInventory.GridOutfitting, 2, nameof(OutfittingItem.BuyPrice), true);
         SetNumberColumn(ViewInventory.GridShipyard, 1, nameof(ShipyardItem.ShipPrice), true);
         UpdateOperationsStatus(_fileWatcher.State);
+        UpdateAsteroidRespawnsUi();
+        UpdateCommsHubUi();
+        UpdateSynthesisAdvisorUi(_fileWatcher.State);
+        UpdateNotorietyUi();
+        UpdateSlfCrewUi();
+        UpdateCombatPostMortemUi();
+        UpdateBuckyballTimerUi();
+        UpdateUnlockRoadmapUi(_fileWatcher.State);
+        UpdateAfkGuardianUi();
+        UpdateJumpSandboxUi(_fileWatcher.State);
+        UpdateStationQuickFlipUi(_fileWatcher.State);
+        UpdatePadSizeGuardUi(_fileWatcher.State);
+        UpdateCadetTutorUi();
+        UpdateCqcTrackerUi();
+        UpdateCodexTrackerUi();
+        UpdateLoreRadarUi();
         UpdateExplorationUi(_fileWatcher.State);
         UpdateProfileUi(_fileWatcher.State);
         UpdateMarketUi(_fileWatcher.State);
@@ -476,9 +503,9 @@ public partial class MainWindow
         _lastOperationsStatusKey = key;
 
         var text = OperationsTranslations.ForLanguage(_uiLanguage);
-        TxtMissionsStatus.Text = state.ActiveMissions.Count == 0 ? text["missionsEmpty"] :
+        ViewOperations.TxtMissionsStatus.Text = state.ActiveMissions.Count == 0 ? text["missionsEmpty"] :
             string.Format(text["missionsCount"], state.ActiveMissions.Count);
-        TxtPassengerStatus.Text = state.PassengerManifest.Count == 0 ? text["passengersEmpty"] :
+        ViewOperations.TxtPassengerStatus.Text = state.PassengerManifest.Count == 0 ? text["passengersEmpty"] :
             string.Format(text["passengersCount"], state.PassengerManifest.Count);
         ViewInventory.TxtBackpackStatus.Text = state.BackpackInventory.Count == 0 ? text["backpackWaiting"] :
             string.Format(text["backpackCount"], state.BackpackInventory.Count);
@@ -487,11 +514,11 @@ public partial class MainWindow
         ViewInventory.TxtMarketStatus.Text = OperationsTranslations.Snapshot(state.Market.Timestamp, state.Market.StationName, state.Market.StarSystem, "marketUnavailable", _uiLanguage);
         ViewInventory.TxtOutfittingStatus.Text = OperationsTranslations.Snapshot(state.Outfitting.Timestamp, state.Outfitting.StationName, state.Outfitting.StarSystem, "outfittingUnavailable", _uiLanguage);
         ViewInventory.TxtShipyardStatus.Text = OperationsTranslations.Snapshot(state.Shipyard.Timestamp, state.Shipyard.StationName, state.Shipyard.StarSystem, "shipyardUnavailable", _uiLanguage);
-        TxtColonisationStatus.Text = OperationsTranslations.Construction(state.Colonisation, _uiLanguage);
+        ViewOperations.TxtColonisationStatus.Text = OperationsTranslations.Construction(state.Colonisation, _uiLanguage);
         string progress = state.Colonisation.ConstructionProgress.HasValue
             ? $"{(state.Colonisation.ConstructionProgress.Value * 100).ToString("0.#", UiCulture)}%"
             : "---";
-        TxtColonisationProgress.Text = string.Format(text["progress"], progress);
+        ViewOperations.TxtColonisationProgress.Text = string.Format(text["progress"], progress);
     }
 
     private void UpdateExplorationUi(ShipState state)
@@ -515,6 +542,7 @@ public partial class MainWindow
         ViewActivity.TxtExplorationEventsStatus.Text = ViewActivity.GridExplorationEvents.Items.Count == 0 ? text["milestonesEmpty"] :
             string.Format(text["milestonesCount"], ViewActivity.GridExplorationEvents.Items.Count);
         UpdateExplorationProgressAndTracker(state);
+        UpdateAstrophotographyUi(state);
     }
 
     private (int? TotalBodies, int ScannedBodies, bool AllFound, long UnsoldCarto, long UnsoldExo, string Language)? _lastExplorationPortfolioKey;

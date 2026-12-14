@@ -105,9 +105,9 @@ internal static partial class Program
         }
         string swText = File.ReadAllText(swPath);
         string swCodeOnly = System.Text.RegularExpressions.Regex.Replace(swText, @"//.*$|/\*[\s\S]*?\*/", "", System.Text.RegularExpressions.RegexOptions.Multiline);
-        Assert(swCodeOnly.Contains("SHELL_ASSETS = ['/icon.svg']", StringComparison.Ordinal) &&
+        Assert(swCodeOnly.Contains("SHELL_ASSETS = ['/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png']", StringComparison.Ordinal) &&
                swCodeOnly.Contains("if (!STATIC_CACHEABLE.has(p))", StringComparison.Ordinal),
-            "PWA service worker must allowlist only '/icon.svg' and pass through /ws, /api/, HTML/CSS/JS.");
+            "PWA service worker must allowlist only static icon assets and pass through /ws, /api/, HTML/CSS/JS.");
 
         // 2. AppConfig v0.5.0 defaults & DeckTabs round-trip
         var cfg = new AppConfig();

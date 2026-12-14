@@ -191,17 +191,15 @@ public static partial class BoxelSurveyService
         {
             int limit = Math.Clamp(maxFiles, 1, 150);
             string targetFid = state is not null ? CommanderProfileService.SanitizeFid(state.CommanderFid) : "";
-            var ordered = new DirectoryInfo(journalFolder)
-                .EnumerateFiles("Journal.*.log")
-                .OrderByDescending(static f => f.LastWriteTimeUtc);
+            var ordered = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true);
 
             int matchedCount = 0;
-            foreach (var file in ordered)
+            foreach (var entry in ordered)
             {
                 if (matchedCount >= limit)
                     break;
                 if (!string.IsNullOrEmpty(targetFid) &&
-                    EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, file.FullName, out string fileFid) &&
+                    EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, ordered, out string fileFid) &&
                     !string.IsNullOrEmpty(fileFid) &&
                     !string.Equals(fileFid, targetFid, StringComparison.OrdinalIgnoreCase))
                 {
@@ -209,10 +207,7 @@ public static partial class BoxelSurveyService
                 }
                 matchedCount++;
 
-                using var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(fs);
-                string? line;
-                while ((line = reader.ReadLine()) is not null)
+                foreach (string line in JournalArchiverService.ReadJournalLines(entry))
                 {
                     if (line.AsSpan().IndexOfAny(JumpMarkers) < 0)
                         continue;

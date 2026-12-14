@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/OutfittingBuildComparatorService.cs
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/FleetAndEngineering/OutfittingBuildComparatorService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -555,7 +555,7 @@ public sealed partial class OutfittingBuildComparatorService : IDisposable
                     missing.ItemInternal,
                     ModuleDisplayCatalog.Format(missing.ItemInternal, language),
                     "target",
-                    "—",
+                    "â€”",
                     missing.SlotHint,
                     offer.BuyPrice,
                     offer.BuyPriceDisplay,

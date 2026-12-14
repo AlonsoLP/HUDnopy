@@ -278,6 +278,11 @@ public class ConfigService
         cfg.CarrierUpkeepWarningWeeks = Math.Clamp(cfg.CarrierUpkeepWarningWeeks, 1, 104);
         cfg.CarrierLowStockThresholdTons = Math.Clamp(cfg.CarrierLowStockThresholdTons, 5, 5000);
         cfg.RareGoodsOptimalDistanceLy = Math.Clamp(cfg.RareGoodsOptimalDistanceLy, 80, 250);
+        cfg.JournalArchiveRetainDays = Math.Clamp(cfg.JournalArchiveRetainDays, 7, 3650);
+        cfg.JournalArchiveRetainMinFiles = Math.Clamp(cfg.JournalArchiveRetainMinFiles, 5, 500);
+        cfg.StreamerPrivacyScope = string.Equals(cfg.StreamerPrivacyScope?.Trim(), "obs-only", StringComparison.OrdinalIgnoreCase)
+            ? "obs-only"
+            : "global";
         cfg.ScreenshotJpegQuality = Math.Clamp(cfg.ScreenshotJpegQuality, 50, 100);
         cfg.MiningMinPercent = Math.Clamp(cfg.MiningMinPercent, 1, 100);
         if (cfg.FuelLowThresholdPercent < 2)
@@ -810,6 +815,8 @@ public class ConfigService
         lock (StateSyncRoot)
         {
             var cfg = Current;
+            if (NightModeEvaluator.IsActive(cfg))
+                return NightModeEvaluator.RedShiftPalette;
             return ColorAccessibilityCatalog.Resolve(cfg.ColorAccessibilityMode, cfg.ThemeAccentHex, cfg.ThemeSecondaryHex);
         }
     }

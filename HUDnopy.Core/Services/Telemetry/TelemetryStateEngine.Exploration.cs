@@ -170,6 +170,17 @@ internal sealed partial class TelemetryStateEngine
             body.Eccentricity = TryGetStatusDouble(data, "Eccentricity") ?? body.Eccentricity;
             body.OrbitalInclination = TryGetStatusDouble(data, "OrbitalInclination") ?? body.OrbitalInclination;
             body.Periapsis = TryGetStatusDouble(data, "Periapsis") ?? body.Periapsis;
+            body.MeanAnomalyDegrees = TryGetStatusDouble(data, "MeanAnomaly") ?? body.MeanAnomalyDegrees;
+            if (data.TryGetProperty("timestamp", out var scanTsProp) &&
+                scanTsProp.ValueKind == JsonValueKind.String &&
+                DateTimeOffset.TryParse(scanTsProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var scanTsUtc))
+            {
+                body.ScanTimestampUtc = scanTsUtc;
+            }
+            else if (!body.ScanTimestampUtc.HasValue)
+            {
+                body.ScanTimestampUtc = _timeProvider.GetUtcNow().ToUniversalTime();
+            }
             body.AxialTilt = TryGetStatusDouble(data, "AxialTilt") ?? body.AxialTilt;
             body.TidalLock = ReadJsonNullableBool(data, "TidalLock") ?? body.TidalLock;
             if (data.TryGetProperty("Materials", out _))

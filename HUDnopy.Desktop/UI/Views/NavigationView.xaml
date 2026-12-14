@@ -549,6 +549,104 @@
                         </DataGrid>
                     </StackPanel>
                 </Border>
+                <Border x:Name="BuckyballTimerCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <WrapPanel DockPanel.Dock="Right">
+                                <Button x:Name="BtnBuckyballStart" Content="▶ Iniciar" local:UiText.Key="buckyballStartBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnBuckyballStart_Click" />
+                                <Button x:Name="BtnBuckyballReset" Content="↺ Reset" local:UiText.Key="buckyballResetBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnBuckyballReset_Click" />
+                                <Button x:Name="BtnBuckyballExportCsv" Content="⬇ CSV" local:UiText.Key="buckyballExportCsvBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnBuckyballExportCsv_Click" />
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="LblBuckyballTitle" Text="⏱ CRONÓMETRO BUCKYBALL Y RÉCORDS DE ATRAQUE" local:UiText.Key="buckyballTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <TextBlock x:Name="TxtBuckyballBadge" Text="IDLE" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DockPanel>
+                        <TextBlock x:Name="TxtBuckyballSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,3" />
+                        <TextBlock x:Name="TxtBuckyballDockingInfo" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.15*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="1*" />
+                            </Grid.ColumnDefinitions>
+                            <DataGrid x:Name="GridBuckyballSplits" Grid.Column="0" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="165"
+                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="#" Binding="{Binding JumpIndex}" Width="40" MinWidth="40" />
+                                    <DataGridTextColumn Header="Sistema estelar" local:TableHeader.Key="starSystem" Binding="{Binding SystemName}" Width="*" MinWidth="120" />
+                                    <DataGridTextColumn Header="Clase" local:TableHeader.Key="starClass" Binding="{Binding StarClass}" Width="65" MinWidth="55" />
+                                    <DataGridTextColumn Header="Parcial" local:TableHeader.Key="buckyballSplitCol" Binding="{Binding SplitDisplay}" Width="80" MinWidth="70" />
+                                    <DataGridTextColumn Header="Total" local:TableHeader.Key="buckyballElapsedCol" Binding="{Binding ElapsedDisplay}" Width="95" MinWidth="85" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <DataGrid x:Name="GridDockingPbs" Grid.Column="2" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="165"
+                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Nave · Estación" local:TableHeader.Key="buckyballScopeCol" Binding="{Binding ScopeDisplay}" Width="*" MinWidth="130" />
+                                    <DataGridTextColumn Header="Estación" local:TableHeader.Key="station" Binding="{Binding BestStationName}" Width="120" MinWidth="100" />
+                                    <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding BestSystemName}" Width="110" MinWidth="95" />
+                                    <DataGridTextColumn Header="Mejor" local:TableHeader.Key="buckyballBestTimeCol" Binding="{Binding BestTimeDisplay}" Width="75" MinWidth="68" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="JumpSandboxCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <WrapPanel DockPanel.Dock="Right">
+                                <Button x:Name="BtnSandboxCurrent" Tag="current" Content="Actual" local:UiText.Key="sandboxPresetCurrentBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,4,4" Click="BtnJumpSandboxPreset_Click" />
+                                <Button x:Name="BtnSandboxEmpty" Tag="empty" Content="Vacío" local:UiText.Key="sandboxPresetEmptyBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,4,4" Click="BtnJumpSandboxPreset_Click" />
+                                <Button x:Name="BtnSandboxFull" Tag="full" Content="Lleno" local:UiText.Key="sandboxPresetFullBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,4,4" Click="BtnJumpSandboxPreset_Click" />
+                                <Button x:Name="BtnSandboxHalfFuel" Tag="half" Content="½ Fuel" local:UiText.Key="sandboxPresetHalfBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,4,4" Click="BtnJumpSandboxPreset_Click" />
+                                <Button x:Name="BtnSandboxFume" Tag="fume" Content="1 Salto" local:UiText.Key="sandboxPresetFumeBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="8,4" Margin="0,0,0,4" Click="BtnJumpSandboxPreset_Click" />
+                            </WrapPanel>
+                            <TextBlock x:Name="LblJumpSandboxTitle" Text="🧮 SIMULADOR RÁPIDO DE SALTO POR CARGA" local:UiText.Key="jumpSandboxTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
+                            <TextBlock Text="Carga:" local:UiText.Key="sandboxCargoLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,4" />
+                            <Slider x:Name="SldJumpSandboxCargo" Width="150" Minimum="0" Maximum="64" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" VerticalAlignment="Center" Margin="0,0,6,4" ValueChanged="JumpSandbox_Changed" />
+                            <TextBlock x:Name="TxtJumpSandboxCargoVal" Text="0 t" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" Width="52" VerticalAlignment="Center" Margin="0,0,12,4" />
+                            <TextBlock Text="Fuel:" local:UiText.Key="sandboxFuelLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,4" />
+                            <Slider x:Name="SldJumpSandboxFuel" Width="150" Minimum="0" Maximum="32" Value="16" TickFrequency="0.5" VerticalAlignment="Center" Margin="0,0,6,4" ValueChanged="JumpSandbox_Changed" />
+                            <TextBlock x:Name="TxtJumpSandboxFuelVal" Text="16.0 t" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" Width="56" VerticalAlignment="Center" Margin="0,0,12,4" />
+                            <ComboBox x:Name="CmbJumpSandboxBoost" Width="145" MinHeight="38" SelectedIndex="0" Margin="0,0,0,4" SelectionChanged="JumpSandbox_Changed">
+                                <ComboBoxItem Content="Normal (×1.0)" Tag="none" />
+                                <ComboBoxItem Content="FSD +25%" Tag="fsd25" />
+                                <ComboBoxItem Content="FSD +50%" Tag="fsd50" />
+                                <ComboBoxItem Content="FSD +100%" Tag="fsd100" />
+                                <ComboBoxItem Content="Neutron (×4.0)" Tag="neutron" />
+                            </ComboBox>
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtJumpSandboxResult" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+                <Border x:Name="PadSizeGuardCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,4">
+                            <TextBlock x:Name="TxtPadGuardBadge" DockPanel.Dock="Right" Text="PAD ?" Foreground="{DynamicResource HudOkBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                            <TextBlock x:Name="LblPadGuardTitle" Text="🛬 PROTECTOR DE TAMAÑO DE PISTA (PAD SIZE GUARD)" local:UiText.Key="padGuardTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock x:Name="TxtPadGuardSummary" Foreground="{DynamicResource HudTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridPadConflicts" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="140" Visibility="Collapsed"
+                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Origen" local:TableHeader.Key="source" Binding="{Binding Context}" Width="90" MinWidth="80" />
+                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding TargetSystem}" Width="140" MinWidth="120" />
+                                <DataGridTextColumn Header="Estación" local:TableHeader.Key="station" Binding="{Binding TargetStation}" Width="155" MinWidth="130" />
+                                <DataGridTextColumn Header="Pad" local:TableHeader.Key="landingPad" Binding="{Binding StationMaxPad}" Width="65" MinWidth="55" />
+                                <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Detail}" Width="*" MinWidth="190" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </Border>
 
@@ -623,6 +721,76 @@
                                     <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="65" MinWidth="55" />
                                     <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="*" MinWidth="180" />
                                     <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusBadge}" Width="90" MinWidth="80" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="AstrophotographyCard" Visibility="Collapsed" Background="#0A0E14" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="10" Margin="0,0,0,8">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <TextBlock x:Name="LblAstrophotographyTitle" DockPanel.Dock="Left" Text="ASTROFOTOGRAFÍA Y ECLIPSES ORBITALES" local:UiText.Key="astrophotoTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" />
+                                <TextBlock x:Name="TxtAstrophotographySummary" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" TextWrapping="Wrap" Margin="10,0,0,0" />
+                            </DockPanel>
+                            <DataGrid x:Name="GridAstrophotography" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="165"
+                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Tipo" local:TableHeader.Key="type" Binding="{Binding KindBadge}" Width="125" MinWidth="105" />
+                                    <DataGridTextColumn Header="Primario" local:TableHeader.Key="astrophotoPrimaryCol" Binding="{Binding PrimaryBody}" Width="140" MinWidth="115" />
+                                    <DataGridTextColumn Header="Secundario" local:TableHeader.Key="astrophotoSecondaryCol" Binding="{Binding SecondaryBody}" Width="140" MinWidth="115" />
+                                    <DataGridTextColumn Header="Ángulo" local:TableHeader.Key="astrophotoAngleCol" Binding="{Binding SeparationDisplay}" Width="80" MinWidth="70" />
+                                    <DataGridTextColumn Header="ETA" local:TableHeader.Key="astrophotoEtaCol" Binding="{Binding EtaDisplay}" Width="75" MinWidth="65" />
+                                    <DataGridTextColumn Header="Foto" local:TableHeader.Key="astrophotoScoreCol" Binding="{Binding ScoreDisplay}" Width="80" MinWidth="70" />
+                                    <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding Summary}" Width="*" MinWidth="170" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="CodexTrackerCard" Background="#0A0E14" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="10" Margin="0,0,0,8">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button x:Name="BtnScanCodexHistory" DockPanel.Dock="Right" Content="🔍 Escanear historial" local:UiText.Key="codexScanBtn"
+                                        Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="8,0,0,0" Click="BtnScanCodexHistory_Click" />
+                                <StackPanel>
+                                    <TextBlock Text="CÓDICE GALÁCTICO (42 REGIONES)" local:UiText.Key="codexTrackerTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" />
+                                    <TextBlock x:Name="TxtCodexSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+                            <DataGrid x:Name="GridCodexRegions" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="175"
+                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Región" local:TableHeader.Key="codexRegionCol" Binding="{Binding RegionDisplay}" Width="185" MinWidth="150" />
+                                    <DataGridTextColumn Header="Reg." local:TableHeader.Key="codexCountCol" Binding="{Binding ProgressDisplay}" Width="85" MinWidth="75" />
+                                    <DataGridTextColumn Header="Pendientes" local:TableHeader.Key="codexMissingCol" Binding="{Binding MissingHighlights}" Width="*" MinWidth="185" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="LoreRadarCard" Background="#0A0E14" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="10" Margin="0,0,0,8">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button x:Name="BtnMarkLoreVisited" DockPanel.Dock="Right" Content="✓ Visitado" local:UiText.Key="loreMarkVisitedBtn"
+                                        Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="8,0,0,0" Click="BtnMarkLoreVisited_Click" />
+                                <StackPanel>
+                                    <TextBlock Text="RADAR DE LORE CERCANO (&lt;50 AL)" local:UiText.Key="loreRadarTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="11.5" />
+                                    <TextBlock x:Name="TxtLoreSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+                            <TextBlock x:Name="TxtLoreAlertBanner" Visibility="Collapsed" Foreground="{DynamicResource HudWarnBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                            <DataGrid x:Name="GridLoreRadar" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="175"
+                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Categoría" local:TableHeader.Key="loreCategoryCol" Binding="{Binding Category}" Width="125" MinWidth="105" />
+                                    <DataGridTextColumn Header="Sitio" local:TableHeader.Key="loreSiteCol" Binding="{Binding Name}" Width="170" MinWidth="140" />
+                                    <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding SystemName}" Width="140" MinWidth="115" />
+                                    <DataGridTextColumn Header="Dist." local:TableHeader.Key="distance" Binding="{Binding DistanceDisplay}" Width="75" MinWidth="65" />
+                                    <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusBadge}" Width="115" MinWidth="95" />
+                                    <DataGridTextColumn Header="Detalles" local:TableHeader.Key="details" Binding="{Binding LoreTeaser}" Width="*" MinWidth="180" />
                                 </DataGrid.Columns>
                             </DataGrid>
                         </StackPanel>

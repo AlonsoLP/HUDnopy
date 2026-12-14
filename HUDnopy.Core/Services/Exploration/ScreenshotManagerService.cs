@@ -37,28 +37,33 @@ public sealed class ScreenshotManagerService : IDisposable
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
     private readonly IScreenshotImageConverter? _converter;
+    private readonly IDiscoveryCardRenderer? _discoveryCardRenderer;
     private readonly DiscordIntegrationService? _discord;
     private readonly Lock _historyLock = new();
     private readonly List<ProcessedScreenshotItem> _recentItems = new();
     private readonly Channel<(JsonElement Data, DateTimeOffset Timestamp)> _queue;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly Task _workerTask;
+    private string _lastDiscoveryCardPath = "";
     private int _disposed;
 
     public event Action<ProcessedScreenshotItem>? ScreenshotProcessed;
+    public event Action<DiscoveryCardResult>? DiscoveryCardGenerated;
 
     public ScreenshotManagerService(
         ConfigService configService,
         EliteFileWatcherService fileWatcher,
         GameEventHub gameEvents,
         IScreenshotImageConverter? converter = null,
-        DiscordIntegrationService? discord = null)
+        DiscordIntegrationService? discord = null,
+        IDiscoveryCardRenderer? discoveryCardRenderer = null)
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
         _converter = converter;
         _discord = discord;
+        _discoveryCardRenderer = discoveryCardRenderer;
 
         _queue = Channel.CreateBounded<(JsonElement Data, DateTimeOffset Timestamp)>(new BoundedChannelOptions(16)
         {
@@ -75,6 +80,121 @@ public sealed class ScreenshotManagerService : IDisposable
     {
         lock (_historyLock)
             return _recentItems.ToList();
+    }
+
+    public string LastDiscoveryCardPath
+    {
+        get { lock (_historyLock) return _lastDiscoveryCardPath; }
+    }
+
+    /// <summary>
+    /// Generates a shareable Discovery Card PNG by overlaying live StarSystem, Body, Gravity,
+    /// Distance-to-Sol, Commander, and Ship metadata onto the latest Elite Dangerous screenshot.
+    /// </summary>
+    public async Task<DiscoveryCardResult> GenerateDiscoveryCardAsync(
+        string? sourceImagePath = null,
+        bool hideSensitiveInfo = false,
+        string accentHex = "#FF7100",
+        bool shareToDiscord = false,
+        CancellationToken ct = default)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (_discoveryCardRenderer is null)
+            return new DiscoveryCardResult(false, "", "", "Discovery card renderer unavailable.", now);
+
+        string srcFolder;
+        string outFolder;
+        bool cfgEnableDiscord;
+        lock (ConfigService.StateSyncRoot)
+        {
+            srcFolder = _configService.Current.ScreenshotSourceFolder;
+            outFolder = _configService.Current.ScreenshotOutputFolder;
+            cfgEnableDiscord = _configService.Current.EnableDiscord;
+        }
+
+        string source = ResolveSourceImageForDiscoveryCard(sourceImagePath, outFolder, srcFolder);
+        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+            return new DiscoveryCardResult(false, "", "", "No source screenshot found yet.", now);
+
+        ShipState state = _fileWatcher.State;
+        string sys = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CurrentSystem) ? "---" : state.CurrentSystem.Trim());
+        string body = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.BodyName) ? "" : state.BodyName.Trim());
+        string cmdr = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName.Trim());
+        string ship = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.ShipName) ? state.ShipType : $"{state.ShipName} ({state.ShipType})");
+        double? gravityG = state.ApproachBodyGravityG ?? state.Gravity;
+        double? distSol = !hideSensitiveInfo && state.StarPos is { Length: >= 3 }
+            ? Math.Round(Math.Sqrt((state.StarPos[0] * state.StarPos[0]) + (state.StarPos[1] * state.StarPos[1]) + (state.StarPos[2] * state.StarPos[2])), 1)
+            : null;
+        var matchedBody = !string.IsNullOrWhiteSpace(body)
+            ? state.ExplorationBodies.FirstOrDefault(b => string.Equals(b.BodyName, body, StringComparison.OrdinalIgnoreCase))
+            : null;
+        string? bodyClass = matchedBody is null
+            ? null
+            : (!string.IsNullOrWhiteSpace(matchedBody.PlanetClass) ? matchedBody.PlanetClass : matchedBody.StarType);
+        string? species = state.ExobiologyTracker?.Species;
+
+        string targetDirRoot = !string.IsNullOrWhiteSpace(outFolder)
+            ? outFolder
+            : (Path.GetDirectoryName(source) ?? Path.GetDirectoryName(HttpClientHeaderDefaults.GetRoamingDataPath("DiscoveryCards")) ?? Path.GetTempPath());
+        string cardsDir = Path.Combine(targetDirRoot, "DiscoveryCards");
+        Directory.CreateDirectory(cardsDir);
+
+        string safeSys = SanitizePathSegment(sys == StreamerPrivacyService.RedactedTag ? "REDACTED" : sys, 32);
+        string cardPath = ResolveUniqueTargetPath(cardsDir, $"HUDnopy_Discovery_{now:yyyyMMdd_HHmmss}_{safeSys}", ".png");
+
+        var overlay = new DiscoveryCardOverlayData(sys, body, bodyClass, gravityG, distSol, species, cmdr, ship, accentHex, now);
+        bool ok = _discoveryCardRenderer.RenderDiscoveryCard(source, cardPath, overlay, out string errMsg);
+        if (!ok || !File.Exists(cardPath))
+            return new DiscoveryCardResult(false, "", "", string.IsNullOrWhiteSpace(errMsg) ? "Failed rendering discovery card." : errMsg, now);
+
+        lock (_historyLock)
+            _lastDiscoveryCardPath = cardPath;
+
+        var result = new DiscoveryCardResult(true, cardPath, Path.GetFileName(cardPath), $"Saved {Path.GetFileName(cardPath)}", now);
+        DiscoveryCardGenerated?.Invoke(result);
+
+        if (shareToDiscord && cfgEnableDiscord && _discord is not null && new FileInfo(cardPath).Length <= MaxDiscordBytes)
+        {
+            byte[] pngBytes = await File.ReadAllBytesAsync(cardPath, ct).ConfigureAwait(false);
+            string title = string.IsNullOrWhiteSpace(body) ? $"📸 {sys}" : $"📸 {sys} · {body}";
+            await _discord.SendWebhookWithImageAsync(title, $"Discovery Card · CMDR {cmdr} · {ship}", pngBytes, result.FileName, 0xFF7100, ct).ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
+    private string ResolveSourceImageForDiscoveryCard(string? explicitPath, string outFolder, string srcFolder)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath))
+            return explicitPath;
+
+        lock (_historyLock)
+        {
+            if (_recentItems.Count > 0 && File.Exists(_recentItems[0].OutputPath))
+                return _recentItems[0].OutputPath;
+        }
+
+        string[] exts = [".png", ".jpg", ".jpeg", ".bmp"];
+        foreach (string dir in new[] { outFolder, srcFolder })
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                continue;
+            try
+            {
+                var newest = Directory.EnumerateFiles(dir, "*.*", SearchOption.TopDirectoryOnly)
+                    .Where(p => exts.Contains(Path.GetExtension(p), StringComparer.OrdinalIgnoreCase))
+                    .Select(p => new FileInfo(p))
+                    .OrderByDescending(static fi => fi.LastWriteTimeUtc)
+                    .FirstOrDefault();
+                if (newest is not null)
+                    return newest.FullName;
+            }
+            catch
+            {
+                // Ignore inaccessible directory
+            }
+        }
+        return "";
     }
 
     private void OnJournalEventReceived(GameJournalEvent gameEvent)

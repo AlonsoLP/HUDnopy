@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/EngineeringShoppingPlannerService.cs
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/FleetAndEngineering/EngineeringShoppingPlannerService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -105,7 +105,7 @@ public static class EngineeringShoppingPlannerService
         }
 
         string? odysseyWarn = missingByTraderCat.TryGetValue("Odyssey", out var odyRows) && odyRows.Count > 0
-            ? $"Odyssey ({odyRows.Count}) cannot use Ship Material Traders — use Bartender/surface sites."
+            ? $"Odyssey ({odyRows.Count}) cannot use Ship Material Traders â€” use Bartender/surface sites."
             : null;
 
         bool largePad = IsLargeShip(state.ShipType) || IsLargeShip(state.ShipTypeInternal);
@@ -124,8 +124,8 @@ public static class EngineeringShoppingPlannerService
             if (!spansh.IsEnabled || string.IsNullOrWhiteSpace(state.CurrentSystem) || state.CurrentSystem == "---")
             {
                 spanshSkip = !spansh.IsEnabled
-                    ? "Spansh is disabled — skipped Material Trader station lookups (engineers routed offline)."
-                    : "Current system unknown — skipped Spansh station lookup.";
+                    ? "Spansh is disabled â€” skipped Material Trader station lookups (engineers routed offline)."
+                    : "Current system unknown â€” skipped Spansh station lookup.";
             }
             else
             {
@@ -171,7 +171,7 @@ public static class EngineeringShoppingPlannerService
                 continue;
             var eng = EngineeringWishlistService.EngineerLocations.FirstOrDefault(e => string.Equals(e.Id, bp.EngineerId, StringComparison.OrdinalIgnoreCase));
             if (eng is not null)
-                candidateStops.Add(("Engineer", eng.SystemName, eng.BaseName, $"{eng.Name} · {bp.DisplayName}", eng.X, eng.Y, eng.Z));
+                candidateStops.Add(("Engineer", eng.SystemName, eng.BaseName, $"{eng.Name} Â· {bp.DisplayName}", eng.X, eng.Y, eng.Z));
         }
 
         // Deduplicate stops visiting the exact same system+base
@@ -188,7 +188,7 @@ public static class EngineeringShoppingPlannerService
                 if (string.Equals(stop.Role, "Engineer", StringComparison.Ordinal) &&
                     string.Equals(ex.Role, "Engineer", StringComparison.Ordinal))
                 {
-                    int sep = extra.IndexOf(" · ", StringComparison.Ordinal);
+                    int sep = extra.IndexOf(" Â· ", StringComparison.Ordinal);
                     if (sep > 0 && ex.Details.StartsWith(extra[..sep], StringComparison.OrdinalIgnoreCase))
                         extra = extra[(sep + 3)..];
                 }
@@ -236,13 +236,13 @@ public static class EngineeringShoppingPlannerService
                 hasCur = true;
             }
 
-            string distDisp = legLy > 0 ? $"{legLy.ToString("0.0", CultureInfo.InvariantCulture)} AL" : "—";
-            finalStops.Add(new ShoppingTripStop(i + 1, s.Role, s.SystemName, s.Base, legLy, $"{s.Role} @ {s.Base} · {s.Details}", s.X, s.Y, s.Z));
-            waypoints.Add(new SpanshRouteWaypoint(i + 1, s.SystemName, distDisp, $"{s.Role} ({s.Base}) · {s.Details}", IsNeutron: false, Completed: false, X: s.X, Y: s.Y, Z: s.Z));
+            string distDisp = legLy > 0 ? $"{legLy.ToString("0.0", CultureInfo.InvariantCulture)} AL" : "â€”";
+            finalStops.Add(new ShoppingTripStop(i + 1, s.Role, s.SystemName, s.Base, legLy, $"{s.Role} @ {s.Base} Â· {s.Details}", s.X, s.Y, s.Z));
+            waypoints.Add(new SpanshRouteWaypoint(i + 1, s.SystemName, distDisp, $"{s.Role} ({s.Base}) Â· {s.Details}", IsNeutron: false, Completed: false, X: s.X, Y: s.Y, Z: s.Z));
         }
 
         totalLy = Math.Round(totalLy, 1);
-        string summary = $"{finalStops.Count} stops · ~{totalLy.ToString("0.0", CultureInfo.InvariantCulture)} AL{(largePad ? " · Pad L" : "")}";
+        string summary = $"{finalStops.Count} stops Â· ~{totalLy.ToString("0.0", CultureInfo.InvariantCulture)} AL{(largePad ? " Â· Pad L" : "")}";
         return new ShoppingTripPlan(true, summary, finalStops, waypoints, totalLy, largePad, odysseyWarn, spanshSkip);
     }
 

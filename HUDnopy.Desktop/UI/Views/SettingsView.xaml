@@ -582,6 +582,35 @@
                                             <TextBlock Text="Consejo: instala el certificado HTTPS local como de confianza arriba para que OBS cargue sin error SSL." local:UiText.Key="obsCertHint" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
+                                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,8,0,0">
+                                        <StackPanel>
+                                            <TextBlock Text="🕶 MODO STREAMER PRIVACY (OFUSCACIÓN EN 1 CLIC)" local:UiText.Key="privacyGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                                            <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
+                                                <TextBlock Text="Alcance:" local:UiText.Key="privacyScopeLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,4" />
+                                                <ComboBox x:Name="CmbStreamerPrivacyScope" MinWidth="220" MinHeight="38" SelectedValuePath="Tag" Margin="0,0,0,4" SelectionChanged="StreamerPrivacyOption_Changed">
+                                                    <ComboBoxItem Content="Global (Desktop + Web + OBS)" local:UiText.Key="privacyScopeGlobal" Tag="global" />
+                                                    <ComboBoxItem Content="Solo OBS Browser Overlay" local:UiText.Key="privacyScopeObsOnly" Tag="obs-only" />
+                                                </ComboBox>
+                                            </WrapPanel>
+                                            <WrapPanel>
+                                                <CheckBox x:Name="ChkPrivacyHideLocation" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="StreamerPrivacyOption_Changed">
+                                                    <TextBlock Text="Ocultar sistema, cuerpo y coords" local:UiText.Key="privacyHideLocation" TextWrapping="Wrap" />
+                                                </CheckBox>
+                                                <CheckBox x:Name="ChkPrivacyHideCarrier" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="StreamerPrivacyOption_Changed">
+                                                    <TextBlock Text="Ocultar Fleet Carrier y callsign" local:UiText.Key="privacyHideCarrier" TextWrapping="Wrap" />
+                                                </CheckBox>
+                                                <CheckBox x:Name="ChkPrivacyHideTargetsCmdr" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="StreamerPrivacyOption_Changed">
+                                                    <TextBlock Text="Ocultar CMDR y objetivos" local:UiText.Key="privacyHideTargetsCmdr" TextWrapping="Wrap" />
+                                                </CheckBox>
+                                                <CheckBox x:Name="ChkPrivacyHideCredits" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,12,4" Click="StreamerPrivacyOption_Changed">
+                                                    <TextBlock Text="Ocultar créditos y sesión" local:UiText.Key="privacyHideCredits" TextWrapping="Wrap" />
+                                                </CheckBox>
+                                                <CheckBox x:Name="ChkPrivacyRedactAlertsTts" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,4" Click="StreamerPrivacyOption_Changed">
+                                                    <TextBlock Text="Censurar alertas y voz TTS" local:UiText.Key="privacyRedactTts" TextWrapping="Wrap" />
+                                                </CheckBox>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </Expander>
                         </Border>
@@ -2268,6 +2297,42 @@
                                     <Button x:Name="BtnSampleHealthNow" Content="📡 Medir ahora" local:UiText.Key="healthSampleNowBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,5" Margin="0,0,0,4" Click="BtnSampleHealthNow_Click" />
                                 </WrapPanel>
                                 <TextBlock x:Name="TxtHealthMonitorPreview" Text="Monitor OFF" Foreground="{DynamicResource HudSecondaryBrush}" FontFamily="Consolas" FontSize="11.5" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
+                    </Border>
+
+                    <!-- Accordion 8: Automatic Journal Archiver (Monthly ZIP + Transparent Reading) -->
+                    <Border Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10,8" Margin="0,8,0,0">
+                        <Expander x:Name="ExpDiagJournalArchiver" IsExpanded="False" Foreground="{DynamicResource HudAccentBrush}">
+                            <Expander.Header>
+                                <TextBlock x:Name="LblExpDiagJournalArchiver" Text="Archivador Mensual de Journals Antiguos (ZIP)" local:UiText.Key="journalArchiverGroupTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap" />
+                            </Expander.Header>
+                            <StackPanel Margin="0,8,0,2">
+                                <TextBlock Text="Comprime Journal.*.log antiguos por mes en Archive/ sin afectar los recientes; HUDnopy lee los .zip automáticamente tras reiniciar." local:UiText.Key="journalArchiverHint" Foreground="{DynamicResource HudMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
+                                    <TextBlock Text="Retener días:" local:UiText.Key="journalArchiveDaysLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                    <TextBox x:Name="TxtJournalArchiveDays" Width="72" MinHeight="38" MaxLength="4" local:InputConstraint.Mode="Int" local:InputConstraint.Min="7" local:InputConstraint.Max="3650" VerticalContentAlignment="Center" Padding="6,4" Margin="0,0,14,6" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="JournalArchiverOption_Changed" />
+                                    <TextBlock Text="Mínimo ficheros:" local:UiText.Key="journalArchiveMinFilesLabel" Foreground="{DynamicResource HudMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,6" />
+                                    <TextBox x:Name="TxtJournalArchiveMinFiles" Width="72" MinHeight="38" MaxLength="3" local:InputConstraint.Mode="Int" local:InputConstraint.Min="5" local:InputConstraint.Max="500" VerticalContentAlignment="Center" Padding="6,4" Margin="0,0,14,6" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" TextChanged="JournalArchiverOption_Changed" />
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,8">
+                                    <Button x:Name="BtnPreviewJournalArchive" Content="🔍 Analizar (Dry-Run)" local:UiText.Key="journalArchivePreviewBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,5" Margin="0,0,8,6" Click="BtnPreviewJournalArchive_Click" />
+                                    <Button x:Name="BtnRunJournalArchive" Content="📦 Archivar antiguos" local:UiText.Key="journalArchiveRunBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,5" Margin="0,0,8,6" Click="BtnRunJournalArchive_Click" />
+                                    <Button x:Name="BtnRestoreJournalArchive" Content="♻ Restaurar mes seleccionado" local:UiText.Key="journalArchiveRestoreBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="12,5" Margin="0,0,0,6" Click="BtnRestoreJournalArchive_Click" />
+                                </WrapPanel>
+                                <TextBlock x:Name="TxtJournalArchiverStatus" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                <DataGrid x:Name="GridArchivedJournals" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="180"
+                                          Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                          AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                          ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Archivo ZIP" local:TableHeader.Key="archiveFileCol" Binding="{Binding FileName}" Width="*" MinWidth="170" />
+                                        <DataGridTextColumn Header="Mes" local:TableHeader.Key="archiveMonthCol" Binding="{Binding MonthKey}" Width="85" MinWidth="75" />
+                                        <DataGridTextColumn Header="Logs" local:TableHeader.Key="archiveCountCol" Binding="{Binding EntryCount}" Width="65" MinWidth="55" />
+                                        <DataGridTextColumn Header="ZIP" local:TableHeader.Key="archiveCompressedCol" Binding="{Binding CompressedMbDisplay}" Width="90" MinWidth="80" />
+                                        <DataGridTextColumn Header="Original" local:TableHeader.Key="archiveRawCol" Binding="{Binding UncompressedMbDisplay}" Width="90" MinWidth="80" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
                             </StackPanel>
                         </Expander>
                     </Border>

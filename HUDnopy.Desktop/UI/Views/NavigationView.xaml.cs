@@ -48,7 +48,9 @@ public partial class NavigationView : System.Windows.Controls.UserControl, IHudV
         GridSystemFactions, GridBgsWatchDeltas, GridSpanshFactionSearch, GridPowerplaySuggestions, GridWingMembers,
         GridCarrierMaterials, GridCarrierUpkeepServices, GridCarrierMarketOrders,
         GridSpanshServices, GridSpanshRoute,
-        GridCarrierCargo, GridSpanshBodiesSearch, GridSupportCarriers, GridBoxelCandidates
+        GridCarrierCargo, GridSpanshBodiesSearch, GridSupportCarriers, GridBoxelCandidates, GridAstrophotography,
+        GridCodexRegions, GridLoreRadar,
+        GridBuckyballSplits, GridDockingPbs, GridPadConflicts
     ];
 
     /// <inheritdoc/>
@@ -117,4 +119,11 @@ public partial class NavigationView : System.Windows.Controls.UserControl, IHudV
     private void BtnSearchSpanshCarriers_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchSpanshCarriers_Click(sender, e);
     private void BtnFetchNearestDssa_Click(object sender, RoutedEventArgs e) => _host?.BtnFetchNearestDssa_Click(sender, e);
     private void BtnRefreshCarrierArbitrage_Click(object sender, RoutedEventArgs e) => _host?.BtnRefreshCarrierArbitrage_Click(sender, e);
+    private void BtnBuckyballStart_Click(object sender, RoutedEventArgs e) => _host?.BtnBuckyballStart_Click(sender, e);
+    private void BtnBuckyballReset_Click(object sender, RoutedEventArgs e) => _host?.BtnBuckyballReset_Click(sender, e);
+    private void BtnBuckyballExportCsv_Click(object sender, RoutedEventArgs e) => _host?.BtnBuckyballExportCsv_Click(sender, e);
+    private void JumpSandbox_Changed(object sender, EventArgs e) => _host?.JumpSandbox_Changed(sender, e);
+    private void BtnJumpSandboxPreset_Click(object sender, RoutedEventArgs e) => _host?.BtnJumpSandboxPreset_Click(sender, e);
+    private void BtnScanCodexHistory_Click(object sender, RoutedEventArgs e) => _host?.BtnScanCodexHistory_Click(sender, e);
+    private void BtnMarkLoreVisited_Click(object sender, RoutedEventArgs e) => _host?.BtnMarkLoreVisited_Click(sender, e);
 }

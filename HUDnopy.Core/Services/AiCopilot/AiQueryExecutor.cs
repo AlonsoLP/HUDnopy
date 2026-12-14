@@ -302,20 +302,7 @@ internal sealed class AiQueryExecutor
         if (inventory is null || inventory.Count == 0)
             return "Inventario de materiales vacío o aún no cargado.";
 
-        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var m in inventory)
-        {
-            if (m.Count <= 0)
-                continue;
-            if (!string.IsNullOrWhiteSpace(m.Name))
-                counts[m.Name] = counts.TryGetValue(m.Name, out int c1) ? c1 + m.Count : m.Count;
-            if (!string.IsNullOrWhiteSpace(m.DisplayName) &&
-                !string.Equals(m.DisplayName, m.Name, StringComparison.OrdinalIgnoreCase))
-            {
-                counts[m.DisplayName] = counts.TryGetValue(m.DisplayName, out int c2) ? c2 + m.Count : m.Count;
-            }
-        }
-
+        var counts = SynthesisAdvisorService.BuildMaterialCounts(inventory);
         int CountOf(string name) => counts.TryGetValue(name, out int count) ? count : 0;
 
         int Craftable(params (string Mat, int Req)[] reqs) =>

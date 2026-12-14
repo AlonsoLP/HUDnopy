@@ -56,7 +56,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     ];
 
     /// <inheritdoc/>
-    public IEnumerable<System.Windows.Controls.DataGrid> GetTables() => [GridDiagnosticIssues, GridUnhandledEvents, GridDeclarativePlugins];
+    public IEnumerable<System.Windows.Controls.DataGrid> GetTables() => [GridDiagnosticIssues, GridUnhandledEvents, GridDeclarativePlugins, GridArchivedJournals];
 
     /// <inheritdoc/>
     public void ApplyControlWidths(double scale)
@@ -139,6 +139,11 @@ public partial class SettingsView : System.Windows.Controls.UserControl, IHudVie
     private void BtnDisconnectWebClients_Click(object sender, RoutedEventArgs e) => _host.BtnDisconnectWebClients_Click(sender, e);
     private void BtnUnblockAllWebIps_Click(object sender, RoutedEventArgs e) => _host.BtnUnblockAllWebIps_Click(sender, e);
     private void ObsOverlayOption_Changed(object sender, RoutedEventArgs e) => _host.ObsOverlayOption_Changed(sender, e);
+    private void StreamerPrivacyOption_Changed(object sender, RoutedEventArgs e) => _host.StreamerPrivacyOption_Changed(sender, e);
+    private void JournalArchiverOption_Changed(object sender, TextChangedEventArgs e) => _host.JournalArchiverOption_Changed(sender, e);
+    private void BtnPreviewJournalArchive_Click(object sender, RoutedEventArgs e) => _host.BtnPreviewJournalArchive_Click(sender, e);
+    private void BtnRunJournalArchive_Click(object sender, RoutedEventArgs e) => _host.BtnRunJournalArchive_Click(sender, e);
+    private void BtnRestoreJournalArchive_Click(object sender, RoutedEventArgs e) => _host.BtnRestoreJournalArchive_Click(sender, e);
     private void BtnCopyObsUrl_Click(object sender, RoutedEventArgs e) => _host.BtnCopyObsUrl_Click(sender, e);
     private void BtnOpenObsPreview_Click(object sender, RoutedEventArgs e) => _host.BtnOpenObsPreview_Click(sender, e);
     private void ChkEnableFrontierCapi_Click(object sender, RoutedEventArgs e) => _host.ChkEnableFrontierCapi_Click(sender, e);

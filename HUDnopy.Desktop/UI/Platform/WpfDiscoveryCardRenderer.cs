@@ -1,0 +1,202 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        UI/Platform/WpfDiscoveryCardRenderer.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Native WPF/WIC compositor producing shareable Discovery Card PNGs
+//              with Elite-themed telemetry overlays without System.Drawing.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Globalization;
+using System.IO;
+using System.Threading;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using HUDnopy.Models;
+using HUDnopy.Services;
+
+namespace HUDnopy.UI;
+
+/// <summary>
+/// Native WPF <see cref="IDiscoveryCardRenderer"/> generating shareable PNG Discovery Cards.
+/// Automatically marshals onto the UI Dispatcher or a short-lived STA thread when invoked off-UI.
+/// </summary>
+public sealed class WpfDiscoveryCardRenderer : IDiscoveryCardRenderer
+{
+    /// <inheritdoc/>
+    public bool RenderDiscoveryCard(
+        string sourceImagePath,
+        string outputPngPath,
+        DiscoveryCardOverlayData overlay,
+        out string errorMessage)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+            return RenderCore(sourceImagePath, outputPngPath, overlay, out errorMessage);
+
+        var appDispatcher = Application.Current?.Dispatcher;
+        if (appDispatcher is not null && !appDispatcher.HasShutdownStarted && !appDispatcher.HasShutdownFinished)
+        {
+            bool ok = false;
+            string err = "";
+            appDispatcher.Invoke(() => ok = RenderCore(sourceImagePath, outputPngPath, overlay, out err));
+            errorMessage = err;
+            return ok;
+        }
+
+        bool staOk = false;
+        string staErr = "";
+        var staThread = new Thread(() => staOk = RenderCore(sourceImagePath, outputPngPath, overlay, out staErr))
+        {
+            IsBackground = true
+        };
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+        errorMessage = staErr;
+        return staOk;
+    }
+
+    private static bool RenderCore(
+        string sourceImagePath,
+        string outputPngPath,
+        DiscoveryCardOverlayData overlay,
+        out string errorMessage)
+    {
+        errorMessage = "";
+        try
+        {
+            if (string.IsNullOrWhiteSpace(sourceImagePath) || !File.Exists(sourceImagePath))
+            {
+                errorMessage = "Source screenshot file not found.";
+                return false;
+            }
+
+            BitmapSource src;
+            using (var fs = new FileStream(sourceImagePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                if (decoder.Frames.Count == 0)
+                {
+                    errorMessage = "Source screenshot contains no image frames.";
+                    return false;
+                }
+                src = decoder.Frames[0];
+                src.Freeze();
+            }
+
+            int width = Math.Clamp(src.PixelWidth, 320, 3840);
+            int height = Math.Clamp(src.PixelHeight, 240, 2160);
+            double footerHeight = Math.Max(78.0, Math.Round(height * 0.14));
+
+            Color accent = ParseAccentColor(overlay.AccentHex);
+            var accentBrush = new SolidColorBrush(accent);
+            accentBrush.Freeze();
+            var bgBrush = new SolidColorBrush(Color.FromArgb(212, 8, 12, 18));
+            bgBrush.Freeze();
+            var textBrush = new SolidColorBrush(Color.FromRgb(236, 241, 248));
+            textBrush.Freeze();
+            var mutedBrush = new SolidColorBrush(Color.FromRgb(166, 179, 198));
+            mutedBrush.Freeze();
+
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawImage(src, new Rect(0, 0, width, height));
+                double bannerY = height - footerHeight;
+                dc.DrawRectangle(bgBrush, null, new Rect(0, bannerY, width, footerHeight));
+                dc.DrawRectangle(accentBrush, null, new Rect(0, bannerY, width, 3.5));
+
+                double titleSize = Math.Max(15.0, Math.Round(footerHeight * 0.25));
+                double subSize = Math.Max(11.5, Math.Round(footerHeight * 0.175));
+                var tfBold = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+                var tfNorm = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+
+                string headline = string.IsNullOrWhiteSpace(overlay.BodyName)
+                    ? overlay.SystemName
+                    : $"{overlay.SystemName}  //  {overlay.BodyName}";
+                var titleFt = new FormattedText(
+                    headline,
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight,
+                    tfBold,
+                    titleSize,
+                    accentBrush,
+                    1.0);
+                titleFt.MaxTextWidth = Math.Max(100.0, width - 48.0);
+                dc.DrawText(titleFt, new Point(24.0, bannerY + 12.0));
+
+                string grav = overlay.GravityG.HasValue
+                    ? string.Create(CultureInfo.InvariantCulture, $" · {overlay.GravityG.Value:0.00} G")
+                    : "";
+                string sol = overlay.DistanceToSolLy.HasValue
+                    ? string.Create(CultureInfo.InvariantCulture, $" · {overlay.DistanceToSolLy.Value:N0} LY from Sol")
+                    : "";
+                string bio = string.IsNullOrWhiteSpace(overlay.PrimarySpecies) ? "" : $" · {overlay.PrimarySpecies}";
+                string bClass = string.IsNullOrWhiteSpace(overlay.BodyClass) ? "" : $" ({overlay.BodyClass})";
+                string metaLine = $"CMDR {overlay.CommanderName} · {overlay.ShipName}{bClass}{grav}{sol}{bio} · {overlay.TimestampUtc:yyyy-MM-dd HH:mm} UTC";
+
+                var subFt = new FormattedText(
+                    metaLine,
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight,
+                    tfNorm,
+                    subSize,
+                    textBrush,
+                    1.0);
+                subFt.MaxTextWidth = Math.Max(100.0, width - 48.0);
+                dc.DrawText(subFt, new Point(24.0, bannerY + 18.0 + titleFt.Height));
+            }
+
+            var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            rtb.Freeze();
+
+            string? dir = Path.GetDirectoryName(outputPngPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(rtb));
+            string tempPath = $"{outputPngPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    encoder.Save(fs);
+                    fs.Flush(flushToDisk: true);
+                }
+                File.Move(tempPath, outputPngPath, overwrite: true);
+                return true;
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            return false;
+        }
+    }
+
+    private static Color ParseAccentColor(string? hex)
+    {
+        if (!string.IsNullOrWhiteSpace(hex))
+        {
+            try
+            {
+                if (ColorConverter.ConvertFromString(hex.Trim()) is Color parsed)
+                    return parsed;
+            }
+            catch
+            {
+                // Fallback to standard Elite orange
+            }
+        }
+        return Color.FromRgb(255, 113, 0);
+    }
+}

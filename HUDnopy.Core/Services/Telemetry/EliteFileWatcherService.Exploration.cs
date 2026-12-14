@@ -96,19 +96,20 @@ public partial class EliteFileWatcherService
             return;
         }
 
-        FileInfo[] journals;
+        IReadOnlyList<JournalSourceEntry> allEntries;
+        JournalSourceEntry[] journals;
         try
         {
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
                 return;
 
-            var candidates = new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
-                .Where(info => !string.Equals(info.FullName, excludedJournalFile, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            candidates.Sort(CompareJournalInfoNewestFirst);
-            var recent = candidates.Take(40).ToList();
-            recent.Sort(CompareJournalInfoOldestFirst);
-            journals = recent.ToArray();
+            string excludedName = string.IsNullOrWhiteSpace(excludedJournalFile) ? "" : Path.GetFileName(excludedJournalFile);
+            allEntries = JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true);
+            journals = allEntries
+                .Where(e => string.IsNullOrEmpty(excludedName) || !string.Equals(e.FileName, excludedName, StringComparison.OrdinalIgnoreCase))
+                .Take(40)
+                .Reverse()
+                .ToArray();
         }
         catch (Exception ex)
         {
@@ -123,7 +124,7 @@ public partial class EliteFileWatcherService
 
         bool hadReadError = false;
         var restoredEvents = new List<(string EventType, JsonElement Data)>();
-        foreach (var journalInfo in journals)
+        foreach (var journalEntry in journals)
         {
             if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
             {
@@ -132,9 +133,8 @@ public partial class EliteFileWatcherService
                 return;
             }
 
-            string journalFile = journalInfo.FullName;
             if (!string.IsNullOrEmpty(activeFid) &&
-                TryResolveJournalSessionFid(folder, journalFile, out string journalFid) &&
+                TryResolveJournalSessionFid(folder, journalEntry, allEntries, out string journalFid) &&
                 !string.IsNullOrEmpty(journalFid) &&
                 !string.Equals(journalFid, activeFid, StringComparison.OrdinalIgnoreCase))
             {
@@ -143,8 +143,7 @@ public partial class EliteFileWatcherService
 
             try
             {
-                using var stream = new FileStream(journalFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                foreach (var (line, _) in ReadCompleteJournalLines(stream))
+                foreach (string line in JournalArchiverService.ReadJournalLines(journalEntry))
                 {
                     if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _isReplayMode) != 0)
                     {
@@ -174,14 +173,14 @@ public partial class EliteFileWatcherService
                     }
                     catch (JsonException)
                     {
-                        Debug.WriteLine($"Could not parse exploration history line: {journalFile}");
+                        Debug.WriteLine($"Could not parse exploration history line: {journalEntry.FileName}");
                     }
                 }
             }
             catch (Exception ex)
             {
                 hadReadError = true;
-                AppDiagnosticsLogger.Warn("FileWatcher.Exploration", $"Could not read historical Journal for exploration restore ({Path.GetFileName(journalFile)}): {ex.Message}");
+                AppDiagnosticsLogger.Warn("FileWatcher.Exploration", $"Could not read historical Journal for exploration restore ({journalEntry.FileName}): {ex.Message}");
             }
         }
 

@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/ShipAutonomyService.cs
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/FleetAndEngineering/ShipAutonomyService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -167,6 +167,113 @@ public sealed class ShipAutonomyService : IDisposable
         }
 
         return (jumps, Math.Round(totalLy, 1), nextRange);
+    }
+
+    /// <summary>
+    /// Resolves total ship cargo capacity from telemetry or equipped Cargo Rack modules.
+    /// </summary>
+    public static int EstimateCargoCapacityTons(ShipState? state)
+    {
+        if (state is null)
+            return 0;
+        if (state.CargoCapacity > 0)
+            return state.CargoCapacity;
+
+        int cap = 0;
+        foreach (var mod in state.ShipModules)
+        {
+            string item = (mod.Item ?? "").Trim();
+            if (!item.Contains("cargorack", StringComparison.OrdinalIgnoreCase))
+                continue;
+            int idx = item.IndexOf("size", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0 && idx + 4 < item.Length && char.IsDigit(item[idx + 4]))
+            {
+                int sizeClass = item[idx + 4] - '0';
+                if (sizeClass is >= 1 and <= 8)
+                    cap += 1 << sizeClass;
+            }
+        }
+        return cap > 0 ? cap : Math.Max(state.CargoUsed, 64);
+    }
+
+    /// <summary>
+    /// Builds the baseline telemetry input for the interactive Jump Range Sandbox.
+    /// </summary>
+    public static JumpSandboxTelemetrySnapshot BuildJumpSandboxTelemetry(ShipState? state)
+    {
+        if (state is null)
+        {
+            return new JumpSandboxTelemetrySnapshot(0, 0, 0, 0, 0, 5.0, 0, 0, 64, 0);
+        }
+
+        double maxFuelPerJump = state.FsdMaxFuelPerJumpTons > 0.1
+            ? state.FsdMaxFuelPerJumpTons
+            : EstimateFsdMaxFuelPerJump(state.ShipModules.FirstOrDefault(static m => m.Slot == "FrameShiftDrive")?.Item);
+
+        double nextRouteJump = 0;
+        foreach (var wp in state.NavRoute)
+        {
+            if (!wp.IsCurrentSystem && wp.StepDistanceLy > 0)
+            {
+                nextRouteJump = wp.StepDistanceLy;
+                break;
+            }
+        }
+
+        int cargoCap = EstimateCargoCapacityTons(state);
+        return new JumpSandboxTelemetrySnapshot(
+            UnladenMassTons: Math.Round(Math.Max(0, state.UnladenMassTons), 1),
+            MaxJumpRangeLy: Math.Round(Math.Max(0, state.MaxJumpRangeLy), 2),
+            FuelMainTons: Math.Round(Math.Max(0, state.FuelMain), 2),
+            FuelMaxTons: Math.Round(Math.Max(0, state.FuelMax), 1),
+            FuelReserveTons: Math.Round(Math.Max(0, state.FuelReservoir), 2),
+            FsdMaxFuelPerJumpTons: Math.Round(maxFuelPerJump, 2),
+            FsdBoosterBonusLy: Math.Round(Math.Max(0, state.FsdBoosterRangeBonusLy), 2),
+            CurrentCargoTons: Math.Max(0, state.CargoUsed),
+            CargoCapacityTons: cargoCap,
+            NextRouteJumpLy: Math.Round(Math.Max(0, nextRouteJump), 2));
+    }
+
+    /// <summary>
+    /// Simulates single-jump distance, remaining jumps, and total autonomy for hypothetical cargo, fuel, and boost.
+    /// </summary>
+    public static JumpSandboxSimulationResult SimulateJumpSandbox(
+        JumpSandboxTelemetrySnapshot telemetry,
+        int simulatedCargoTons,
+        double simulatedFuelTons,
+        string? boostMode = "none")
+    {
+        int cargo = Math.Clamp(simulatedCargoTons, 0, Math.Max(1000, telemetry.CargoCapacityTons));
+        double fuel = telemetry.FuelMaxTons > 0
+            ? Math.Clamp(simulatedFuelTons, 0, telemetry.FuelMaxTons)
+            : Math.Max(0, simulatedFuelTons);
+
+        var (maxJumps, totalLy, baseSingle) = CalculateRemainingJumpsAndRange(
+            telemetry.UnladenMassTons,
+            telemetry.MaxJumpRangeLy,
+            fuel,
+            telemetry.FuelReserveTons,
+            telemetry.FsdMaxFuelPerJumpTons,
+            cargo,
+            telemetry.FsdBoosterBonusLy);
+
+        double boostMult = (boostMode ?? "none").Trim().ToLowerInvariant() switch
+        {
+            "fsd25" => 1.25,
+            "fsd50" => 1.50,
+            "fsd100" => 2.00,
+            "neutron" => 4.00,
+            _ => 1.00
+        };
+
+        double singleJump = Math.Round(baseSingle * boostMult, 2);
+        bool reachesNext = telemetry.NextRouteJumpLy <= 0 || singleJump >= telemetry.NextRouteJumpLy;
+        return new JumpSandboxSimulationResult(
+            SingleJumpLy: singleJump,
+            MaxJumpsRemaining: maxJumps,
+            TotalRangeLy: totalLy,
+            BoostMultiplier: boostMult,
+            ReachesNextRouteJump: reachesNext);
     }
 
     /// <summary>

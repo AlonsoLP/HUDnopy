@@ -65,11 +65,13 @@ public partial class WebServerService
                 {
                     try
                     {
-                        foreach (var file in new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
-                            .OrderByDescending(static f => f.LastWriteTimeUtc)
-                            .Take(30))
+                        foreach (var entry in JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true).Take(40))
                         {
-                            files.Add(new { name = file.Name, label = $"{file.Name} ({file.LastWriteTime.ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)})" });
+                            string timeStr = entry.LastWriteUtc.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
+                            string label = entry.IsArchived
+                                ? $"{entry.FileName} ({timeStr}) [ZIP]"
+                                : $"{entry.FileName} ({timeStr})";
+                            files.Add(new { name = entry.FileName, label, archived = entry.IsArchived });
                         }
                     }
                     catch
@@ -92,11 +94,7 @@ public partial class WebServerService
                     return;
                 }
 
-                if (!string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal)
-                    || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-                    || fileName.Contains(':', StringComparison.Ordinal)
-                    || !fileName.StartsWith("Journal.", StringComparison.OrdinalIgnoreCase)
-                    || !fileName.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+                if (!JournalArchiverService.IsSafeFlatJournalFileName(fileName))
                 {
                     context.Response.StatusCode = 400;
                     await WriteJsonAsync(context, new { success = false, message = "Invalid journal filename." });
@@ -111,33 +109,175 @@ public partial class WebServerService
                     return;
                 }
 
-                string folderFull = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string fullPath = Path.GetFullPath(Path.Combine(folderFull, fileName));
-                if (!fullPath.StartsWith(folderFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
-                    !File.Exists(fullPath))
+                var entrySource = JournalArchiverService.TryFindJournalByName(folder, fileName, includeArchives: true);
+                if (entrySource is null)
                 {
                     context.Response.StatusCode = 404;
                     await WriteJsonAsync(context, new { success = false, message = "Journal file not found." });
                     return;
                 }
 
-                var rawEntries = await Task.Run(() => EliteFileWatcherService.LoadHistoricalJournal(fullPath), context.RequestAborted);
+                var rawEntries = await Task.Run(() => EliteFileWatcherService.LoadHistoricalJournal(entrySource), context.RequestAborted);
                 var entries = rawEntries
                     .Select(entry => JournalTranslations.Present(entry, language))
                     .ToList();
                 await WriteJsonAsync(context, new { success = true, events = entries });
             });
 
-            app.MapPost("/api/combat/reset", async (HttpContext context) =>
+            app.MapPost("/api/ship/integrity/reset", async (HttpContext context) =>
             {
-                _fileWatcher.ResetCombatSession();
-                await WriteJsonAsync(context, new { success = true });
+                var integrity = ShipIntegrity;
+                if (integrity is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false });
+                    return;
+                }
+
+                var snap = integrity.MarkRepaired();
+                await WriteJsonAsync(context, new { ok = true, shipIntegrity = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/ship/integrity/paint-guard", async (HttpContext context) =>
+            {
+                var integrity = ShipIntegrity;
+                if (integrity is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false, success = false }, camelCase: true);
+                    return;
+                }
+
+                bool? enabled = null;
+                bool toggle = false;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        if (doc.RootElement.TryGetProperty("toggle", out var tg) && tg.ValueKind == JsonValueKind.True)
+                            toggle = true;
+                        if (doc.RootElement.TryGetProperty("enabled", out var en) &&
+                            (en.ValueKind == JsonValueKind.True || en.ValueKind == JsonValueKind.False))
+                            enabled = en.GetBoolean();
+                    }
+                }
+
+                bool nextProtect = toggle ? !integrity.Current.ProtectZeroPaintjob : (enabled ?? !integrity.Current.ProtectZeroPaintjob);
+                var snap = integrity.SetProtectZeroPaintjob(nextProtect);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { ok = true, success = true, shipIntegrity = snap }, camelCase: true);
             });
 
             app.MapPost("/api/mining/reset", async (HttpContext context) =>
             {
                 _fileWatcher.ResetMiningSession();
                 await WriteJsonAsync(context, new { success = true });
+            });
+
+            app.MapGet("/api/mining/respawns", async (HttpContext context) =>
+            {
+                var svc = AsteroidRespawns;
+                var snap = svc?.GetSnapshot(language: _configService.Current.InterfaceLanguage) ?? AsteroidRespawnSnapshot.Empty;
+                await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/mining/respawns", async (HttpContext context) =>
+            {
+                var svc = AsteroidRespawns;
+                if (svc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "Asteroid respawn service unavailable." });
+                    return;
+                }
+
+                string? action;
+                string? id;
+                string? ring;
+                string? mineral;
+                string? notes;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    action = JsonElementExtensions.GetStr(doc.RootElement, "action")?.Trim().ToLowerInvariant();
+                    id = JsonElementExtensions.GetStr(doc.RootElement, "id");
+                    ring = JsonElementExtensions.GetStr(doc.RootElement, "ring");
+                    mineral = JsonElementExtensions.GetStr(doc.RootElement, "mineral");
+                    notes = JsonElementExtensions.GetStr(doc.RootElement, "notes");
+                }
+
+                switch (action)
+                {
+                    case "mark-laser":
+                        svc.MarkRingMined("laser", ring, mineral, notes);
+                        break;
+                    case "mark-core":
+                        svc.MarkRingMined("core", ring, mineral, notes);
+                        break;
+                    case "delete":
+                        svc.RemoveEntry(id);
+                        break;
+                    case "clear-ready":
+                        svc.ClearReady();
+                        break;
+                    default:
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Unknown action. Expected mark-laser, mark-core, delete, or clear-ready." });
+                        return;
+                }
+
+                var snap = svc.GetSnapshot(language: _configService.Current.InterfaceLanguage);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, respawns = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/ui/night-mode", async (HttpContext context) =>
+            {
+                bool toggle = false;
+                string? mode = null;
+                int? startHour = null;
+                int? endHour = null;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null)
+                    {
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("toggle", out var tProp) && tProp.ValueKind == JsonValueKind.True)
+                            toggle = true;
+                        mode = JsonElementExtensions.GetStr(root, "mode");
+                        startHour = JsonElementExtensions.GetInt(root, "startHour");
+                        endHour = JsonElementExtensions.GetInt(root, "endHour");
+                    }
+                }
+
+                NightModeSnapshot snap;
+                lock (ConfigService.StateSyncRoot)
+                {
+                    var cfg = _configService.Current;
+                    if (startHour is int sh)
+                        cfg.NightModeStartHour = sh;
+                    if (endHour is int eh)
+                        cfg.NightModeEndHour = eh;
+                    if (toggle)
+                    {
+                        bool currentlyActive = NightModeEvaluator.IsActive(cfg);
+                        cfg.NightModeSetting = currentlyActive ? NightModeEvaluator.ModeOff : NightModeEvaluator.ModeOn;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(mode))
+                    {
+                        cfg.NightModeSetting = NightModeEvaluator.NormalizeMode(mode);
+                    }
+                    snap = NightModeEvaluator.Evaluate(cfg);
+                }
+
+                _configService.Save();
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, nightMode = snap }, camelCase: true);
             });
 
             app.MapPost("/api/mining/filter", async (HttpContext context) =>
@@ -513,5 +653,6 @@ public partial class WebServerService
                     items
                 }, camelCase: true);
             });
+
     }
 }

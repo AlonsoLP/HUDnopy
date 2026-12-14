@@ -535,6 +535,69 @@ public sealed partial class AlertService
                 "scoWarning");
         }
         _wasScoWarningActive = scoWarning;
+
+        EvaluateBulkSalesTaxAlert(state);
+        EvaluateShipIntegrityAlert(state);
+    }
+
+    private void EvaluateShipIntegrityAlert(ShipState state)
+    {
+        var integrity = ShipIntegrity;
+        if (integrity is null)
+            return;
+
+        var snap = integrity.Current;
+        if (!state.Docked || !snap.DockedReminderActive)
+        {
+            _lastShipIntegrityAlertKey = "";
+            return;
+        }
+
+        string key = $"{snap.ShipKey}|{state.StationName}|{(int)Math.Floor(snap.EstimatedIntegrityPercent)}";
+        if (string.Equals(key, _lastShipIntegrityAlertKey, StringComparison.Ordinal))
+            return;
+
+        _lastShipIntegrityAlertKey = key;
+        NotifyActivity(
+            "ship-integrity-wear",
+            $"Ship Integrity Wear ({snap.EstimatedIntegrityPercent:0}%)",
+            $"{snap.ShipLabel}: integrity ~{snap.EstimatedIntegrityPercent:0}% (hull resistance {snap.EffectiveHullResistancePercent:0}%). Repair in Advanced Maintenance.",
+            AlertSeverity.Warning,
+            DateTimeOffset.Now,
+            "shipIntegrityWearTitle",
+            "shipIntegrityWearBody",
+            snap.ShipLabel,
+            $"{snap.EstimatedIntegrityPercent:0}%",
+            $"{snap.EffectiveHullResistancePercent:0}%");
+    }
+
+    private void EvaluateBulkSalesTaxAlert(ShipState state)
+    {
+        var snap = BulkSalesTaxEvaluator.Evaluate(state);
+        if (!snap.HasWarnings || snap.Items.Count == 0)
+        {
+            _lastBulkTaxSignature = "";
+            return;
+        }
+
+        var top = snap.Items[0];
+        string sig = $"{snap.StationName}|{snap.AffectedCount}|{top.CommodityKey}|{top.Severity}";
+        if (string.Equals(sig, _lastBulkTaxSignature, StringComparison.Ordinal))
+            return;
+
+        _lastBulkTaxSignature = sig;
+        NotifyActivity(
+            "bulk-sales-tax",
+            $"Bulk Sales Tax Warning ({snap.StationName})",
+            $"{top.DisplayName}: {top.CargoCount}t vs {top.StationDemand:N0} demand ({top.DemandPercentDisplay}). Target >= {top.RecommendedMinDemand:N0}t demand.",
+            snap.HasCritical ? AlertSeverity.Warning : AlertSeverity.Information,
+            DateTimeOffset.Now,
+            "bulkSalesTaxTitle",
+            "bulkSalesTaxBody",
+            top.DisplayName,
+            top.DemandPercentDisplay,
+            top.StationDemand.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            top.RecommendedMinDemand.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     private void EvaluateShipSystemsAndModulesAlerts(ShipState state)

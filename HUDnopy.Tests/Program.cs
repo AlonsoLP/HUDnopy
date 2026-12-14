@@ -179,6 +179,17 @@ internal static partial class Program
             await RunTestAsync("66. v0.8.0 Carrier Upkeep Forecaster & Market Order Arbitrage Monitor", TestV080CarrierUpkeepForecasterAndMarketArbitrageAsync);
             await RunTestAsync("67. v0.8.0 Anti-Xeno Tactical, Smuggling Protocol & Rare Goods Route Planner", TestV080AntiXenoSmugglingAndRareGoodsAsync);
             await RunTestAsync("68. v0.8.0 Multi-CMDR FID Isolation, Field Notes, GalNet Voice, Soundboard & Cheatsheet", TestV080MultiCmdrFieldNotesGalnetSoundboardAndCheatsheetAsync);
+            await RunTestAsync("69. v0.9.0 Block 1: Streamer Privacy, Bulk Sales Tax & Journal ZIP Archiver", TestV090StreamerPrivacyBulkSalesTaxAndJournalArchiverAsync);
+            await RunTestAsync("70. v0.9.0 Block 2: Stored Modules Optimizer, Ship Integrity & Passenger Advisor", TestV090Block2StoredModulesIntegrityAndPassengersAsync);
+            await RunTestAsync("71. v0.9.0 Block 3: Asteroid Respawn Tracker & Astrophotography Orbital Alignments", TestV090Block3AsteroidRespawnsAndAstrophotographyAsync);
+            await RunTestAsync("72. v0.9.0 Block 4: Local Chat Translator & Comms Quick-Reply Panel", TestV090Block4CommsTranslatorAndQuickReplyAsync);
+            await RunTestAsync("73. v0.9.0 Block A: Synthesis Advisor, Notoriety Timer & SLF Crew Auditor", TestV090BlockASynthesisNotorietyAndSlfCrewAsync);
+            await RunTestAsync("74. v0.9.0 Block B: Real PWA, Cockpit Red Shift Night Mode & MFD Layout Editor", TestV090BlockBPwaNightModeAndLayoutEditorAsync);
+            await RunTestAsync("75. v0.9.0 Block C: Combat Post-Mortem, Buckyball Splits/PB & Unlock Roadmap", TestV090BlockCPostMortemBuckyballAndUnlockRoadmapAsync);
+            await RunTestAsync("76. v0.9.0 Block D: At-Risk Capital, AFK Guardian & 0% Paint Trophy Guard", TestV090BlockDAtRiskAfkGuardianAndPaintGuardAsync);
+            await RunTestAsync("77. v0.9.0 Block E: Jump Range Sandbox, Station Quick-Flip & Pad Size Guard", TestV090BlockEJumpSandboxQuickFlipAndPadGuardAsync);
+            await RunTestAsync("78. v0.9.0 Block F: Discovery Cards PNG, Cadet Tutor & Dedicated CQC Tracker", TestV090BlockFDiscoveryCardsCadetTutorAndCqcAsync);
+            await RunTestAsync("79. v0.9.0 Block G: Galactic Codex Tracker (42 Regions) & Nearby Lore Radar", TestV090BlockGCodexTrackerAndLoreRadarAsync);
         }
         finally
         {

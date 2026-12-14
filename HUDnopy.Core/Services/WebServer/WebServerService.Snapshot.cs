@@ -548,7 +548,21 @@ public partial class WebServerService
         var cfg = _configService.Current;
         string language = cfg.InterfaceLanguage;
         var lang = GetCachedLanguageBundle(language);
-        var state = _fileWatcher.State;
+        var rawState = _fileWatcher.State;
+        var privacy = _streamerPrivacy;
+        bool privacyActiveWeb = privacy?.IsActiveForSurface("web") == true;
+        var privacySettings = privacy?.GetSettings() ?? (false, "global", true, true, true, false, true);
+        bool privacyHideLocationWeb = privacyActiveWeb && privacySettings.HideLocation;
+        var state = privacy is not null ? privacy.CreateSanitizedSnapshot(rawState, "web") : rawState;
+        var bulkSalesTax = BulkSalesTaxEvaluator.Evaluate(rawState);
+        if (privacyActiveWeb && privacy is not null && bulkSalesTax.HasWarnings)
+        {
+            bulkSalesTax = bulkSalesTax with
+            {
+                StationName = privacy.RedactFreeText(bulkSalesTax.StationName, rawState, "web"),
+                Summary = privacy.RedactFreeText(bulkSalesTax.Summary, rawState, "web")
+            };
+        }
         long deckRev = Volatile.Read(ref _deckConfigRevision);
         string[] blueprints = SnapshotBlueprints(cfg.EngineeringWishlistBlueprints, deckRev);
         SurfaceBookmarkItem[] surfaceBookmarksSnapshot = SnapshotSurfaceBookmarks(cfg.SurfaceBookmarks, deckRev);
@@ -595,10 +609,12 @@ public partial class WebServerService
             explorationTranslations = lang.ExplorationTranslations,
             inputTranslations = lang.InputTranslations,
             operationsView = BuildOperationsView(state, language),
-            spanshView = GetSpanshView(language),
+            spanshView = privacyHideLocationWeb
+                ? SpanshTranslations.Present(new SpanshSystemDataState(SpanshSystemDataStatus.WaitingForSystem, null, false), language)
+                : GetSpanshView(language),
             spanshEnabled = cfg.EnableSpanshSystemData,
             unifiedFactions = GetCachedUnifiedFactions(state),
-            unifiedStations = GetCachedUnifiedStations(state, spanshState.Snapshot),
+            unifiedStations = GetCachedUnifiedStations(state, privacyHideLocationWeb ? null : spanshState.Snapshot),
             unifiedOnFoot = GetCachedUnifiedOnFoot(state, blueprints),
             unifiedCarrierInventory = GetCachedUnifiedCarrier(state),
             enabledIntegrations = new
@@ -728,6 +744,14 @@ public partial class WebServerService
             cockpitSoundboard = _cockpitSoundboard?.CurrentSnapshot ?? SoundboardSnapshot.Empty,
             outfittingCompare = _outfittingComparator?.Current,
             colorAccessibilityPalette = _configService.ResolveActiveColorPalette(),
+            nightMode = NightModeEvaluator.Evaluate(cfg),
+            desktopDashboardLayout = new
+            {
+                preset = cfg.DashboardLayoutPreset ?? "default",
+                order = cfg.DashboardCardOrder ?? [],
+                hidden = cfg.DashboardHiddenCards ?? [],
+                wide = cfg.DashboardWideCards ?? []
+            },
             headTracking = _headTracking?.CurrentState,
             missionBoardScan = _specializedVision?.LastMissionScan,
             pioneerFinds = _specializedVision is null ? null : new
@@ -742,15 +766,49 @@ public partial class WebServerService
             },
             wingSync = _wingSync?.Current,
             pluginWidgets = _declarativePlugins?.GetRenderedWidgets(state),
-            activeSpanshRoute = Volatile.Read(ref _activeSpanshRoute),
-            boxelInfo = BuildBoxelWebView(state),
+            activeSpanshRoute = privacyHideLocationWeb ? Array.Empty<SpanshRouteWaypoint>() : Volatile.Read(ref _activeSpanshRoute),
+            boxelInfo = privacyHideLocationWeb ? null : BuildBoxelWebView(state),
             loadoutLinks = GetCachedLoadoutLinks(state.LastLoadoutJson),
             engineeringWishlist = GetCachedEngineeringWishlist(blueprints, state),
             galnetArticles = GetCachedGalnetArticles(),
-            galpedia = Galpedia is null ? null : new
+            galpedia = Galpedia is null || privacyHideLocationWeb ? null : new
             {
                 isLoading = Galpedia.IsLoading,
                 entry = Galpedia.CurrentEntry
+            },
+            bulkSalesTax,
+            storedModulesAnalysis = StoredModulesOptimizerService.Analyze(state),
+            shipIntegrity = _shipIntegrity?.Current ?? ShipIntegritySnapshot.Empty,
+            passengerAdvisor = PassengerAdvisorService.Evaluate(state),
+            asteroidRespawns = BuildWebAsteroidRespawnsSnapshot(rawState, privacy, privacyHideLocationWeb, language),
+            astrophotography = BuildWebAstrophotographySnapshot(rawState, privacy, privacyHideLocationWeb, language),
+            commsHub = _commsHub?.GetSnapshot(privacyActiveWeb && privacySettings.HideTargetsAndCmdr, rawState) ?? CommsHubSnapshot.Empty,
+            synthesisAdvisor = SynthesisAdvisorService.Evaluate(rawState, language),
+            notorietyTracker = _notorietyTracker?.GetSnapshot(language) ?? NotorietySnapshot.Empty,
+            slfCrew = _slfCrewTracker?.GetSnapshot(language) ?? SlfCrewSnapshot.Empty,
+            combatPostMortem = _combatPostMortem?.GetSnapshot(privacyHideLocationWeb, language) ?? CombatPostMortemSnapshot.Empty,
+            buckyballTimer = _buckyballTimer?.GetSnapshot(privacyHideLocationWeb, language) ?? BuckyballTimerSnapshot.Empty,
+            unlockRoadmap = UnlockRoadmapService.Evaluate(rawState, language),
+            afkGuardian = _afkGuardian?.GetSnapshot(language) ?? AfkGuardianSnapshot.Empty,
+            jumpSandbox = ShipAutonomyService.BuildJumpSandboxTelemetry(rawState),
+            stationQuickFlip = StationQuickFlipEvaluator.Evaluate(rawState, language),
+            padSizeGuard = PadSizeGuardEvaluator.Evaluate(rawState, language),
+            cadetTutor = _cadetTutor?.GetSnapshot(language) ?? CadetTutorSnapshot.Empty,
+            cqcTracker = _cqcTracker?.GetSnapshot(language) ?? CqcTrackerSnapshot.Empty,
+            codexTracker = _codexTracker?.GetSnapshot(privacyHideLocationWeb, language) ?? CodexTrackerSnapshot.Empty,
+            loreRadar = _loreRadar?.GetSnapshot(privacyHideLocationWeb, language) ?? LoreRadarSnapshot.Empty,
+            hasLatestDiscoveryCard = !string.IsNullOrWhiteSpace(ScreenshotManager?.LastDiscoveryCardPath) &&
+                                     File.Exists(ScreenshotManager.LastDiscoveryCardPath),
+            streamerPrivacy = new
+            {
+                enabled = privacySettings.Enabled,
+                scope = privacySettings.Scope,
+                hideLocation = privacySettings.HideLocation,
+                hideCarrier = privacySettings.HideCarrier,
+                hideTargetsAndCmdr = privacySettings.HideTargetsAndCmdr,
+                hideCredits = privacySettings.HideCredits,
+                redactAlertsAndTts = privacySettings.RedactAlertsAndTts,
+                activeForWeb = privacyActiveWeb
             },
             aiMetrics = new
             {
@@ -1479,6 +1537,57 @@ public partial class WebServerService
         {
             try { client.SendLock.Release(); } catch (ObjectDisposedException) { }
         }
+    }
+
+    private AsteroidRespawnSnapshot BuildWebAsteroidRespawnsSnapshot(
+        ShipState rawState,
+        StreamerPrivacyService? privacy,
+        bool hideLocation,
+        string language)
+    {
+        var snap = _asteroidRespawns?.GetSnapshot(language: language) ?? AsteroidRespawnSnapshot.Empty;
+        if (!hideLocation || privacy is null || snap.Entries.Count == 0)
+            return snap;
+
+        var maskedEntries = snap.Entries
+            .Select(e => e with
+            {
+                SystemName = StreamerPrivacyService.RedactedTag,
+                RingOrBodyName = privacy.RedactFreeText(e.RingOrBodyName, rawState, "web")
+            })
+            .ToList();
+
+        return snap with
+        {
+            Summary = privacy.RedactFreeText(snap.Summary, rawState, "web"),
+            Entries = maskedEntries
+        };
+    }
+
+    private static AstrophotographySnapshot BuildWebAstrophotographySnapshot(
+        ShipState rawState,
+        StreamerPrivacyService? privacy,
+        bool hideLocation,
+        string language)
+    {
+        var snap = AstrophotographyService.Evaluate(rawState, language: language);
+        if (!hideLocation || privacy is null || snap.OpportunityCount == 0)
+            return snap;
+
+        var maskedOps = snap.Opportunities
+            .Select(o => o with
+            {
+                PrimaryBody = StreamerPrivacyService.RedactedTag,
+                SecondaryBody = StreamerPrivacyService.RedactedTag,
+                Summary = privacy.RedactFreeText(o.Summary, rawState, "web")
+            })
+            .ToList();
+
+        return snap with
+        {
+            Summary = privacy.RedactFreeText(snap.Summary, rawState, "web"),
+            Opportunities = maskedOps
+        };
     }
 
 }

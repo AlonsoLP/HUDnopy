@@ -28,7 +28,10 @@ internal sealed partial class TelemetryStateEngine
                 MissionId = mission.Id,
                 Type = mission.Name,
                 TypeIsFallback = mission.NameIsFallback,
+                Vip = mission.PassengerVips,
                 Wanted = mission.PassengerWanted,
+                IsSecretive = mission.IsSecretivePassenger,
+                PassengerType = mission.PassengerType,
                 Count = mission.PassengerCount ?? mission.Count,
                 DestinationSystem = mission.DestinationSystem,
                 DestinationStation = mission.DestinationStation,
@@ -108,6 +111,12 @@ internal sealed partial class TelemetryStateEngine
                     mission.Commodity = activeComm;
                 if (ReadJsonNullableBool(missionData, "PassengerMission") is bool pMission)
                     mission.PassengerMission = pMission;
+                if (ReadJsonNullableBool(missionData, "PassengerWanted") is bool mWanted)
+                    mission.PassengerWanted = mWanted;
+                if (ReadJsonNullableBool(missionData, "PassengerVIPs") is bool mVips)
+                    mission.PassengerVips = mVips;
+                if (GetJournalText(missionData, "PassengerType") is string mPaxType && !string.IsNullOrWhiteSpace(mPaxType))
+                    mission.PassengerType = mPaxType;
                 if (TryGetJournalInt(missionData, "Count", out int count))
                     mission.Count = count;
                 if (TryGetJournalInt(missionData, "PassengerCount", out int passengers))
@@ -157,6 +166,10 @@ internal sealed partial class TelemetryStateEngine
             mission.PassengerMission = ReadJsonNullableBool(data, "PassengerMission") ?? mission.PassengerMission;
             if (ReadJsonNullableBool(data, "PassengerWanted") is bool pWanted)
                 mission.PassengerWanted = pWanted;
+            if (ReadJsonNullableBool(data, "PassengerVIPs") is bool pVips)
+                mission.PassengerVips = pVips;
+            if (GetJournalText(data, "PassengerType") is string paxType && !string.IsNullOrWhiteSpace(paxType))
+                mission.PassengerType = paxType;
 
             if (TryGetJournalInt(data, "Count", out int count))
                 mission.Count = count;
@@ -1266,6 +1279,10 @@ internal sealed partial class TelemetryStateEngine
                     ParseEngineerProgress(root);
                     break;
 
+                case "StoredModules":
+                    ParseStoredModules(root, eventTimestamp);
+                    break;
+
                 case "ProspectedAsteroid":
                     ParseProspectedAsteroid(root, ts, eventTimestamp);
                     break;
@@ -1999,6 +2016,76 @@ internal sealed partial class TelemetryStateEngine
             .ToList();
     }
 
+    private void ParseStoredModules(JsonElement root, DateTimeOffset eventTimestamp)
+    {
+        if (!root.TryGetProperty("Items", out var itemsProp) || itemsProp.ValueKind != JsonValueKind.Array)
+            return;
+
+        string rootSystem = GetJournalRawText(root, "StarSystem") ?? "";
+        string rootStation = GetJournalRawText(root, "StationName") ?? "";
+        string lang = _configService.Current.InterfaceLanguage;
+        var parsed = new List<StoredModuleItem>();
+
+        foreach (var entry in itemsProp.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object)
+                continue;
+
+            string rawName = GetJournalRawText(entry, "Name") ?? "";
+            if (string.IsNullOrWhiteSpace(rawName))
+                continue;
+
+            string? display = GetJournalText(entry, "Name_Localised");
+            if (string.IsNullOrWhiteSpace(display))
+                display = ModuleDisplayCatalog.Format(rawName, lang);
+
+            string sys = GetJournalRawText(entry, "StarSystem") ?? "";
+            string sta = GetJournalRawText(entry, "StationName") ?? "";
+            if (string.IsNullOrWhiteSpace(sta) &&
+                !string.IsNullOrWhiteSpace(rootStation) &&
+                string.Equals(sys, rootSystem, StringComparison.OrdinalIgnoreCase))
+            {
+                sta = rootStation;
+            }
+
+            string modBp = GetJournalText(entry, "EngineerModifications") ?? "";
+            int modLevel = TryGetJournalInt(entry, "Level", out int lvl) ? lvl : 0;
+            string engSummary = !string.IsNullOrWhiteSpace(modBp)
+                ? (modLevel > 0 ? $"{modBp} G{modLevel}" : modBp)
+                : "";
+
+            long buyPrice = TryGetJournalLong(entry, "BuyPrice", out long bp) ? Math.Max(0, bp) : 0;
+            long transferCost = TryGetJournalLong(entry, "TransferCost", out long tc) ? Math.Max(0, tc) : 0;
+            int transferTime = TryGetJournalInt(entry, "TransferTime", out int tt) ? Math.Max(0, tt) : 0;
+            int storageSlot = TryGetJournalInt(entry, "StorageSlot", out int slotNum) ? Math.Max(0, slotNum) : 0;
+            bool inTransit = ReadJsonNullableBool(entry, "InTransit") == true;
+            bool hot = ReadJsonNullableBool(entry, "Hot") == true;
+
+            parsed.Add(new StoredModuleItem
+            {
+                Name = rawName,
+                DisplayName = display,
+                StarSystem = string.IsNullOrWhiteSpace(sys) ? (inTransit ? "In Transit" : "---") : sys,
+                StationName = string.IsNullOrWhiteSpace(sta) ? "—" : sta,
+                BuyPrice = buyPrice,
+                Engineering = engSummary,
+                StorageSlot = storageSlot,
+                TransferCost = transferCost,
+                TransferTimeSeconds = transferTime,
+                InTransit = inTransit,
+                Hot = hot,
+                EngineerBlueprint = modBp,
+                EngineerLevel = modLevel
+            });
+        }
+
+        _state.StoredModules = parsed
+            .OrderBy(static m => m.StarSystem, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(static m => m.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        _state.LastStoredModulesJournalUtc = eventTimestamp.ToUniversalTime();
+    }
+
     private void SyncShipModulesToState()
     {
         _state.ShipModules = _shipModulesBySlot.Values
@@ -2422,6 +2509,7 @@ internal sealed partial class TelemetryStateEngine
             case "UnderAttack":
             case "CommitCrime":
             case "Outfitting":
+            case "StoredModules":
             case "ModuleBuy":
             case "ShipyardBuy":
             case "MarketBuy":

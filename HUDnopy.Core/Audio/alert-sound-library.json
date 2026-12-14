@@ -75,6 +75,8 @@
         "fuel-critical": "Alarm",
         "overheating": "Alarm",
         "rebuy-risk": "Alarm",
+        "ship-integrity-wear": "Warning",
+        "bulk-sales-tax": "TransportCargo",
         "hull-critical": "CombatImpact",
         "emergency-drop": "CombatImpact",
         "module-damage": "CombatImpact",

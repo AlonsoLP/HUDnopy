@@ -46,7 +46,7 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
     public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
     [
         GridExplorationEvents, GridJournal, GridCareerTrophies, GridCommanderProfile, GridFieldNotes, GridGalnetArticles, GridRecentScreenshots,
-        GridMissionBoardScan, GridPioneerFinds
+        GridMissionBoardScan, GridPioneerFinds, GridCommsFeed, GridCadetTips
     ];
 
     /// <inheritdoc/>
@@ -84,6 +84,11 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
     private void BtnCopyPioneerFind_Click(object sender, RoutedEventArgs e) => _host?.BtnCopyPioneerFind_Click(sender, e);
     private void BtnSharePioneerDiscord_Click(object sender, RoutedEventArgs e) => _host?.BtnSharePioneerDiscord_Click(sender, e);
     private void BtnClearPioneerFinds_Click(object sender, RoutedEventArgs e) => _host?.BtnClearPioneerFinds_Click(sender, e);
+    private void ChkCommsTranslator_Click(object sender, RoutedEventArgs e) => _host?.ChkCommsTranslator_Click(sender, e);
+    private void ChkCommsSpeakTts_Click(object sender, RoutedEventArgs e) => _host?.ChkCommsSpeakTts_Click(sender, e);
+    private void BtnClearCommsFeed_Click(object sender, RoutedEventArgs e) => _host?.BtnClearCommsFeed_Click(sender, e);
+    private void BtnSendCommsCustom_Click(object sender, RoutedEventArgs e) => _host?.BtnSendCommsCustom_Click(sender, e);
+    private void BtnSaveCommsPreset_Click(object sender, RoutedEventArgs e) => _host?.BtnSaveCommsPreset_Click(sender, e);
     private void BtnRadioPrev_Click(object sender, RoutedEventArgs e) => _host?.BtnRadioPrev_Click(sender, e);
     private void CmbRadioStation_SelectionChanged(object sender, SelectionChangedEventArgs e) => _host?.CmbRadioStation_SelectionChanged(sender, e);
     private void BtnRadioNext_Click(object sender, RoutedEventArgs e) => _host?.BtnRadioNext_Click(sender, e);
@@ -114,4 +119,9 @@ public partial class ActivityView : System.Windows.Controls.UserControl, IHudVie
     private void BtnGalnetNext_Click(object sender, RoutedEventArgs e) => _host?.BtnGalnetNext_Click(sender, e);
     private void ChkCockpitSoundboard_Click(object sender, RoutedEventArgs e) => _host?.ChkCockpitSoundboard_Click(sender, e);
     private void BtnPreviewSoundboardCue_Click(object sender, RoutedEventArgs e) => _host?.BtnPreviewSoundboardCue_Click(sender, e);
+    private void BtnGenerateDiscoveryCard_Click(object sender, RoutedEventArgs e) => _host?.BtnGenerateDiscoveryCard_Click(sender, e);
+    private void BtnOpenLastDiscoveryCard_Click(object sender, RoutedEventArgs e) => _host?.BtnOpenLastDiscoveryCard_Click(sender, e);
+    private void ChkCadetTutorEnable_Click(object sender, RoutedEventArgs e) => _host?.ChkCadetTutorEnable_Click(sender, e);
+    private void ChkCadetTutorSpeakTts_Click(object sender, RoutedEventArgs e) => _host?.ChkCadetTutorSpeakTts_Click(sender, e);
+    private void BtnResetCadetMilestones_Click(object sender, RoutedEventArgs e) => _host?.BtnResetCadetMilestones_Click(sender, e);
 }

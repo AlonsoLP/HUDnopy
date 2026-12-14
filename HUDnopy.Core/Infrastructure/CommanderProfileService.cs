@@ -221,12 +221,10 @@ public sealed class CommanderProfileService : IDisposable
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
             return CurrentSnapshot;
 
-        List<FileInfo> files;
+        IReadOnlyList<JournalSourceEntry> files;
         try
         {
-            files = new DirectoryInfo(folder)
-                .EnumerateFiles("Journal.*.log")
-                .OrderByDescending(static f => f.LastWriteTimeUtc)
+            files = JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true)
                 .Take(Math.Clamp(maxFiles, 1, 500))
                 .ToList();
         }
@@ -239,10 +237,10 @@ public sealed class CommanderProfileService : IDisposable
 
         foreach (var file in files)
         {
-            if (!TryReadJournalHeader(file.FullName, out string fid, out string name, out string ship, out string sys))
+            if (!JournalArchiverService.TryReadJournalHeader(file, out string fid, out string name, out string ship, out string sys))
                 continue;
 
-            var lastWrite = new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero);
+            var lastWrite = file.LastWriteUtc;
             if (!countsByFid.TryGetValue(fid, out var existing))
             {
                 countsByFid[fid] = (name, ship, sys, 1, lastWrite);

@@ -180,18 +180,18 @@ public partial class EliteFileWatcherService
             string activeFid = ResolveCommanderFidFromJournalOrConfig(folder, probePath);
             _carrierHistoryRestoredFid = activeFid;
 
-            var recentJournals = new DirectoryInfo(folder)
-                .EnumerateFiles("Journal.*.log")
-                .Where(f => !string.Equals(f.FullName, latestJournalPath, StringComparison.OrdinalIgnoreCase))
+            string latestName = string.IsNullOrWhiteSpace(latestJournalPath) ? "" : Path.GetFileName(latestJournalPath);
+            var allEntries = JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true);
+            var selected = allEntries
+                .Where(e => string.IsNullOrEmpty(latestName) || !string.Equals(e.FileName, latestName, StringComparison.OrdinalIgnoreCase))
+                .Take(20)
+                .Reverse()
                 .ToList();
-            recentJournals.Sort(CompareJournalInfoNewestFirst);
-            var selected = recentJournals.Take(20).ToList();
-            selected.Sort(CompareJournalInfoOldestFirst);
 
-            foreach (var journalInfo in selected)
+            foreach (var entry in selected)
             {
                 if (!string.IsNullOrEmpty(activeFid) &&
-                    TryResolveJournalSessionFid(folder, journalInfo.FullName, out string journalFid) &&
+                    TryResolveJournalSessionFid(folder, entry, allEntries, out string journalFid) &&
                     !string.IsNullOrEmpty(journalFid) &&
                     !string.Equals(journalFid, activeFid, StringComparison.OrdinalIgnoreCase))
                 {
@@ -200,8 +200,7 @@ public partial class EliteFileWatcherService
 
                 try
                 {
-                    using var stream = new FileStream(journalInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    foreach (var (line, _) in ReadCompleteJournalLines(stream))
+                    foreach (string line in JournalArchiverService.ReadJournalLines(entry))
                     {
                         if (string.IsNullOrWhiteSpace(line))
                             continue;
@@ -352,6 +351,40 @@ public partial class EliteFileWatcherService
         return false;
     }
 
+    internal static bool TryResolveJournalSessionFid(
+        string folder,
+        JournalSourceEntry entry,
+        IReadOnlyList<JournalSourceEntry>? cachedEntries,
+        out string fid)
+    {
+        fid = "";
+        if (entry is null)
+            return false;
+
+        if (JournalArchiverService.TryReadJournalHeader(entry, out fid, out _, out _, out _) &&
+            !string.IsNullOrEmpty(fid))
+        {
+            return true;
+        }
+
+        if (TryParseJournalContinuationPart(entry.FileName, out string sessionPrefix, out int part) && part > 1)
+        {
+            string partOneName = $"{sessionPrefix}.01.log";
+            JournalSourceEntry? partOne = cachedEntries?.FirstOrDefault(e =>
+                    string.Equals(e.FileName, partOneName, StringComparison.OrdinalIgnoreCase))
+                ?? JournalArchiverService.TryFindJournalByName(folder, partOneName, includeArchives: true);
+
+            if (partOne is not null &&
+                JournalArchiverService.TryReadJournalHeader(partOne, out fid, out _, out _, out _) &&
+                !string.IsNullOrEmpty(fid))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static int CompareJournalInfoOldestFirst(FileInfo a, FileInfo b)
     {
         int cmp = a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc);
@@ -364,7 +397,7 @@ public partial class EliteFileWatcherService
     private static int CompareJournalInfoNewestFirst(FileInfo a, FileInfo b) =>
         CompareJournalInfoOldestFirst(b, a);
 
-    private static int CompareJournalFileRecency(string pathA, string pathB)
+    internal static int CompareJournalFileRecency(string pathA, string pathB)
     {
         if (TryParseJournalContinuationPart(pathA, out string prefA, out int partA) &&
             TryParseJournalContinuationPart(pathB, out string prefB, out int partB) &&
@@ -451,14 +484,28 @@ public partial class EliteFileWatcherService
 
     public static List<JournalEntryItem> LoadHistoricalJournal(string filePath)
     {
-        var entries = new List<JournalEntryItem>();
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return new List<JournalEntryItem>();
+
+        var fi = new FileInfo(filePath);
+        return LoadHistoricalJournal(new JournalSourceEntry(
+            fi.Name,
+            new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero),
+            fi.Length,
+            fi.FullName,
+            null,
+            null));
+    }
+
+    public static List<JournalEntryItem> LoadHistoricalJournal(JournalSourceEntry? entry)
+    {
+        var entries = new List<JournalEntryItem>();
+        if (entry is null)
             return entries;
 
         try
         {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            foreach (var (line, _) in ReadCompleteJournalLines(fs))
+            foreach (string line in JournalArchiverService.ReadJournalLines(entry))
             {
                 if (string.IsNullOrWhiteSpace(line))
                     continue;

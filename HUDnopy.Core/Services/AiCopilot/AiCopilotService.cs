@@ -76,6 +76,7 @@ public sealed partial class AiCopilotService : IDisposable
     public CommanderProfileService? CommanderProfiles { get; set; }
     public FieldNotesService? FieldNotes { get; set; }
     public GalnetVoiceReaderService? GalnetPlayer { get; set; }
+    public StreamerPrivacyService? StreamerPrivacy { get; set; }
 
     private readonly Lock _historyLock = new();
     private readonly List<(string Role, string Content)> _history = new();
@@ -144,6 +145,19 @@ public sealed partial class AiCopilotService : IDisposable
     public WhisperSttService? OfflineWhisperStt { get; set; }
     public DeclarativePluginService? DeclarativePlugins { get; set; }
     public PowerplayTacticalService? PowerplayTactical { get; set; }
+    public ShipIntegrityService? ShipIntegrity { get; set; }
+    public AsteroidRespawnService? AsteroidRespawns { get; set; }
+    public CommsHubService? CommsHub { get; set; }
+    public NotorietyTrackerService? NotorietyTracker { get; set; }
+    public SlfCrewTrackerService? SlfCrewTracker { get; set; }
+    public CombatPostMortemService? CombatPostMortem { get; set; }
+    public BuckyballTimerService? BuckyballTimer { get; set; }
+    public RebuyAuditService? RebuyAudit { get; set; }
+    public AfkGuardianService? AfkGuardian { get; set; }
+    public CadetTutorService? CadetTutor { get; set; }
+    public CqcTrackerService? CqcTracker { get; set; }
+    public CodexTrackerService? CodexTracker { get; set; }
+    public LoreRadarService? LoreRadar { get; set; }
 
     public AiCopilotService(
         ConfigService configService,
@@ -1126,6 +1140,19 @@ public sealed partial class AiCopilotService : IDisposable
                 return (true, instantReply);
             }
 
+            if (CommsHub is not null)
+            {
+                var (commsMatched, commsReply) = await CommsHub.TryHandleVoiceQuickReplyAsync(normalizedInput, ct).ConfigureAwait(false);
+                if (commsMatched)
+                {
+                    RecordZeroTokenResponse();
+                    _lastSpokenReply = commsReply;
+                    if (speakOverride && cfg.AiSpeakReplies)
+                        _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(commsReply, cfg.InterfaceLanguage));
+                    return (true, commsReply);
+                }
+            }
+
             // 0b-bis. Specialized Screen Vision triggers (Mission Board & Pioneer/Bartender scanner)
             if (SpecializedVision is not null && AiTextUtilities.IsMissionBoardVisionPrompt(originalPrompt, cfg.AiWakeWord))
             {
@@ -1977,4 +2004,66 @@ public sealed partial class AiCopilotService : IDisposable
     internal string QueryRadioStatusReport() => _queryExecutor.QueryRadioStatusReport();
     internal string QueryBookmarksAndNotesReport() => _queryExecutor.QueryBookmarksAndNotesReport();
     internal Task<string> QueryGalpediaAsync(string param) => _queryExecutor.QueryGalpediaAsync(param);
+
+    /// <summary>
+    /// Translates an incoming player chat message into the target HUD language (opt-in only).
+    /// Returns empty text with Ok=true if the AI classifies the message as already in target language ("SAME").
+    /// </summary>
+    internal async Task<(bool Ok, string TranslatedText)> TranslateCommsTextAsync(
+        string text,
+        string targetLanguage,
+        CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(text))
+            return (false, "");
+
+        var cfg = _configService.Current;
+        if (!cfg.EnableAiCopilot || !cfg.EnableCommsTranslator)
+            return (false, "");
+
+        string targetLangName = targetLanguage switch
+        {
+            "es-ES" => "Spanish",
+            "fr-FR" => "French",
+            "de-DE" => "German",
+            "ru-RU" => "Russian",
+            "pt-BR" => "Brazilian Portuguese",
+            _ => "English"
+        };
+
+        string systemPrompt =
+            $"You are an Elite Dangerous cockpit comms translator. Translate the commander chat message concisely into {targetLangName}. " +
+            $"If the message is already written in {targetLangName} or only contains universal callsigns/slang (like o7, gg, ty), reply with the exact single token SAME. " +
+            "Output ONLY the translated text without quotes, labels, or explanation.";
+
+        try
+        {
+            var (ok, reply) = await _providerClient.SendTextRequestAsync(
+                cfg,
+                systemPrompt,
+                [("user", text.Trim())],
+                thinkingBudget: 0,
+                streamSpeaker: null,
+                ct: ct,
+                maxTokensOverride: 160).ConfigureAwait(false);
+
+            if (!ok || string.IsNullOrWhiteSpace(reply))
+                return (false, "");
+
+            string cleaned = AiTextUtilities.StripInternalTags(reply).Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(cleaned) || cleaned.Equals("SAME", StringComparison.OrdinalIgnoreCase))
+                return (true, "");
+
+            return (true, cleaned);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "");
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("CommsTranslator", $"Translation failed: {ex.Message}");
+            return (false, "");
+        }
+    }
 }

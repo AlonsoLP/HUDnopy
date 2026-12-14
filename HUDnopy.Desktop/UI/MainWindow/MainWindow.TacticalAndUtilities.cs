@@ -557,4 +557,240 @@ public partial class MainWindow
             else
                 SetStatusBarMessage($"⚠ {DetailPopupTranslations.ForLanguage(_uiLanguage)["detailCopyFailed"]}");
         });
+
+    private void UpdateNotorietyUi()
+    {
+        if (TxtNotorietySummary is null || TxtNotorietyBadge is null)
+            return;
+        var snap = _notorietyTracker.GetSnapshot(_uiLanguage);
+        TxtNotorietySummary.Text = snap.Summary;
+        TxtNotorietyBadge.Text = snap.StatusBadge;
+        TxtNotorietyBadge.SetResourceReference(
+            TextBlock.ForegroundProperty,
+            snap.CanUseInterstellarFactors ? "HudOkBrush" : "HudDangerBrush");
+    }
+
+    private void UpdateSlfCrewUi()
+    {
+        if (GridSlfCrew is null || TxtSlfCrewSummary is null)
+            return;
+        var snap = _slfCrewTracker.GetSnapshot(_uiLanguage);
+        TxtSlfCrewSummary.Text = snap.ActivePilotSummary;
+        if (TxtSlfCrewWarning is not null)
+        {
+            TxtSlfCrewWarning.Text = snap.WarningBanner;
+            TxtSlfCrewWarning.Visibility = snap.UndockWithoutPilotWarning ? Visibility.Visible : Visibility.Collapsed;
+        }
+        GridSlfCrew.ItemsSource = snap.CrewMembers;
+    }
+
+    private void BtnNotorietyDec_Click(object sender, RoutedEventArgs e) => _notorietyTracker.AdjustNotoriety(-1);
+
+    private void BtnNotorietyInc_Click(object sender, RoutedEventArgs e) => _notorietyTracker.AdjustNotoriety(1);
+
+    private void BtnNotorietyReset_Click(object sender, RoutedEventArgs e) => _notorietyTracker.ResetNotoriety();
+
+    private void BtnFindInterstellarFactors_Click(object sender, RoutedEventArgs e)
+    {
+        SwitchView(2);
+        var spanshBtn = SectionNavigationItems.Children
+            .OfType<System.Windows.Controls.Button>()
+            .FirstOrDefault(b => ReferenceEquals(b.Tag, ViewNavigation.NavigationSpanshServicesSection));
+        if (spanshBtn is not null)
+            SectionNavigationButton_Click(spanshBtn, new RoutedEventArgs());
+        ExecuteSpanshServiceFromAi("interstellar_factors");
+    }
+
+    private async void BtnAuditSlfCrewHistory_Click(object sender, RoutedEventArgs e)
+    {
+        if (BtnAuditSlfCrewHistory is not null)
+            BtnAuditSlfCrewHistory.IsEnabled = false;
+        try
+        {
+            await _slfCrewTracker.AuditHistoricalJournalsAsync(
+                _configService.Current.JournalFolderPath,
+                _commanderProfiles.ActiveFid);
+            UpdateSlfCrewUi();
+            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["slfCrewAuditDoneToast"]);
+        }
+        finally
+        {
+            if (BtnAuditSlfCrewHistory is not null)
+                BtnAuditSlfCrewHistory.IsEnabled = true;
+        }
+    }
+
+    private void UpdateCombatPostMortemUi()
+    {
+        if (GridPostMortemTimeline is null || TxtPostMortemSummary is null)
+            return;
+
+        bool hideLocation = _streamerPrivacy.IsActiveForSurface("desktop") &&
+                            _streamerPrivacy.GetSettings().HideLocation;
+        var snap = _combatPostMortem.GetSnapshot(hideSensitiveLocation: hideLocation, language: _uiLanguage);
+        TxtPostMortemSummary.Text = snap.Summary;
+
+        if (snap.LatestReport is { } rep)
+        {
+            if (TxtPostMortemDetails is not null)
+            {
+                TxtPostMortemDetails.Text = $"{rep.TimestampDisplay} · {rep.LocationShipDisplay} · Rebuy: {rep.RebuyCostCredits:N0} CR · Carto: {rep.LostCartographyCredits:N0} CR · Exo: {rep.LostExobiologyCredits:N0} CR · Bounties: {rep.LostBountiesCredits:N0} CR";
+                TxtPostMortemDetails.Visibility = Visibility.Visible;
+            }
+            if (TxtPostMortemModules is not null)
+            {
+                string mods = rep.FailedModulesOrder.Count > 0
+                    ? rep.FailedModulesDisplay
+                    : (OperationsTranslations.ForLanguage(_uiLanguage).TryGetValue("postMortemNoModules", out var nm) ? nm : "No degraded modules recorded");
+                TxtPostMortemModules.Text = mods;
+                TxtPostMortemModules.Visibility = Visibility.Visible;
+            }
+            GridPostMortemTimeline.ItemsSource = rep.Timeline;
+        }
+        else
+        {
+            if (TxtPostMortemDetails is not null)
+            {
+                TxtPostMortemDetails.Text = "";
+                TxtPostMortemDetails.Visibility = Visibility.Collapsed;
+            }
+            if (TxtPostMortemModules is not null)
+            {
+                TxtPostMortemModules.Text = "";
+                TxtPostMortemModules.Visibility = Visibility.Collapsed;
+            }
+            GridPostMortemTimeline.ItemsSource = Array.Empty<CombatTimelineEntry>();
+        }
+    }
+
+    private void BtnClearCombatPostMortem_Click(object sender, RoutedEventArgs e)
+    {
+        _combatPostMortem.ClearHistory();
+        UpdateCombatPostMortemUi();
+        SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["postMortemClearToast"]);
+    }
+
+    private void UpdateAfkGuardianUi()
+    {
+        if (TxtAfkGuardianSummary is null || TxtAfkGuardianBadge is null)
+            return;
+
+        var snap = _afkGuardian.GetSnapshot(_uiLanguage);
+        TxtAfkGuardianBadge.Text = snap.StatusBadge;
+        TxtAfkGuardianBadge.SetResourceReference(
+            TextBlock.ForegroundProperty,
+            snap.AlarmActive ? "HudDangerBrush" : (snap.Enabled ? "HudOkBrush" : "HudSecondaryBrush"));
+        TxtAfkGuardianSummary.Text = snap.Summary;
+
+        if (BtnAcknowledgeAfkAlarm is not null)
+            BtnAcknowledgeAfkAlarm.Visibility = snap.AlarmActive ? Visibility.Visible : Visibility.Collapsed;
+
+        if (TxtAfkGuardianReasons is not null)
+        {
+            if (snap.TriggeredReasons.Count > 0)
+            {
+                TxtAfkGuardianReasons.Text = string.Join(" · ", snap.TriggeredReasons);
+                TxtAfkGuardianReasons.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TxtAfkGuardianReasons.Text = "";
+                TxtAfkGuardianReasons.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private void BtnToggleAfkGuardian_Click(object sender, RoutedEventArgs e)
+    {
+        _afkGuardian.ToggleEnabled();
+        UpdateAfkGuardianUi();
+    }
+
+    private void BtnAcknowledgeAfkAlarm_Click(object sender, RoutedEventArgs e)
+    {
+        _afkGuardian.AcknowledgeAlarm();
+        UpdateAfkGuardianUi();
+        SetStatusBarMessage(FlightTranslations.ForLanguage(_uiLanguage)["afkGuardianAckToast"]);
+    }
+
+    private void UpdateCadetTutorUi()
+    {
+        if (ViewActivity.TxtCadetSummary is null || ViewActivity.GridCadetTips is null)
+            return;
+        var snap = _cadetTutor.GetSnapshot(_uiLanguage);
+        if (ViewActivity.ChkCadetTutorEnable is not null)
+            ViewActivity.ChkCadetTutorEnable.IsChecked = snap.Enabled;
+        if (ViewActivity.ChkCadetTutorSpeakTts is not null)
+            ViewActivity.ChkCadetTutorSpeakTts.IsChecked = snap.SpeakTts;
+        ViewActivity.TxtCadetSummary.Text = snap.Summary;
+        if (ViewActivity.TxtCadetLatestTip is not null)
+        {
+            ViewActivity.TxtCadetLatestTip.Text = string.IsNullOrWhiteSpace(snap.LatestTipTitle)
+                ? ""
+                : $"{snap.LatestTipTitle}: {snap.LatestTipText}";
+        }
+        ViewActivity.GridCadetTips.ItemsSource = snap.RecentTips;
+    }
+
+    internal void ChkCadetTutorEnable_Click(object sender, RoutedEventArgs e)
+    {
+        _cadetTutor.SetSettings(enabled: ViewActivity.ChkCadetTutorEnable?.IsChecked == true);
+        UpdateCadetTutorUi();
+    }
+
+    internal void ChkCadetTutorSpeakTts_Click(object sender, RoutedEventArgs e)
+    {
+        _cadetTutor.SetSettings(speakTts: ViewActivity.ChkCadetTutorSpeakTts?.IsChecked == true);
+    }
+
+    internal void BtnResetCadetMilestones_Click(object sender, RoutedEventArgs e)
+    {
+        _cadetTutor.ResetMilestones();
+        UpdateCadetTutorUi();
+        SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cadetResetToast"]);
+    }
+
+    private void UpdateCqcTrackerUi()
+    {
+        if (TxtCqcSummary is null || GridCqcMatches is null)
+            return;
+        var snap = _cqcTracker.GetSnapshot(_uiLanguage);
+        TxtCqcSummary.Text = snap.Summary;
+        if (TxtCqcDetails is not null)
+        {
+            string live = snap.InCqcSessionNow ? " · LIVE ARENA" : "";
+            TxtCqcDetails.Text = $"Credits: {snap.CreditsEarned:N0} CR · Time: {snap.TimePlayedDisplay} · Session: {snap.SessionKills}K/{snap.SessionDeaths}D{live}";
+        }
+        GridCqcMatches.ItemsSource = snap.RecentMatches;
+    }
+
+    private async void BtnAuditCqcHistory_Click(object sender, RoutedEventArgs e)
+    {
+        if (BtnAuditCqcHistory is not null)
+            BtnAuditCqcHistory.IsEnabled = false;
+        try
+        {
+            await _cqcTracker.AuditHistoricalCqcAsync(
+                _configService.Current.JournalFolderPath,
+                _commanderProfiles.ActiveFid);
+            UpdateCqcTrackerUi();
+            SetStatusBarMessage(OperationsTranslations.ForLanguage(_uiLanguage)["cqcAuditDoneToast"]);
+        }
+        finally
+        {
+            if (BtnAuditCqcHistory is not null)
+                BtnAuditCqcHistory.IsEnabled = true;
+        }
+    }
+
+    private void BtnLogCqcMatch_Click(object sender, RoutedEventArgs e)
+    {
+        string map = (TxtCqcMapInput?.Text ?? "").Trim();
+        _ = int.TryParse(TxtCqcKillsInput?.Text, out int kills);
+        _ = int.TryParse(TxtCqcDeathsInput?.Text, out int deaths);
+        bool won = ChkCqcWon?.IsChecked == true;
+        _cqcTracker.AddManualMatch("CQC", string.IsNullOrWhiteSpace(map) ? "Arena Match" : map, kills, deaths, won);
+        if (TxtCqcMapInput is not null) TxtCqcMapInput.Text = "";
+        UpdateCqcTrackerUi();
+    }
 }

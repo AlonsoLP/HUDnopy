@@ -83,6 +83,8 @@ public class ExplorationBodyItem
     public double? Eccentricity { get; set; }
     public double? OrbitalInclination { get; set; }
     public double? Periapsis { get; set; }
+    public double? MeanAnomalyDegrees { get; set; }
+    public DateTimeOffset? ScanTimestampUtc { get; set; }
     public double? AxialTilt { get; set; }
     public bool? TidalLock { get; set; }
     public string BodyType => !string.IsNullOrWhiteSpace(PlanetClass) ? PlanetClass : StarType;

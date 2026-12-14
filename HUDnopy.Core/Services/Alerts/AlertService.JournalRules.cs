@@ -525,6 +525,29 @@ public sealed partial class AlertService
                 if (JournalEventHelpers.IsLifeSupportRepair(gameEvent.Data))
                     SetCondition("cockpit-breach", false, "", "", AlertSeverity.Critical);
                 break;
+
+            case "DockingRequested":
+                {
+                    var paxSnap = PassengerAdvisorService.Evaluate(_fileWatcher.State, gameEvent.Timestamp.ToUniversalTime());
+                    if (paxSnap.HasWanted || paxSnap.HasSecretive)
+                    {
+                        string riskLabel = paxSnap.HasWanted && paxSnap.HasSecretive
+                            ? "Wanted + Secretive"
+                            : (paxSnap.HasWanted ? "Wanted" : "Secretive");
+                        string station = GetJournalText(gameEvent.Data, "StationName") ?? "Station";
+                        NotifyActivity(
+                            "passenger-alert",
+                            "Scan Risk: Secretive/Wanted Passenger",
+                            $"{riskLabel} passenger aboard approaching {station}. Avoid authority scans.",
+                            AlertSeverity.Warning,
+                            gameEvent.Timestamp,
+                            "passengerSecretiveScanTitle",
+                            "passengerSecretiveScanBody",
+                            riskLabel,
+                            station);
+                    }
+                }
+                break;
         }
     }
 
@@ -1018,6 +1041,22 @@ public sealed partial class AlertService
         }
         else
         {
+            var paxSnap = PassengerAdvisorService.Evaluate(_fileWatcher.State, gameEvent.Timestamp.ToUniversalTime());
+            if (paxSnap.HasSecretive)
+            {
+                string station = string.IsNullOrWhiteSpace(_fileWatcher.State.StationName) ? scanType : _fileWatcher.State.StationName;
+                NotifyActivity(
+                    "passenger-alert",
+                    "Scan Risk: Secretive Passenger",
+                    $"Secretive passenger scanned ({scanType}) near {station}.",
+                    AlertSeverity.Warning,
+                    gameEvent.Timestamp,
+                    "passengerSecretiveScanTitle",
+                    "passengerSecretiveScanBody",
+                    "Secretive",
+                    station);
+                return;
+            }
             NotifyActivity(
                 "ship-scanned",
                 "Nave escaneada",

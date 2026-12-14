@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/EngineeringWishlistService.cs
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/FleetAndEngineering/EngineeringWishlistService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -53,7 +53,7 @@ public sealed class WishlistMaterialRow
     public int Required { get; set; }
     public int Owned { get; set; }
     public int Missing => Math.Max(0, Required - Owned);
-    public string StatusDisplay => Missing == 0 ? "✓ Ready" : $"⚠ -{Missing}";
+    public string StatusDisplay => Missing == 0 ? "âœ“ Ready" : $"âš  -{Missing}";
 }
 
 /// <summary>
@@ -63,70 +63,70 @@ public static class EngineeringWishlistService
 {
     public static IReadOnlyList<EngineeringBlueprint> Catalog { get; } = new[]
     {
-        new EngineeringBlueprint("fsd_range_g5", "FSD — Increased Range (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("fsd_range_g5", "FSD â€” Increased Range (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Arsenic"] = 5,
                 ["Chemical Manipulators"] = 5,
                 ["Datamined Wake Exceptions"] = 5
             }, "felicity_farseer", "Felicity Farseer"),
-        new EngineeringBlueprint("fsd_mass_manager", "FSD — Mass Manager (Experimental)", "Ship",
+        new EngineeringBlueprint("fsd_mass_manager", "FSD â€” Mass Manager (Experimental)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Atypical Disrupted Wake Echoes"] = 5,
                 ["Galvanising Alloys"] = 3,
                 ["Eccentric Hyperspace Trajectories"] = 1
             }, "felicity_farseer", "Felicity Farseer"),
-        new EngineeringBlueprint("thrusters_dirty_g5", "Thrusters — Dirty Drive Tuning (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("thrusters_dirty_g5", "Thrusters â€” Dirty Drive Tuning (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Cadmium"] = 5,
                 ["Pharmaceutical Isolators"] = 5,
                 ["Cracked Industrial Firmware"] = 5
             }, "professor_palin", "Professor Palin"),
-        new EngineeringBlueprint("pp_armoured_g5", "Power Plant — Armoured (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("pp_armoured_g5", "Power Plant â€” Armoured (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Tungsten"] = 5,
                 ["Compound Shielding"] = 5,
                 ["Core Dynamics Composites"] = 5
             }, "hera_tani", "Hera Tani"),
-        new EngineeringBlueprint("pp_overcharged_g5", "Power Plant — Overcharged (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("pp_overcharged_g5", "Power Plant â€” Overcharged (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Tellurium"] = 5,
                 ["Conductive Ceramics"] = 5,
                 ["Chemical Manipulators"] = 5
             }, "hera_tani", "Hera Tani"),
-        new EngineeringBlueprint("pd_charge_g5", "Power Distributor — Charge Enhanced (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("pd_charge_g5", "Power Distributor â€” Charge Enhanced (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Chemical Manipulators"] = 5,
                 ["Exquisite Focus Crystals"] = 5,
                 ["Cracked Industrial Firmware"] = 5
             }, "the_dweller", "The Dweller"),
-        new EngineeringBlueprint("shield_thermal_g5", "Shield Generator — Thermal Resistant (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("shield_thermal_g5", "Shield Generator â€” Thermal Resistant (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Ruthenium"] = 5,
                 ["Refined Focus Crystals"] = 5,
                 ["Untypical Shield Scans"] = 5
             }, "lei_cheung", "Lei Cheung"),
-        new EngineeringBlueprint("mc_overcharged_g5", "Multi-Cannon — Overcharged (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("mc_overcharged_g5", "Multi-Cannon â€” Overcharged (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Zirconium"] = 5,
                 ["Conductive Polymers"] = 5,
                 ["Modified Embedded Firmware"] = 5
             }, "tod_mcquinn", "Tod 'The Blaster' McQuinn"),
-        new EngineeringBlueprint("hull_heavy_g5", "Hull Reinforcement — Heavy Duty (G5, 5 rolls)", "Ship",
+        new EngineeringBlueprint("hull_heavy_g5", "Hull Reinforcement â€” Heavy Duty (G5, 5 rolls)", "Ship",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Tungsten"] = 5,
                 ["Core Dynamics Composites"] = 5,
                 ["Compound Shielding"] = 5
             }, "selene_jean", "Selene Jean"),
-        new EngineeringBlueprint("odyssey_suit_g5", "Odyssey Suit — Grade 4 → 5 Upgrade", "Odyssey",
+        new EngineeringBlueprint("odyssey_suit_g5", "Odyssey Suit â€” Grade 4 â†’ 5 Upgrade", "Odyssey",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Suit Schematic"] = 5,
@@ -135,7 +135,7 @@ public static class EngineeringWishlistService
                 ["Carbon Fibre Plating"] = 12,
                 ["Graphene"] = 12
             }),
-        new EngineeringBlueprint("odyssey_weapon_g5", "Odyssey Weapon — Grade 4 → 5 Upgrade", "Odyssey",
+        new EngineeringBlueprint("odyssey_weapon_g5", "Odyssey Weapon â€” Grade 4 â†’ 5 Upgrade", "Odyssey",
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["Weapon Schematic"] = 5,

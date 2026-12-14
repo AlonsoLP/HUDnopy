@@ -1,0 +1,300 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Exploration/AstrophotographyService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Computes Keplerian orbital phase alignments, imminent sibling
+//              eclipses/transits, and ringed-planet astrophotography vistas.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using HUDnopy.Localization;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Evaluates scanned bodies in the current system for eclipses, close sibling approaches,
+/// and scenic landable moons near ringed planets using Keplerian mean-anomaly propagation.
+/// </summary>
+public static class AstrophotographyService
+{
+    private const int LookaheadMinutes = 60;
+    private const double EclipseMaxInclinationDiffDeg = 6.0;
+    private const double EclipseActiveSepDeg = 12.0;
+    private const double EclipseImminentCrossingDeg = 6.0;
+    private const int MaxOpportunities = 12;
+
+    public static AstrophotographySnapshot Evaluate(
+        ShipState? state,
+        DateTimeOffset? utcNowOverride = null,
+        string? language = null)
+    {
+        string lang = string.IsNullOrWhiteSpace(language) ? "en-GB" : language;
+        var nav = FlightTranslations.ForLanguage(lang);
+
+        if (state is null || state.ExplorationBodies is null || state.ExplorationBodies.Count == 0)
+        {
+            return new AstrophotographySnapshot(
+                0,
+                false,
+                nav.TryGetValue("astrophotoEmpty", out var emptyMsg) ? emptyMsg : "No orbital alignments or ringed vistas detected yet.",
+                Array.Empty<AstrophotographyOpportunity>());
+        }
+
+        var now = (utcNowOverride ?? DateTimeOffset.UtcNow).ToUniversalTime();
+        var bodies = state.ExplorationBodies;
+        var byBodyId = new Dictionary<int, ExplorationBodyItem>();
+        foreach (var b in bodies)
+        {
+            if (b.BodyId.HasValue)
+                byBodyId[b.BodyId.Value] = b;
+        }
+
+        var opportunities = new List<AstrophotographyOpportunity>();
+        var emittedSiblingPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var emittedRingVistas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Detector A: Sibling moon alignments, eclipses, and close orbital approaches
+        var parentGroups = bodies
+            .Where(static b => b.DirectParentBodyId.HasValue &&
+                               b.SemiMajorAxisMeters is > 0 &&
+                               b.OrbitalPeriodSeconds is > 60 &&
+                               b.MeanAnomalyDegrees.HasValue)
+            .GroupBy(static b => b.DirectParentBodyId!.Value);
+
+        foreach (var group in parentGroups)
+        {
+            var members = group.OrderBy(static m => m.SemiMajorAxisMeters!.Value).ToList();
+            for (int i = 0; i < members.Count; i++)
+            {
+                for (int j = i + 1; j < members.Count; j++)
+                {
+                    var a = members[i];
+                    var b = members[j];
+                    if (!TryComputeOrbitalLongitudeDeg(a, now, out double lonA) ||
+                        !TryComputeOrbitalLongitudeDeg(b, now, out double lonB))
+                    {
+                        continue;
+                    }
+
+                    double currentSep = AngularDiffDeg(lonA, lonB);
+                    double incDiff = Math.Abs((a.OrbitalInclination ?? 0.0) - (b.OrbitalInclination ?? 0.0));
+                    string pairKey = $"{a.BodyName}|{b.BodyName}";
+
+                    if (incDiff <= EclipseMaxInclinationDiffDeg)
+                    {
+                        int? etaMin = null;
+                        double evalSep = currentSep;
+                        if (currentSep <= EclipseActiveSepDeg)
+                        {
+                            etaMin = 0;
+                        }
+                        else
+                        {
+                            double bestSep = currentSep;
+                            int bestMin = -1;
+                            for (int m = 1; m <= LookaheadMinutes; m++)
+                            {
+                                var future = now.AddMinutes(m);
+                                if (TryComputeOrbitalLongitudeDeg(a, future, out double fLonA) &&
+                                    TryComputeOrbitalLongitudeDeg(b, future, out double fLonB))
+                                {
+                                    double fSep = AngularDiffDeg(fLonA, fLonB);
+                                    if (fSep < bestSep)
+                                    {
+                                        bestSep = fSep;
+                                        bestMin = m;
+                                    }
+                                }
+                            }
+                            if (bestMin > 0 && bestSep <= EclipseImminentCrossingDeg)
+                            {
+                                etaMin = bestMin;
+                                evalSep = bestSep;
+                            }
+                        }
+
+                        if (etaMin.HasValue)
+                        {
+                            emittedSiblingPairs.Add(pairKey);
+                            int score = ComputeEclipseScore(evalSep, incDiff, a.Landable == true || b.Landable == true);
+                            string badge = nav.TryGetValue("astrophotoKindEclipse", out var eLbl) ? eLbl : "Eclipse";
+                            string etaText = etaMin.Value == 0 ? "NOW" : $"{etaMin.Value}m";
+                            string parentLabel = byBodyId.TryGetValue(group.Key, out var parent) ? parent.BodyName : "Parent";
+                            string desc = etaMin.Value == 0
+                                ? $"{a.BodyName} & {b.BodyName} aligned around {parentLabel} ({currentSep:0.0}°)"
+                                : $"{a.BodyName} & {b.BodyName} converge in ~{etaMin.Value}m around {parentLabel}";
+                            opportunities.Add(new AstrophotographyOpportunity(
+                                "Eclipse",
+                                badge,
+                                a.BodyName,
+                                b.BodyName,
+                                Math.Round(evalSep, 1),
+                                $"{evalSep:0.0}°",
+                                etaMin,
+                                etaText,
+                                score,
+                                $"{score}/100",
+                                desc));
+                            continue;
+                        }
+                    }
+
+                    // Close sibling orbital approach when semi-major axes are close and angular sep <= 20°
+                    double smaRatio = Math.Max(a.SemiMajorAxisMeters!.Value, b.SemiMajorAxisMeters!.Value) /
+                                      Math.Max(1.0, Math.Min(a.SemiMajorAxisMeters!.Value, b.SemiMajorAxisMeters!.Value));
+                    if (!emittedSiblingPairs.Contains(pairKey) && smaRatio <= 1.5 && currentSep <= 20.0)
+                    {
+                        emittedSiblingPairs.Add(pairKey);
+                        int score = Math.Clamp((int)Math.Round(90.0 - currentSep * 1.5 + (a.Landable == true || b.Landable == true ? 8 : 0)), 50, 96);
+                        string badge = nav.TryGetValue("astrophotoKindApproach", out var aLbl) ? aLbl : "Close Approach";
+                        opportunities.Add(new AstrophotographyOpportunity(
+                            "CloseApproach",
+                            badge,
+                            a.BodyName,
+                            b.BodyName,
+                            Math.Round(currentSep, 1),
+                            $"{currentSep:0.0}°",
+                            0,
+                            "NOW",
+                            score,
+                            $"{score}/100",
+                            $"Tight sibling pair ({smaRatio:0.00}× orbit, {currentSep:0.0}° apart)"));
+                    }
+                }
+            }
+        }
+
+        // Detector B: Landable moons orbiting ringed parents or very close to giant planets
+        foreach (var body in bodies)
+        {
+            if (!body.DirectParentBodyId.HasValue || !byBodyId.TryGetValue(body.DirectParentBodyId.Value, out var parent))
+                continue;
+
+            bool isLandable = body.Landable == true;
+            if (!isLandable)
+                continue;
+
+            if (parent.Rings.Count > 0 && body.SemiMajorAxisMeters is > 0 and double sma)
+            {
+                double outerRing = parent.Rings.Max(static r => r.OuterRadiusMeters ?? 0.0);
+                if ((outerRing > 0 && sma <= outerRing * 12.0) || sma <= 3.0e9)
+                {
+                    emittedRingVistas.Add(body.BodyName);
+                    double absInc = Math.Abs(body.OrbitalInclination ?? 0.0);
+                    int incBonus = absInc is >= 8.0 and <= 45.0 ? 22 : (absInc >= 3.0 ? 12 : 4);
+                    int distBonus = outerRing > 0 && sma <= outerRing * 4.5 ? 14 : 6;
+                    int score = Math.Clamp(60 + incBonus + distBonus, 55, 98);
+                    string badge = nav.TryGetValue("astrophotoKindRingedVista", out var rLbl) ? rLbl : "Ringed Vista";
+                    double orbitRadii = outerRing > 0 ? sma / outerRing : sma / Math.Max(1.0, parent.RadiusMeters ?? 1e7);
+                    string ratioUnit = outerRing > 0 ? "ring radii" : "planet radii";
+                    opportunities.Add(new AstrophotographyOpportunity(
+                        "RingedVista",
+                        badge,
+                        body.BodyName,
+                        parent.BodyName,
+                        Math.Round(absInc, 1),
+                        $"{absInc:0.0}° inc",
+                        null,
+                        "—",
+                        score,
+                        $"{score}/100",
+                        $"Landable moon at {orbitRadii:0.0}× {ratioUnit} of ringed {parent.BodyName}"));
+                }
+            }
+            else if (!emittedRingVistas.Contains(body.BodyName) &&
+                     parent.RadiusMeters is > 1.5e7 and double parentRadius &&
+                     body.SemiMajorAxisMeters is > 0 and double closeSma &&
+                     closeSma / parentRadius <= 8.0)
+            {
+                double radii = closeSma / parentRadius;
+                int score = Math.Clamp((int)Math.Round(94.0 - radii * 3.5), 55, 92);
+                string badge = nav.TryGetValue("astrophotoKindApproach", out var aLbl) ? aLbl : "Close Approach";
+                opportunities.Add(new AstrophotographyOpportunity(
+                    "CloseApproach",
+                    badge,
+                    body.BodyName,
+                    parent.BodyName,
+                    Math.Round(radii, 1),
+                    $"{radii:0.0}R",
+                    null,
+                    "—",
+                    score,
+                    $"{score}/100",
+                    $"Close horizon giant vista ({radii:0.0}× parent radii of {parent.BodyName})"));
+            }
+        }
+
+        var sorted = opportunities
+            .OrderBy(static o => o.Kind switch
+            {
+                "Eclipse" => 0,
+                "RingedVista" => 1,
+                _ => 2
+            })
+            .ThenBy(static o => o.EstimatedEtaMinutes ?? int.MaxValue)
+            .ThenByDescending(static o => o.LightingScore)
+            .Take(MaxOpportunities)
+            .ToList();
+
+        bool hasImminentEclipse = sorted.Any(static o => o.Kind == "Eclipse");
+        if (sorted.Count == 0)
+        {
+            return new AstrophotographySnapshot(
+                0,
+                false,
+                nav.TryGetValue("astrophotoEmpty", out var emptyMsg) ? emptyMsg : "No orbital alignments or ringed vistas detected yet.",
+                sorted);
+        }
+
+        string fmt = nav.TryGetValue("astrophotoSummaryFmt", out var summaryTpl)
+            ? summaryTpl
+            : "{0} photo opportunity(ies){1}";
+        string eclipseSuffix = hasImminentEclipse
+            ? (nav.TryGetValue("astrophotoEclipseActiveTag", out var ecTag) ? $" · {ecTag}" : " · Eclipse/Transit active")
+            : "";
+        string summary = string.Format(CultureInfo.InvariantCulture, fmt, sorted.Count, eclipseSuffix);
+
+        return new AstrophotographySnapshot(sorted.Count, hasImminentEclipse, summary, sorted);
+    }
+
+    internal static bool TryComputeOrbitalLongitudeDeg(ExplorationBodyItem body, DateTimeOffset utcNow, out double longitudeDeg)
+    {
+        longitudeDeg = 0;
+        if (!body.MeanAnomalyDegrees.HasValue || body.OrbitalPeriodSeconds is not > 60)
+            return false;
+
+        double dtSeconds = (utcNow - (body.ScanTimestampUtc ?? utcNow)).TotalSeconds;
+        double meanAnomalyDeg = Normalize360(body.MeanAnomalyDegrees.Value + 360.0 * (dtSeconds / body.OrbitalPeriodSeconds.Value));
+        double mRad = meanAnomalyDeg * Math.PI / 180.0;
+        double e = Math.Clamp(body.Eccentricity ?? 0.0, 0.0, 0.95);
+        double trueAnomalyRad = mRad + 2.0 * e * Math.Sin(mRad) + 1.25 * e * e * Math.Sin(2.0 * mRad);
+        longitudeDeg = Normalize360((body.Periapsis ?? 0.0) + trueAnomalyRad * 180.0 / Math.PI);
+        return true;
+    }
+
+    private static double Normalize360(double deg)
+    {
+        double wrapped = deg % 360.0;
+        return wrapped < 0 ? wrapped + 360.0 : wrapped;
+    }
+
+    private static double AngularDiffDeg(double aDeg, double bDeg)
+    {
+        double diff = Math.Abs(Normalize360(aDeg) - Normalize360(bDeg));
+        return diff > 180.0 ? 360.0 - diff : diff;
+    }
+
+    private static int ComputeEclipseScore(double separationDeg, double inclinationDiffDeg, bool hasLandable)
+    {
+        int sepPts = (int)Math.Round(Math.Max(0.0, 12.0 - separationDeg) * 2.5);
+        int incPts = (int)Math.Round(Math.Max(0.0, 6.0 - inclinationDiffDeg) * 2.5);
+        int landPts = hasLandable ? 8 : 0;
+        return Math.Clamp(60 + sepPts + incPts + landPts, 65, 100);
+    }
+}

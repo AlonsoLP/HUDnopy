@@ -586,7 +586,7 @@ internal static partial class Program
                            navTables.Contains(win.ViewNavigation.GridWingMembers),
                         "NavigationView.GetTables() must include GridBgsWatchDeltas, GridPowerplaySuggestions, and GridWingMembers.");
 
-                    // 2) SettingsView AlertSettingsGrid maps all 79 alerts without duplicate ExpAlertCat_catOperations
+                    // 2) SettingsView AlertSettingsGrid maps all 81 alerts without duplicate ExpAlertCat_catOperations
                     var alertExpanders = sv.AlertSettingsGrid.Children
                         .OfType<System.Windows.Controls.Border>()
                         .Select(static b => b.Child)
@@ -596,7 +596,7 @@ internal static partial class Program
                     Assert(opsExpanderCount == 1,
                         $"AlertSettingsGrid must render exactly 1 ExpAlertCat_catOperations expander (got {opsExpanderCount}).");
                     var enAlerts = HUDnopy.Localization.AlertTranslations.ForLanguage("en-GB");
-                    Assert(enAlerts.Count == 79, $"Expected 79 alert definitions in en-GB, got {enAlerts.Count}.");
+                    Assert(enAlerts.Count == 81, $"Expected 81 alert definitions in en-GB, got {enAlerts.Count}.");
 
                     // 3) WpfThemeApplier resilience to malformed optional hex palette colors
                     var badOptionalPalette = ColorAccessibilityCatalog.Resolve(ColorAccessibilityCatalog.ModeStandard, "#FF7100", "#00D4FF") with

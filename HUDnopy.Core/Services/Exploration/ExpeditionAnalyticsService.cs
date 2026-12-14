@@ -100,13 +100,12 @@ public static class ExpeditionAnalyticsService
             if (string.IsNullOrWhiteSpace(journalFolder) || !Directory.Exists(journalFolder))
                 return new ExpeditionStatsSnapshot(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null);
 
-            List<FileInfo> files;
+            List<JournalSourceEntry> files;
             try
             {
+                var allEntries = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true);
                 files = FilterFilesByCommanderFid(
-                    new DirectoryInfo(journalFolder)
-                        .EnumerateFiles("Journal.*.log")
-                        .OrderByDescending(static f => f.LastWriteTimeUtc),
+                    allEntries,
                     journalFolder,
                     commanderFidFilter,
                     Math.Clamp(maxFiles, 1, 300));
@@ -125,12 +124,12 @@ public static class ExpeditionAnalyticsService
                 CancellationToken = ct
             };
 
-            Parallel.ForEach(files, parallelOptions, fileInfo =>
+            Parallel.ForEach(files, parallelOptions, entry =>
             {
                 ct.ThrowIfCancellationRequested();
-                string fullPath = fileInfo.FullName;
-                long len = fileInfo.Length;
-                long mtimeTicks = fileInfo.LastWriteTimeUtc.Ticks;
+                string fullPath = entry.IsArchived ? $"{entry.ArchiveZipPath}|{entry.ArchiveEntryName}" : (entry.DiskPath ?? entry.FileName);
+                long len = entry.Length;
+                long mtimeTicks = entry.LastWriteUtc.UtcTicks;
 
                 if (FileStatsCache.TryGetValue(fullPath, out var cached) &&
                     cached.Length == len &&
@@ -145,11 +144,8 @@ public static class ExpeditionAnalyticsService
                 bool readSucceeded = false;
                 try
                 {
-                    using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var sr = new StreamReader(fs, Encoding.UTF8);
-                    string? line;
                     int lineNum = 0;
-                    while ((line = sr.ReadLine()) is not null)
+                    foreach (string line in JournalArchiverService.ReadJournalLines(entry, ct))
                     {
                         if ((++lineNum & 63) == 0)
                             ct.ThrowIfCancellationRequested();
@@ -240,13 +236,13 @@ public static class ExpeditionAnalyticsService
                                 case "SellOrganicData":
                                     if (root.TryGetProperty("BioData", out var bioData) && bioData.ValueKind == JsonValueKind.Array)
                                     {
-                                        foreach (var entry in bioData.EnumerateArray())
+                                        foreach (var bioEntry in bioData.EnumerateArray())
                                         {
-                                            if (entry.ValueKind != JsonValueKind.Object)
+                                            if (bioEntry.ValueKind != JsonValueKind.Object)
                                                 continue;
-                                            if (entry.TryGetProperty("Value", out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long vCr) && vCr > 0)
+                                            if (bioEntry.TryGetProperty("Value", out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long vCr) && vCr > 0)
                                                 local.Earnings += vCr;
-                                            if (entry.TryGetProperty("Bonus", out var bon) && bon.ValueKind == JsonValueKind.Number && bon.TryGetInt64(out long bCr) && bCr > 0)
+                                            if (bioEntry.TryGetProperty("Bonus", out var bon) && bon.ValueKind == JsonValueKind.Number && bon.TryGetInt64(out long bCr) && bCr > 0)
                                                 local.Earnings += bCr;
                                         }
                                     }
@@ -394,13 +390,12 @@ public static class ExpeditionAnalyticsService
 
         return await Task.Run(() =>
         {
-            List<FileInfo> files;
+            List<JournalSourceEntry> files;
             try
             {
+                var allEntries = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true);
                 files = FilterFilesByCommanderFid(
-                    new DirectoryInfo(journalFolder)
-                        .EnumerateFiles("Journal.*.log")
-                        .OrderByDescending(static f => f.LastWriteTimeUtc),
+                    allEntries,
                     journalFolder,
                     commanderFidFilter,
                     Math.Clamp(maxFiles, 1, 200));
@@ -419,17 +414,14 @@ public static class ExpeditionAnalyticsService
                 CancellationToken = ct
             };
 
-            Parallel.ForEach(files, parallelOptions, fileInfo =>
+            Parallel.ForEach(files, parallelOptions, entry =>
             {
                 ct.ThrowIfCancellationRequested();
                 var local = new LogbookMatchStats();
                 try
                 {
-                    using var fs = new FileStream(fileInfo.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var sr = new StreamReader(fs, Encoding.UTF8);
-                    string? line;
                     int lineNum = 0;
-                    while ((line = sr.ReadLine()) is not null)
+                    foreach (string line in JournalArchiverService.ReadJournalLines(entry, ct))
                     {
                         if ((++lineNum & 63) == 0)
                             ct.ThrowIfCancellationRequested();
@@ -630,13 +622,12 @@ public static class ExpeditionAnalyticsService
             if (string.IsNullOrWhiteSpace(journalFolder) || !Directory.Exists(journalFolder))
                 return CareerTrophyAndHeatmapSnapshot.Empty;
 
-            List<FileInfo> files;
+            List<JournalSourceEntry> files;
             try
             {
+                var allEntries = JournalArchiverService.EnumerateAllJournals(journalFolder, includeArchives: true);
                 files = FilterFilesByCommanderFid(
-                    new DirectoryInfo(journalFolder)
-                        .EnumerateFiles("Journal.*.log")
-                        .OrderByDescending(static f => f.LastWriteTimeUtc),
+                    allEntries,
                     journalFolder,
                     commanderFidFilter,
                     Math.Clamp(maxFiles, 1, 500));
@@ -657,12 +648,12 @@ public static class ExpeditionAnalyticsService
                 CancellationToken = ct
             };
 
-            Parallel.ForEach(files, parallelOptions, fileInfo =>
+            Parallel.ForEach(files, parallelOptions, entry =>
             {
                 ct.ThrowIfCancellationRequested();
-                string fullPath = fileInfo.FullName;
-                long len = fileInfo.Length;
-                long mtimeTicks = fileInfo.LastWriteTimeUtc.Ticks;
+                string fullPath = entry.IsArchived ? $"{entry.ArchiveZipPath}|{entry.ArchiveEntryName}" : (entry.DiskPath ?? entry.FileName);
+                long len = entry.Length;
+                long mtimeTicks = entry.LastWriteUtc.UtcTicks;
 
                 if (TrophyFileCache.TryGetValue(fullPath, out var cached) &&
                     cached.Length == len &&
@@ -675,11 +666,8 @@ public static class ExpeditionAnalyticsService
                 var local = new TrophyFileData();
                 try
                 {
-                    using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var sr = new StreamReader(fs, Encoding.UTF8);
-                    string? line;
                     int lineNum = 0;
-                    while ((line = sr.ReadLine()) is not null)
+                    foreach (string line in JournalArchiverService.ReadJournalLines(entry, ct))
                     {
                         if ((++lineNum & 63) == 0)
                             ct.ThrowIfCancellationRequested();
@@ -987,22 +975,22 @@ public static class ExpeditionAnalyticsService
     private static double ReadDoubleProp(JsonElement el) =>
         el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) ? d : double.NaN;
 
-    private static List<FileInfo> FilterFilesByCommanderFid(
-        IEnumerable<FileInfo> orderedFiles,
+    private static List<JournalSourceEntry> FilterFilesByCommanderFid(
+        IReadOnlyList<JournalSourceEntry> orderedEntries,
         string journalFolder,
         string? commanderFidFilter,
         int maxFiles)
     {
         string target = CommanderProfileService.SanitizeFid(commanderFidFilter);
         if (string.IsNullOrEmpty(target))
-            return orderedFiles.Take(maxFiles).ToList();
+            return orderedEntries.Take(maxFiles).ToList();
 
-        var filtered = new List<FileInfo>(Math.Min(maxFiles, 64));
-        foreach (var file in orderedFiles)
+        var filtered = new List<JournalSourceEntry>(Math.Min(maxFiles, 64));
+        foreach (var entry in orderedEntries)
         {
             if (filtered.Count >= maxFiles)
                 break;
-            if (EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, file.FullName, out string fileFid))
+            if (EliteFileWatcherService.TryResolveJournalSessionFid(journalFolder, entry, orderedEntries, out string fileFid))
             {
                 if (!string.IsNullOrEmpty(fileFid) &&
                     !string.Equals(fileFid, target, StringComparison.OrdinalIgnoreCase))
@@ -1010,7 +998,7 @@ public static class ExpeditionAnalyticsService
                     continue;
                 }
             }
-            filtered.Add(file);
+            filtered.Add(entry);
         }
         return filtered;
     }

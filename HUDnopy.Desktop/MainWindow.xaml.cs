@@ -76,6 +76,18 @@ public partial class MainWindow : Window
     private readonly WingSyncService _wingSync;
     private readonly OutfittingBuildComparatorService _outfittingComparator;
     private readonly ShipAutonomyService _shipAutonomy;
+    private readonly ShipIntegrityService _shipIntegrity;
+    private readonly AsteroidRespawnService _asteroidRespawns;
+    private readonly CommsHubService _commsHub;
+    private readonly NotorietyTrackerService _notorietyTracker;
+    private readonly SlfCrewTrackerService _slfCrewTracker;
+    private readonly CombatPostMortemService _combatPostMortem;
+    private readonly BuckyballTimerService _buckyballTimer;
+    private readonly AfkGuardianService _afkGuardian;
+    private readonly CadetTutorService _cadetTutor;
+    private readonly CqcTrackerService _cqcTracker;
+    private readonly CodexTrackerService _codexTracker;
+    private readonly LoreRadarService _loreRadar;
     private readonly RebuyAuditService _rebuyAudit;
     private readonly CanopyBreachProtocolService _canopyBreach;
     private readonly GroundConflictZoneService _groundCz;
@@ -93,6 +105,8 @@ public partial class MainWindow : Window
     private readonly FieldNotesService _fieldNotes;
     private readonly GalnetVoiceReaderService _galnetPlayer;
     private readonly TelemetrySoundboardService _cockpitSoundboard;
+    private readonly StreamerPrivacyService _streamerPrivacy;
+    private readonly JournalArchiverService _journalArchiver;
     private readonly WebServerService _webServer;
     private string _lastSystemNoteLoaded = "";
     private string _lastEdsmIntelSystem = "";
@@ -320,6 +334,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         ViewNavigation.AttachHost(this);
+        ViewOperations.AttachHost(this);
         ViewInventory.AttachHost(this);
         ViewInventory.GridMaterials.LostKeyboardFocus += GridMaterials_LostKeyboardFocus;
         ViewActivity.AttachHost(this);
@@ -366,6 +381,18 @@ public partial class MainWindow : Window
         _wingSync = services.WingSync;
         _outfittingComparator = services.OutfittingComparator;
         _shipAutonomy = services.ShipAutonomy;
+        _shipIntegrity = services.ShipIntegrity;
+        _asteroidRespawns = services.AsteroidRespawns;
+        _commsHub = services.CommsHub;
+        _notorietyTracker = services.NotorietyTracker;
+        _slfCrewTracker = services.SlfCrewTracker;
+        _combatPostMortem = services.CombatPostMortem;
+        _buckyballTimer = services.BuckyballTimer;
+        _afkGuardian = services.AfkGuardian;
+        _cadetTutor = services.CadetTutor;
+        _cqcTracker = services.CqcTracker;
+        _codexTracker = services.CodexTracker;
+        _loreRadar = services.LoreRadar;
         _rebuyAudit = services.RebuyAudit;
         _canopyBreach = services.CanopyBreach;
         _groundCz = services.GroundCz;
@@ -383,6 +410,8 @@ public partial class MainWindow : Window
         _fieldNotes = services.FieldNotes;
         _galnetPlayer = services.GalnetPlayer;
         _cockpitSoundboard = services.CockpitSoundboard;
+        _streamerPrivacy = services.StreamerPrivacy;
+        _journalArchiver = services.JournalArchiver;
         _webServer = services.WebServer;
         InitializeTableHeaderKeys();
         AddHandler(System.Windows.Controls.Expander.ExpandedEvent, new RoutedEventHandler(OnExpanderExpanded));
@@ -464,6 +493,54 @@ public partial class MainWindow : Window
         Action<RebuyAuditSnapshot> rebuyHandler = snap => BeginUiDispatch(() => UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, snap));
         _rebuyAudit.SnapshotUpdated += rebuyHandler;
         TrackUnsubscribe(() => _rebuyAudit.SnapshotUpdated -= rebuyHandler);
+
+        Action<ShipIntegritySnapshot> shipIntegrityHandler = snap => BeginUiDispatch(() => UpdateShipIntegrityUi(snap));
+        _shipIntegrity.SnapshotUpdated += shipIntegrityHandler;
+        TrackUnsubscribe(() => _shipIntegrity.SnapshotUpdated -= shipIntegrityHandler);
+
+        Action asteroidRespawnHandler = () => BeginUiDispatch(UpdateAsteroidRespawnsUi);
+        _asteroidRespawns.Changed += asteroidRespawnHandler;
+        TrackUnsubscribe(() => _asteroidRespawns.Changed -= asteroidRespawnHandler);
+
+        Action commsHubHandler = () => BeginUiDispatch(UpdateCommsHubUi);
+        _commsHub.Changed += commsHubHandler;
+        TrackUnsubscribe(() => _commsHub.Changed -= commsHubHandler);
+
+        Action notorietyHandler = () => BeginUiDispatch(UpdateNotorietyUi);
+        _notorietyTracker.Changed += notorietyHandler;
+        TrackUnsubscribe(() => _notorietyTracker.Changed -= notorietyHandler);
+
+        Action slfCrewHandler = () => BeginUiDispatch(UpdateSlfCrewUi);
+        _slfCrewTracker.Changed += slfCrewHandler;
+        TrackUnsubscribe(() => _slfCrewTracker.Changed -= slfCrewHandler);
+
+        Action postMortemHandler = () => BeginUiDispatch(UpdateCombatPostMortemUi);
+        _combatPostMortem.Changed += postMortemHandler;
+        TrackUnsubscribe(() => _combatPostMortem.Changed -= postMortemHandler);
+
+        Action buckyballHandler = () => BeginUiDispatch(UpdateBuckyballTimerUi);
+        _buckyballTimer.Changed += buckyballHandler;
+        TrackUnsubscribe(() => _buckyballTimer.Changed -= buckyballHandler);
+
+        Action afkHandler = () => BeginUiDispatch(UpdateAfkGuardianUi);
+        _afkGuardian.Changed += afkHandler;
+        TrackUnsubscribe(() => _afkGuardian.Changed -= afkHandler);
+
+        Action cadetHandler = () => BeginUiDispatch(UpdateCadetTutorUi);
+        _cadetTutor.Changed += cadetHandler;
+        TrackUnsubscribe(() => _cadetTutor.Changed -= cadetHandler);
+
+        Action cqcHandler = () => BeginUiDispatch(UpdateCqcTrackerUi);
+        _cqcTracker.Changed += cqcHandler;
+        TrackUnsubscribe(() => _cqcTracker.Changed -= cqcHandler);
+
+        Action codexHandler = () => BeginUiDispatch(UpdateCodexTrackerUi);
+        _codexTracker.Changed += codexHandler;
+        TrackUnsubscribe(() => _codexTracker.Changed -= codexHandler);
+
+        Action loreHandler = () => BeginUiDispatch(UpdateLoreRadarUi);
+        _loreRadar.Changed += loreHandler;
+        TrackUnsubscribe(() => _loreRadar.Changed -= loreHandler);
 
         Action<CanopyBreachSnapshot> canopyHandler = snap => BeginUiDispatch(() => UpdateEmergencyRescueAndCanopyUi(_fileWatcher.State, snap));
         _canopyBreach.SnapshotUpdated += canopyHandler;
@@ -597,6 +674,7 @@ public partial class MainWindow : Window
         RefreshJournalHistoryList();
         ApplyNavigationLabels();
         ApplyDashboardLabels();
+        InitializeDesktopDashboardLayout();
         ApplyTableHeaders();
         ApplyMaterialLabels();
         ApplyFlightLabels();
@@ -744,6 +822,14 @@ public partial class MainWindow : Window
         Action<SoundboardSnapshot> soundboardHandler = _ => BeginUiDispatch(ApplySoundboardToUi);
         _cockpitSoundboard.SnapshotUpdated += soundboardHandler;
         TrackUnsubscribe(() => _cockpitSoundboard.SnapshotUpdated -= soundboardHandler);
+
+        Action streamerPrivacyHandler = () => BeginUiDispatch(() =>
+        {
+            RefreshStreamerPrivacyHeaderButton();
+            UpdateShipUi(_fileWatcher.State);
+        });
+        _streamerPrivacy.PrivacyChanged += streamerPrivacyHandler;
+        TrackUnsubscribe(() => _streamerPrivacy.PrivacyChanged -= streamerPrivacyHandler);
 
         Action<GameJournalEvent> journalEventReceivedHandler = ev =>
         {
@@ -1149,9 +1235,9 @@ public partial class MainWindow : Window
             if (ViewActivity.SldRadioVolume is not null) ViewActivity.SldRadioVolume.Value = Math.Clamp(cfg.RadioVolumePercent, 0, 100);
             if (ViewActivity.ChkRadioAutoDuck is not null) ViewActivity.ChkRadioAutoDuck.IsChecked = cfg.RadioAutoDuckEnabled;
             RefreshCockpitRadioStationsUi();
-            TxtMiningTargets.Text = cfg.MiningTargetMinerals;
-            TxtMiningMinPercent.Text = Math.Clamp(cfg.MiningMinPercent, 1, 100).ToString();
-            TxtMiningTargetCores.Text = cfg.MiningTargetCores;
+            ViewOperations.TxtMiningTargets.Text = cfg.MiningTargetMinerals;
+            ViewOperations.TxtMiningMinPercent.Text = Math.Clamp(cfg.MiningMinPercent, 1, 100).ToString();
+            ViewOperations.TxtMiningTargetCores.Text = cfg.MiningTargetCores;
             RefreshSurfaceBookmarksUi();
             UpdateAiConfigVisibility();
             UpdateCommunitySyncVisibility();
@@ -1289,6 +1375,14 @@ public partial class MainWindow : Window
             sv.ChkEnableObsOverlay.IsChecked = cfg.EnableObsOverlay;
             if (sv.CmbObsLayout.SelectedIndex < 0) sv.CmbObsLayout.SelectedIndex = 0;
             RefreshObsOverlayUrlUi();
+            sv.CmbStreamerPrivacyScope.SelectedValue = StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope);
+            if (sv.CmbStreamerPrivacyScope.SelectedIndex < 0) sv.CmbStreamerPrivacyScope.SelectedIndex = 0;
+            sv.ChkPrivacyHideLocation.IsChecked = cfg.StreamerPrivacyHideLocation;
+            sv.ChkPrivacyHideCarrier.IsChecked = cfg.StreamerPrivacyHideCarrier;
+            sv.ChkPrivacyHideTargetsCmdr.IsChecked = cfg.StreamerPrivacyHideTargetsAndCmdr;
+            sv.ChkPrivacyHideCredits.IsChecked = cfg.StreamerPrivacyHideCredits;
+            sv.ChkPrivacyRedactAlertsTts.IsChecked = cfg.StreamerPrivacyRedactAlertsAndTts;
+            RefreshStreamerPrivacyHeaderButton();
             sv.ChkEnableMobilePush.IsChecked = cfg.EnableMobilePush;
             sv.TxtPushNtfyUrl.Text = cfg.PushNtfyUrl ?? "";
             sv.TxtPushNtfyToken.Text = cfg.PushNtfyToken ?? "";
@@ -1338,6 +1432,9 @@ public partial class MainWindow : Window
             sv.TxtCustomGameLauncherPath.Text = cfg.CustomGameLauncherPath ?? "";
             sv.ChkEnableHealthMiniStrip.IsChecked = cfg.EnableHealthMiniStrip;
             sv.ChkEnableFrontierLatencyProbe.IsChecked = cfg.EnableFrontierLatencyProbe;
+            sv.TxtJournalArchiveDays.Text = cfg.JournalArchiveRetainDays.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            sv.TxtJournalArchiveMinFiles.Text = cfg.JournalArchiveRetainMinFiles.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            RefreshJournalArchiverPreviewUi();
             RefreshBindsLauncherUi(sv);
             ApplySystemHealthToUi(_systemHealth.Current);
             RefreshAboutRuntimeInfo();
@@ -1709,9 +1806,7 @@ public partial class MainWindow : Window
             ViewNavigation.ApplyControlWidths(newScale);
             ViewInventory.ApplyControlWidths(newScale);
             ViewActivity.ApplyControlWidths(newScale);
-            TxtMiningTargets.Width = 260 * newScale;
-            TxtMiningMinPercent.Width = 56 * newScale;
-            TxtMiningTargetCores.Width = 170 * newScale;
+            ViewOperations.ApplyControlWidths(newScale);
             _settingsView?.ApplyControlWidths(newScale);
 
             _desktopFontScale = newScale;
@@ -1986,10 +2081,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateShipUi(ShipState s)
+    private void UpdateShipUi(ShipState rawState)
     {
         if (_isExplicitExit || Dispatcher.HasShutdownStarted)
             return;
+        UpdateBulkSalesTaxUi(rawState);
+        ShipState s = _streamerPrivacy.CreateSanitizedSnapshot(rawState, "desktop");
         UpdateDashboardUi(s);
         UpdateFlightUi(s);
 
@@ -2035,6 +2132,23 @@ public partial class MainWindow : Window
         UpdatePowerplayTacticalUi(_powerplayTactical.Current);
         UpdateWingSyncUi(_wingSync.Current);
         UpdateAutonomyAndRebuyUi(_shipAutonomy.Current, _rebuyAudit.Current);
+        UpdateShipIntegrityUi(_shipIntegrity.Current);
+        UpdateAsteroidRespawnsUi();
+        UpdateCommsHubUi();
+        UpdateSynthesisAdvisorUi(s);
+        UpdateNotorietyUi();
+        UpdateSlfCrewUi();
+        UpdateCombatPostMortemUi();
+        UpdateBuckyballTimerUi();
+        UpdateUnlockRoadmapUi(s);
+        UpdateAfkGuardianUi();
+        UpdateJumpSandboxUi(s);
+        UpdateStationQuickFlipUi(s);
+        UpdatePadSizeGuardUi(s);
+        UpdateCadetTutorUi();
+        UpdateCqcTrackerUi();
+        UpdateCodexTrackerUi();
+        UpdateLoreRadarUi();
         UpdateEmergencyRescueAndCanopyUi(s, _canopyBreach.Current);
         UpdateGroundCzUi(_groundCz.Current);
         UpdateFlightChecklistUi(_flightChecklist.Current);
@@ -2057,19 +2171,20 @@ public partial class MainWindow : Window
         UpdateMaterialsStatus(s);
 
         int currentMinute = DateTimeOffset.Now.Minute;
-        if (!ReferenceEquals(GridMissions.ItemsSource, s.ActiveMissions))
+        if (!ReferenceEquals(ViewOperations.GridMissions.ItemsSource, s.ActiveMissions))
         {
-            GridMissions.ItemsSource = s.ActiveMissions;
+            ViewOperations.GridMissions.ItemsSource = s.ActiveMissions;
             _lastMissionRefreshMinute = currentMinute;
         }
         else if (s.ActiveMissions.Count > 0 && currentMinute != _lastMissionRefreshMinute)
         {
             _lastMissionRefreshMinute = currentMinute;
-            System.Windows.Data.CollectionViewSource.GetDefaultView(GridMissions.ItemsSource)?.Refresh();
+            System.Windows.Data.CollectionViewSource.GetDefaultView(ViewOperations.GridMissions.ItemsSource)?.Refresh();
         }
 
-        if (!ReferenceEquals(GridPassengers.ItemsSource, s.PassengerManifest))
-            GridPassengers.ItemsSource = s.PassengerManifest;
+        if (!ReferenceEquals(ViewOperations.GridPassengers.ItemsSource, s.PassengerManifest))
+            ViewOperations.GridPassengers.ItemsSource = s.PassengerManifest;
+        UpdatePassengerAdvisorUi(s);
         if (!ReferenceEquals(ViewInventory.GridMarket.ItemsSource, s.Market.Items))
             UpdateMarketUi(s);
         if (!ReferenceEquals(ViewInventory.GridOutfitting.ItemsSource, s.Outfitting.Items))
@@ -2079,8 +2194,8 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(_lastProfileSource, s.CommanderProfile))
             UpdateProfileUi(s);
         UpdateOperationsStatus(s);
-        if (!ReferenceEquals(GridColonisationResources.ItemsSource, s.Colonisation.Resources))
-            GridColonisationResources.ItemsSource = s.Colonisation.Resources;
+        if (!ReferenceEquals(ViewOperations.GridColonisationResources.ItemsSource, s.Colonisation.Resources))
+            ViewOperations.GridColonisationResources.ItemsSource = s.Colonisation.Resources;
 
         if (!ReferenceEquals(_lastRecentEventsSource, s.RecentEvents))
             UpdateJournalUi(s);

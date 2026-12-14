@@ -85,7 +85,14 @@ public partial class WebServerService
                 }
                 string commodity = context.Request.Query["commodity"].ToString();
                 string mode = context.Request.Query["mode"].ToString();
-                var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, string.IsNullOrWhiteSpace(mode) ? "sell" : mode, ct: context.RequestAborted);
+                int minDemand = int.TryParse(context.Request.Query["minDemand"].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedMin)
+                    ? Math.Clamp(parsedMin, 0, 100000)
+                    : 0;
+                var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(
+                    commodity,
+                    string.IsNullOrWhiteSpace(mode) ? "sell" : mode,
+                    ct: context.RequestAborted,
+                    minDemand: minDemand);
                 await WriteJsonAsync(context, new { success = ok, message = msg, offers }, camelCase: true);
             });
 
@@ -599,5 +606,111 @@ public partial class WebServerService
                 await WriteJsonAsync(context, new { ok = true, copiedSystem = copiedSys ?? "", routeFeeder = RouteFeeder.Current }, camelCase: true);
             });
 
+
+            app.MapPost("/api/buckyball/control", async (HttpContext context) =>
+            {
+                if (BuckyballTimer is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                string? action = null;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
+                        action = JsonElementExtensions.GetStr(doc.RootElement, "action");
+                }
+
+                BuckyballTimerSnapshot snap = string.Equals(action, "reset", StringComparison.OrdinalIgnoreCase)
+                    ? BuckyballTimer.ResetRun()
+                    : BuckyballTimer.StartManualRun();
+
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, ok = true, buckyballTimer = snap }, camelCase: true);
+            });
+
+            app.MapGet("/api/buckyball/export-csv", async (HttpContext context) =>
+            {
+                if (BuckyballTimer is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                var privacy = _streamerPrivacy;
+                bool hideLocation = privacy?.IsActiveForSurface("web") == true &&
+                                    privacy.GetSettings().HideLocation;
+                string csv = BuckyballTimer.ExportSplitsCsv(hideSensitiveLocation: hideLocation);
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                context.Response.ContentType = "text/csv; charset=utf-8";
+                context.Response.Headers["Content-Disposition"] = "attachment; filename=\"buckyball-splits.csv\"";
+                await context.Response.WriteAsync(csv, System.Text.Encoding.UTF8, context.RequestAborted);
+            });
+
+            app.MapPost("/api/exploration/codex-scan", async (HttpContext context) =>
+            {
+                if (CodexTracker is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                string lang = _configService.Current.InterfaceLanguage;
+                bool hideLoc = _streamerPrivacy?.IsActiveForSurface("web") == true &&
+                               _streamerPrivacy.GetSettings().HideLocation;
+                await CodexTracker.ScanHistoricalCodexAsync(
+                    _configService.Current.JournalFolderPath,
+                    _fileWatcher.State.CommanderFid,
+                    context.RequestAborted).ConfigureAwait(false);
+                var snap = CodexTracker.GetSnapshot(hideLoc, lang);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, ok = true, codexTracker = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/exploration/lore-visited", async (HttpContext context) =>
+            {
+                if (LoreRadar is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                var root = doc.RootElement;
+                string? id = JsonElementExtensions.GetStr(root, "id");
+                bool? visitedOpt = root.TryGetProperty("visited", out var vEl) &&
+                                   vEl.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? vEl.GetBoolean()
+                    : null;
+
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                string lang = _configService.Current.InterfaceLanguage;
+                bool hideLoc = _streamerPrivacy?.IsActiveForSurface("web") == true &&
+                               _streamerPrivacy.GetSettings().HideLocation;
+                bool nextVisited = visitedOpt ?? !(LoreRadar.GetSnapshot().NearestLandmarks
+                    .FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase))?.IsVisited ?? false);
+                LoreRadar.MarkVisited(id, nextVisited);
+                var snap = LoreRadar.GetSnapshot(hideLoc, lang);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, ok = true, loreRadar = snap }, camelCase: true);
+            });
     }
 }

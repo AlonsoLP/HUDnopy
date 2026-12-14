@@ -25,7 +25,7 @@ namespace HUDnopy.Services;
 /// Persists quick exploration/surface field notes pinned via voice or HUD controls,
 /// tagging each note with live star system, body, latitude, longitude, and UTC timestamp.
 /// </summary>
-public sealed class FieldNotesService
+public sealed class FieldNotesService : ICommanderScopedService
 {
     private const int MaxNotes = 500;
     private const int MaxNoteLength = 500;

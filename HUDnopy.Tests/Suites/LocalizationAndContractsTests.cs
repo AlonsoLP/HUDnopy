@@ -346,7 +346,7 @@ internal static partial class Program
         {
             if (relName == "UI/Views/NavigationView.xaml") return "flight";
             if (relName == "UI/Views/SettingsView.xaml") return "settings";
-            if (relName is "UI/Views/InventoryView.xaml" or "UI/Views/ActivityView.xaml") return "operations";
+            if (relName is "UI/Views/InventoryView.xaml" or "UI/Views/ActivityView.xaml" or "UI/Views/OperationsView.xaml") return "operations";
             for (XElement? cur = el; cur is not null; cur = cur.Parent)
             {
                 string? name = cur.Attribute(xNs + "Name")?.Value;

@@ -478,14 +478,14 @@ public partial class MainWindow
         CopySystemToClipboard(hop.ToSystem);
     }
 
-    private async void BtnSearchMiningRings_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnSearchMiningRings_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Spansh Mining", async () =>
         {
             long seq = Interlocked.Increment(ref _miningRingsSeq);
             var ct = ResetSpanshQueryToken(ref _miningRingsCts);
-            string mineral = (CmbSpanshMiningMineral.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Platinum";
+            string mineral = (ViewOperations.CmbSpanshMiningMineral.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Platinum";
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
-            TxtSpanshMiningStatus.Text = ops["spanshMiningSearching"];
+            ViewOperations.TxtSpanshMiningStatus.Text = ops["spanshMiningSearching"];
 
             var state = _fileWatcher.State;
             try
@@ -497,15 +497,15 @@ public partial class MainWindow
 
                 if (success && results.Count > 0)
                 {
-                    GridSpanshMiningRings.ItemsSource = results;
-                    GridSpanshMiningRings.Visibility = Visibility.Visible;
-                    TxtSpanshMiningStatus.Text = string.Format(ops["spanshMiningFound"], results.Count, mineral);
+                    ViewOperations.GridSpanshMiningRings.ItemsSource = results;
+                    ViewOperations.GridSpanshMiningRings.Visibility = Visibility.Visible;
+                    ViewOperations.TxtSpanshMiningStatus.Text = string.Format(ops["spanshMiningFound"], results.Count, mineral);
                 }
                 else
                 {
-                    GridSpanshMiningRings.ItemsSource = null;
-                    GridSpanshMiningRings.Visibility = Visibility.Collapsed;
-                    TxtSpanshMiningStatus.Text = success ? ops["spanshMiningEmpty"] : message;
+                    ViewOperations.GridSpanshMiningRings.ItemsSource = null;
+                    ViewOperations.GridSpanshMiningRings.Visibility = Visibility.Collapsed;
+                    ViewOperations.TxtSpanshMiningStatus.Text = success ? ops["spanshMiningEmpty"] : message;
                 }
             }
             catch (OperationCanceledException)
@@ -514,33 +514,33 @@ public partial class MainWindow
             }
         });
 
-    private void GridSpanshMiningRings_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    internal void GridSpanshMiningRings_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (GridSpanshMiningRings.SelectedItem is not SpanshMiningRingItem ring)
+        if (ViewOperations.GridSpanshMiningRings.SelectedItem is not SpanshMiningRingItem ring)
             return;
         CopySystemToClipboard(ring.SystemName);
     }
 
-    private async void BtnFindColonisationSupplier_Click(object sender, RoutedEventArgs e) =>
+    internal async void BtnFindColonisationSupplier_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Colonisation Supplier", async () =>
         {
             long seq = Interlocked.Increment(ref _colonisationSeq);
             var ct = ResetSpanshQueryToken(ref _colonisationCts);
             var state = _fileWatcher.State;
-            var selected = GridColonisationResources.SelectedItem as ColonisationResourceItem
+            var selected = ViewOperations.GridColonisationResources.SelectedItem as ColonisationResourceItem
                 ?? state.Colonisation.Resources.FirstOrDefault(static r => r.RequiredAmount > r.ProvidedAmount);
             var ops = OperationsTranslations.ForLanguage(_uiLanguage);
 
             if (selected is null)
             {
-                TxtColonisationSupplierStatus.Text = ops["colonisationNoPending"];
-                TxtColonisationSupplierStatus.Visibility = Visibility.Visible;
+                ViewOperations.TxtColonisationSupplierStatus.Text = ops["colonisationNoPending"];
+                ViewOperations.TxtColonisationSupplierStatus.Visibility = Visibility.Visible;
                 return;
             }
 
             long remaining = Math.Max(1, selected.RequiredAmount - selected.ProvidedAmount);
-            TxtColonisationSupplierStatus.Text = string.Format(ops["colonisationSearching"], selected.DisplayName);
-            TxtColonisationSupplierStatus.Visibility = Visibility.Visible;
+            ViewOperations.TxtColonisationSupplierStatus.Text = string.Format(ops["colonisationSearching"], selected.DisplayName);
+            ViewOperations.TxtColonisationSupplierStatus.Visibility = Visibility.Visible;
 
             try
             {
@@ -556,15 +556,15 @@ public partial class MainWindow
 
                 if (success && results.Count > 0)
                 {
-                    GridColonisationSuppliers.ItemsSource = results;
-                    GridColonisationSuppliers.Visibility = Visibility.Visible;
-                    TxtColonisationSupplierStatus.Text = string.Format(ops["colonisationSuppliersFound"], selected.DisplayName, results.Count);
+                    ViewOperations.GridColonisationSuppliers.ItemsSource = results;
+                    ViewOperations.GridColonisationSuppliers.Visibility = Visibility.Visible;
+                    ViewOperations.TxtColonisationSupplierStatus.Text = string.Format(ops["colonisationSuppliersFound"], selected.DisplayName, results.Count);
                 }
                 else
                 {
-                    GridColonisationSuppliers.ItemsSource = null;
-                    GridColonisationSuppliers.Visibility = Visibility.Collapsed;
-                    TxtColonisationSupplierStatus.Text = success ? ops["spanshTradeEmpty"] : message;
+                    ViewOperations.GridColonisationSuppliers.ItemsSource = null;
+                    ViewOperations.GridColonisationSuppliers.Visibility = Visibility.Collapsed;
+                    ViewOperations.TxtColonisationSupplierStatus.Text = success ? ops["spanshTradeEmpty"] : message;
                 }
             }
             catch (OperationCanceledException)
@@ -573,9 +573,9 @@ public partial class MainWindow
             }
         });
 
-    private void GridColonisationSuppliers_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    internal void GridColonisationSuppliers_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (GridColonisationSuppliers.SelectedItem is not SpanshServiceStationItem item)
+        if (ViewOperations.GridColonisationSuppliers.SelectedItem is not SpanshServiceStationItem item)
             return;
         CopySystemToClipboard(item.SystemName);
     }

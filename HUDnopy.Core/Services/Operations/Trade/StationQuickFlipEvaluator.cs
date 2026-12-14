@@ -1,0 +1,112 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/Trade/StationQuickFlipEvaluator.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: Pure evaluator flagging commodities sold well below galactic
+//              MeanPrice when docked, paired with anti-bulk-tax Ardent lookup.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using HUDnopy.Localization;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Identifies station commodities priced far below galactic <c>MeanPrice</c> to fill empty return legs.
+/// </summary>
+public static class StationQuickFlipEvaluator
+{
+    public const double MinDiscountPercent = 15.0;
+    public const long MinUnitDiscountCredits = 2_000;
+    public const int MaxReturnedItems = 12;
+
+    public static StationQuickFlipSnapshot Evaluate(ShipState? state, string? language = null)
+    {
+        if (state?.Market?.Items is not { Count: > 0 } marketItems)
+            return StationQuickFlipSnapshot.Empty;
+
+        string lang = !string.IsNullOrWhiteSpace(language) ? language : "en-GB";
+        var ops = OperationsTranslations.ForLanguage(lang);
+
+        int capacity = ShipAutonomyService.EstimateCargoCapacityTons(state);
+        int freeCargo = Math.Max(0, capacity - Math.Max(0, state.CargoUsed));
+        string stationName = !string.IsNullOrWhiteSpace(state.Market.StationName)
+            ? state.Market.StationName
+            : (!string.IsNullOrWhiteSpace(state.StationName) ? state.StationName : "â€”");
+
+        var bargains = new List<StationQuickFlipItem>();
+        foreach (var item in marketItems)
+        {
+            if (item is null || item.BuyPrice <= 0 || item.MeanPrice <= 0 || item.Stock <= 0)
+                continue;
+            if (item.BuyPrice >= item.MeanPrice)
+                continue;
+
+            long discountCr = item.MeanPrice - item.BuyPrice;
+            double discountPct = Math.Round((double)discountCr / item.MeanPrice * 100.0, 1);
+            if (discountPct < MinDiscountPercent && discountCr < MinUnitDiscountCredits)
+                continue;
+
+            int loadTons = freeCargo > 0
+                ? (int)Math.Min(freeCargo, item.Stock)
+                : (int)Math.Min(100, item.Stock);
+            long loadProfit = discountCr * loadTons;
+            int minDemand = Math.Max(1, loadTons * 4);
+
+            bargains.Add(new StationQuickFlipItem(
+                CommodityKey: string.IsNullOrWhiteSpace(item.Name) ? item.DisplayName : item.Name,
+                DisplayName: string.IsNullOrWhiteSpace(item.DisplayName) ? item.Name : item.DisplayName,
+                BuyPrice: item.BuyPrice,
+                MeanPrice: item.MeanPrice,
+                Stock: item.Stock,
+                UnitDiscountCredits: discountCr,
+                DiscountPercent: discountPct,
+                EstimatedLoadProfitCredits: loadProfit,
+                SuggestedTons: loadTons,
+                RecommendedMinDemand: minDemand));
+        }
+
+        var ordered = bargains
+            .OrderByDescending(static b => b.EstimatedLoadProfitCredits)
+            .ThenByDescending(static b => b.DiscountPercent)
+            .Take(MaxReturnedItems)
+            .ToList();
+
+        long bestProfit = ordered.Count > 0 ? ordered[0].EstimatedLoadProfitCredits : 0;
+        string summary;
+        if (ordered.Count == 0)
+        {
+            summary = ops.TryGetValue("quickFlipEmptySummary", out var ef)
+                ? ef
+                : "No strong below-average bargains in current market.";
+        }
+        else
+        {
+            string fmt = ops.TryGetValue("quickFlipSummaryFmt", out var sf)
+                ? sf
+                : "{0} bargain(s) in {1} Â· Best est. +{2} CR ({3}t free)";
+            summary = string.Format(
+                CultureInfo.InvariantCulture,
+                fmt,
+                ordered.Count,
+                stationName,
+                bestProfit.ToString("N0", CultureInfo.InvariantCulture),
+                freeCargo);
+        }
+
+        return new StationQuickFlipSnapshot(
+            HasMarket: true,
+            StationName: stationName,
+            FreeCargoTons: freeCargo,
+            BargainCount: ordered.Count,
+            BestPotentialProfitCredits: bestProfit,
+            Summary: summary,
+            Items: ordered);
+    }
+}

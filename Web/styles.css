@@ -400,7 +400,8 @@
   .table-scroll .hud-table {
     min-width: 0;
   }
-  .dashboard-summary .val {
+  .dashboard-summary .val,
+  .dashboard-overview .val {
     color: var(--hud-accent);
     font-weight: 800;
     overflow-wrap: anywhere;
@@ -1542,6 +1543,31 @@
   border-color: var(--hud-accent);
 }
 
+.header-tool-btn.privacy-active {
+  background: var(--hud-danger);
+  color: #080A0E;
+  border-color: var(--hud-danger);
+  box-shadow: 0 0 10px rgba(255, 70, 70, 0.45);
+}
+
+.bulk-tax-card {
+  margin: 10px 0 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hud-danger);
+  background: var(--hud-panel-alt);
+  border-radius: 4px;
+}
+
+.bulk-tax-banner {
+  margin: 0 0 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--hud-danger);
+  background: var(--hud-panel-alt);
+  color: var(--hud-secondary);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
 .deck-button,
 .pip-col,
 .tabs button,
@@ -1676,4 +1702,72 @@
     justify-content: flex-end;
     flex-wrap: wrap;
   }
+}
+
+/* v0.9.0 Block B — Cockpit Red Shift Night Mode & MFD Panel Layout Editor */
+body.night-red-shift {
+  --hud-accent: #D93636;
+  --hud-secondary: #9C2B2B;
+  --hud-bg: #050102;
+  --hud-panel: #0B0204;
+  --hud-panel-alt: #120407;
+  --hud-text: #E8B4B4;
+  --hud-muted: #965C5C;
+  --hud-ok: #D96B27;
+  --hud-danger: #FF1E3C;
+  --hud-border: rgba(217, 54, 54, 0.36);
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(217, 54, 54, 0.10), transparent 60%),
+    linear-gradient(rgba(217, 54, 54, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(217, 54, 54, 0.03) 1px, transparent 1px);
+}
+
+.header-tool-btn.night-active {
+  border-color: var(--hud-danger);
+  color: var(--hud-danger);
+}
+
+.layout-editor-bar {
+  background: var(--hud-panel);
+  border-bottom: 1px solid var(--hud-border);
+  padding: 8px 14px;
+}
+
+.layout-card-toolbar {
+  display: none;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--hud-border);
+}
+
+body.layout-edit-mode .layout-card-toolbar {
+  display: flex;
+}
+
+.layout-drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.hud-card.layout-user-hidden {
+  display: none !important;
+}
+
+.hud-card.layout-dragging {
+  opacity: 0.65;
+  outline: 2px dashed var(--hud-accent);
+}
+
+.hud-card.layout-drop-target {
+  outline: 2px solid var(--hud-secondary);
+}
+
+.layout-editor-bar .deck-button.preset-active {
+  border-color: var(--hud-accent);
+  background: var(--hud-accent-dim);
+  color: var(--hud-accent);
+  font-weight: 700;
 }

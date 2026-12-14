@@ -24,7 +24,7 @@ namespace HUDnopy.Services;
 /// Persists a bounded LRU history of encountered CMDRs and NPCs (zero native SQLite dependencies)
 /// and tracks interdictions, kills, and manual Watchlist annotations.
 /// </summary>
-public sealed class TacticalEncounterService : IDisposable
+public sealed class TacticalEncounterService : ICommanderScopedService, IDisposable
 {
     public const int MaxEntries = 5000;
     public const int MaxCsvImportRows = 2000;

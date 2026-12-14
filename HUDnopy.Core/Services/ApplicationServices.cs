@@ -33,9 +33,16 @@ public sealed class ApplicationServices : IDisposable
     private readonly Action<string, string, bool>? _onCarrierAnalyticsAlert;
     private readonly Action<string, string, bool>? _onAxPriorityAlert;
     private readonly Action<string, string, bool>? _onSmugglingTacticalAlert;
+    private readonly Action<string>? _onSlfUndockWithoutPilot;
+    private readonly Action<string>? _onAfkGuardianPulse;
+    private readonly Action<string>? _onPaintRepairedWarning;
+    private readonly Action<HUDnopy.Models.CadetMilestoneTip>? _onCadetTipTriggered;
+    private readonly Action<HUDnopy.Models.LoreLandmarkRow>? _onNearbyLoreDetected;
     private readonly Action<string, string, bool>? _onActiveCommanderChanged;
 
     public ConfigService Configuration { get; }
+    public StreamerPrivacyService StreamerPrivacy { get; }
+    public JournalArchiverService JournalArchiver { get; }
     public BindingsService Bindings { get; } = null!;
     public BindsProfileLauncherService BindsLauncher { get; } = null!;
     public InputSimulatorService InputSimulator { get; } = null!;
@@ -73,6 +80,18 @@ public sealed class ApplicationServices : IDisposable
     public WingSyncService WingSync { get; } = null!;
     public OutfittingBuildComparatorService OutfittingComparator { get; } = null!;
     public ShipAutonomyService ShipAutonomy { get; } = null!;
+    public ShipIntegrityService ShipIntegrity { get; } = null!;
+    public AsteroidRespawnService AsteroidRespawns { get; } = null!;
+    public CommsHubService CommsHub { get; } = null!;
+    public NotorietyTrackerService NotorietyTracker { get; } = null!;
+    public SlfCrewTrackerService SlfCrewTracker { get; } = null!;
+    public CombatPostMortemService CombatPostMortem { get; } = null!;
+    public BuckyballTimerService BuckyballTimer { get; } = null!;
+    public AfkGuardianService AfkGuardian { get; } = null!;
+    public CadetTutorService CadetTutor { get; } = null!;
+    public CqcTrackerService CqcTracker { get; } = null!;
+    public CodexTrackerService CodexTracker { get; } = null!;
+    public LoreRadarService LoreRadar { get; } = null!;
     public RebuyAuditService RebuyAudit { get; } = null!;
     public CanopyBreachProtocolService CanopyBreach { get; } = null!;
     public GroundConflictZoneService GroundCz { get; } = null!;
@@ -96,7 +115,8 @@ public sealed class ApplicationServices : IDisposable
         IHudThemeApplier? themeApplier = null,
         IScreenCaptureProvider? screenCaptureProvider = null,
         IScreenshotImageConverter? screenshotConverter = null,
-        bool autoStartBackgroundServices = true)
+        bool autoStartBackgroundServices = true,
+        IDiscoveryCardRenderer? discoveryCardRenderer = null)
     {
         try
         {
@@ -110,12 +130,15 @@ public sealed class ApplicationServices : IDisposable
             {
                 Configuration = new ConfigService(themeApplier);
             }
+            StreamerPrivacy = new StreamerPrivacyService(Configuration);
+            JournalArchiver = new JournalArchiverService(Configuration);
             Bindings = new BindingsService(Configuration);
             BindsLauncher = new BindsProfileLauncherService(Configuration, Bindings);
             InputSimulator = new InputSimulatorService(Bindings, Configuration);
             GameEvents = new GameEventHub();
             ShipState = new EliteFileWatcherService(Configuration, InputSimulator, GameEvents, autoStart: false);
             Alerts = new AlertService(Configuration, ShipState, GameEvents);
+            Alerts.StreamerPrivacy = StreamerPrivacy;
             TacticalEncounters = new TacticalEncounterService(GameEvents, ShipState);
             Alerts.TacticalEncounters = TacticalEncounters;
             SessionLedger = new SessionLedgerService(GameEvents);
@@ -133,6 +156,18 @@ public sealed class ApplicationServices : IDisposable
             _onOutfittingMatches = snap => Alerts?.NotifyOutfittingMatch(snap);
             OutfittingComparator.MatchesFound += _onOutfittingMatches;
             ShipAutonomy = new ShipAutonomyService(ShipState);
+            ShipIntegrity = new ShipIntegrityService(ShipState, GameEvents);
+            Alerts.ShipIntegrity = ShipIntegrity;
+            AsteroidRespawns = new AsteroidRespawnService(null, () => ShipState.State, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            NotorietyTracker = new NotorietyTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            SlfCrewTracker = new SlfCrewTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            CombatPostMortem = new CombatPostMortemService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            BuckyballTimer = new BuckyballTimerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            AfkGuardian = new AfkGuardianService(ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            CadetTutor = new CadetTutorService(Configuration, ShipState, GameEvents);
+            CqcTracker = new CqcTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            CodexTracker = new CodexTrackerService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
+            LoreRadar = new LoreRadarService(null, ShipState, GameEvents, () => Configuration.Current.InterfaceLanguage);
             RebuyAudit = new RebuyAuditService(Configuration, ShipState, GameEvents);
             _onRebuyRisk = snap => Alerts?.NotifyRebuyRisk(snap);
             RebuyAudit.RiskDetected += _onRebuyRisk;
@@ -143,6 +178,40 @@ public sealed class ApplicationServices : IDisposable
             AlertSpeech = new AlertSpeechService(Alerts, Configuration, PiperTts);
             AlertSpeech.EffectivePiperVoiceProvider = () => ShipCovasProfileResolver.ResolveActiveProfile(Configuration.Current, ShipState.State).PiperVoiceId;
             AlertSpeech.EffectiveVoiceDspProvider = () => ShipCovasProfileResolver.ResolveActiveProfile(Configuration.Current, ShipState.State).VoiceDspMode;
+            AlertSpeech.TextSanitizer = text => StreamerPrivacy.RedactFreeText(text, ShipState.State, "tts");
+            _onSlfUndockWithoutPilot = msg =>
+            {
+                Alerts?.NotifyPluginAlert("SLF Crew Warning", msg);
+                AlertSpeech?.SpeakCustomText(msg);
+            };
+            SlfCrewTracker.UndockWithoutPilotDetected += _onSlfUndockWithoutPilot;
+            _onAfkGuardianPulse = msg =>
+            {
+                AlertSounds?.PlayInstrumentTone(880, 320);
+                Alerts?.NotifyPluginAlert("AFK GUARDIAN", msg);
+                AlertSpeech?.SpeakCustomText($"AFK Guardian alert: {msg}");
+            };
+            AfkGuardian.AlarmPulseRaised += _onAfkGuardianPulse;
+            _onPaintRepairedWarning = msg =>
+            {
+                Alerts?.NotifyPluginAlert("Paint Trophy Guard", msg);
+                AlertSpeech?.SpeakCustomText(msg);
+            };
+            ShipIntegrity.PaintRepairedWarningRaised += _onPaintRepairedWarning;
+            _onCadetTipTriggered = tip =>
+            {
+                Alerts?.NotifyPluginAlert($"Cadet: {tip.Title}", tip.Explanation);
+                if (Configuration.Current.CadetTutorSpeakTts)
+                    AlertSpeech?.SpeakCustomText($"{tip.Title}. {tip.Explanation}");
+            };
+            CadetTutor.TipTriggered += _onCadetTipTriggered;
+            _onNearbyLoreDetected = hit =>
+            {
+                if (string.IsNullOrWhiteSpace(hit?.Name))
+                    return;
+                Alerts?.NotifyPluginAlert($"Lore Radar: {hit.Name}", $"{hit.SystemName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}");
+            };
+            LoreRadar.NearbyLoreDetected += _onNearbyLoreDetected;
             _onSpeakingStateChanged = isSpeaking => CockpitRadio?.SetDucked(isSpeaking);
             AlertSpeech.SpeakingStateChanged += _onSpeakingStateChanged;
             InputSimulator.IsGameDetected = () => ShipState.State.IsGameDetected;
@@ -195,22 +264,34 @@ public sealed class ApplicationServices : IDisposable
             SmugglingAndRareGoods.TacticalAlertRequested += _onSmugglingTacticalAlert;
             CommanderProfiles = new CommanderProfileService(Configuration, ShipState, GameEvents);
             FieldNotes = new FieldNotesService(Configuration, ShipState);
+            ICommanderScopedService[] commanderScopedServices =
+            [
+                SessionLedger,
+                FieldNotes,
+                SmugglingAndRareGoods,
+                FlightChecklist,
+                TacticalEncounters,
+                ShipIntegrity,
+                AsteroidRespawns,
+                NotorietyTracker,
+                SlfCrewTracker,
+                CombatPostMortem,
+                BuckyballTimer,
+                CadetTutor,
+                CqcTracker,
+                CodexTracker,
+                LoreRadar
+            ];
             if (!string.IsNullOrEmpty(CommanderProfiles.ActiveFid))
             {
                 string initialCmdrDir = CommanderProfiles.GetCommanderDirectory(CommanderProfiles.ActiveFid);
-                SessionLedger.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
-                FieldNotes.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
-                SmugglingAndRareGoods.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
-                FlightChecklist.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
-                TacticalEncounters.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
+                foreach (var svc in commanderScopedServices)
+                    svc.SwitchCommanderDirectory(initialCmdrDir, isInitialAdoption: true);
             }
             _onActiveCommanderChanged = (_, cmdrDir, isInitialAdoption) =>
             {
-                SessionLedger.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
-                FieldNotes.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
-                SmugglingAndRareGoods.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
-                FlightChecklist.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
-                TacticalEncounters.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
+                foreach (var svc in commanderScopedServices)
+                    svc.SwitchCommanderDirectory(cmdrDir, isInitialAdoption);
                 if (!isInitialAdoption)
                 {
                     CarrierAnalytics.ResetForCommanderSwitch();
@@ -225,7 +306,7 @@ public sealed class ApplicationServices : IDisposable
             CockpitSoundboard = new TelemetrySoundboardService(Configuration, ShipState, GameEvents, AlertSounds);
             EdastroCanonn = new EdastroCanonnService(Configuration, ShipState, GameEvents);
             Discord = new DiscordIntegrationService(Configuration, ShipState, GameEvents, EliteBgsWatchlist);
-            ScreenshotManager = new ScreenshotManagerService(Configuration, ShipState, GameEvents, screenshotConverter, Discord);
+            ScreenshotManager = new ScreenshotManagerService(Configuration, ShipState, GameEvents, screenshotConverter, Discord, discoveryCardRenderer);
             AiCopilot = new AiCopilotService(Configuration, ShipState, Bindings, InputSimulator, SpanshSystemData, CommunitySync, Galnet, GalaxyStatus, AlertSpeech, GameEvents, EliteBgsWatchlist, ArdentMarket, EdastroCanonn, Discord, FrontierCapi, Alerts)
             {
                 OfflineWhisperStt = WhisperStt,
@@ -243,10 +324,25 @@ public sealed class ApplicationServices : IDisposable
                 SmugglingAndRareGoods = SmugglingAndRareGoods,
                 CommanderProfiles = CommanderProfiles,
                 FieldNotes = FieldNotes,
-                GalnetPlayer = GalnetPlayer
+                GalnetPlayer = GalnetPlayer,
+                ShipIntegrity = ShipIntegrity,
+                AsteroidRespawns = AsteroidRespawns,
+                CommsHub = CommsHub,
+                NotorietyTracker = NotorietyTracker,
+                SlfCrewTracker = SlfCrewTracker,
+                CombatPostMortem = CombatPostMortem,
+                BuckyballTimer = BuckyballTimer,
+                RebuyAudit = RebuyAudit,
+                AfkGuardian = AfkGuardian,
+                CadetTutor = CadetTutor,
+                CqcTracker = CqcTracker,
+                CodexTracker = CodexTracker,
+                LoreRadar = LoreRadar
             };
             CommanderLogbook = new CommanderLogbookService(Configuration, ShipState, AiCopilot, ScreenshotManager);
             AiCopilot.Logbook = CommanderLogbook;
+            CommsHub = new CommsHubService(Configuration, GameEvents, AiCopilot, InputSimulator, AlertSpeech, () => ShipState.State);
+            AiCopilot.CommsHub = CommsHub;
             SpecializedVision = new SpecializedVisionService(Configuration, ShipState, AiCopilot, Discord, AlertSpeech);
             AiCopilot.SpecializedVision = SpecializedVision;
             RavenColonial = new RavenColonialService(Configuration, ShipState, GameEvents);
@@ -283,8 +379,23 @@ public sealed class ApplicationServices : IDisposable
                 CommanderProfiles = CommanderProfiles,
                 FieldNotes = FieldNotes,
                 GalnetPlayer = GalnetPlayer,
-                CockpitSoundboard = CockpitSoundboard
+                CockpitSoundboard = CockpitSoundboard,
+                StreamerPrivacy = StreamerPrivacy,
+                JournalArchiver = JournalArchiver,
+                ShipIntegrity = ShipIntegrity,
+                AsteroidRespawns = AsteroidRespawns,
+                CommsHub = CommsHub,
+                NotorietyTracker = NotorietyTracker,
+                SlfCrewTracker = SlfCrewTracker,
+                CombatPostMortem = CombatPostMortem,
+                BuckyballTimer = BuckyballTimer,
+                AfkGuardian = AfkGuardian,
+                CadetTutor = CadetTutor,
+                CqcTracker = CqcTracker,
+                CodexTracker = CodexTracker,
+                LoreRadar = LoreRadar
             };
+            AiCopilot.StreamerPrivacy = StreamerPrivacy;
             AiCopilot.WebHudStatusProvider = () => WebServer.IsRunning
                 ? $"Web HUD active on port {WebServer.CurrentPort}. URLs: {string.Join(", ", WebServer.GetAccessUrls())}."
                 : $"Web HUD is stopped ({WebServer.StatusMessage}).";
@@ -336,14 +447,26 @@ public sealed class ApplicationServices : IDisposable
             AntiXenoTactical.PriorityVoiceAlertRequested -= _onAxPriorityAlert;
         if (SmugglingAndRareGoods is not null && _onSmugglingTacticalAlert is not null)
             SmugglingAndRareGoods.TacticalAlertRequested -= _onSmugglingTacticalAlert;
+        if (SlfCrewTracker is not null && _onSlfUndockWithoutPilot is not null)
+            SlfCrewTracker.UndockWithoutPilotDetected -= _onSlfUndockWithoutPilot;
+        if (AfkGuardian is not null && _onAfkGuardianPulse is not null)
+            AfkGuardian.AlarmPulseRaised -= _onAfkGuardianPulse;
+        if (ShipIntegrity is not null && _onPaintRepairedWarning is not null)
+            ShipIntegrity.PaintRepairedWarningRaised -= _onPaintRepairedWarning;
+        if (CadetTutor is not null && _onCadetTipTriggered is not null)
+            CadetTutor.TipTriggered -= _onCadetTipTriggered;
+        if (LoreRadar is not null && _onNearbyLoreDetected is not null)
+            LoreRadar.NearbyLoreDetected -= _onNearbyLoreDetected;
         if (CommanderProfiles is not null && _onActiveCommanderChanged is not null)
             CommanderProfiles.ActiveCommanderChanged -= _onActiveCommanderChanged;
 
         // Strict reverse-dependency shutdown order: external surface -> consumers -> integrations -> telemetry -> audio/input
         SafeDispose(WebServer);
         WebHttpsCertificate.DisposeCachedCertificateIfIdle();
+        SafeDispose(JournalArchiver);
         SafeDispose(MobilePush);
         SafeDispose(RavenColonial);
+        SafeDispose(CommsHub);
         SafeDispose(AiCopilot);
         SafeDispose(ScreenshotManager);
         SafeDispose(Discord);
@@ -372,6 +495,17 @@ public sealed class ApplicationServices : IDisposable
         SafeDispose(SystemHealth);
         SafeDispose(BindsLauncher);
         SafeDispose(RebuyAudit);
+        SafeDispose(ShipIntegrity);
+        SafeDispose(AsteroidRespawns);
+        SafeDispose(NotorietyTracker);
+        SafeDispose(SlfCrewTracker);
+        SafeDispose(BuckyballTimer);
+        SafeDispose(CombatPostMortem);
+        SafeDispose(AfkGuardian);
+        SafeDispose(LoreRadar);
+        SafeDispose(CodexTracker);
+        SafeDispose(CqcTracker);
+        SafeDispose(CadetTutor);
         SafeDispose(ShipAutonomy);
         SafeDispose(OutfittingComparator);
         SafeDispose(HeadTracking);

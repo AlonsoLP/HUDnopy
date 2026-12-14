@@ -856,17 +856,12 @@ public partial class MainWindow
         }
 
         if (ViewInventory.StoredModulesCard is not null && ViewInventory.GridStoredModules is not null)
-        {
-            bool hasModules = s.StoredModules.Count > 0;
-            ViewInventory.StoredModulesCard.Visibility = hasModules ? Visibility.Visible : Visibility.Collapsed;
-            if (hasModules && !ReferenceEquals(ViewInventory.GridStoredModules.ItemsSource, s.StoredModules))
-                ViewInventory.GridStoredModules.ItemsSource = s.StoredModules;
-        }
+            UpdateStoredModulesOptimizerUi(s);
 
-        if (CommunityGoalsCard is not null && GridCommunityGoals is not null)
+        if (ViewOperations.CommunityGoalsCard is not null && ViewOperations.GridCommunityGoals is not null)
         {
             bool hasCgs = s.CommunityGoals.Count > 0;
-            CommunityGoalsCard.Visibility = hasCgs ? Visibility.Visible : Visibility.Collapsed;
+            ViewOperations.CommunityGoalsCard.Visibility = hasCgs ? Visibility.Visible : Visibility.Collapsed;
             if (hasCgs &&
                 (!ReferenceEquals(_lastCommunityGoalsSource, s.CommunityGoals) || _lastCgCargoCapacity != s.CargoCapacity))
             {
@@ -879,12 +874,12 @@ public partial class MainWindow
                     copy.ShipCargoCapacityHint = s.CargoCapacity;
                     projectedCgs.Add(copy);
                 }
-                GridCommunityGoals.ItemsSource = projectedCgs;
+                ViewOperations.GridCommunityGoals.ItemsSource = projectedCgs;
             }
-            else if (!hasCgs && GridCommunityGoals.ItemsSource is not null)
+            else if (!hasCgs && ViewOperations.GridCommunityGoals.ItemsSource is not null)
             {
                 _lastCommunityGoalsSource = null;
-                GridCommunityGoals.ItemsSource = null;
+                ViewOperations.GridCommunityGoals.ItemsSource = null;
             }
         }
 
@@ -1607,25 +1602,27 @@ public partial class MainWindow
     private long _discordToggleSeq;
 
     internal async void BtnSearchArdentMarket_Click(object sender, RoutedEventArgs e) =>
-        await RunUiAsync("Ardent Market", async () =>
-        {
-            long seq = Interlocked.Increment(ref _ardentMarketSeq);
-            string commodity = (ViewInventory.TxtArdentCommodity?.Text ?? "").Trim();
-            string mode = (ViewInventory.CmbArdentMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "sell";
-            if (ViewInventory.TxtArdentMarketStatus is not null)
-                ViewInventory.TxtArdentMarketStatus.Text = OperationsTranslations.ForLanguage(_uiLanguage)["ardentSearching"];
+        await RunUiAsync("Ardent Market", () => SearchArdentMarketAsync(minDemand: 0));
 
-            var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, mode);
-            if (seq != Volatile.Read(ref _ardentMarketSeq) || _isExplicitExit || Dispatcher.HasShutdownStarted)
-                return;
-            if (ViewInventory.TxtArdentMarketStatus is not null)
-                ViewInventory.TxtArdentMarketStatus.Text = msg;
-            if (ViewInventory.GridArdentMarket is not null)
-            {
-                ViewInventory.GridArdentMarket.ItemsSource = ok && offers.Count > 0 ? offers : null;
-                ViewInventory.GridArdentMarket.Visibility = ok && offers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
-        });
+    private async Task SearchArdentMarketAsync(int minDemand)
+    {
+        long seq = Interlocked.Increment(ref _ardentMarketSeq);
+        string commodity = (ViewInventory.TxtArdentCommodity?.Text ?? "").Trim();
+        string mode = (ViewInventory.CmbArdentMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "sell";
+        if (ViewInventory.TxtArdentMarketStatus is not null)
+            ViewInventory.TxtArdentMarketStatus.Text = OperationsTranslations.ForLanguage(_uiLanguage)["ardentSearching"];
+
+        var (ok, offers, msg) = await _ardentMarket.SearchCommodityAsync(commodity, mode, minDemand: minDemand);
+        if (seq != Volatile.Read(ref _ardentMarketSeq) || _isExplicitExit || Dispatcher.HasShutdownStarted)
+            return;
+        if (ViewInventory.TxtArdentMarketStatus is not null)
+            ViewInventory.TxtArdentMarketStatus.Text = msg;
+        if (ViewInventory.GridArdentMarket is not null)
+        {
+            ViewInventory.GridArdentMarket.ItemsSource = ok && offers.Count > 0 ? offers : null;
+            ViewInventory.GridArdentMarket.Visibility = ok && offers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
 
     internal void ChkEnableEdastroDssa_Click(object sender, RoutedEventArgs e)
     {
@@ -2274,6 +2271,74 @@ public partial class MainWindow
         RefreshObsOverlayUrlUi();
     }
 
+    internal void BtnStreamerPrivacy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_streamerPrivacy is null) return;
+        bool next = _streamerPrivacy.Toggle();
+        var ops = OperationsTranslations.ForLanguage(_uiLanguage);
+        string msg = next ? ops["streamerPrivacyOnToast"] : ops["streamerPrivacyOffToast"];
+        SetStatusBarMessage($"{msg} ({_streamerPrivacy.GetSettings().Scope})");
+    }
+
+    internal void BtnNightMode_Click(object sender, RoutedEventArgs e)
+    {
+        bool nextActive;
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            bool curActive = NightModeEvaluator.IsActive(cfg);
+            cfg.NightModeSetting = curActive ? NightModeEvaluator.ModeOff : NightModeEvaluator.ModeOn;
+            nextActive = NightModeEvaluator.IsActive(cfg);
+        }
+        TrySaveConfig("Cockpit Red Shift");
+        RefreshNightModeHeaderButton();
+        var fl = FlightTranslations.ForLanguage(_uiLanguage);
+        SetStatusBarMessage(nextActive ? fl["webNightModeOnToast"] : fl["webNightModeOffToast"]);
+    }
+
+    private void RefreshNightModeHeaderButton()
+    {
+        if (BtnNightMode is null)
+            return;
+        bool active;
+        lock (ConfigService.StateSyncRoot)
+            active = NightModeEvaluator.IsActive(_configService.Current);
+        BtnNightMode.SetResourceReference(BorderBrushProperty, active ? "HudDangerBrush" : "HudBorderBrush");
+        BtnNightMode.SetResourceReference(ForegroundProperty, active ? "HudDangerBrush" : "HudTextBrush");
+    }
+
+    internal void StreamerPrivacyOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _streamerPrivacy is null)
+            return;
+
+        string scope = (sv.CmbStreamerPrivacyScope?.SelectedItem as ComboBoxItem)?.Tag as string ?? "global";
+        _streamerPrivacy.SetPrivacy(
+            scope: scope,
+            hideLocation: sv.ChkPrivacyHideLocation?.IsChecked == true,
+            hideCarrier: sv.ChkPrivacyHideCarrier?.IsChecked == true,
+            hideTargetsAndCmdr: sv.ChkPrivacyHideTargetsCmdr?.IsChecked == true,
+            hideCredits: sv.ChkPrivacyHideCredits?.IsChecked == true,
+            redactAlertsAndTts: sv.ChkPrivacyRedactAlertsTts?.IsChecked == true);
+    }
+
+    private void RefreshStreamerPrivacyHeaderButton()
+    {
+        if (BtnStreamerPrivacy is null || _streamerPrivacy is null)
+            return;
+        bool active = _streamerPrivacy.GetSettings().Enabled;
+        if (active)
+        {
+            BtnStreamerPrivacy.SetResourceReference(BorderBrushProperty, "HudDangerBrush");
+            BtnStreamerPrivacy.SetResourceReference(ForegroundProperty, "HudDangerBrush");
+        }
+        else
+        {
+            BtnStreamerPrivacy.SetResourceReference(BorderBrushProperty, "HudBorderBrush");
+            BtnStreamerPrivacy.SetResourceReference(ForegroundProperty, "HudTextBrush");
+        }
+    }
+
     internal void BtnCopyObsUrl_Click(object sender, RoutedEventArgs e)
     {
         if (_settingsView is not { } sv) return;
@@ -2438,7 +2503,7 @@ public partial class MainWindow
     internal async void BtnSyncRavenColonial_Click(object sender, RoutedEventArgs e) =>
         await RunUiAsync("Raven Colonial Sync", async () =>
         {
-            if (BtnSyncRavenColonial is { IsEnabled: false } || _settingsView?.BtnSyncRavenNow is { IsEnabled: false })
+            if (ViewOperations.BtnSyncRavenColonial is { IsEnabled: false } || _settingsView?.BtnSyncRavenNow is { IsEnabled: false })
                 return;
             if (!TrySaveRavenColonialFromUi())
                 return;
@@ -2446,10 +2511,10 @@ public partial class MainWindow
             if (!_configService.Current.EnableRavenColonial)
             {
                 string msg = "Enable Raven Colonial in Settings -> Integrations first.";
-                if (TxtRavenColonisationStatus is not null)
+                if (ViewOperations.TxtRavenColonisationStatus is not null)
                 {
-                    TxtRavenColonisationStatus.Text = $"⚠ {msg}";
-                    TxtRavenColonisationStatus.Visibility = Visibility.Visible;
+                    ViewOperations.TxtRavenColonisationStatus.Text = $"⚠ {msg}";
+                    ViewOperations.TxtRavenColonisationStatus.Visibility = Visibility.Visible;
                 }
                 SetStatusBarMessage($"⚠ {msg}");
                 return;
@@ -2457,16 +2522,16 @@ public partial class MainWindow
 
             if (Interlocked.CompareExchange(ref _ravenSyncInFlight, 1, 0) != 0)
                 return;
-            if (BtnSyncRavenColonial is not null) BtnSyncRavenColonial.IsEnabled = false;
+            if (ViewOperations.BtnSyncRavenColonial is not null) ViewOperations.BtnSyncRavenColonial.IsEnabled = false;
             if (_settingsView?.BtnSyncRavenNow is { } ravenPreBtn) ravenPreBtn.IsEnabled = false;
             try
             {
                 var (ok, msg) = await _ravenColonial.SyncProjectAsync(force: true, _windowLifetimeCts.Token);
                 if (_isExplicitExit || Dispatcher.HasShutdownStarted) return;
-                if (TxtRavenColonisationStatus is not null)
+                if (ViewOperations.TxtRavenColonisationStatus is not null)
                 {
-                    TxtRavenColonisationStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
-                    TxtRavenColonisationStatus.Visibility = Visibility.Visible;
+                    ViewOperations.TxtRavenColonisationStatus.Text = ok ? $"✓ {msg}" : $"⚠ {msg}";
+                    ViewOperations.TxtRavenColonisationStatus.Visibility = Visibility.Visible;
                 }
                 if (_settingsView?.TxtRavenStatus is { } stTxt)
                     stTxt.Text = msg;
@@ -2482,8 +2547,8 @@ public partial class MainWindow
                 if (!_isExplicitExit && !Dispatcher.HasShutdownStarted)
                 {
                     int cd = _ravenColonial.GetSyncCooldownSeconds();
-                    if (BtnSyncRavenColonial is not null)
-                        ApplyButtonCooldown(BtnSyncRavenColonial, cd, "ravenSyncBtn");
+                    if (ViewOperations.BtnSyncRavenColonial is not null)
+                        ApplyButtonCooldown(ViewOperations.BtnSyncRavenColonial, cd, "ravenSyncBtn");
                     if (_settingsView?.BtnSyncRavenNow is { } settingsRavenBtn)
                         ApplyButtonCooldown(settingsRavenBtn, cd, "ravenSyncBtn");
                 }

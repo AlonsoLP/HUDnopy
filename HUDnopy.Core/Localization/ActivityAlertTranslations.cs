@@ -132,7 +132,10 @@ internal static class ActivityAlertTranslations
         ["bgsWatchlistChangeTitle"] = 0, ["bgsWatchlistChangeBody"] = 5,
         ["outfittingMatchTitle"] = 0, ["outfittingMatchBody"] = 3,
         ["rebuyRiskTitle"] = 0, ["rebuyRiskCriticalBody"] = 3, ["rebuyRiskWarningBody"] = 4,
-        ["canopyProtocolTitle"] = 0, ["canopyProtocolBody"] = 3
+        ["canopyProtocolTitle"] = 0, ["canopyProtocolBody"] = 3,
+        ["bulkSalesTaxTitle"] = 0, ["bulkSalesTaxBody"] = 4,
+        ["shipIntegrityWearTitle"] = 0, ["shipIntegrityWearBody"] = 3,
+        ["passengerSecretiveScanTitle"] = 0, ["passengerSecretiveScanBody"] = 2
     };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Catalog =

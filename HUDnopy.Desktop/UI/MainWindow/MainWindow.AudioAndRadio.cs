@@ -545,7 +545,7 @@ public partial class MainWindow
             ViewNavigation.BgsInfluenceBar.Update(_avionicsBgsSegs, totalOverride: 100.0);
         }
 
-        if (MiningRefinedBar is not null && !ReferenceEquals(s.MiningSession?.RefinedByMineral, _lastAvionicsMiningRef))
+        if (ViewOperations.MiningRefinedBar is not null && !ReferenceEquals(s.MiningSession?.RefinedByMineral, _lastAvionicsMiningRef))
         {
             _lastAvionicsMiningRef = s.MiningSession?.RefinedByMineral;
             _avionicsMiningSegs.Clear();
@@ -567,11 +567,11 @@ public partial class MainWindow
                     }
                 }
             }
-            MiningRefinedBar.Update(_avionicsMiningSegs);
+            ViewOperations.MiningRefinedBar.Update(_avionicsMiningSegs);
         }
 
         var res = s.Colonisation?.Resources;
-        if (ColonisationProgressBar is not null &&
+        if (ViewOperations.ColonisationProgressBar is not null &&
             (!ReferenceEquals(res, _lastAvionicsColRef) || !string.Equals(_uiLanguage, _lastAvionicsColLang, StringComparison.Ordinal)))
         {
             _lastAvionicsColRef = res;
@@ -592,11 +592,11 @@ public partial class MainWindow
                     }
                 }
                 _avionicsColSegs.Add((fl["colonisationDelivered"], prov, System.Windows.Media.Color.FromRgb(0, 230, 118)));
-                ColonisationProgressBar.Update(_avionicsColSegs, totalOverride: Math.Max(req, 1));
+                ViewOperations.ColonisationProgressBar.Update(_avionicsColSegs, totalOverride: Math.Max(req, 1));
             }
             else
             {
-                ColonisationProgressBar.Update(_avionicsColSegs);
+                ViewOperations.ColonisationProgressBar.Update(_avionicsColSegs);
             }
         }
 

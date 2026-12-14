@@ -82,7 +82,20 @@ public class MissionItem
     public int? Count { get; set; }
     public bool? PassengerMission { get; set; }
     public bool PassengerWanted { get; set; }
+    public bool PassengerVips { get; set; }
+    public string PassengerType { get; set; } = "";
     public int? PassengerCount { get; set; }
+    [JsonIgnore]
+    public bool IsSecretivePassenger => PassengerWanted ||
+        (!string.IsNullOrWhiteSpace(PassengerType) &&
+         (PassengerType.Contains("Secretive", StringComparison.OrdinalIgnoreCase) ||
+          PassengerType.Contains("Criminal", StringComparison.OrdinalIgnoreCase) ||
+          PassengerType.Contains("Rebel", StringComparison.OrdinalIgnoreCase) ||
+          PassengerType.Contains("Illegal", StringComparison.OrdinalIgnoreCase))) ||
+        (!string.IsNullOrWhiteSpace(Name) &&
+         (Name.Contains("Secretive", StringComparison.OrdinalIgnoreCase) ||
+          Name.Contains("Criminal", StringComparison.OrdinalIgnoreCase) ||
+          Name.Contains("Smuggl", StringComparison.OrdinalIgnoreCase)));
     public long? Reward { get; set; }
     public DateTimeOffset? Expiry { get; set; }
     public string ObjectiveDisplay => !string.IsNullOrWhiteSpace(Commodity)
@@ -140,9 +153,15 @@ public class PassengerItem
     public int? Count { get; set; }
     public bool Vip { get; set; }
     public bool Wanted { get; set; }
+    public bool IsSecretive { get; set; }
+    public string PassengerType { get; set; } = "";
     public string DestinationSystem { get; set; } = "";
     public string DestinationStation { get; set; } = "";
     public DateTimeOffset? Expiry { get; set; }
+    [JsonIgnore]
+    public string RiskDisplay => Wanted
+        ? "⚠ WANTED"
+        : (IsSecretive ? "🕶 SECRETIVE" : (Vip ? "★ VIP" : "Standard"));
     [JsonIgnore]
     public string CountDisplay => Count?.ToString("N0", ShipState.EsCulture) ?? "—";
     [JsonIgnore]
@@ -539,4 +558,53 @@ public sealed class DeckMacroDefinition
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Steps { get; set; } = "";
+}
+
+/// <summary>
+/// Single commodity held aboard ship that exceeds the 25% station demand threshold and triggers Elite Dangerous bulk sales tax.
+/// </summary>
+public sealed record BulkSalesTaxItem(
+    string CommodityKey,
+    string DisplayName,
+    int CargoCount,
+    long StationDemand,
+    double DemandPercent,
+    long StationSellPrice,
+    long MeanPrice,
+    string Severity,
+    int RecommendedMinDemand)
+{
+    [JsonIgnore]
+    public string DemandPercentDisplay => string.Create(CultureInfo.InvariantCulture, $"{DemandPercent:0.0}%");
+
+    [JsonIgnore]
+    public string DemandDisplay => StationDemand.ToString("N0", ShipState.EsCulture);
+
+    [JsonIgnore]
+    public string SellPriceDisplay => StationSellPrice > 0
+        ? $"{StationSellPrice.ToString("N0", ShipState.EsCulture)} CR"
+        : "—";
+
+    [JsonIgnore]
+    public string RecommendedMinDemandDisplay => $">= {RecommendedMinDemand.ToString("N0", ShipState.EsCulture)} t";
+}
+
+/// <summary>
+/// Snapshot of docked cargo items subject to Elite Dangerous bulk sales tax (>25% station demand).
+/// </summary>
+public sealed record BulkSalesTaxSnapshot(
+    bool HasWarnings,
+    bool HasCritical,
+    string StationName,
+    int AffectedCount,
+    IReadOnlyList<BulkSalesTaxItem> Items,
+    string Summary)
+{
+    public static BulkSalesTaxSnapshot Empty { get; } = new(
+        false,
+        false,
+        "",
+        0,
+        Array.Empty<BulkSalesTaxItem>(),
+        "");
 }

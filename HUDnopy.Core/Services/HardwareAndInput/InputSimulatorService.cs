@@ -44,6 +44,7 @@ public partial class InputSimulatorService : IDisposable
 
     public Func<bool> IsGameDetected { get; set; } = static () => false;
     public bool IsMacroRunning => Volatile.Read(ref _macroRunningFlag) != 0;
+    internal Func<string, string, CancellationToken, Task<(bool Ok, string Status)>>? CommsChatDispatcherOverride { get; set; }
     public event Action<string, string>? CommandExecuted;
     public event Action<bool>? MacroRunningChanged;
 
@@ -107,6 +108,145 @@ public partial class InputSimulatorService : IDisposable
         catch (ObjectDisposedException)
         {
             return (false, "Input simulator disposed.");
+        }
+        finally
+        {
+            if (lockAcquired)
+            {
+                try { _executionLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            linkedCts?.Dispose();
+        }
+    }
+
+    public static string SanitizeCommsMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return "";
+        var sb = new System.Text.StringBuilder(Math.Min(message.Length, 160));
+        foreach (char c in message)
+        {
+            if (c is '\r' or '\n' or '\t' or ' ')
+            {
+                if (sb.Length > 0 && sb[^1] != ' ')
+                    sb.Append(' ');
+            }
+            else if (!char.IsControl(c))
+            {
+                sb.Append(c);
+            }
+            if (sb.Length >= 160)
+                break;
+        }
+        return sb.ToString().Trim();
+    }
+
+    public static string NormalizeCommsChannel(string? channel)
+    {
+        if (channel is null)
+            return "/l";
+        string c = channel.Trim().ToLowerInvariant();
+        if (c.Length == 0)
+            return "";
+        return c switch
+        {
+            "/l" or "l" or "local" or "player" => "/l",
+            "/s" or "s" or "squadron" or "squad" => "/s",
+            "/w" or "w" or "wing" => "/w",
+            "/sy" or "sy" or "system" or "starsystem" => "/sy",
+            "/t" or "t" or "target" => "/t",
+            _ => "/l"
+        };
+    }
+
+    /// <summary>
+    /// Opens in-game Quick Comms, injects a sanitized Unicode chat line, and submits with Enter.
+    /// </summary>
+    public async Task<(bool Ok, string Status)> SendCommsChatAsync(string? channel, string message, CancellationToken ct = default)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return (false, "Input simulator disposed.");
+
+        string cleanMsg = SanitizeCommsMessage(message);
+        if (cleanMsg.Length == 0)
+            return (false, "Message is empty.");
+
+        string normChannel = NormalizeCommsChannel(channel);
+        string payload = string.IsNullOrEmpty(normChannel) ? cleanMsg : $"{normChannel} {cleanMsg}";
+
+        if (CommsChatDispatcherOverride is { } overrideFn)
+        {
+            var ovRes = await overrideFn(normChannel, cleanMsg, ct).ConfigureAwait(false);
+            if (ovRes.Ok)
+                CommandExecuted?.Invoke("CommsQuickReply", payload);
+            return ovRes;
+        }
+
+        string language;
+        lock (ConfigService.StateSyncRoot)
+            language = _configService.Current.InterfaceLanguage;
+        var text = InputTranslations.ForLanguage(language);
+
+        if (!IsGameDetected())
+            return (false, text["gameInactive"]);
+
+        CancellationTokenSource? linkedCts = null;
+        bool lockAcquired = false;
+        try
+        {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownToken);
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            await _executionLock.WaitAsync(effectiveCt).ConfigureAwait(false);
+            lockAcquired = true;
+            if (Volatile.Read(ref _disposed) != 0)
+                return (false, "Input simulator disposed.");
+
+            var (focused, focusMsg) = await FocusEliteDangerousWindowAsync(text, effectiveCt).ConfigureAwait(false);
+            if (!focused)
+                return (false, focusMsg);
+
+            // Focus quick comms box (prefer bound QuickCommsPanel, fallback Enter)
+            var commsBinding = _bindingsService.Bindings.FirstOrDefault(b =>
+                string.Equals(b.ActionId, "QuickCommsPanel", StringComparison.OrdinalIgnoreCase));
+            if (commsBinding is not null && TryGetKeySpec(commsBinding.PrimaryKey, out var openKey))
+            {
+                SendKey(openKey, keyUp: false, out _);
+                await Task.Delay(35, effectiveCt).ConfigureAwait(false);
+                SendKey(openKey, keyUp: true, out _);
+            }
+            else
+            {
+                var enterKey = new KeySpec(0x0D, 0x1C, false);
+                SendKey(enterKey, keyUp: false, out _);
+                await Task.Delay(35, effectiveCt).ConfigureAwait(false);
+                SendKey(enterKey, keyUp: true, out _);
+            }
+
+            await Task.Delay(90, effectiveCt).ConfigureAwait(false);
+
+            foreach (char ch in payload)
+            {
+                SendUnicodeChar(ch, keyUp: false);
+                SendUnicodeChar(ch, keyUp: true);
+            }
+
+            await Task.Delay(60, effectiveCt).ConfigureAwait(false);
+            var submitKey = new KeySpec(0x0D, 0x1C, false);
+            SendKey(submitKey, keyUp: false, out _);
+            await Task.Delay(35, effectiveCt).ConfigureAwait(false);
+            SendKey(submitKey, keyUp: true, out _);
+
+            CommandExecuted?.Invoke("CommsQuickReply", payload);
+            return (true, payload);
+        }
+        catch (ObjectDisposedException)
+        {
+            return (false, "Input simulator disposed.");
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "Comms dispatch cancelled.");
         }
         finally
         {
@@ -703,6 +843,18 @@ public partial class InputSimulatorService : IDisposable
         return sent;
     }
 
+    private static bool SendUnicodeChar(char ch, bool keyUp)
+    {
+        INPUT input = default;
+        input.type = INPUT_KEYBOARD;
+        input.U.ki.wVk = 0;
+        input.U.ki.wScan = ch;
+        input.U.ki.dwFlags = keyUp ? (KEYEVENTF_UNICODE | KEYEVENTF_KEYUP) : KEYEVENTF_UNICODE;
+        input.U.ki.time = 0;
+        input.U.ki.dwExtraInfo = IntPtr.Zero;
+        return SendInput(1, in input, InputStructSize) == 1;
+    }
+
     /// <summary>
     /// Maps an Elite Dangerous DirectInput key name (e.g. Key_J, Key_Apostrophe, Key_RightShift)
     /// to its Set-1 hardware scan code and virtual key so non-US / ISO Windows layouts work reliably.
@@ -885,6 +1037,7 @@ public partial class InputSimulatorService : IDisposable
     private const uint INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_UNICODE = 0x0004;
     private const uint KEYEVENTF_SCANCODE = 0x0008;
     private const uint MAPVK_VK_TO_VSC = 0;
     private const int SW_RESTORE = 9;

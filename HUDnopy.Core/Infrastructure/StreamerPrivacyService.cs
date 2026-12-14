@@ -1,0 +1,329 @@
+// -----------------------------------------------------------------------------
+// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
+// File:        Infrastructure/StreamerPrivacyService.cs
+// Author:      AlonsoLP
+// Copyright:   Copyright (c) 2026 AlonsoLP
+// License:     GPL-3.0-only (see LICENSE file in the repository root)
+// Description: 1-click Streamer Privacy mode masking live location, Fleet Carrier,
+//              targets, CMDR identity, credits, alerts, and TTS speech at the source.
+// -----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using HUDnopy.Models;
+
+namespace HUDnopy.Services;
+
+/// <summary>
+/// Masks sensitive commander, location, Fleet Carrier, target, and credit fields at DTO/UI projection
+/// time (either globally across Desktop + Web + OBS + TTS, or strictly on the OBS overlay).
+/// </summary>
+public sealed class StreamerPrivacyService
+{
+    public const string RedactedTag = "[HIDDEN]";
+    public const string MaskedCallsign = "XXX-XXX";
+    public const string MaskedCmdr = "CMDR [HIDDEN]";
+
+    private readonly ConfigService _configService;
+
+    /// <summary>Raised outside locks whenever Streamer Privacy settings are toggled or updated.</summary>
+    public event Action? PrivacyChanged;
+
+    public StreamerPrivacyService(ConfigService configService)
+    {
+        _configService = configService ?? throw new ArgumentNullException(nameof(configService));
+    }
+
+    public static string NormalizeScope(string? scope) =>
+        string.Equals(scope?.Trim(), "obs-only", StringComparison.OrdinalIgnoreCase)
+            ? "obs-only"
+            : "global";
+
+    /// <summary>
+    /// Captures a thread-safe snapshot of current Streamer Privacy flags.
+    /// </summary>
+    public (bool Enabled, string Scope, bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr, bool HideCredits, bool RedactAlertsAndTts) GetSettings()
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            return (
+                cfg.StreamerPrivacyEnabled,
+                NormalizeScope(cfg.StreamerPrivacyScope),
+                cfg.StreamerPrivacyHideLocation,
+                cfg.StreamerPrivacyHideCarrier,
+                cfg.StreamerPrivacyHideTargetsAndCmdr,
+                cfg.StreamerPrivacyHideCredits,
+                cfg.StreamerPrivacyRedactAlertsAndTts);
+        }
+    }
+
+    /// <summary>
+    /// Returns true when Streamer Privacy should mask data for the requested <paramref name="surface"/>
+    /// (<c>"desktop"</c>, <c>"web"</c>, <c>"obs"</c>, <c>"alert"</c>, or <c>"tts"</c>).
+    /// </summary>
+    public bool IsActiveForSurface(string surface)
+    {
+        var (enabled, scope, _, _, _, _, redactAlertsAndTts) = GetSettings();
+        if (!enabled)
+            return false;
+
+        if (string.Equals(scope, "obs-only", StringComparison.Ordinal))
+            return string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase);
+
+        if (surface is "alert" or "tts")
+            return redactAlertsAndTts;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Returns either <paramref name="source"/> unchanged (zero allocation when inactive) or a deep-cloned
+    /// <see cref="ShipState"/> snapshot with configured fields masked for <paramref name="surface"/>.
+    /// </summary>
+    public ShipState CreateSanitizedSnapshot(ShipState source, string surface)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        var (enabled, scope, hideLocation, hideCarrier, hideTargetsAndCmdr, hideCredits, _) = GetSettings();
+        if (!enabled)
+            return source;
+
+        if (string.Equals(scope, "obs-only", StringComparison.Ordinal) &&
+            !string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase))
+        {
+            return source;
+        }
+
+        if (!hideLocation && !hideCarrier && !hideTargetsAndCmdr && !hideCredits)
+            return source;
+
+        var masked = source.Snapshot();
+
+        if (hideLocation)
+        {
+            masked.CurrentSystem = RedactedTag;
+            masked.BodyName = RedactedTag;
+            masked.StationName = RedactedTag;
+            masked.AssignedLandingStation = string.IsNullOrWhiteSpace(source.AssignedLandingStation) ? "" : RedactedTag;
+            masked.DestinationName = string.IsNullOrWhiteSpace(source.DestinationName) ? "" : RedactedTag;
+            masked.DestinationSystem = string.IsNullOrWhiteSpace(source.DestinationSystem) ? "" : RedactedTag;
+            masked.DestinationBody = string.IsNullOrWhiteSpace(source.DestinationBody) ? "" : RedactedTag;
+            masked.JumpTargetSystem = string.IsNullOrWhiteSpace(source.JumpTargetSystem) ? "" : RedactedTag;
+            masked.SystemAddress = "";
+            masked.CurrentSystemNote = "";
+            masked.StarPos = null;
+            masked.RawFlags &= ~(uint)EliteStatusFlags.HasLatLong;
+            masked.Latitude = 0;
+            masked.Longitude = 0;
+            masked.Heading = 0;
+
+            if (source.NavRoute.Count > 0)
+            {
+                var hiddenRoute = new List<RouteWaypoint>(source.NavRoute.Count);
+                for (int i = 0; i < source.NavRoute.Count; i++)
+                {
+                    var copy = source.NavRoute[i].Snapshot();
+                    copy.StarSystem = $"Waypoint #{i + 1} {RedactedTag}";
+                    copy.X = null;
+                    copy.Y = null;
+                    copy.Z = null;
+                    hiddenRoute.Add(copy);
+                }
+                masked.NavRoute = hiddenRoute;
+            }
+
+            if (source.RecentVisitedSystems.Count > 0)
+                masked.RecentVisitedSystems = new List<VisitedSystemPoint>();
+
+            if (source.ExplorationBodies.Count > 0)
+            {
+                var hiddenBodies = new List<ExplorationBodyItem>(source.ExplorationBodies.Count);
+                for (int i = 0; i < source.ExplorationBodies.Count; i++)
+                {
+                    var bCopy = source.ExplorationBodies[i].Snapshot();
+                    bCopy.BodyName = $"Body #{i + 1} {RedactedTag}";
+                    hiddenBodies.Add(bCopy);
+                }
+                masked.ExplorationBodies = hiddenBodies;
+            }
+        }
+
+        if (hideCarrier && source.Carrier is not null)
+        {
+            var carrier = source.Carrier.Snapshot();
+            carrier.Name = RedactedTag;
+            carrier.Callsign = MaskedCallsign;
+            if (!string.IsNullOrWhiteSpace(carrier.System))
+                carrier.System = RedactedTag;
+            if (!string.IsNullOrWhiteSpace(carrier.Body))
+                carrier.Body = RedactedTag;
+            if (!string.IsNullOrWhiteSpace(carrier.Destination))
+                carrier.Destination = RedactedTag;
+            if (!string.IsNullOrWhiteSpace(carrier.DestinationBody))
+                carrier.DestinationBody = RedactedTag;
+            masked.Carrier = carrier;
+        }
+
+        if (hideTargetsAndCmdr)
+        {
+            masked.CommanderName = MaskedCmdr;
+            masked.CommanderFid = "";
+            if (!string.IsNullOrWhiteSpace(source.ShipIdent) && source.ShipIdent != "---")
+                masked.ShipIdent = "XXX";
+
+            if (source.CurrentTarget is not null)
+            {
+                var target = source.CurrentTarget.Snapshot();
+                if (!string.IsNullOrWhiteSpace(target.PilotName))
+                    target.PilotName = RedactedTag;
+                if (!string.IsNullOrWhiteSpace(target.Faction))
+                    target.Faction = RedactedTag;
+                masked.CurrentTarget = target;
+            }
+        }
+
+        if (hideCredits)
+        {
+            masked.Credits = 0;
+            masked.UnsoldCartographyCredits = 0;
+            masked.UnsoldExobiologyCredits = 0;
+            var stats = source.SessionStats.Snapshot();
+            stats.NetCredits = 0;
+            stats.CreditsPerHour = 0;
+            masked.SessionStats = stats;
+        }
+
+        return masked;
+    }
+
+    /// <summary>
+    /// Redacts active system, station, body, commander, and fleet carrier strings inside free-form
+    /// alert or speech text when Streamer Privacy is active for <paramref name="surface"/>.
+    /// </summary>
+    public string RedactFreeText(string? text, ShipState? rawState, string surface)
+    {
+        if (string.IsNullOrWhiteSpace(text) || rawState is null)
+            return text ?? "";
+
+        var (enabled, scope, hideLocation, hideCarrier, hideTargetsAndCmdr, _, redactAlertsAndTts) = GetSettings();
+        if (!enabled)
+            return text;
+
+        if (string.Equals(scope, "obs-only", StringComparison.Ordinal))
+        {
+            if (!string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase))
+                return text;
+        }
+        else if (surface is "alert" or "tts" && !redactAlertsAndTts)
+        {
+            return text;
+        }
+
+        string replacement = string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase)
+            ? "redacted"
+            : RedactedTag;
+
+        string output = text;
+        if (hideLocation)
+        {
+            output = ReplaceSensitiveToken(output, rawState.CurrentSystem, replacement);
+            output = ReplaceSensitiveToken(output, rawState.StationName, replacement);
+            output = ReplaceSensitiveToken(output, rawState.BodyName, replacement);
+            output = ReplaceSensitiveToken(output, rawState.DestinationSystem, replacement);
+            output = ReplaceSensitiveToken(output, rawState.JumpTargetSystem, replacement);
+        }
+
+        if (hideCarrier && rawState.Carrier is not null)
+        {
+            output = ReplaceSensitiveToken(output, rawState.Carrier.Callsign, replacement);
+            output = ReplaceSensitiveToken(output, rawState.Carrier.Name, replacement);
+            output = ReplaceSensitiveToken(output, rawState.Carrier.Destination, replacement);
+        }
+
+        if (hideTargetsAndCmdr)
+        {
+            output = RedactCommanderOrPilot(output, rawState.CommanderName, replacement);
+            output = RedactCommanderOrPilot(output, rawState.CurrentTarget?.PilotName, replacement);
+        }
+
+        return output;
+    }
+
+    /// <summary>
+    /// Toggles Streamer Privacy ON/OFF, saves config cleanly outside locks, and notifies subscribers.
+    /// </summary>
+    public bool Toggle()
+    {
+        bool next;
+        lock (ConfigService.StateSyncRoot)
+        {
+            next = !_configService.Current.StreamerPrivacyEnabled;
+            _configService.Current.StreamerPrivacyEnabled = next;
+        }
+
+        _configService.Save();
+        PrivacyChanged?.Invoke();
+        return next;
+    }
+
+    /// <summary>
+    /// Applies updated Streamer Privacy flags, saves config outside locks, and notifies subscribers.
+    /// </summary>
+    public void SetPrivacy(
+        bool? enabled = null,
+        string? scope = null,
+        bool? hideLocation = null,
+        bool? hideCarrier = null,
+        bool? hideTargetsAndCmdr = null,
+        bool? hideCredits = null,
+        bool? redactAlertsAndTts = null)
+    {
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cfg = _configService.Current;
+            if (enabled.HasValue)
+                cfg.StreamerPrivacyEnabled = enabled.Value;
+            if (scope is not null)
+                cfg.StreamerPrivacyScope = NormalizeScope(scope);
+            if (hideLocation.HasValue)
+                cfg.StreamerPrivacyHideLocation = hideLocation.Value;
+            if (hideCarrier.HasValue)
+                cfg.StreamerPrivacyHideCarrier = hideCarrier.Value;
+            if (hideTargetsAndCmdr.HasValue)
+                cfg.StreamerPrivacyHideTargetsAndCmdr = hideTargetsAndCmdr.Value;
+            if (hideCredits.HasValue)
+                cfg.StreamerPrivacyHideCredits = hideCredits.Value;
+            if (redactAlertsAndTts.HasValue)
+                cfg.StreamerPrivacyRedactAlertsAndTts = redactAlertsAndTts.Value;
+        }
+
+        _configService.Save();
+        PrivacyChanged?.Invoke();
+    }
+
+    private static string RedactCommanderOrPilot(string input, string? token, string replacement)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return input;
+        string trimmed = token.Trim();
+        string output = ReplaceSensitiveToken(input, trimmed, replacement);
+        if (trimmed.StartsWith("CMDR ", StringComparison.OrdinalIgnoreCase))
+            output = ReplaceSensitiveToken(output, trimmed[5..], replacement);
+        return output;
+    }
+
+    private static string ReplaceSensitiveToken(string input, string? token, string replacement)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return input;
+        string trimmed = token.Trim();
+        if (trimmed.Length < 3 || trimmed is "---" or "[HIDDEN]" or "SIN SEÑAL" or "CMDR DESCONOCIDO")
+            return input;
+
+        return input.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+            ? input.Replace(trimmed, replacement, StringComparison.OrdinalIgnoreCase)
+            : input;
+    }
+}

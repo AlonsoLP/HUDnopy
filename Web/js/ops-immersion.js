@@ -525,5 +525,103 @@ export function copyWebCheatsheetSystem(systemName) {
   copyWebQuickText(systemName);
 }
 
+export async function toggleWebStreamerPrivacy() {
+  const res = await postWebJson('/api/privacy/streamer-mode', { toggle: true });
+  if (res && res.ok) {
+    const btn = document.getElementById('btnWebStreamerPrivacy');
+    if (btn) btn.classList.toggle('privacy-active', !!res.enabled);
+    const onMsg = (state.operationsTranslations && state.operationsTranslations.streamerPrivacyOnToast) || 'Streamer Privacy: ON';
+    const offMsg = (state.operationsTranslations && state.operationsTranslations.streamerPrivacyOffToast) || 'Streamer Privacy: OFF';
+    showToast(res.enabled ? `${onMsg} (${res.scope || 'global'})` : offMsg);
+  }
+}
 
+export async function sendWebCommsPreset(el) {
+  const presetId = (el?.dataset?.presetId || '').trim();
+  if (!presetId) return;
+  const res = await postWebJson('/api/comms/quick-reply', { presetId });
+  if (res) {
+    if (res.commsHub && state.lastPayload) state.lastPayload.commsHub = res.commsHub;
+    showToast(res.success ? `💬 ${res.message || presetId}` : `⚠ ${res.message || 'Send failed'}`);
+  }
+}
 
+export async function sendWebCommsCustom() {
+  const chEl = document.getElementById('webCommsChannel');
+  const msgEl = document.getElementById('webCommsCustomMsg');
+  const message = (msgEl?.value || '').trim();
+  if (!message) return;
+  const res = await postWebJson('/api/comms/quick-reply', {
+    channel: chEl?.value || '/l',
+    message
+  });
+  if (res) {
+    if (res.success && msgEl) msgEl.value = '';
+    if (res.commsHub && state.lastPayload) state.lastPayload.commsHub = res.commsHub;
+    showToast(res.success ? `💬 ${res.message || message}` : `⚠ ${res.message || 'Send failed'}`);
+  }
+}
+
+export async function saveWebCommsPreset() {
+  const chEl = document.getElementById('webCommsChannel');
+  const msgEl = document.getElementById('webCommsCustomMsg');
+  const message = (msgEl?.value || '').trim();
+  if (!message) return;
+  const res = await postWebJson('/api/comms/settings', {
+    addPreset: {
+      label: message.slice(0, 18),
+      channel: chEl?.value || '/l',
+      message
+    }
+  });
+  if (res && res.success) {
+    if (msgEl) msgEl.value = '';
+    if (res.commsHub && state.lastPayload) state.lastPayload.commsHub = res.commsHub;
+    showToast((state.operationsTranslations && state.operationsTranslations.commsPresetSavedToast) || 'Quick-reply button saved.');
+    return true;
+  }
+  return false;
+}
+
+export async function updateWebCommsSettings(patch) {
+  const res = await postWebJson('/api/comms/settings', patch || {});
+  if (res && res.success && res.commsHub && state.lastPayload) {
+    state.lastPayload.commsHub = res.commsHub;
+    return true;
+  }
+  return false;
+}
+
+export async function generateWebDiscoveryCard() {
+  const btn = document.getElementById('btnWebGenerateDiscoveryCard');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postWebJson('/api/screenshots/discovery-card', {});
+    const card = res?.discoveryCard;
+    if (res && res.success) {
+      if (state.lastPayload) state.lastPayload.hasLatestDiscoveryCard = true;
+      const openBtn = document.getElementById('btnWebOpenDiscoveryCard');
+      if (openBtn) openBtn.hidden = false;
+      showToast(card?.message || card?.Message || 'Discovery Card generated!');
+      return true;
+    }
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export function openWebDiscoveryCard() {
+  window.open('/api/screenshots/discovery-card/latest', '_blank', 'noopener');
+}
+
+export async function controlWebCadetTutor(patch) {
+  const res = await postWebJson('/api/cadet-tutor/control', patch || {});
+  if (res && res.success && res.cadetTutor && state.lastPayload) {
+    state.lastPayload.cadetTutor = res.cadetTutor;
+    if (patch && patch.reset)
+      showToast((state.operationsTranslations && state.operationsTranslations.cadetResetToast) || 'Cadet milestones reset.');
+    return true;
+  }
+  return false;
+}

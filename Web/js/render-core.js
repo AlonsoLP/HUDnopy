@@ -11,12 +11,16 @@ import { state } from './state.js';
 import { copyWebQuickText, escapeHtml, formatCount, formatText, isValidCssHexColor, renderTableRows, safeHttpsUrl, updateSectionTabs } from './utils.js';
 import { sendCmd } from './ws.js';
 import { renderWebAudioMixer, renderWebCockpitRadio } from './audio-radio.js';
-import { refreshWebJournalFiles, renderWebBoxelSurvey, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
+import { refreshWebJournalFiles, renderWebGalpedia, renderWebShipLockerFilter } from './operations.js';
+import { renderWebBoxelSurvey } from './ops-exploration.js';
 import { renderWebFlightChecklist, renderWebSurvivalAndGcz } from './ops-tactical.js';
 import { renderWebVisionCards } from './ops-immersion.js';
 import { renderWebAvionicsVisuals, renderWebExoRadar, renderWebPlanetaryNav, renderWebRouteStarMap, renderWebSurfaceBookmarks, renderWebSystemMap, updateWebSurfaceGuidance } from './avionics-maps.js';
 import { applyNavigationMenuPosition, renderAlerts, renderHeaderModules, renderMemoized, renderWebBottomStatusBar } from './render-helpers.js';
 import { renderCarrier, renderCarrierTritium, renderCustomDeckTabs, renderMarket, renderMaterials, renderProfile, renderSpansh, renderWebLogbookAndScreenshots, renderWebTimedMacros } from './render-panels.js';
+import { renderWebAstrophotography, renderWebBuckyballTimer, renderWebCodexTracker, renderWebJumpSandbox, renderWebLoreRadar, renderWebPadSizeGuard } from './render-exploration.js';
+import { renderWebAfkGuardian, renderWebCadetTutor, renderWebCombatPostMortem, renderWebCommsHub, renderWebCqcTracker, renderWebNotorietyAndSlfCrew, renderWebQuickFlip, renderWebStoredModulesRows, renderWebSynthesisAdvisor, renderWebUnlockRoadmap } from './render-operations.js';
+import { refreshWebLayoutLocalization } from './layout-editor.js';
 
 export function renderState(payload) {
   state.lastPayload = payload;
@@ -181,6 +185,7 @@ export function renderState(payload) {
         button.setAttribute('aria-label', text.accessibleName);
       });
       updateSectionTabs();
+      refreshWebLayoutLocalization();
     }
   }
   if (!state.sectionLanguage || !state.dashboardTranslations || !state.operationsTranslations ||
@@ -252,6 +257,21 @@ export function renderState(payload) {
       if (themeMeta) themeMeta.setAttribute('content', cleanAccent);
     }
   }
+  const privacyBtn = document.getElementById('btnWebStreamerPrivacy');
+  if (privacyBtn) {
+    const sp = payload.streamerPrivacy;
+    const isOn = !!(sp && (sp.enabled || sp.Enabled));
+    privacyBtn.classList.toggle('privacy-active', isOn);
+    privacyBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+  }
+  const nightBtn = document.getElementById('btnWebNightMode');
+  const nm = payload.nightMode;
+  const nightOn = !!(nm && (nm.isActiveNow ?? nm.IsActiveNow));
+  document.body.classList.toggle('night-red-shift', nightOn);
+  if (nightBtn) {
+    nightBtn.classList.toggle('night-active', nightOn);
+    nightBtn.setAttribute('aria-pressed', nightOn ? 'true' : 'false');
+  }
   const htBadge = document.getElementById('webHeadTrackingBadge');
   if (htBadge) {
     const ht = payload.headTracking;
@@ -264,6 +284,19 @@ export function renderState(payload) {
     }
   }
   renderWebVisionCards(payload.missionBoardScan || null, payload.pioneerFinds || null);
+  renderWebCommsHub(payload.commsHub || null, langKey, operations);
+  renderWebSynthesisAdvisor(payload.synthesisAdvisor || null, langKey, operations);
+  renderWebNotorietyAndSlfCrew(payload.notorietyTracker || null, payload.slfCrew || null, langKey, operations);
+  renderWebCombatPostMortem(payload.combatPostMortem || null, langKey, operations);
+  renderWebBuckyballTimer(payload.buckyballTimer || null, langKey, payload.flightTranslations);
+  renderWebJumpSandbox(payload.jumpSandbox || null, langKey, payload.flightTranslations);
+  renderWebPadSizeGuard(payload.padSizeGuard || null, langKey);
+  renderWebQuickFlip(payload.stationQuickFlip || null, langKey, operations);
+  renderWebCadetTutor(payload.cadetTutor || null, langKey);
+  renderWebCqcTracker(payload.cqcTracker || null, langKey, operations);
+  const discOpenBtn = document.getElementById('btnWebOpenDiscoveryCard');
+  if (discOpenBtn) discOpenBtn.hidden = !payload.hasLatestDiscoveryCard;
+  renderWebUnlockRoadmap(payload.unlockRoadmap || null, langKey, operations);
   renderWebCockpitRadio(payload.radioStatus, payload.radioStations, payload.radioPresets, payload.radioOptions, payload.flightTranslations);
   renderWebAudioMixer(payload.audioMixer, payload.radioStatus, payload.radioStations);
 
@@ -293,6 +326,35 @@ export function renderState(payload) {
       item => item.MissionId
     ], operations.passengersEmpty);
   });
+
+  const paxAdvisor = payload.passengerAdvisor;
+  const paxCard = document.getElementById('webPassengerAdvisorCard');
+  if (paxCard && paxAdvisor) {
+    const paxCabins = paxAdvisor.CabinCount ?? paxAdvisor.cabinCount ?? 0;
+    const paxMissions = paxAdvisor.ActivePassengerMissions ?? paxAdvisor.activePassengerMissions ?? 0;
+    paxCard.hidden = paxCabins === 0 && paxMissions === 0;
+    if (!paxCard.hidden) {
+      const sumEl = document.getElementById('webPassengerCabinsSummary');
+      if (sumEl) sumEl.textContent = paxAdvisor.Summary || paxAdvisor.summary || '';
+      const riskEl = document.getElementById('webPassengerRiskBanner');
+      const riskText = paxAdvisor.RiskBanner || paxAdvisor.riskBanner || '';
+      if (riskEl) {
+        riskEl.hidden = !riskText;
+        riskEl.textContent = riskText;
+      }
+      const stops = paxAdvisor.GroupedStops || paxAdvisor.groupedStops || [];
+      const stopsSig = `${langKey}|${stops.length}|` + stops.map(x => `${x.DestinationSystem || x.destinationSystem}:${x.MissionCount ?? x.missionCount}:${x.TimeRemainingDisplay || x.timeRemainingDisplay}:${x.RiskSummary || x.riskSummary}`).join('|');
+      renderMemoized('webPassengerStopsBody', stopsSig, () => {
+        renderTableRows('webPassengerStopsBody', stops, [
+          x => x.DestinationSystem || x.destinationSystem || '---',
+          x => x.DestinationStation || x.destinationStation || '---',
+          x => x.StopsCountDisplay || x.stopsCountDisplay || `${x.MissionCount ?? x.missionCount ?? 0} / ${x.PassengerCount ?? x.passengerCount ?? 0} pax`,
+          x => x.TimeRemainingDisplay || x.timeRemainingDisplay || '—',
+          x => x.RiskSummary || x.riskSummary || 'Standard'
+        ], operations.passengersEmpty);
+      });
+    }
+  }
 
   const backpack = s.BackpackInventory || [];
   document.getElementById('backpackStatus').textContent = backpack.length
@@ -733,20 +795,14 @@ export function renderState(payload) {
     }
   }
   const storedModsSec = document.getElementById('webStoredModulesSection');
-  const storedMods = Array.isArray(s.StoredModules) ? s.StoredModules : [];
+  const storedAnalysis = payload.storedModulesAnalysis;
+  const rawStoredMods = Array.isArray(s.StoredModules) ? s.StoredModules : [];
+  const analyzedRows = (storedAnalysis && (storedAnalysis.FilteredRows || storedAnalysis.filteredRows)) || null;
   if (storedModsSec) {
-    storedModsSec.hidden = storedMods.length === 0;
-    if (storedMods.length > 0) {
-      const modsSig = `${langKey}|` + storedMods.map(m => `${m.DisplayName || m.Name}:${m.Engineering || ''}:${m.StarSystem || ''}:${m.StationName || ''}:${m.PriceDisplay || ''}`).join('|');
-      renderMemoized('webStoredModulesTableBody', modsSig, () => {
-        renderTableRows('webStoredModulesTableBody', storedMods, [
-          m => m.DisplayName || m.Name,
-          m => m.Engineering || '—',
-          m => m.StarSystem || '---',
-          m => m.StationName || '---',
-          m => m.PriceDisplay || '—'
-        ], '');
-      });
+    const totalCount = storedAnalysis ? (storedAnalysis.TotalCount ?? storedAnalysis.totalCount ?? rawStoredMods.length) : rawStoredMods.length;
+    storedModsSec.hidden = totalCount === 0 && rawStoredMods.length === 0;
+    if (!storedModsSec.hidden) {
+      renderWebStoredModulesRows(payload);
     }
   }
   const cgSec = document.getElementById('webCommunityGoalsSection');
@@ -947,7 +1003,49 @@ export function renderState(payload) {
       rebuyEl.style.color = riskLevel === 'critical' ? 'var(--hud-danger)' : (riskLevel === 'warning' ? 'var(--hud-secondary)' : 'var(--hud-accent)');
     }
   }
+  const atRiskEl = document.getElementById('webAtRiskCapitalBanner');
+  if (atRiskEl && rebuy) {
+    const totalRisk = Number(rebuy.TotalAtRiskCredits ?? rebuy.totalAtRiskCredits ?? 0);
+    const highGrav = !!(rebuy.HighGravityRiskWarning ?? rebuy.highGravityRiskWarning);
+    if (totalRisk > 0) {
+      atRiskEl.textContent = rebuy.AtRiskSummary || rebuy.atRiskSummary || '';
+      atRiskEl.hidden = false;
+      atRiskEl.style.color = (highGrav || totalRisk >= 50000000) ? 'var(--hud-danger)' : 'var(--hud-secondary)';
+    } else {
+      atRiskEl.textContent = '';
+      atRiskEl.hidden = true;
+    }
+  }
   renderWebSurvivalAndGcz(payload);
+  const shipIntegrity = payload.shipIntegrity;
+  const siSummaryEl = document.getElementById('webShipIntegritySummary');
+  const siBadgeEl = document.getElementById('webShipIntegrityBadge');
+  if (shipIntegrity && siSummaryEl && siBadgeEl) {
+    const pct = Number(shipIntegrity.EstimatedIntegrityPercent ?? shipIntegrity.estimatedIntegrityPercent ?? 100);
+    const hullRes = Number(shipIntegrity.EffectiveHullResistancePercent ?? shipIntegrity.effectiveHullResistancePercent ?? 100);
+    const dockedWarn = !!(shipIntegrity.DockedReminderActive ?? shipIntegrity.dockedReminderActive);
+    const needsMaint = !!(shipIntegrity.NeedsAdvancedMaintenance ?? shipIntegrity.needsAdvancedMaintenance);
+    const repairedAt = shipIntegrity.LastRepairedDisplay || shipIntegrity.lastRepairedDisplay || '—';
+    siSummaryEl.textContent = `${shipIntegrity.StatusSummary || shipIntegrity.statusSummary || `${pct.toFixed(0)}%`} (Last repair: ${repairedAt})`;
+    siBadgeEl.textContent = dockedWarn
+      ? (state.flightTranslations.shipIntegrityDockedBadge || '⚠ Repair Ship Integrity in Advanced Maintenance')
+      : needsMaint
+        ? formatText(state.flightTranslations.shipIntegrityWearBadge || '⚠ Wear {0}% -> Hull {1}%', pct.toFixed(0), hullRes.toFixed(0))
+        : formatText(state.flightTranslations.shipIntegrityOkBadge || '✓ {0}% · Hull {1}%', pct.toFixed(0), hullRes.toFixed(0));
+    siBadgeEl.style.color = dockedWarn ? 'var(--hud-danger)' : (needsMaint ? 'var(--hud-secondary)' : 'var(--hud-accent)');
+    const paintBtn = document.getElementById('btnWebPaintGuard');
+    const paintWarn = document.getElementById('webPaintGuardWarning');
+    const paintOn = !!(shipIntegrity.ProtectZeroPaintjob ?? shipIntegrity.protectZeroPaintjob);
+    const paintDocked = !!(shipIntegrity.PaintGuardDockedWarningActive ?? shipIntegrity.paintGuardDockedWarningActive);
+    const paintMsg = shipIntegrity.PaintGuardMessage || shipIntegrity.paintGuardMessage || '';
+    if (paintBtn) paintBtn.style.opacity = paintOn ? '1' : '0.72';
+    if (paintWarn) {
+      paintWarn.textContent = paintMsg;
+      paintWarn.hidden = !paintMsg;
+      paintWarn.style.color = paintDocked ? 'var(--hud-danger)' : 'var(--hud-ok)';
+    }
+  }
+  renderWebAfkGuardian(payload.afkGuardian || null);
   renderWebFlightChecklist(payload.flightChecklist);
 
   const targetBox = document.getElementById('webTargetCard');
@@ -1082,6 +1180,60 @@ export function renderState(payload) {
       m => m.Mineral, m => formatCount(m.Tons)
     ], operations.prospectorWaiting);
   });
+
+  const respawnSnap = payload.asteroidRespawns;
+  const respawnSummaryEl = document.getElementById('webAsteroidRespawnSummary');
+  const respawnBodyEl = document.getElementById('webAsteroidRespawnsTableBody');
+  if (respawnSummaryEl && respawnBodyEl && respawnSnap) {
+    const respEntries = respawnSnap.Entries || respawnSnap.entries || [];
+    const respSum = respawnSnap.Summary || respawnSnap.summary || '';
+    respawnSummaryEl.textContent = respSum;
+    const respSig = `${langKey}|${respSum}|` + respEntries.map(e => `${e.Id || e.id}:${e.StatusBadge || e.statusBadge}:${e.RingOrBodyName || e.ringOrBodyName}:${e.HotspotMineral || e.hotspotMineral}`).join('|');
+    renderMemoized('webAsteroidRespawnsTableBody', respSig, () => {
+      respawnBodyEl.replaceChildren();
+      if (respEntries.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 6;
+        cell.textContent = respSum || operations.asteroidRespawnEmpty || 'No asteroid respawn timers tracked.';
+        row.append(cell);
+        respawnBodyEl.append(row);
+        return;
+      }
+      respEntries.forEach(entry => {
+        const row = document.createElement('tr');
+        const id = entry.Id || entry.id || '';
+        const isReady = !!(entry.IsReady ?? entry.isReady);
+        [
+          entry.ModeBadge || entry.modeBadge || '',
+          entry.RingOrBodyName || entry.ringOrBodyName || '',
+          entry.HotspotMineral || entry.hotspotMineral || '',
+          entry.StatusBadge || entry.statusBadge || '',
+          entry.ReadyUtcDisplay || entry.readyUtcDisplay || ''
+        ].forEach((val, idx) => {
+          const td = document.createElement('td');
+          td.textContent = val;
+          if (idx === 3) {
+            td.style.fontWeight = '700';
+            td.style.color = isReady ? 'var(--hud-ok)' : 'var(--hud-secondary)';
+          }
+          row.append(td);
+        });
+        const actTd = document.createElement('td');
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'deck-button';
+        delBtn.style.minHeight = '38px';
+        delBtn.style.padding = '0 10px';
+        delBtn.dataset.action = 'delete-asteroid-respawn';
+        delBtn.dataset.respawnId = id;
+        delBtn.textContent = operations.asteroidRespawnDeleteBtn || '🗑';
+        actTd.append(delBtn);
+        row.append(actTd);
+        respawnBodyEl.append(row);
+      });
+    });
+  }
 
   const combat = s.CombatSession || {};
   document.getElementById('webCombatSessionStats').textContent = formatText(
@@ -1587,6 +1739,43 @@ export function renderState(payload) {
     });
   });
 
+  const bulkTax = payload.bulkSalesTax;
+  const bulkTaxCard = document.getElementById('webBulkSalesTaxCard');
+  const bulkTaxMarketBanner = document.getElementById('webMarketBulkTaxBanner');
+  if (bulkTaxCard) {
+    const hasWarn = !!(bulkTax && (bulkTax.HasWarnings || bulkTax.hasWarnings));
+    bulkTaxCard.hidden = !hasWarn;
+    if (bulkTaxMarketBanner) {
+      bulkTaxMarketBanner.hidden = !hasWarn;
+      bulkTaxMarketBanner.textContent = hasWarn ? (bulkTax.Summary || bulkTax.summary || '') : '';
+    }
+    if (hasWarn) {
+      const sumEl = document.getElementById('webBulkSalesTaxSummary');
+      if (sumEl) sumEl.textContent = bulkTax.Summary || bulkTax.summary || '';
+      const taxItems = Array.isArray(bulkTax.Items || bulkTax.items) ? (bulkTax.Items || bulkTax.items) : [];
+      const topItem = taxItems[0] || null;
+      const findBtn = document.getElementById('webBulkTaxFindArdentBtn');
+      if (findBtn) {
+        const ardentOn = !!(payload.enabledIntegrations && payload.enabledIntegrations.ardentMarketApi);
+        findBtn.hidden = !ardentOn || !topItem;
+        if (topItem) {
+          findBtn.dataset.commodity = topItem.DisplayName || topItem.displayName || topItem.CommodityKey || topItem.commodityKey || '';
+          findBtn.dataset.minDemand = String(topItem.RecommendedMinDemand ?? topItem.recommendedMinDemand ?? 0);
+        }
+      }
+      const taxSig = `${langKey}|` + taxItems.map(i => `${i.CommodityKey || i.commodityKey}:${i.CargoCount ?? i.cargoCount}:${i.StationDemand ?? i.stationDemand}`).join('|');
+      renderMemoized('webBulkSalesTaxBody', taxSig, () => {
+        renderTableRows('webBulkSalesTaxBody', taxItems, [
+          i => i.DisplayName || i.displayName || '',
+          i => `${formatCount(i.CargoCount ?? i.cargoCount ?? 0)} t`,
+          i => i.DemandDisplay || i.demandDisplay || formatCount(i.StationDemand ?? i.stationDemand ?? 0),
+          i => i.DemandPercentDisplay || i.demandPercentDisplay || '',
+          i => i.RecommendedMinDemandDisplay || i.recommendedMinDemandDisplay || ''
+        ], '');
+      });
+    }
+  }
+
   const sm = payload.smugglingProtocol;
   if (sm) {
     const risk = sm.RiskLevel ?? sm.riskLevel ?? 'CLEAR';
@@ -1733,6 +1922,9 @@ export function renderState(payload) {
   }
   renderWebSystemMap(payload.systemMap);
   renderWebBoxelSurvey(payload.boxelInfo);
+  renderWebAstrophotography(payload.astrophotography, langKey);
+  renderWebCodexTracker(payload.codexTracker, langKey);
+  renderWebLoreRadar(payload.loreRadar, langKey);
   const bodiesSig = `${langKey}|${exploration.emptyTable}|` + explorationBodies.map((b, i) =>
     `${b.BodyName}:${b.HierarchyName || ''}:${b.WasDiscovered}:${b.WasMapped}:${b.AnalysedSpeciesDisplay || ''}:${b.DataSource || ''}:${view.explorationBodies?.[i]?.Estimate || ''}:${b.BiologicalSignalCount || 0}`
   ).join('|');

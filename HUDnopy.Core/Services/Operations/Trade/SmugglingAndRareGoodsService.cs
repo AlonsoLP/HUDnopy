@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
-// Project:     HUDnopy — Elite Dangerous Telemetry HUD & Copilot
-// File:        Services/SmugglingAndRareGoodsService.cs
+// Project:     HUDnopy â€” Elite Dangerous Telemetry HUD & Copilot
+// File:        Services/Operations/Trade/SmugglingAndRareGoodsService.cs
 // Author:      AlonsoLP
 // Copyright:   Copyright (c) 2026 AlonsoLP
 // License:     GPL-3.0-only (see LICENSE file in the repository root)
@@ -23,7 +23,7 @@ namespace HUDnopy.Services;
 /// Monitors stolen cargo, wanted passengers, heatsink ammo, and station/high-security approaches
 /// for preventive smuggling alerts, while persisting and tracking Rare Goods distances toward ~160 Ly.
 /// </summary>
-public sealed class SmugglingAndRareGoodsService : IDisposable
+public sealed class SmugglingAndRareGoodsService : ICommanderScopedService, IDisposable
 {
     private readonly EliteFileWatcherService _watcher;
     private readonly IGameEventSource _eventHub;
@@ -707,7 +707,7 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
                 alerts ??= new();
                 alerts.Add((
                     "Rare Goods Optimal Range",
-                    $"{lot.CommodityName} ({lot.Quantity}t from {lot.OriginSystem}) reached {dist.ToString("0.0", CultureInfo.InvariantCulture)} Ly — optimal sell plateau!",
+                    $"{lot.CommodityName} ({lot.Quantity}t from {lot.OriginSystem}) reached {dist.ToString("0.0", CultureInfo.InvariantCulture)} Ly â€” optimal sell plateau!",
                     false));
             }
         }
@@ -749,10 +749,10 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
         else
         {
             risk = "CAUTION";
-            advice = $"Illicit manifest active — avoid High/Medium security scans ({_heatsinkAmmoRemaining} heatsink ammo).";
+            advice = $"Illicit manifest active â€” avoid High/Medium security scans ({_heatsinkAmmoRemaining} heatsink ammo).";
         }
 
-        string summary = $"{risk} · {_stolenTons}t stolen · {_wantedPassengers} wanted pax · {_heatsinkAmmoRemaining} heatsink ammo";
+        string summary = $"{risk} Â· {_stolenTons}t stolen Â· {_wantedPassengers} wanted pax Â· {_heatsinkAmmoRemaining} heatsink ammo";
 
         return new SmugglingProtocolSnapshot(
             HasIllicitCargo: hasIllicit,
@@ -816,7 +816,7 @@ public sealed class SmugglingAndRareGoodsService : IDisposable
 
         string summary = string.Create(
             CultureInfo.InvariantCulture,
-            $"{items.Count} rare lots · {totalTons}t · {readyCount} optimal (>= {targetLy - 10:0} Ly) · max {maxDist.ToString("0.0", CultureInfo.InvariantCulture)} Ly");
+            $"{items.Count} rare lots Â· {totalTons}t Â· {readyCount} optimal (>= {targetLy - 10:0} Ly) Â· max {maxDist.ToString("0.0", CultureInfo.InvariantCulture)} Ly");
 
         return new RareGoodsSnapshot(
             ActiveLots: items.Count,

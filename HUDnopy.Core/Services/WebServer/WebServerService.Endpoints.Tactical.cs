@@ -481,5 +481,174 @@ public partial class WebServerService
                 }, camelCase: true);
             });
 
+
+            app.MapPost("/api/combat/reset", async (HttpContext context) =>
+            {
+                _fileWatcher.ResetCombatSession();
+                await WriteJsonAsync(context, new { success = true });
+            });
+
+            app.MapPost("/api/afk-guardian/control", async (HttpContext context) =>
+            {
+                if (AfkGuardian is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { ok = false, success = false }, camelCase: true);
+                    return;
+                }
+
+                bool acknowledge = false;
+                bool toggle = false;
+                bool? enabled = null;
+                double? fuelPct = null;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("acknowledge", out var ack) && ack.ValueKind == JsonValueKind.True)
+                            acknowledge = true;
+                        if (root.TryGetProperty("toggle", out var tg) && tg.ValueKind == JsonValueKind.True)
+                            toggle = true;
+                        if (root.TryGetProperty("enabled", out var en) &&
+                            (en.ValueKind == JsonValueKind.True || en.ValueKind == JsonValueKind.False))
+                            enabled = en.GetBoolean();
+                        if (root.TryGetProperty("fuelThresholdPercent", out var ft) && ft.TryGetDouble(out double fv))
+                            fuelPct = fv;
+                    }
+                }
+
+                if (fuelPct is double fp)
+                    AfkGuardian.SetFuelThresholdPercent(fp);
+
+                AfkGuardianSnapshot snap = acknowledge
+                    ? AfkGuardian.AcknowledgeAlarm()
+                    : toggle
+                        ? AfkGuardian.ToggleEnabled()
+                        : (enabled.HasValue ? AfkGuardian.SetEnabled(enabled.Value) : AfkGuardian.GetSnapshot());
+
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { ok = true, success = true, afkGuardian = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/notoriety/adjust", async (HttpContext context) =>
+            {
+                var svc = NotorietyTracker;
+                if (svc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "NotorietyTracker unavailable." });
+                    return;
+                }
+
+                string action;
+                int? level;
+                using (var doc = await TryReadJsonBodyAsync(context))
+                {
+                    if (doc is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await WriteJsonAsync(context, new { success = false, message = "Invalid JSON object payload." });
+                        return;
+                    }
+                    action = (JsonElementExtensions.GetStr(doc.RootElement, "action") ?? "").Trim().ToLowerInvariant();
+                    level = JsonElementExtensions.GetInt(doc.RootElement, "level");
+                }
+
+                var snap = action switch
+                {
+                    "inc" => svc.AdjustNotoriety(1),
+                    "dec" => svc.AdjustNotoriety(-1),
+                    "reset" => svc.ResetNotoriety(),
+                    "set" when level.HasValue => svc.SetNotoriety(level.Value),
+                    _ => null
+                };
+
+                if (snap is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, message = "Unknown action. Expected inc, dec, reset, or set." });
+                    return;
+                }
+
+                await WriteJsonAsync(context, new { success = true, notoriety = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/slf-crew/audit", async (HttpContext context) =>
+            {
+                var svc = SlfCrewTracker;
+                if (svc is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, message = "SlfCrewTracker unavailable." });
+                    return;
+                }
+
+                var snap = await svc.AuditHistoricalJournalsAsync(
+                    _configService.Current.JournalFolderPath,
+                    CommanderProfiles?.ActiveFid,
+                    ct: context.RequestAborted).ConfigureAwait(false);
+                await WriteJsonAsync(context, new { success = true, slfCrew = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/combat/post-mortem/clear", async (HttpContext context) =>
+            {
+                if (CombatPostMortem is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                var snap = CombatPostMortem.ClearHistory();
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, ok = true, combatPostMortem = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/cqc/audit", async (HttpContext context) =>
+            {
+                if (CqcTracker is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                var snap = await CqcTracker.AuditHistoricalCqcAsync(
+                    _configService.Current.JournalFolderPath,
+                    _fileWatcher.State.CommanderFid,
+                    context.RequestAborted).ConfigureAwait(false);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
+            });
+
+            app.MapPost("/api/cqc/match", async (HttpContext context) =>
+            {
+                if (CqcTracker is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                using var doc = await TryReadJsonBodyAsync(context);
+                if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await WriteJsonAsync(context, new { success = false, ok = false }, camelCase: true);
+                    return;
+                }
+
+                var r = doc.RootElement;
+                string mode = JsonElementExtensions.GetStr(r, "mode") ?? "Deathmatch";
+                string map = JsonElementExtensions.GetStr(r, "map") ?? "Unknown Arena";
+                int kills = JsonElementExtensions.GetInt(r, "kills") ?? 0;
+                int deaths = JsonElementExtensions.GetInt(r, "deaths") ?? 0;
+                bool won = r.TryGetProperty("won", out var w) && w.ValueKind == JsonValueKind.True;
+
+                var snap = CqcTracker.AddManualMatch(mode, map, kills, deaths, won);
+                OnBroadcastRequested();
+                await WriteJsonAsync(context, new { success = true, ok = true, cqcTracker = snap }, camelCase: true);
+            });
     }
 }

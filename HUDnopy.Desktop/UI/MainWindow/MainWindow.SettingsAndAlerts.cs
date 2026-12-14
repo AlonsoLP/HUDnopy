@@ -113,13 +113,13 @@ public partial class MainWindow
         var allDefinitions = AlertDefinitions.ForLanguage(_uiLanguage);
         var categories = new (string Key, HashSet<string> Ids)[]
         {
-            ("catSurvival", new(StringComparer.OrdinalIgnoreCase) { "fuel-low", "fuel-critical", "overheating", "emergency-drop", "heat-damage", "hull-critical", "shields-down", "cockpit-breach", "fsd-health-low", "module-damage", "afmu-repairs" }),
+            ("catSurvival", new(StringComparer.OrdinalIgnoreCase) { "fuel-low", "fuel-critical", "overheating", "emergency-drop", "heat-damage", "hull-critical", "shields-down", "cockpit-breach", "fsd-health-low", "ship-integrity-wear", "module-damage", "afmu-repairs" }),
             ("catCombat", new(StringComparer.OrdinalIgnoreCase) { "interdiction", "danger", "under-attack", "pip-advisor", "thargoid-contact", "hostile-system", "shields-restored", "target-shields-down", "target-massacre", "target-known-pilot", "fighter-srv-damage", "combat-gear-reminder", "ship-scanned", "wanted-target", "crime-committed", "notoriety-increase" }),
             ("catNavigation", new(StringComparer.OrdinalIgnoreCase) { "jump-arrival", "copilot-safety", "scoopable-star", "route-fuel", "route-complete", "jet-cone-boost", "fuel-scoop-full", "supercruise-assist-off", "high-gravity", "sco-warning", "silent-running", "flight-assist-off" }),
             ("catExploration", new(StringComparer.OrdinalIgnoreCase) { "exploration-activity", "first-discovery", "high-value-body", "exploration-anomaly", "hge-candidate", "exobio-sample-ready", "exobio-radius-reentry", "surface-touchdown", "odyssey-vitals", "odyssey-temp-warn", "odyssey-combat-alert" }),
             ("catMining", new(StringComparer.OrdinalIgnoreCase) { "cargo-activity", "cargo-full", "limpets-reminder", "mining-prospect", "mining-hotspot", "wishlist-material", "material-full", "synthesis-complete" }),
             ("catDockingCarrier", new(StringComparer.OrdinalIgnoreCase) { "docking", "docking-pad", "docking-denied", "carrier-activity", "carrier-jump-countdown", "carrier-tritium-low" }),
-            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "mission-redirected", "passenger-alert", "bounty-reward", "community-goal-update", "rank-promotion", "transfer-complete", "player-message", "external-service-error", "galnet-news", "plugin-alert", "bgs-watchlist-change", "outfitting-match", "rebuy-risk" })
+            ("catOperations", new(StringComparer.OrdinalIgnoreCase) { "mission-activity", "mission-expiry", "mission-redirected", "passenger-alert", "bounty-reward", "community-goal-update", "rank-promotion", "transfer-complete", "player-message", "external-service-error", "galnet-news", "plugin-alert", "bgs-watchlist-change", "outfitting-match", "rebuy-risk", "bulk-sales-tax" })
         };
 
         string query = _alertSearchText.Trim();
@@ -2340,7 +2340,11 @@ public partial class MainWindow
             return;
         var widgets = _declarativePlugins.GetRenderedWidgets(s);
         ItemsPluginWidgets.ItemsSource = widgets;
-        PluginWidgetsCard.Visibility = widgets.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _hasActivePluginWidgets = widgets.Count > 0;
+        if (_dashCardsById.Count > 0)
+            ApplyDesktopDashboardLayout();
+        else
+            PluginWidgetsCard.Visibility = _hasActivePluginWidgets ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal void ChkAllowPluginWebhooks_Click(object sender, RoutedEventArgs e)

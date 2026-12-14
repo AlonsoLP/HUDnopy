@@ -45,8 +45,8 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
     /// <inheritdoc/>
     public IEnumerable<System.Windows.Controls.DataGrid> GetTables() =>
     [
-        GridCargo, GridRareGoods, GridMaterials, GridMaterialCheatsheet, GridEngineeringWishlist, GridShoppingTripStops, GridEngineers,
-        GridBackpack, GridMarket, GridSpanshTrade, GridArdentMarket,
+        GridCargo, GridBulkSalesTax, GridRareGoods, GridMaterials, GridMaterialCheatsheet, GridSynthesisAdvisor, GridEngineeringWishlist, GridShoppingTripStops, GridEngineers, GridUnlockRoadmap,
+        GridBackpack, GridMarket, GridQuickFlips, GridSpanshTrade, GridArdentMarket,
         GridOutfittingMatches, GridStoredModules, GridOutfitting, GridStoredShips, GridShipyard
     ];
 
@@ -81,9 +81,12 @@ public partial class InventoryView : System.Windows.Controls.UserControl, IHudVi
     private void BtnPlotSpanshTrade_Click(object sender, RoutedEventArgs e) => _host?.BtnPlotSpanshTrade_Click(sender, e);
     private void GridSpanshTrade_MouseDoubleClick(object sender, MouseButtonEventArgs e) => _host?.GridSpanshTrade_MouseDoubleClick(sender, e);
     private void BtnSearchArdentMarket_Click(object sender, RoutedEventArgs e) => _host?.BtnSearchArdentMarket_Click(sender, e);
+    private void BtnBulkTaxFindArdent_Click(object sender, RoutedEventArgs e) => _host?.BtnBulkTaxFindArdent_Click(sender, e);
+    private void BtnQuickFlipFindArdent_Click(object sender, RoutedEventArgs e) => _host?.BtnQuickFlipFindArdent_Click(sender, e);
     private void BtnImportTargetBuild_Click(object sender, RoutedEventArgs e) => _host?.BtnImportTargetBuild_Click(sender, e);
     private void BtnClearTargetBuild_Click(object sender, RoutedEventArgs e) => _host?.BtnClearTargetBuild_Click(sender, e);
     private void BtnClearRareGoods_Click(object sender, RoutedEventArgs e) => _host?.BtnClearRareGoods_Click(sender, e);
     private void CheatsheetFilter_Changed(object sender, EventArgs e) => _host?.CheatsheetFilter_Changed(sender, e);
     private void BtnCopyCheatsheetSystem_Click(object sender, RoutedEventArgs e) => _host?.BtnCopyCheatsheetSystem_Click(sender, e);
+    private void StoredModulesFilter_Changed(object sender, EventArgs e) => _host?.StoredModulesFilter_Changed(sender, e);
 }

@@ -131,6 +131,8 @@ internal static class AlertSpeechTranslations
             "bgs-watchlist-change" => ActivityAlertTranslations.Format(language, "bgsWatchlistChangeBody", "Pilots' Federation", "Shinrarta Dezhra", "48.5%", "+2.4%", "Boom"),
             "outfitting-match" => ActivityAlertTranslations.Format(language, "outfittingMatchBody", "Jameson Memorial", 2, "6A Fuel Scoop"),
             "rebuy-risk" => ActivityAlertTranslations.Format(language, "rebuyRiskWarningBody", "12,500,000 CR", "10,000,000 CR", "1.2x", "2.0"),
+            "bulk-sales-tax" => ActivityAlertTranslations.Format(language, "bulkSalesTaxBody", "Platinum", "42.0%", "400", "768"),
+            "ship-integrity-wear" => ActivityAlertTranslations.Format(language, "shipIntegrityWearBody", "Asp Explorer", "68%", "90%"),
             _ => $"{definition.Name}. {definition.Description}"
         };
     }

@@ -13,7 +13,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <link rel="icon" href="/favicon.ico" type="image/x-icon" />
 <link rel="manifest" href="/manifest.json" />
-<link rel="apple-touch-icon" href="/icon.svg" />
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 <meta name="theme-color" id="pwaThemeColor" content="#FF7100" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -26,13 +26,17 @@
   <link rel="modulepreload" href="/js/ws.js" />
   <link rel="modulepreload" href="/js/covas.js" />
   <link rel="modulepreload" href="/js/ops-tactical.js" />
+  <link rel="modulepreload" href="/js/ops-exploration.js" />
   <link rel="modulepreload" href="/js/operations.js" />
   <link rel="modulepreload" href="/js/detail-popup.js" />
   <link rel="modulepreload" href="/js/avionics-maps.js" />
   <link rel="modulepreload" href="/js/ops-immersion.js" />
   <link rel="modulepreload" href="/js/render-helpers.js" />
   <link rel="modulepreload" href="/js/render-panels.js" />
+  <link rel="modulepreload" href="/js/render-exploration.js" />
+  <link rel="modulepreload" href="/js/render-operations.js" />
   <link rel="modulepreload" href="/js/render-core.js" />
+  <link rel="modulepreload" href="/js/layout-editor.js" />
 </head>
 <body>
   <header>
@@ -47,6 +51,10 @@
     </div>
     <div class="header-telemetry" id="headerTelemetry"></div>
     <div class="header-quick-tools">
+      <button id="btnWebInstallPwa" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webInstallPwaTip" title="Install MFD App (PWA)" aria-label="Install App" hidden data-action="install-pwa">📲</button>
+      <button id="btnWebNightMode" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webNightModeTip" title="Cockpit Red Shift (Night Mode)" aria-label="Night Mode" data-action="toggle-night-mode">🌙</button>
+      <button id="btnWebLayoutEditor" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webLayoutEditorTip" title="Customize MFD Layout" aria-label="Layout Editor" data-action="toggle-layout-editor">⊞</button>
+      <button id="btnWebStreamerPrivacy" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webStreamerPrivacyTip" title="Modo Streamer Privacy (Ocultar ubicación y datos sensibles)" aria-label="Streamer Privacy" data-action="toggle-streamer-privacy">🕶</button>
       <button id="btnWebWakeLock" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webWakeLockTip" title="Mantener pantalla encendida" aria-label="Wake Lock" hidden data-action="toggle-wake-lock">☀</button>
       <button id="btnWebFullscreen" type="button" class="deck-button icon-action-btn header-tool-btn" data-flight-tooltip-key="webFullscreenTip" title="Pantalla completa" aria-label="Fullscreen" hidden data-action="toggle-fullscreen">⛶</button>
     </div>
@@ -59,6 +67,19 @@
       <div id="activeAlertBannerMessage"></div>
     </div>
     <button id="activeAlertBannerDismiss" type="button" class="alert-banner-dismiss" aria-label="Dismiss active alert" data-action="dismiss-alert-banner">×</button>
+  </div>
+  <div id="webLayoutEditorBar" class="layout-editor-bar" hidden>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong style="color:var(--hud-accent);font-size:0.86rem;" data-flight-key="webLayoutTitle">MFD PANEL EDITOR</strong>
+      <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="layout-preset" data-arg="default" data-preset-btn="default" data-flight-key="webLayoutPresetDefault">Default</button>
+      <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="layout-preset" data-arg="flight" data-preset-btn="flight" data-flight-key="webLayoutPresetFlight">Flight</button>
+      <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="layout-preset" data-arg="exobio" data-preset-btn="exobio" data-flight-key="webLayoutPresetExobio">Exobiology</button>
+      <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="layout-preset" data-arg="combat" data-preset-btn="combat" data-flight-key="webLayoutPresetCombat">Combat</button>
+      <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="layout-copy-pc" data-flight-key="webLayoutCopyPcBtn">📋 Copy PC</button>
+      <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="layout-reset" data-flight-key="webLayoutResetBtn">↺ Reset</button>
+      <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="toggle-layout-editor" data-flight-key="webLayoutDoneBtn">✓ Done</button>
+    </div>
+    <div id="webLayoutHiddenTray" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;" hidden></div>
   </div>
 
   <div class="workspace layout-left" id="workspace">
@@ -76,11 +97,9 @@
     <nav id="sectionTabs" class="section-tabs" aria-label="Secciones del módulo"></nav>
     <section id="tab-dashboard" class="tab-view active">
       <div class="module-section active" data-section-title="Resumen" data-section-key="summary">
-        <div class="dashboard-summary">
+        <div class="dashboard-overview">
           <div class="hud-card dashboard-tappable" data-dash-card="commander"><h3 data-dashboard-key="commanderAndShip">Comandante y nave</h3><div class="val" id="dashCommander">---</div><div id="dashShip" style="color:var(--hud-muted);margin-top:5px;"></div></div>
           <div class="hud-card dashboard-tappable" data-dash-card="location"><h3 data-dashboard-key="currentLocation">Ubicación actual</h3><div class="val" id="dashSystem">---</div><div id="dashLocation" style="color:var(--hud-muted);margin-top:5px;"></div></div>
-        </div>
-        <div class="dashboard-overview">
           <div class="hud-card wide-card dashboard-tappable" data-dash-card="vitals" style="padding:10px 12px;"><div id="webDashVitals" class="avionics-vitals-host"></div></div>
           <div class="hud-card wide-card dashboard-tappable" data-dash-card="session"><h3><span data-dashboard-key="sessionStatsTitle">Resumen financiero y estadístico de la sesión</span><span style="display:inline-flex;gap:6px;flex-wrap:wrap;"><button class="hud-mini-btn" style="min-height:38px;" type="button" data-action="archive-session-ledger" data-stop-propagation="true" data-dashboard-key="sessionLedgerArchiveBtn">Archivar</button><button class="hud-mini-btn" style="min-height:38px;" type="button" data-action="export-session-ledger-csv" data-stop-propagation="true" data-dashboard-key="sessionLedgerExportBtn">CSV</button><button class="hud-mini-btn" style="min-height:38px;" type="button" data-action="reset-session-stats" data-stop-propagation="true" data-dashboard-tooltip-key="sessionReset" title="Reiniciar sesión">🔄</button></span></h3><div id="webSessionStatsSummary" style="color:var(--hud-secondary);font-weight:600;">---</div><div style="margin-top:8px;" data-stop-propagation="true"><div style="color:var(--hud-accent);font-size:0.78rem;font-weight:700;margin-bottom:4px;" data-dashboard-key="sessionLedgerTitle">Libro Mayor de Rentabilidad</div><div id="webSessionLedgerComparison" style="color:var(--hud-muted);font-size:0.8rem;margin-bottom:4px;"></div><div id="webSessionLedgerRareMats" style="color:var(--hud-accent);font-size:0.8rem;margin-bottom:6px;" hidden></div><div class="table-scroll"><table class="hud-table"><thead><tr><th data-translation-key="activityCol">Actividad</th><th data-translation-key="netCreditsCol">CR netos</th><th data-translation-key="crPerHourCol">CR/h</th><th data-translation-key="eventsCol">Eventos</th></tr></thead><tbody id="webSessionLedgerTableBody"></tbody></table></div></div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;"><span id="webGalaxyStatusLine" style="color:var(--hud-muted);font-size:0.8rem;"></span><button class="hud-mini-btn" style="min-height:38px;" type="button" data-action="refresh-galaxy-status" data-stop-propagation="true" title="Actualizar">🔄</button></div></div>
           <div class="hud-card wide-card" id="webCapiSummaryCard" hidden><h3>FRONTIER cAPI — FLEET &amp; COMMUNITY GOALS</h3><div id="webCapiSummary" style="color:var(--hud-text);font-size:0.88rem;"></div></div>
@@ -106,6 +125,19 @@
                 <div data-flight-key="autonomyRebuyTitle" style="color:var(--hud-accent);font-weight:700;font-size:0.78rem;margin-bottom:4px;">AUTONOMÍA Y AUDITORÍA DE RECOMPRA</div>
                 <div id="webAutonomySummary" style="font-size:0.82rem;margin-bottom:4px;">---</div>
                 <div id="webRebuyAuditBadge" style="font-size:0.82rem;font-weight:700;color:var(--hud-secondary);">---</div>
+                <div id="webAtRiskCapitalBanner" style="font-size:0.82rem;font-weight:700;color:var(--hud-danger);margin-top:4px;" hidden></div>
+              </div>
+              <div id="webShipIntegrityCard" style="margin-top:10px;padding:10px;border:1px solid var(--hud-border);background:#0A0E14;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                  <span data-flight-key="shipIntegrityTitle" style="color:var(--hud-accent);font-weight:700;font-size:0.78rem;">STRUCTURAL INTEGRITY (SUPERCRUISE WEAR)</span>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button id="btnWebPaintGuard" type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="toggle-paint-guard" data-flight-key="paintGuardToggleBtn">🛡 Paint 0%</button>
+                    <button id="btnWebShipIntegrityReset" type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="ship-integrity-reset" data-flight-key="shipIntegrityResetBtn">🔧 Repaired (100%)</button>
+                  </div>
+                </div>
+                <div id="webShipIntegritySummary" style="font-size:0.82rem;margin-bottom:4px;">100%</div>
+                <div id="webShipIntegrityBadge" style="font-size:0.82rem;font-weight:700;color:var(--hud-accent);">Nominal</div>
+                <div id="webPaintGuardWarning" style="font-size:0.82rem;font-weight:700;color:var(--hud-danger);margin-top:4px;" hidden></div>
               </div>
               <div id="webEmergencyRescueCard" style="margin-top:10px;padding:10px;border:1px solid var(--hud-border);background:#0D080A;">
                 <div data-flight-key="emergencyRescueTitle" style="color:var(--hud-danger);font-weight:700;font-size:0.78rem;margin-bottom:4px;">🆘 RESCATE Y PROTOCOLO CANOPY</div>
@@ -292,6 +324,77 @@
             <div class="table-scroll" hidden><table class="hud-table">
               <thead><tr><th data-translation-key="axVariant">Variante Thargoid</th><th data-translation-key="axKills">Bajas</th><th data-translation-key="axBonds">Bonos AX</th></tr></thead>
               <tbody id="webAxKillsBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webNotorietyCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="notorietyTitle">⚖ Notoriety & Active Decay (2h/pt)</h4>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" data-action="notoriety-adjust" data-arg="dec">-1</button>
+                <button type="button" class="deck-button" style="min-height:38px;min-width:38px;padding:4px 10px;" data-action="notoriety-adjust" data-arg="inc">+1</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="notoriety-adjust" data-arg="reset" data-operations-key="notorietyResetBtn">↺ Reset</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="find-interstellar-factors" data-operations-key="notorietyFindIfBtn">⚖ Interstellar Factors</button>
+              </div>
+            </div>
+            <div id="webNotorietySummary" style="font-size:0.86rem;font-weight:600;margin-bottom:4px;"></div>
+            <div id="webNotorietyBadge" style="font-size:0.86rem;font-weight:700;color:var(--hud-secondary);"></div>
+          </div>
+          <div id="webSlfCrewCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="slfCrewTitle">✈ SLF NPC Crew & Wage Auditor</h4>
+              <button id="btnWebAuditSlfCrew" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="audit-slf-crew" data-operations-key="slfCrewAuditBtn">🔍 Auditar historial (incl. ZIP)</button>
+            </div>
+            <div id="webSlfCrewWarning" style="color:var(--hud-danger);font-weight:700;margin-bottom:4px;" hidden></div>
+            <div id="webSlfCrewSummary" style="font-size:0.86rem;color:var(--hud-secondary);font-weight:600;margin-bottom:8px;"></div>
+            <div class="table-scroll" style="max-height:200px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="crewNameCol">Piloto NPC</th><th data-translation-key="crewRankCol">Rango</th><th data-translation-key="status">Estado</th><th data-translation-key="crewWagesCol">Salarios</th><th data-translation-key="crewLaunchesCol">Despegues</th><th data-translation-key="crewLossesCol">Bajas</th></tr></thead>
+              <tbody id="webSlfCrewTableBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webCombatPostMortemCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="postMortemTitle">💀 Informe Post-Mortem de Combate</h4>
+              <button id="btnWebClearPostMortem" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="clear-post-mortem" data-operations-key="postMortemClearBtn">🗑 Limpiar</button>
+            </div>
+            <div id="webPostMortemSummary" style="font-size:0.86rem;font-weight:600;margin-bottom:4px;"></div>
+            <div id="webPostMortemDetails" style="font-size:0.8rem;color:var(--hud-secondary);margin-bottom:4px;" hidden></div>
+            <div id="webPostMortemModules" style="font-size:0.8rem;color:var(--hud-danger);font-weight:600;margin-bottom:6px;" hidden></div>
+            <div class="table-scroll" style="max-height:190px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="postMortemTimeCol">Hora</th><th data-translation-key="postMortemEventCol">Evento</th><th data-translation-key="details">Detalles</th><th data-translation-key="postMortemValueCol">Valor</th></tr></thead>
+              <tbody id="webPostMortemTimelineBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webAfkGuardianCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="afkGuardianTitle">🚨 Modo Vigilancia AFK (AFK Guardian)</h4>
+                <span id="webAfkGuardianBadge" style="font-size:0.78rem;font-weight:700;color:var(--hud-secondary);">STANDBY</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button id="btnWebAfkToggle" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="afk-guardian-control" data-arg="toggle" data-operations-key="afkGuardianToggleBtn">🛡 Armar AFK</button>
+                <button id="btnWebAfkAck" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="afk-guardian-control" data-arg="ack" data-operations-key="afkGuardianAckBtn" hidden>🔕 Silenciar</button>
+              </div>
+            </div>
+            <div id="webAfkGuardianSummary" style="font-size:0.86rem;font-weight:600;margin-bottom:4px;"></div>
+            <div id="webAfkGuardianReasons" style="font-size:0.82rem;color:var(--hud-danger);font-weight:700;" hidden></div>
+          </div>
+          <div id="webCqcTrackerCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="cqcTrackerTitle">⚔ Rastreador Dedicado CQC / Arena</h4>
+              <button id="btnWebAuditCqc" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="audit-cqc" data-operations-key="cqcAuditBtn">🔍 Auditar CQC (incl. ZIP)</button>
+            </div>
+            <div id="webCqcSummary" style="font-size:0.86rem;font-weight:600;margin-bottom:2px;"></div>
+            <div id="webCqcDetails" style="font-size:0.8rem;color:var(--hud-secondary);margin-bottom:8px;"></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <input id="webCqcMapInput" type="text" placeholder="Map / Mode" style="min-height:38px;min-width:140px;" />
+              <input id="webCqcKillsInput" type="number" min="0" value="0" style="min-height:38px;width:68px;" />
+              <input id="webCqcDeathsInput" type="number" min="0" value="0" style="min-height:38px;width:68px;" />
+              <label style="display:inline-flex;align-items:center;gap:4px;min-height:38px;"><input id="chkWebCqcWon" type="checkbox" /> WIN</label>
+              <button type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="log-cqc-match" data-operations-key="cqcLogMatchBtn">➕ Registrar</button>
+            </div>
+            <div class="table-scroll" style="max-height:175px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="time">Hora</th><th data-translation-key="modeCol">Modo</th><th data-translation-key="cqcMapCol">Arena</th><th data-translation-key="cqcScoreCol">K/D</th><th data-translation-key="cqcOutcomeCol">Resultado</th></tr></thead>
+              <tbody id="webCqcMatchesTableBody"></tbody>
             </table></div>
           </div>
         </div>
@@ -560,6 +663,74 @@
               <tbody id="webSpanshRouteTableBody"></tbody>
             </table></div>
           </div>
+          <div id="webBuckyballCard" style="margin-top:16px;padding-top:12px;border-top:1px solid var(--hud-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h4 style="color:var(--hud-accent);margin:0;" data-flight-key="buckyballTitle">⏱ Cronómetro Buckyball y Récords de Atraque</h4>
+                <span id="webBuckyballBadge" style="font-size:0.78rem;font-weight:700;color:var(--hud-secondary);">IDLE</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="buckyball-control" data-arg="start" data-flight-key="buckyballStartBtn">▶ Iniciar</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="buckyball-control" data-arg="reset" data-flight-key="buckyballResetBtn">↺ Reset</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="buckyball-export-csv" data-flight-key="buckyballExportCsvBtn">⬇ CSV</button>
+              </div>
+            </div>
+            <div id="webBuckyballSummary" style="font-size:0.86rem;font-weight:600;margin-bottom:3px;"></div>
+            <div id="webBuckyballDockingInfo" style="font-size:0.8rem;color:var(--hud-muted);margin-bottom:8px;"></div>
+            <div class="hud-split-2">
+              <div class="table-scroll" style="max-height:190px;"><table class="hud-table">
+                <thead><tr><th>#</th><th data-translation-key="starSystem">Sistema</th><th data-translation-key="starClass">Clase</th><th data-translation-key="buckyballSplitCol">Parcial</th><th data-translation-key="buckyballElapsedCol">Total</th></tr></thead>
+                <tbody id="webBuckyballSplitsBody"></tbody>
+              </table></div>
+              <div class="table-scroll" style="max-height:190px;"><table class="hud-table">
+                <thead><tr><th data-translation-key="buckyballScopeCol">Nave · Estación</th><th data-translation-key="station">Estación</th><th data-translation-key="system">Sistema</th><th data-translation-key="buckyballBestTimeCol">Mejor</th></tr></thead>
+                <tbody id="webBuckyballPbsBody"></tbody>
+              </table></div>
+            </div>
+          </div>
+          <div id="webJumpSandboxCard" style="margin-top:16px;padding-top:12px;border-top:1px solid var(--hud-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-flight-key="jumpSandboxTitle">🧮 Simulador Rápido de Salto por Carga</h4>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="jump-sandbox-preset" data-arg="current" data-flight-key="sandboxPresetCurrentBtn">Actual</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="jump-sandbox-preset" data-arg="empty" data-flight-key="sandboxPresetEmptyBtn">Vacío</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="jump-sandbox-preset" data-arg="full" data-flight-key="sandboxPresetFullBtn">Lleno</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="jump-sandbox-preset" data-arg="half" data-flight-key="sandboxPresetHalfBtn">½ Fuel</button>
+                <button type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="jump-sandbox-preset" data-arg="fume" data-flight-key="sandboxPresetFumeBtn">1 Salto</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;">
+                <span data-flight-key="sandboxCargoLabel">Carga:</span>
+                <input id="webJumpSandboxCargo" type="range" min="0" max="64" step="1" value="0" data-input-action="jump-sandbox-input" style="min-height:38px;" />
+                <span id="webJumpSandboxCargoVal" style="font-weight:700;min-width:46px;">0 t</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;">
+                <span data-flight-key="sandboxFuelLabel">Fuel:</span>
+                <input id="webJumpSandboxFuel" type="range" min="0" max="32" step="0.5" value="16" data-input-action="jump-sandbox-input" style="min-height:38px;" />
+                <span id="webJumpSandboxFuelVal" style="font-weight:700;min-width:52px;">16.0 t</span>
+              </label>
+              <select id="webJumpSandboxBoost" style="min-height:38px;" data-change-action="jump-sandbox-input">
+                <option value="none">Normal (×1.0)</option>
+                <option value="fsd25">FSD +25%</option>
+                <option value="fsd50">FSD +50%</option>
+                <option value="fsd100">FSD +100%</option>
+                <option value="neutron">Neutron (×4.0)</option>
+              </select>
+            </div>
+            <div id="webJumpSandboxResult" style="font-size:0.9rem;font-weight:700;color:var(--hud-secondary);"></div>
+          </div>
+          <div id="webPadSizeGuardCard" style="margin-top:16px;padding-top:12px;border-top:1px solid var(--hud-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-flight-key="padGuardTitle">🛬 Protector de Tamaño de Pista (Pad Size Guard)</h4>
+              <span id="webPadGuardBadge" style="font-size:0.78rem;font-weight:700;color:var(--hud-ok);">PAD ?</span>
+            </div>
+            <div id="webPadGuardSummary" style="font-size:0.86rem;font-weight:600;margin-bottom:6px;"></div>
+            <div class="table-scroll" style="max-height:150px;" hidden><table class="hud-table">
+              <thead><tr><th data-translation-key="source">Origen</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="landingPad">Pad</th><th data-translation-key="details">Detalles</th></tr></thead>
+              <tbody id="webPadConflictsBody"></tbody>
+            </table></div>
+          </div>
         </div>
         <div class="hud-card full-width-card module-section" data-section-title="Exploración" data-section-key="exploration">
           <h3><span data-operations-key="explorationTitle">Cuerpos de interés exploratorio</span></h3>
@@ -619,6 +790,42 @@
             <div class="table-scroll" style="max-height:170px;"><table class="hud-table">
               <thead><tr><th>#</th><th data-translation-key="system">Sistema</th><th data-translation-key="status">Estado</th></tr></thead>
               <tbody id="webBoxelCandidatesBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webAstrophotographyCard" style="padding:10px;border:1px solid var(--hud-border);background:var(--hud-panel-alt);margin-bottom:10px;" hidden>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <span style="color:var(--hud-accent);font-weight:700;font-size:0.84rem;" data-flight-key="astrophotoTitle">ASTROFOTOGRAFÍA Y ECLIPSES</span>
+              <span id="webAstrophotographySummary" style="color:var(--hud-secondary);font-size:0.82rem;font-weight:600;"></span>
+            </div>
+            <div class="table-scroll" style="max-height:175px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="type">Tipo</th><th data-translation-key="astrophotoPrimaryCol">Primario</th><th data-translation-key="astrophotoSecondaryCol">Secundario</th><th data-translation-key="astrophotoAngleCol">Ángulo</th><th data-translation-key="astrophotoEtaCol">ETA</th><th data-translation-key="astrophotoScoreCol">Foto</th><th data-translation-key="details">Detalles</th></tr></thead>
+              <tbody id="webAstrophotographyTableBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webCodexTrackerCard" style="padding:10px;border:1px solid var(--hud-border);background:var(--hud-panel-alt);margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <div>
+                <div style="color:var(--hud-accent);font-weight:700;font-size:0.84rem;" data-flight-key="codexTrackerTitle">CÓDICE GALÁCTICO (42 REGIONES)</div>
+                <div id="webCodexSummary" style="color:var(--hud-secondary);font-size:0.82rem;font-weight:600;"></div>
+              </div>
+              <button id="btnWebScanCodexHistory" type="button" class="deck-button" data-action="scan-codex-history" data-flight-key="codexScanBtn" style="min-height:38px;padding:0 12px;">🔍 Escanear historial</button>
+            </div>
+            <div class="table-scroll" style="max-height:175px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="codexRegionCol">Región</th><th data-translation-key="codexCountCol">Reg.</th><th data-translation-key="codexMissingCol">Pendientes</th></tr></thead>
+              <tbody id="webCodexRegionsTableBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webLoreRadarCard" style="padding:10px;border:1px solid var(--hud-border);background:var(--hud-panel-alt);margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <div>
+                <div style="color:var(--hud-accent);font-weight:700;font-size:0.84rem;" data-flight-key="loreRadarTitle">RADAR DE LORE CERCANO (&lt;50 AL)</div>
+                <div id="webLoreSummary" style="color:var(--hud-secondary);font-size:0.82rem;font-weight:600;"></div>
+              </div>
+            </div>
+            <p id="webLoreAlertBanner" style="color:var(--hud-warn);font-weight:700;font-size:0.84rem;margin-bottom:6px;" hidden></p>
+            <div class="table-scroll" style="max-height:175px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="loreCategoryCol">Categoría</th><th data-translation-key="loreSiteCol">Sitio</th><th data-translation-key="system">Sistema</th><th data-translation-key="distance">Dist.</th><th data-translation-key="status">Estado</th><th data-translation-key="details">Detalles</th></tr></thead>
+              <tbody id="webLoreRadarTableBody"></tbody>
             </table></div>
           </div>
           <div class="table-scroll"><table class="hud-table tbl-exploration-bodies">
@@ -815,6 +1022,15 @@
         <div class="hud-card operations-section module-section" data-section-title="Pasajeros" data-section-key="passengers">
           <h3><span data-operations-key="passengersTitle">Pasajeros</span></h3>
           <p id="passengerStatus" style="color:var(--hud-muted);margin-bottom:10px;">No hay pasajeros registrados.</p>
+          <div id="webPassengerAdvisorCard" style="margin-bottom:12px;padding:10px;border:1px solid var(--hud-border);background:#0A0E14;" hidden>
+            <div style="color:var(--hud-accent);font-weight:700;font-size:0.8rem;margin-bottom:4px;" data-operations-key="passengerAdvisorTitle">CABINS &amp; TOURISM ROUTE ADVISOR</div>
+            <div id="webPassengerCabinsSummary" style="font-size:0.82rem;margin-bottom:4px;"></div>
+            <div id="webPassengerRiskBanner" style="font-size:0.82rem;font-weight:700;color:var(--hud-danger);margin-bottom:6px;" hidden></div>
+            <div class="table-scroll"><table class="hud-table">
+              <thead><tr><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="stopsCountCol">Misiones</th><th data-translation-key="remaining">Restante</th><th data-translation-key="riskCol">Riesgo</th></tr></thead>
+              <tbody id="webPassengerStopsBody"></tbody>
+            </table></div>
+          </div>
           <div class="table-scroll"><table class="hud-table tbl-passengers">
             <thead><tr><th data-translation-key="mission">Misión</th><th data-translation-key="passengers">Pasajeros</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="expires">Vence</th><th data-translation-key="missionId">ID de misión</th></tr></thead>
             <tbody id="passengerTableBody"></tbody>
@@ -865,6 +1081,23 @@
               </table></div>
             </div>
           </div>
+          <div id="webAsteroidRespawnsCard" style="margin-top:12px;padding:10px;border:1px solid var(--hud-border);background:var(--hud-panel-alt);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="asteroidRespawnTitle">REGENERACIÓN DE ASTEROIDES (LÁSER 2H / NÚCLEO 6D)</h4>
+              <span id="webAsteroidRespawnSummary" style="color:var(--hud-muted);font-size:0.84rem;"></span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <input id="webRespawnRingInput" type="text" data-operations-placeholder="asteroidRespawnRingPh" placeholder="Ring / Body" style="min-height:38px;min-width:170px;flex:1;" />
+              <input id="webRespawnMineralInput" type="text" data-operations-placeholder="asteroidRespawnMineralPh" placeholder="Hotspot mineral" style="min-height:38px;min-width:130px;flex:1;" />
+              <button type="button" class="deck-button" style="min-height:38px;padding:0 12px;" data-action="mark-laser-respawn" data-operations-key="asteroidRespawnMarkLaserBtn">⏱ Marcar Láser (2h)</button>
+              <button type="button" class="deck-button" style="min-height:38px;padding:0 12px;" data-action="mark-core-respawn" data-operations-key="asteroidRespawnMarkCoreBtn">💎 Marcar Núcleo (6d)</button>
+              <button type="button" class="deck-button" style="min-height:38px;padding:0 12px;" data-action="clear-ready-respawns" data-operations-key="asteroidRespawnClearReadyBtn">🧹 Limpiar listos</button>
+            </div>
+            <div class="table-scroll" style="max-height:210px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="modeCol">Modo</th><th data-translation-key="ring">Anillo</th><th data-translation-key="mineral">Mineral</th><th data-translation-key="remaining">Restante</th><th data-translation-key="readyUtcCol">Listo UTC</th><th data-translation-key="actionCol">Acción</th></tr></thead>
+              <tbody id="webAsteroidRespawnsTableBody"></tbody>
+            </table></div>
+          </div>
         </div>
         <div class="hud-card module-section" data-section-title="Colonización" data-section-key="colonisation">
           <h3><span data-operations-key="colonisationTitle">Colonización</span></h3>
@@ -895,6 +1128,17 @@
         <h3><span data-operations-key="cargoTitle">Manifiesto de carga (Cargo.json)</span></h3>
         <p id="webCargoTradeProfit" style="color:var(--hud-secondary);font-weight:700;margin-bottom:8px;" hidden></p>
         <div id="webCargoHoldBar" class="seg-bar-host" hidden></div>
+        <div id="webBulkSalesTaxCard" class="bulk-tax-card" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <h4 style="color:var(--hud-danger);margin:0;" data-operations-key="bulkTaxTitle">⚠ Penalización por Volumen (Bulk Sales Tax &gt; 25% demanda)</h4>
+            <button id="webBulkTaxFindArdentBtn" type="button" class="deck-button" style="min-height:38px;padding:4px 10px;" data-action="ardent-no-bulk-tax" data-operations-key="bulkTaxFindArdentBtn">🔍 Buscar demanda sin Bulk Tax</button>
+          </div>
+          <p id="webBulkSalesTaxSummary" style="font-size:0.84rem;font-weight:600;color:var(--hud-secondary);margin:0 0 8px 0;"></p>
+          <div class="table-scroll"><table class="hud-table tbl-bulk-tax">
+            <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="quantity">Bodega</th><th data-translation-key="demand">Demanda</th><th data-translation-key="bulkTaxRatioCol">% Demanda</th><th data-translation-key="bulkTaxMinDemandCol">Demanda ≥</th></tr></thead>
+            <tbody id="webBulkSalesTaxBody"></tbody>
+          </table></div>
+        </div>
         <div class="table-scroll"><table class="hud-table">
             <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="quantity">Cantidad</th><th data-translation-key="status">Estado</th></tr></thead>
             <tbody id="cargoTableBody"></tbody>
@@ -965,6 +1209,17 @@
             <tbody id="webCheatsheetBody"></tbody>
           </table></div>
         </div>
+        <div id="webSynthesisAdvisorCard" style="margin-top:14px;padding-top:10px;border-top:1px solid #22FFFFFF;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="synthesisAdvisorTitle">⚗ Gestor de Síntesis en Tiempo Real (Jumponium)</h4>
+            <span id="webSynthesisSummary" style="font-size:0.84rem;color:var(--hud-secondary);font-weight:600;"></span>
+          </div>
+          <div id="webSynthesisEdgeWarning" style="color:var(--hud-danger);font-weight:700;margin-bottom:6px;" hidden></div>
+          <div class="table-scroll" style="max-height:220px;"><table class="hud-table">
+            <thead><tr><th data-translation-key="synthRecipeCol">Receta</th><th data-translation-key="synthTierCol">Grado</th><th data-translation-key="synthChargesCol">Cargas</th><th data-translation-key="synthLimitingCol">Limitante</th><th data-translation-key="synthIngredientsCol">Ingredientes</th></tr></thead>
+            <tbody id="webSynthesisAdvisorTableBody"></tbody>
+          </table></div>
+        </div>
       </div>
         <div class="hud-card operations-section module-section" data-section-title="Ingenieros" data-section-key="engineers">
           <h3><span data-operations-key="engineersTitle">Progreso de ingenieros</span></h3>
@@ -993,6 +1248,14 @@
             <div class="table-scroll"><table class="hud-table">
               <thead><tr><th data-translation-key="engineer">Ingeniero</th><th data-translation-key="status">Estado</th><th data-translation-key="rank">Rango</th></tr></thead>
               <tbody id="engineersTableBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webUnlockRoadmapCard" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--hud-border);">
+            <h4 style="color:var(--hud-accent);margin:0 0 6px 0;" data-operations-key="unlockRoadmapTitle">🔓 Hoja de Ruta: Ingenieros y Tech Brokers</h4>
+            <p id="webUnlockRoadmapSummary" style="color:var(--hud-secondary);font-size:0.86rem;font-weight:600;margin:0 0 8px 0;"></p>
+            <div class="table-scroll" style="max-height:260px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="category">Categoría</th><th data-translation-key="unlockTargetCol">Objetivo</th><th data-translation-key="unlockSourceCol">Ubicación / Broker</th><th data-translation-key="status">Estado</th><th data-translation-key="unlockProgressCol">Avance</th><th data-translation-key="unlockMissingCol">Faltante</th><th data-translation-key="unlockPrereqCol">Prerrequisito</th></tr></thead>
+              <tbody id="webUnlockRoadmapTableBody"></tbody>
             </table></div>
           </div>
         </div>
@@ -1031,11 +1294,23 @@
             </label>
           </div>
           <p id="marketFilterStatus" style="color:var(--hud-muted);font-size:0.78rem;margin-bottom:6px;"></p>
+          <p id="webMarketBulkTaxBanner" class="bulk-tax-banner" hidden></p>
           <p id="webMarketColonisationSummary" style="color:var(--hud-secondary);font-weight:700;font-size:0.84rem;margin-bottom:8px;" hidden></p>
           <div class="table-scroll"><table class="hud-table tbl-market">
             <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="category">Categoría</th><th data-translation-key="buy">Compra</th><th data-translation-key="sell">Venta</th><th data-translation-key="meanPrice">Precio medio</th><th data-translation-key="stock">Stock</th><th data-translation-key="stockLevel">Nivel de stock</th><th data-translation-key="demand">Demanda</th><th data-translation-key="demandLevel">Nivel de demanda</th><th data-translation-key="colonisation">Colonización</th><th data-translation-key="type">Tipo</th></tr></thead>
             <tbody id="marketTableBody"></tbody>
           </table></div>
+          <div id="webQuickFlipCard" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--hud-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="quickFlipTitle">💎 Detector de Gangas en Estación (Quick-Flip)</h4>
+              <button id="btnWebQuickFlipArdent" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="quick-flip-find-ardent" data-operations-key="quickFlipArdentBtn">💰 Buscar comprador (Ardent)</button>
+            </div>
+            <p id="webQuickFlipSummary" style="color:var(--hud-secondary);font-size:0.86rem;font-weight:600;margin-bottom:8px;"></p>
+            <div class="table-scroll" style="max-height:175px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="commodity">Mercancía</th><th data-translation-key="buy">Compra</th><th data-translation-key="meanPrice">Media Gal.</th><th data-translation-key="quickFlipDiscountCol">Descuento</th><th data-translation-key="quickFlipProfitCol">Beneficio Est.</th></tr></thead>
+              <tbody id="webQuickFlipTableBody"></tbody>
+            </table></div>
+          </div>
           <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--hud-border);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="spanshTradeTitle">Planificador de Rutas Comerciales (Spansh)</h4>
@@ -1078,9 +1353,21 @@
             </table></div>
           </div>
           <div id="webStoredModulesSection" style="margin-bottom:14px;" hidden>
-            <h4 style="color:var(--hud-accent);margin-bottom:6px;"><span data-operations-key="storedModulesTitle">Módulos almacenados</span></h4>
+            <h4 style="color:var(--hud-accent);margin-bottom:4px;"><span data-operations-key="storedModulesTitle">Módulos almacenados</span></h4>
+            <p id="webStoredModulesSummary" style="color:var(--hud-secondary);font-size:0.82rem;font-weight:600;margin-bottom:6px;"></p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <input id="webStoredModulesSearch" type="text" data-operations-placeholder="storedModulesSearchHint" placeholder="Filter module, engineering, system..." style="min-height:38px;flex:1;min-width:160px;" data-input-action="stored-modules-filter" />
+              <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;font-size:0.82rem;cursor:pointer;">
+                <input id="chkWebStoredModEng" type="checkbox" data-change-action="stored-modules-filter" />
+                <span data-operations-key="storedModulesEngOnly">Engineered</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;min-height:38px;font-size:0.82rem;cursor:pointer;">
+                <input id="chkWebStoredModDup" type="checkbox" data-change-action="stored-modules-filter" />
+                <span data-operations-key="storedModulesDupOnly">Duplicates</span>
+              </label>
+            </div>
             <div class="table-scroll"><table class="hud-table tbl-stored-modules">
-              <thead><tr><th data-translation-key="equipment">Equipamiento</th><th data-translation-key="engineering">Ingeniería</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="price">Precio</th></tr></thead>
+              <thead><tr><th data-translation-key="equipment">Equipamiento</th><th data-translation-key="engineering">Ingeniería</th><th data-translation-key="system">Sistema</th><th data-translation-key="station">Estación</th><th data-translation-key="transferCol">Traslado</th><th data-translation-key="dupCol">Dup.</th><th data-translation-key="price">Precio</th></tr></thead>
               <tbody id="webStoredModulesTableBody"></tbody>
             </table></div>
           </div>
@@ -1148,6 +1435,48 @@
             <div class="table-scroll"><table class="hud-table">
               <thead><tr><th data-translation-key="gradeCol">Grade</th><th data-translation-key="item">Item</th><th data-translation-key="modsCol">Mods / Stock</th><th data-translation-key="price">Precio</th><th data-translation-key="station">Estación</th><th>Share</th></tr></thead>
               <tbody id="webPioneerFindsBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webCommsHubCard" style="margin-top:10px;padding:10px;background:var(--hud-panel-alt);border:1px solid var(--hud-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="commsHubTitle">💬 TRADUCTOR DE CHAT Y RESPUESTAS RÁPIDAS</h4>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <label class="deck-check" style="min-height:38px;display:inline-flex;align-items:center;gap:6px;"><input id="chkWebCommsTranslator" type="checkbox" data-change-action="toggle-comms-translator" /> <span data-operations-key="commsTranslatorEnable">Traducir chat (IA)</span></label>
+                <label class="deck-check" style="min-height:38px;display:inline-flex;align-items:center;gap:6px;"><input id="chkWebCommsSpeakTts" type="checkbox" data-change-action="toggle-comms-tts" /> <span data-operations-key="commsTranslatorSpeak">Leer traducción (TTS)</span></label>
+                <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="clear-comms-feed" data-operations-key="commsClearFeedBtn">🧹 Limpiar chat</button>
+              </div>
+            </div>
+            <div id="webCommsQuickReplyButtons" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <select id="webCommsChannel" style="min-height:38px;">
+                <option value="/l">/l Local</option>
+                <option value="/w">/w Wing</option>
+                <option value="/s">/s Squad</option>
+                <option value="/sy">/sy System</option>
+              </select>
+              <input id="webCommsCustomMsg" type="text" data-operations-placeholder="commsCustomMsgPh" placeholder="Quick comms message..." style="min-height:38px;min-width:180px;flex:1;" data-enter-action="send-comms-custom" />
+              <button type="button" class="deck-button" style="min-height:38px;padding:0 12px;" data-action="send-comms-custom" data-operations-key="commsSendBtn">➤ Enviar</button>
+              <button type="button" class="deck-button" style="min-height:38px;padding:0 12px;" data-action="save-comms-preset" data-operations-key="commsSavePresetBtn">💾 Guardar botón</button>
+            </div>
+            <div class="table-scroll" style="max-height:210px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="time">Hora</th><th data-translation-key="commsChannelCol">Canal</th><th data-translation-key="commsSenderCol">CMDR</th><th data-translation-key="commsOriginalCol">Original</th><th data-translation-key="commsTranslatedCol">Traducido</th></tr></thead>
+              <tbody id="webCommsFeedTableBody"></tbody>
+            </table></div>
+          </div>
+          <div id="webCadetTutorCard" style="margin-top:10px;padding:10px;background:var(--hud-panel-alt);border:1px solid var(--hud-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <h4 style="color:var(--hud-accent);margin:0;" data-operations-key="cadetTutorTitle">🎓 Modo Cadete / Tutor IA (0 tokens)</h4>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <label class="deck-check" style="min-height:38px;display:inline-flex;align-items:center;gap:6px;"><input id="chkWebCadetEnable" type="checkbox" data-change-action="toggle-cadet-tutor" /> <span data-operations-key="cadetTutorEnable">Modo Cadete</span></label>
+                <label class="deck-check" style="min-height:38px;display:inline-flex;align-items:center;gap:6px;"><input id="chkWebCadetTts" type="checkbox" data-change-action="toggle-cadet-tts" /> <span data-operations-key="cadetTutorSpeakTts">Narrar (TTS)</span></label>
+                <button type="button" class="deck-button" style="min-height:38px;padding:0 10px;" data-action="reset-cadet-milestones" data-operations-key="cadetResetBtn">↺ Reiniciar hitos</button>
+              </div>
+            </div>
+            <div id="webCadetSummary" style="font-size:0.86rem;font-weight:600;color:var(--hud-secondary);margin-bottom:4px;"></div>
+            <div id="webCadetLatestTip" style="font-size:0.84rem;margin-bottom:6px;"></div>
+            <div class="table-scroll" style="max-height:165px;"><table class="hud-table">
+              <thead><tr><th data-translation-key="time">Hora</th><th data-translation-key="milestone">Hito</th><th data-translation-key="details">Explicación</th></tr></thead>
+              <tbody id="webCadetTipsTableBody"></tbody>
             </table></div>
           </div>
         </div>
@@ -1255,7 +1584,13 @@
         </div>
         <p id="webLogbookStatus" data-operations-key="logbookEmptyStatus" style="color:var(--hud-muted);font-size:0.84rem;margin-bottom:6px;">Genera una entrada de bitácora a partir de los hitos del Journal.</p>
         <textarea id="webLogbookPreview" readonly rows="8" style="width:100%;min-height:170px;background:#080A0E;color:var(--hud-text);border:1px solid var(--hud-border);font-family:Consolas,monospace;font-size:0.82rem;padding:8px;margin-bottom:14px;"></textarea>
-        <h4 data-operations-key="screenshotsRecentTitle" style="color:var(--hud-accent);font-size:0.88rem;margin-bottom:6px;">CAPTURAS CONVERTIDAS RECIENTES</h4>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <h4 data-operations-key="screenshotsRecentTitle" style="color:var(--hud-accent);font-size:0.88rem;margin:0;">CAPTURAS CONVERTIDAS RECIENTES</h4>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="btnWebGenerateDiscoveryCard" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="generate-discovery-card" data-operations-key="discoveryCardGenerateBtn">🃏 Tarjeta Descubrimiento PNG</button>
+            <button id="btnWebOpenDiscoveryCard" type="button" class="deck-button" style="min-height:38px;padding:4px 12px;" data-action="open-discovery-card" data-operations-key="discoveryCardOpenBtn" hidden>🖼 Ver Tarjeta</button>
+          </div>
+        </div>
         <p id="webScreenshotsStatus" data-operations-key="screenshotsEmptyStatus" style="color:var(--hud-muted);font-size:0.82rem;margin-bottom:6px;">Aún no se ha convertido ninguna captura en esta sesión.</p>
         <div class="table-scroll"><table class="hud-table">
           <thead><tr><th data-translation-key="screenshotsColTime">Hora</th><th data-translation-key="screenshotsColSystem">Sistema / Cuerpo</th><th data-translation-key="screenshotsColOutput">Archivo</th><th data-translation-key="screenshotsColSaved">Tamaño / Ahorro</th></tr></thead>

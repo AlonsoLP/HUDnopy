@@ -263,26 +263,24 @@ public sealed class CommanderLogbookService
             _ => 100
         };
 
-        List<FileInfo> files;
+        List<JournalSourceEntry> files;
         try
         {
-            var query = new DirectoryInfo(folder)
-                .EnumerateFiles("Journal.*.log")
-                .OrderByDescending(static f => f.LastWriteTimeUtc)
-                .AsEnumerable();
+            var allJournals = JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true);
+            IEnumerable<JournalSourceEntry> query = allJournals;
 
             if (scope is "7d" or "30d")
-                query = query.Where(f => new DateTimeOffset(f.LastWriteTimeUtc, TimeSpan.Zero) >= cutoff);
+                query = query.Where(f => f.LastWriteUtc >= cutoff);
 
             if (!string.IsNullOrWhiteSpace(activeFid))
             {
                 string targetFid = activeFid;
                 query = query.Where(f =>
-                    EliteFileWatcherService.TryResolveJournalSessionFid(folder, f.FullName, out string fileFid) &&
+                    EliteFileWatcherService.TryResolveJournalSessionFid(folder, f, allJournals, out string fileFid) &&
                     string.Equals(fileFid, targetFid, StringComparison.OrdinalIgnoreCase));
             }
 
-            files = query.Take(maxFiles).OrderBy(static f => f.LastWriteTimeUtc).ToList();
+            files = query.Take(maxFiles).OrderBy(static f => f.LastWriteUtc).ToList();
         }
         catch (Exception ex)
         {
@@ -291,15 +289,12 @@ public sealed class CommanderLogbookService
         }
 
         summary.JournalCount = files.Count;
-        foreach (var file in files)
+        foreach (var entry in files)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                using var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var sr = new StreamReader(fs, Encoding.UTF8);
-                string? line;
-                while ((line = sr.ReadLine()) is not null)
+                foreach (string line in JournalArchiverService.ReadJournalLines(entry, ct))
                 {
                     ct.ThrowIfCancellationRequested();
                     if (string.IsNullOrWhiteSpace(line) || line[0] != '{' || !line.AsSpan().ContainsAny(MilestoneMarkers))

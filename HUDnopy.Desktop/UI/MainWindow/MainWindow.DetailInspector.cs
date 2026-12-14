@@ -1056,6 +1056,8 @@ public partial class MainWindow
 
     private void DashboardCard_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        if (_isDesktopLayoutEditMode)
+            return;
         if (sender is not FrameworkElement { Tag: string cardId })
             return;
         // Do not intercept clicks on nested interactive buttons (e.g. session/galaxy refresh buttons)

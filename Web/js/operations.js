@@ -116,7 +116,6 @@ export async function refreshWebGalaxyStatus() {
   return postWebJson('/api/galaxy-status/refresh', {});
 }
 
-
 export async function searchWebSpanshService(serviceKey) {
   await runWebTableQuery(
     `/api/spansh/nearest?service=${encodeURIComponent(serviceKey)}`,
@@ -240,7 +239,6 @@ export async function saveWebSystemNote() {
   }
 }
 
-
 export function onWebServiceHealthStripKeydown(event) {
   if (event && (event.key === 'Enter' || event.key === ' ')) {
     event.preventDefault();
@@ -304,7 +302,6 @@ export function closeWebIssuesOverlay() {
   if (overlay) overlay.hidden = true;
 }
 
-
 export async function toggleSelectedWebMaterialWishlist() {
   if (_opsInFlight.has('wishlistToggle')) return;
   const materialId = state.webSelectedMaterialId;
@@ -345,7 +342,6 @@ export async function toggleWebAutoContextDeck(enabled) {
     showToast(`⚠ ${String(err)}`);
   }
 }
-
 
 export function importWebSpanshCsv(input) {
   const file = input?.files?.[0];
@@ -481,7 +477,6 @@ export async function refreshWebJournalFiles() {
     if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
   } catch { }
 }
-
 
 export async function onWebJournalHistoryChange() {
   const sel = document.getElementById('webJournalHistorySelect');
@@ -636,22 +631,98 @@ export function renderWebShipLockerFilter() {
   ], (state.operationsTranslations && state.operationsTranslations.backpackEmpty) || '');
 }
 
-export async function fetchWebNearestDssa() {
-  await runWebTableQuery(
-    '/api/dssa/nearest',
-    'webDeepSearchStatus', 'webDeepSearchTableBody', 'EDAstro DSSA...', 'carriers',
-    [c => `${c.callsign || ''} ${c.name || ''}`.trim(), c => c.systemName || '', c => c.distanceDisplay || '', c => c.region || '']
-  );
-}
-
-export async function searchWebArdentMarket() {
+export async function searchWebArdentMarket(minDemandOverride = 0) {
   const commodity = (document.getElementById('webArdentCommodity')?.value || '').trim();
   const mode = document.getElementById('webArdentMode')?.value || 'sell';
+  const parsedMin = Number(minDemandOverride);
+  const minParam = Number.isFinite(parsedMin) && parsedMin > 0 ? `&minDemand=${Math.round(parsedMin)}` : '';
   await runWebTableQuery(
-    `/api/ardent/market?commodity=${encodeURIComponent(commodity)}&mode=${encodeURIComponent(mode)}`,
+    `/api/ardent/market?commodity=${encodeURIComponent(commodity)}&mode=${encodeURIComponent(mode)}${minParam}`,
     'webArdentStatus', 'webArdentTableBody', 'Ardent Insight...', 'offers',
     [o => o.systemName || '', o => o.stationName || '', o => o.priceDisplay || '', o => o.quantityDisplay || '', o => o.maxLandingPad || '', o => o.distanceDisplay || '']
   );
+}
+
+export async function resetWebShipIntegrity() {
+  const res = await postWebJson('/api/ship/integrity/reset', {});
+  if (res && res.ok) {
+    const badge = document.getElementById('webShipIntegrityBadge');
+    const summary = document.getElementById('webShipIntegritySummary');
+    const si = res.shipIntegrity;
+    if (si && summary) summary.textContent = si.statusSummary || si.StatusSummary || '100% (Nominal)';
+    if (badge) {
+      badge.textContent = (state.flightTranslations && state.flightTranslations.shipIntegrityRepairedToast) || 'Integrity reset to 100%';
+      badge.style.color = 'var(--hud-accent)';
+    }
+    showToast((state.flightTranslations && state.flightTranslations.shipIntegrityRepairedToast) || 'Integrity reset to 100%');
+  }
+}
+
+export async function markWebAsteroidRespawn(mode) {
+  const ringEl = document.getElementById('webRespawnRingInput');
+  const minEl = document.getElementById('webRespawnMineralInput');
+  const action = mode === 'core' ? 'mark-core' : 'mark-laser';
+  const res = await postWebJson('/api/mining/respawns', {
+    action,
+    ring: (ringEl?.value || '').trim(),
+    mineral: (minEl?.value || '').trim()
+  });
+  if (res && res.success) {
+    if (ringEl) ringEl.value = '';
+    if (minEl) minEl.value = '';
+    if (state.lastPayload) state.lastPayload.asteroidRespawns = res.respawns;
+    showToast((state.operationsTranslations && state.operationsTranslations.asteroidRespawnSavedToast) || 'Respawn timer saved.');
+    return true;
+  }
+  return false;
+}
+
+export async function deleteWebAsteroidRespawn(el) {
+  const id = (el && el.dataset && el.dataset.respawnId ? el.dataset.respawnId : '').trim();
+  if (!id) return false;
+  const res = await postWebJson('/api/mining/respawns', { action: 'delete', id });
+  if (res && res.success && state.lastPayload) {
+    state.lastPayload.asteroidRespawns = res.respawns;
+    return true;
+  }
+  return false;
+}
+
+export async function clearReadyWebAsteroidRespawns() {
+  const res = await postWebJson('/api/mining/respawns', { action: 'clear-ready' });
+  if (res && res.success && state.lastPayload) {
+    state.lastPayload.asteroidRespawns = res.respawns;
+    return true;
+  }
+  return false;
+}
+
+export async function searchArdentNoBulkTax(el) {
+  const dsCommodity = (el && el.dataset && el.dataset.commodity ? el.dataset.commodity : '').trim();
+  const dsMin = Number(el && el.dataset && el.dataset.minDemand ? el.dataset.minDemand : 0);
+  const tax = state.lastPayload && state.lastPayload.bulkSalesTax;
+  const items = tax && (tax.Items || tax.items);
+  const top = Array.isArray(items) && items.length > 0 ? items[0] : null;
+  const commodity = dsCommodity || (top ? (top.DisplayName || top.displayName || top.CommodityKey || top.commodityKey || '') : '').trim();
+  const minDemand = Number.isFinite(dsMin) && dsMin > 0
+    ? dsMin
+    : (top ? Number(top.RecommendedMinDemand ?? top.recommendedMinDemand ?? 0) : 0);
+  if (!commodity) return;
+
+  const invTabBtn = document.querySelector('.tabs button[data-arg="inventory"]');
+  if (invTabBtn) switchTab('inventory', invTabBtn);
+  const marketSec = document.querySelector('#tab-inventory .module-section[data-section-key="market"]');
+  if (marketSec) {
+    document.querySelectorAll('#tab-inventory .module-section').forEach(sec => sec.classList.remove('active'));
+    marketSec.classList.add('active');
+    updateSectionTabs('inventory');
+  }
+  const input = document.getElementById('webArdentCommodity');
+  if (input) input.value = commodity;
+  const modeSel = document.getElementById('webArdentMode');
+  if (modeSel) modeSel.value = 'sell';
+  document.getElementById('webArdentMarketSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await searchWebArdentMarket(minDemand);
 }
 
 export async function refreshWebEliteBgs() {
@@ -747,75 +818,58 @@ export async function loadWebShoppingTripRoute() {
   await planWebShoppingTrip(true);
 }
 
-export function renderWebBoxelSurvey(boxelInfo) {
-  const card = document.getElementById('webBoxelCard');
-  if (!card) return;
-  if (!boxelInfo || !boxelInfo.boxelPrefix) {
-    state.renderSigs.delete('webBoxelSurvey');
-    card.hidden = true;
-    state.lastBoxelInfo = null;
-    return;
+export function findWebInterstellarFactors() {
+  const navTabBtn = document.querySelector('.tabs button[data-arg="nav"]');
+  if (navTabBtn) switchTab('nav', navTabBtn);
+  const spanshSec = document.querySelector('#tab-nav .module-section[data-section-key="spansh-services"]');
+  if (spanshSec) {
+    document.querySelectorAll('#tab-nav .module-section').forEach(sec => sec.classList.remove('active'));
+    spanshSec.classList.add('active');
+    updateSectionTabs('nav');
   }
-  state.lastBoxelInfo = boxelInfo;
-  card.hidden = false;
-  const fl = state.flightTranslations || {};
-  const cands = Array.isArray(boxelInfo.candidates) ? boxelInfo.candidates : [];
-  const boxelSig = `${state.sectionLanguage}|${boxelInfo.boxelPrefix}|${boxelInfo.massCode}|${boxelInfo.cubeSizeLy}|${boxelInfo.currentIndex}|${boxelInfo.expectedProfileKey}|${boxelInfo.heliumRich ? 1 : 0}|` +
-    cands.map(c => `${c.index}:${c.systemName}:${c.statusBadge}`).join('|');
-  if (state.renderSigs.get('webBoxelSurvey') === boxelSig) return;
-  state.renderSigs.set('webBoxelSurvey', boxelSig);
-
-  const sumEl = document.getElementById('webBoxelSummary');
-  const profEl = document.getElementById('webBoxelProfile');
-  const heEl = document.getElementById('webBoxelHeliumBadge');
-  if (sumEl) sumEl.textContent = `${boxelInfo.boxelPrefix} · Mass ${boxelInfo.massCode} (${boxelInfo.cubeSizeLy} AL) · #${boxelInfo.currentIndex}`;
-  if (profEl) profEl.textContent = fl[boxelInfo.expectedProfileKey] || '';
-  if (heEl) {
-    heEl.textContent = fl.boxelHeliumRich || 'Helium-Rich Boxel';
-    heEl.hidden = !boxelInfo.heliumRich;
-  }
-  renderTableRows('webBoxelCandidatesBody', cands, [
-    c => c.index,
-    c => c.systemName,
-    c => c.statusBadge
-  ], '');
+  searchWebSpanshService('interstellar_factors');
 }
 
-export function copyNextWebBoxel() {
-  const next = state.lastBoxelInfo?.nextCandidate;
-  if (!next) return;
-  navigator.clipboard?.writeText(next).then(
-    () => showToast(`📋 ${next}`),
-    () => showToast(next)
-  );
-}
-
-export async function checkWebBoxelSpansh() {
-  const btn = document.getElementById('btnWebCheckBoxelSpansh');
-  if (btn) btn.disabled = true;
-  try {
-    const data = await postWebJson('/api/exploration/boxel-check', {});
-    if (data && data.success && Array.isArray(data.candidates)) {
-      if (state.lastBoxelInfo) {
-        state.lastBoxelInfo.candidates = data.candidates;
-        state.lastBoxelInfo.nextCandidate = data.nextCandidate || state.lastBoxelInfo.nextCandidate;
-      }
-      renderTableRows('webBoxelCandidatesBody', data.candidates, [
-        c => c.index,
-        c => c.systemName,
-        c => c.statusBadge
-      ], '');
-      if (data.nextCandidate) {
-        navigator.clipboard?.writeText(data.nextCandidate).catch(() => {});
-        showToast(`✓ ${data.nextCandidate}`);
-      }
-    } else {
-      showToast(`⚠ ${data?.message || 'Spansh disabled'}`);
+export async function toggleWebNightMode() {
+  const res = await postWebJson('/api/ui/night-mode', { toggle: true });
+  if (res && res.success) {
+    const nm = res.nightMode;
+    const isOn = !!(nm && (nm.isActiveNow ?? nm.IsActiveNow));
+    document.body.classList.toggle('night-red-shift', isOn);
+    const btn = document.getElementById('btnWebNightMode');
+    if (btn) {
+      btn.classList.toggle('night-active', isOn);
+      btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
     }
-  } catch (err) {
-    showToast(`⚠ ${String(err)}`);
-  } finally {
-    if (btn) btn.disabled = false;
+    if (state.lastPayload && nm) state.lastPayload.nightMode = nm;
+    const msg = isOn
+      ? ((state.flightTranslations && state.flightTranslations.webNightModeOnToast) || 'Cockpit Red Shift: ON')
+      : ((state.flightTranslations && state.flightTranslations.webNightModeOffToast) || 'Cockpit Red Shift: OFF');
+    showToast(msg);
   }
 }
 
+export async function toggleWebPaintGuard() {
+  const res = await postWebJson('/api/ship/integrity/paint-guard', { toggle: true });
+  if (res && res.success && res.shipIntegrity && state.lastPayload) {
+    state.lastPayload.shipIntegrity = res.shipIntegrity;
+    const on = !!(res.shipIntegrity.protectZeroPaintjob ?? res.shipIntegrity.ProtectZeroPaintjob);
+    const ft = state.flightTranslations || {};
+    showToast(on ? (ft.paintGuardOnToast || '0% Paint Trophy Guard: ON') : (ft.paintGuardOffToast || '0% Paint Trophy Guard: OFF'));
+    return true;
+  }
+  return false;
+}
+
+export async function findWebQuickFlipBuyer() {
+  const qf = state.lastPayload?.stationQuickFlip;
+  const items = qf ? (qf.Items || qf.items || []) : [];
+  if (items.length === 0) return;
+  const top = items[0];
+  const input = document.getElementById('webArdentCommodity');
+  const modeSel = document.getElementById('webArdentMode');
+  if (input) input.value = top.DisplayName || top.displayName || top.CommodityKey || '';
+  if (modeSel) modeSel.value = 'sell';
+  document.getElementById('webArdentMarketSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await searchWebArdentMarket(Number(top.RecommendedMinDemand ?? top.recommendedMinDemand ?? 0));
+}

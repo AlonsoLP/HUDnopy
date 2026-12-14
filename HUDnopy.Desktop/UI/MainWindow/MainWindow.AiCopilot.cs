@@ -2478,15 +2478,15 @@ public partial class MainWindow
 
     private void HandleAiSpanshMining(string mineral)
     {
-        if (CmbSpanshMiningMineral is null)
+        if (ViewOperations.CmbSpanshMiningMineral is null)
             return;
-        var match = CmbSpanshMiningMineral.Items
+        var match = ViewOperations.CmbSpanshMiningMineral.Items
             .OfType<ComboBoxItem>()
             .FirstOrDefault(i => string.Equals(i.Content?.ToString(), mineral, StringComparison.OrdinalIgnoreCase));
         if (match is not null)
-            CmbSpanshMiningMineral.SelectedItem = match;
+            ViewOperations.CmbSpanshMiningMineral.SelectedItem = match;
         else
-            CmbSpanshMiningMineral.SelectedValue = mineral;
+            ViewOperations.CmbSpanshMiningMineral.SelectedValue = mineral;
         BtnSearchMiningRings_Click(this, new RoutedEventArgs());
     }
 

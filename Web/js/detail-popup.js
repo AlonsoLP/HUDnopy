@@ -868,6 +868,7 @@ document.addEventListener('click', e => {
     return;
   }
   if (e.target.closest('[data-stop-propagation="true"]')) return;
+  if (document.body.classList.contains('layout-edit-mode')) return;
   const dashCard = e.target.closest('.dashboard-tappable[data-dash-card]');
   if (dashCard) {
     const idx = WEB_DASHBOARD_CARD_IDS.indexOf(dashCard.getAttribute('data-dash-card') || '');

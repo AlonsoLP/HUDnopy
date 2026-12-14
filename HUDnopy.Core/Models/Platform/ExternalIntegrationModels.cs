@@ -18,7 +18,7 @@ using System.Text.Json.Serialization;
 namespace HUDnopy.Models;
 
 /// <summary>
-/// Stored ship module retrieved from Frontier cAPI (/profile).
+/// Stored ship module retrieved from Journal StoredModules or Frontier cAPI (/profile).
 /// </summary>
 public sealed class StoredModuleItem
 {
@@ -28,7 +28,33 @@ public sealed class StoredModuleItem
     public string StationName { get; set; } = "";
     public long BuyPrice { get; set; }
     public string Engineering { get; set; } = "";
+    public int StorageSlot { get; set; }
+    public long TransferCost { get; set; }
+    public int TransferTimeSeconds { get; set; }
+    public bool InTransit { get; set; }
+    public bool Hot { get; set; }
+    public string EngineerBlueprint { get; set; } = "";
+    public int EngineerLevel { get; set; }
     public string PriceDisplay => BuyPrice > 0 ? $"{BuyPrice:N0} CR" : "—";
+
+    [JsonIgnore]
+    public string TransferCostDisplay => TransferCost > 0
+        ? $"{TransferCost.ToString("N0", CultureInfo.InvariantCulture)} CR"
+        : "—";
+
+    [JsonIgnore]
+    public string TransferTimeDisplay => InTransit
+        ? "In Transit"
+        : TransferTimeSeconds > 0
+            ? (TransferTimeSeconds >= 3600
+                ? $"{TransferTimeSeconds / 3600}h {(TransferTimeSeconds % 3600) / 60:D2}m"
+                : $"{Math.Max(1, (int)Math.Ceiling(TransferTimeSeconds / 60.0))}m")
+            : "Here";
+
+    [JsonIgnore]
+    public string LocationDisplay => string.IsNullOrWhiteSpace(StationName) || StationName == "—"
+        ? (string.IsNullOrWhiteSpace(StarSystem) ? "---" : StarSystem)
+        : $"{StarSystem} · {StationName}";
 
     internal StoredModuleItem Snapshot() => (StoredModuleItem)MemberwiseClone();
 }

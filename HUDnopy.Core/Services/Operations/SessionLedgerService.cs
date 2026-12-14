@@ -24,7 +24,7 @@ namespace HUDnopy.Services;
 /// Aggregates real-time earnings/costs and CR/h across combat, exobiology, exploration,
 /// mining, trade, missions, and colonisation, with persistent historical comparison.
 /// </summary>
-public sealed class SessionLedgerService : IDisposable
+public sealed class SessionLedgerService : ICommanderScopedService, IDisposable
 {
     public const int MaxHistorySessions = 30;
 

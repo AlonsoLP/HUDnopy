@@ -612,6 +612,14 @@ public partial class MainWindow
             }
         }
 
+        if (_isDesktopLayoutEditMode && e.Key == Key.Escape)
+        {
+            _isDesktopLayoutEditMode = false;
+            ApplyDesktopDashboardLayout();
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key != Key.F11)
             return;
 
@@ -999,6 +1007,106 @@ public partial class MainWindow
         RefreshDiagnosticIssuesUi();
         SetStatusBarMessage(SettingsTranslations.ForLanguage(_uiLanguage)["diagIssuesCleared"]);
     }
+
+    internal void JournalArchiverOption_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_settingsView is not { } sv || _suppressEvents || _configService is null)
+            return;
+
+        bool changed = false;
+        if (int.TryParse(sv.TxtJournalArchiveDays?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int days))
+        {
+            _configService.Current.JournalArchiveRetainDays = Math.Clamp(days, 7, 3650);
+            changed = true;
+        }
+        if (int.TryParse(sv.TxtJournalArchiveMinFiles?.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int minFiles))
+        {
+            _configService.Current.JournalArchiveRetainMinFiles = Math.Clamp(minFiles, 5, 500);
+            changed = true;
+        }
+        if (changed)
+            TrySaveConfig("Journal Archiver Thresholds");
+    }
+
+    internal void RefreshJournalArchiverPreviewUi()
+    {
+        if (_settingsView is not { } sv || _journalArchiver is null)
+            return;
+
+        var preview = _journalArchiver.PreviewArchive();
+        var text = SettingsTranslations.ForLanguage(_uiLanguage);
+        if (sv.TxtJournalArchiverStatus is not null)
+        {
+            sv.TxtJournalArchiverStatus.Text = string.Format(
+                UiCulture,
+                text["journalArchivePreviewSummary"],
+                preview.CandidateFileCount,
+                preview.TotalRawBytes / (1024.0 * 1024.0),
+                preview.EstimatedCompressedBytes / (1024.0 * 1024.0),
+                preview.RetainedRecentFiles,
+                preview.ExistingArchiveCount);
+        }
+        if (sv.GridArchivedJournals is not null)
+            sv.GridArchivedJournals.ItemsSource = preview.Archives;
+    }
+
+    internal async void BtnPreviewJournalArchive_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Journal Archive Preview", async () =>
+        {
+            var preview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            RefreshJournalArchiverPreviewUi();
+            SetStatusBarMessage($"✓ {preview.CandidateFileCount} old log(s) eligible across {preview.MonthBucketCount} month(s).");
+        });
+
+    internal async void BtnRunJournalArchive_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Archive Old Journals", async () =>
+        {
+            var preview = await Task.Run(() => _journalArchiver.PreviewArchive(), _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            if (preview.CandidateFileCount == 0)
+            {
+                RefreshJournalArchiverPreviewUi();
+                SetStatusBarMessage("No eligible old journal logs to archive.");
+                return;
+            }
+
+            var text = SettingsTranslations.ForLanguage(_uiLanguage);
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                string.Format(UiCulture, text["journalArchiveConfirmBody"], preview.CandidateFileCount, preview.TotalRawBytes / (1024.0 * 1024.0), preview.MonthBucketCount),
+                text["journalArchiveConfirmTitle"],
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+
+            var res = await _journalArchiver.ArchiveOldJournalsAsync(ct: _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            RefreshJournalArchiverPreviewUi();
+            RefreshJournalHistoryList();
+            SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
+        });
+
+    internal async void BtnRestoreJournalArchive_Click(object sender, RoutedEventArgs e) =>
+        await RunUiAsync("Restore Journal Archive", async () =>
+        {
+            if (_settingsView?.GridArchivedJournals?.SelectedItem is not JournalArchiveMonthSummary selected)
+            {
+                SetStatusBarMessage("Select a monthly archive row first.");
+                return;
+            }
+
+            var res = await _journalArchiver.RestoreArchiveMonthAsync(selected.FileName, ct: _windowLifetimeCts.Token);
+            if (_isExplicitExit || Dispatcher.HasShutdownStarted)
+                return;
+            RefreshJournalArchiverPreviewUi();
+            RefreshJournalHistoryList();
+            SetStatusBarMessage(res.Success ? $"✓ {res.Message}" : $"⚠ {res.Message}");
+        });
 
     // =========================================================================
     // Settings -> About (Holographic Hero, Low-CPU 24 FPS Animations & Accordions)

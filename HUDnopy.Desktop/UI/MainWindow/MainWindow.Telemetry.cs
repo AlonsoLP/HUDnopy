@@ -587,6 +587,7 @@ public partial class MainWindow
         }
     }
 
+
     private void UpdatePowerplayTacticalUi(PowerplayTacticalSnapshot pp)
     {
         if (ViewNavigation.PowerplayTacticalCard is null)
@@ -641,6 +642,7 @@ public partial class MainWindow
         }
     }
 
+
     private void UpdateWingSyncUi(WingSyncSnapshot wing)
     {
         if (ViewNavigation.WingSyncCard is null)
@@ -677,6 +679,7 @@ public partial class MainWindow
             }
         }
     }
+
 
     private string _lastOutfittingMatchSignature = "";
 
@@ -733,7 +736,82 @@ public partial class MainWindow
                 TxtRebuyAuditBadge.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
             }
         }
+
+        if (TxtAtRiskCapitalBanner is not null)
+        {
+            if (rebuy.TotalAtRiskCredits > 0)
+            {
+                TxtAtRiskCapitalBanner.Text = rebuy.AtRiskSummary;
+                TxtAtRiskCapitalBanner.Visibility = Visibility.Visible;
+                TxtAtRiskCapitalBanner.SetResourceReference(
+                    TextBlock.ForegroundProperty,
+                    rebuy.HighGravityRiskWarning || rebuy.TotalAtRiskCredits >= 50_000_000 ? "HudDangerBrush" : "HudSecondaryBrush");
+            }
+            else
+            {
+                TxtAtRiskCapitalBanner.Text = "";
+                TxtAtRiskCapitalBanner.Visibility = Visibility.Collapsed;
+            }
+        }
     }
+
+    private ShipIntegritySnapshot? _lastShipIntegritySnap;
+    private string _lastShipIntegrityLang = "";
+
+    private void UpdateShipIntegrityUi(ShipIntegritySnapshot snap)
+    {
+        if (ReferenceEquals(snap, _lastShipIntegritySnap) &&
+            string.Equals(_uiLanguage, _lastShipIntegrityLang, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastShipIntegritySnap = snap;
+        _lastShipIntegrityLang = _uiLanguage;
+
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        if (TxtShipIntegritySummary is not null)
+            TxtShipIntegritySummary.Text = $"{snap.StatusSummary} (Last repair: {snap.LastRepairedDisplay})";
+
+        if (TxtShipIntegrityBadge is not null)
+        {
+            TxtShipIntegrityBadge.Text = snap.DockedReminderActive
+                ? flight["shipIntegrityDockedBadge"]
+                : snap.NeedsAdvancedMaintenance
+                    ? string.Format(UiCulture, flight["shipIntegrityWearBadge"], snap.EstimatedIntegrityPercent.ToString("0", UiCulture), snap.EffectiveHullResistancePercent.ToString("0", UiCulture))
+                    : string.Format(UiCulture, flight["shipIntegrityOkBadge"], snap.EstimatedIntegrityPercent.ToString("0", UiCulture), snap.EffectiveHullResistancePercent.ToString("0", UiCulture));
+            string brushKey = snap.DockedReminderActive ? "HudDangerBrush" : (snap.NeedsAdvancedMaintenance ? "HudSecondaryBrush" : "HudAccentBrush");
+            TxtShipIntegrityBadge.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+        }
+
+        if (BtnTogglePaintGuard is not null)
+            BtnTogglePaintGuard.Opacity = snap.ProtectZeroPaintjob ? 1.0 : 0.72;
+        if (TxtPaintGuardWarning is not null)
+        {
+            TxtPaintGuardWarning.Text = snap.PaintGuardMessage;
+            TxtPaintGuardWarning.Visibility = !string.IsNullOrWhiteSpace(snap.PaintGuardMessage) ? Visibility.Visible : Visibility.Collapsed;
+            TxtPaintGuardWarning.SetResourceReference(
+                TextBlock.ForegroundProperty,
+                snap.PaintGuardDockedWarningActive ? "HudDangerBrush" : "HudOkBrush");
+        }
+    }
+
+    private void BtnTogglePaintGuard_Click(object sender, RoutedEventArgs e)
+    {
+        bool next = !_shipIntegrity.Current.ProtectZeroPaintjob;
+        var snap = _shipIntegrity.SetProtectZeroPaintjob(next);
+        UpdateShipIntegrityUi(snap);
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        SetStatusBarMessage(next ? flight["paintGuardOnToast"] : flight["paintGuardOffToast"]);
+    }
+
+    private void BtnShipIntegrityReset_Click(object sender, RoutedEventArgs e)
+    {
+        var snap = _shipIntegrity.MarkRepaired();
+        UpdateShipIntegrityUi(snap);
+        var flight = FlightTranslations.ForLanguage(_uiLanguage);
+        SetStatusBarMessage(flight["shipIntegrityRepairedToast"]);
+    }
+
 
     private void UpdateOutfittingComparatorUi(OutfittingComparatorSnapshot snap)
     {
@@ -770,6 +848,7 @@ public partial class MainWindow
             }
         }
     }
+
 
     internal void BtnSaveSystemNote_Click(object sender, RoutedEventArgs e)
     {
@@ -926,6 +1005,7 @@ public partial class MainWindow
         }
     }
 
+
     private void BtnArchiveSessionLedger_Click(object sender, RoutedEventArgs e)
     {
         bool archived = _sessionLedger.ArchiveAndResetSession();
@@ -964,11 +1044,13 @@ public partial class MainWindow
         {
             try
             {
-                foreach (var file in new DirectoryInfo(folder).EnumerateFiles("Journal.*.log")
-                    .OrderByDescending(static f => f.LastWriteTimeUtc)
-                    .Take(30))
+                foreach (var entry in JournalArchiverService.EnumerateAllJournals(folder, includeArchives: true).Take(40))
                 {
-                    options.Add(new FilterOption(file.FullName, $"{file.Name} ({file.LastWriteTime.ToString("g", culture)})"));
+                    string timeStr = entry.LastWriteUtc.ToLocalTime().ToString("g", culture);
+                    string label = entry.IsArchived
+                        ? $"{entry.FileName} ({timeStr}) [ZIP]"
+                        : $"{entry.FileName} ({timeStr})";
+                    options.Add(new FilterOption(entry.FileName, label));
                 }
             }
             catch
@@ -1003,8 +1085,8 @@ public partial class MainWindow
                 return;
 
             long seq = Interlocked.Increment(ref _journalHistorySeq);
-            string selectedPath = ViewActivity.CmbJournalHistoryFiles.SelectedValue as string ?? "";
-            if (string.IsNullOrWhiteSpace(selectedPath))
+            string selectedName = ViewActivity.CmbJournalHistoryFiles.SelectedValue as string ?? "";
+            if (string.IsNullOrWhiteSpace(selectedName))
             {
                 _viewingHistoricalJournal = false;
                 _lastHistoricalJournalEntries = null;
@@ -1015,7 +1097,11 @@ public partial class MainWindow
             ViewActivity.CmbJournalHistoryFiles.IsEnabled = false;
             try
             {
-                var entries = await Task.Run(() => EliteFileWatcherService.LoadHistoricalJournal(selectedPath), _windowLifetimeCts.Token);
+                string folder = _configService.Current.JournalFolderPath;
+                var entrySource = JournalArchiverService.TryFindJournalByName(folder, selectedName, includeArchives: true);
+                var entries = await Task.Run(
+                    () => entrySource is not null ? EliteFileWatcherService.LoadHistoricalJournal(entrySource) : new List<JournalEntryItem>(),
+                    _windowLifetimeCts.Token);
                 if (seq != Volatile.Read(ref _journalHistorySeq) || _isExplicitExit || Dispatcher.HasShutdownStarted)
                     return;
 

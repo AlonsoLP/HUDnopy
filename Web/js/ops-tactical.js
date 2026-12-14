@@ -362,3 +362,88 @@ export async function clearWebRareGoods() {
   }
 }
 
+export async function adjustWebNotoriety(action) {
+  const res = await postWebJson('/api/notoriety/adjust', { action });
+  if (res && res.success && res.notoriety && state.lastPayload) {
+    state.lastPayload.notorietyTracker = res.notoriety;
+    return true;
+  }
+  return false;
+}
+
+export async function auditWebSlfCrew() {
+  const btn = document.getElementById('btnWebAuditSlfCrew');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postWebJson('/api/slf-crew/audit', {});
+    if (res && res.success && res.slfCrew && state.lastPayload) {
+      state.lastPayload.slfCrew = res.slfCrew;
+      showToast((state.operationsTranslations && state.operationsTranslations.slfCrewAuditDoneToast) || 'SLF crew historical audit complete.');
+      return true;
+    }
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function clearWebCombatPostMortem() {
+  const res = await postWebJson('/api/combat/post-mortem/clear', {});
+  if (res && res.success) {
+    if (state.lastPayload && res.combatPostMortem)
+      state.lastPayload.combatPostMortem = res.combatPostMortem;
+    showToast((state.operationsTranslations && state.operationsTranslations.postMortemClearToast) || 'Post-mortem history cleared.');
+    return true;
+  }
+  return false;
+}
+
+export async function controlWebAfkGuardian(action) {
+  const payload = action === 'ack' ? { acknowledge: true } : { toggle: true };
+  const res = await postWebJson('/api/afk-guardian/control', payload);
+  if (res && res.success && res.afkGuardian && state.lastPayload) {
+    state.lastPayload.afkGuardian = res.afkGuardian;
+    if (action === 'ack') {
+      const ft = state.flightTranslations || {};
+      showToast(ft.afkGuardianAckToast || 'AFK Guardian alarm silenced.');
+    }
+    return true;
+  }
+  return false;
+}
+
+export async function auditWebCqcHistory() {
+  const btn = document.getElementById('btnWebAuditCqc');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postWebJson('/api/cqc/audit', {});
+    if (res && res.success && res.cqcTracker && state.lastPayload) {
+      state.lastPayload.cqcTracker = res.cqcTracker;
+      showToast((state.operationsTranslations && state.operationsTranslations.cqcAuditDoneToast) || 'CQC history audit complete.');
+      return true;
+    }
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function logWebCqcMatch() {
+  const mapEl = document.getElementById('webCqcMapInput');
+  const killsEl = document.getElementById('webCqcKillsInput');
+  const deathsEl = document.getElementById('webCqcDeathsInput');
+  const wonEl = document.getElementById('chkWebCqcWon');
+  const res = await postWebJson('/api/cqc/match', {
+    mode: 'CQC',
+    map: (mapEl?.value || '').trim() || 'Arena Match',
+    kills: Number(killsEl?.value || 0),
+    deaths: Number(deathsEl?.value || 0),
+    won: !!wonEl?.checked
+  });
+  if (res && res.success && res.cqcTracker && state.lastPayload) {
+    state.lastPayload.cqcTracker = res.cqcTracker;
+    if (mapEl) mapEl.value = '';
+    return true;
+  }
+  return false;
+}

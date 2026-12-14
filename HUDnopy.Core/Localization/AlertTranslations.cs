@@ -43,7 +43,7 @@ internal static class AlertTranslations
         "supercruise-assist-off", "surface-touchdown", "odyssey-combat-alert",
         "external-service-error", "galnet-news", "exploration-anomaly", "hge-candidate", "exobio-radius-reentry",
         "pip-advisor", "target-massacre", "target-known-pilot", "plugin-alert", "bgs-watchlist-change",
-        "outfitting-match", "rebuy-risk"
+        "outfitting-match", "rebuy-risk", "bulk-sales-tax", "ship-integrity-wear"
     };
 
     private static readonly JsonSerializerOptions AlertJsonOptions = new(JsonSerializerDefaults.Web);

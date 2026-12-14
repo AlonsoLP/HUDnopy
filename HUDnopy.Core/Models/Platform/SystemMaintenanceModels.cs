@@ -140,3 +140,74 @@ public sealed record ProcessNetworkHealthSnapshot(
         "Monitor OFF",
         "");
 }
+
+/// <summary>
+/// Unified descriptor for a Journal.*.log file stored either directly on disk or inside a monthly ZIP archive.
+/// </summary>
+public sealed record JournalSourceEntry(
+    string FileName,
+    DateTimeOffset LastWriteUtc,
+    long Length,
+    string? DiskPath,
+    string? ArchiveZipPath,
+    string? ArchiveEntryName)
+{
+    public bool IsArchived => !string.IsNullOrEmpty(ArchiveZipPath);
+}
+
+/// <summary>
+/// Summary of a monthly compressed journal archive under &lt;JournalFolder&gt;/Archive.
+/// </summary>
+public sealed record JournalArchiveMonthSummary(
+    string FileName,
+    string MonthKey,
+    int EntryCount,
+    long CompressedBytes,
+    long UncompressedBytes,
+    DateTimeOffset LastModifiedUtc)
+{
+    public string CompressedMbDisplay => string.Create(
+        System.Globalization.CultureInfo.InvariantCulture,
+        $"{CompressedBytes / (1024.0 * 1024.0):0.00} MB");
+
+    public string UncompressedMbDisplay => string.Create(
+        System.Globalization.CultureInfo.InvariantCulture,
+        $"{UncompressedBytes / (1024.0 * 1024.0):0.00} MB");
+}
+
+/// <summary>
+/// Dry-run preview of old journal logs eligible for monthly archival alongside existing archives.
+/// </summary>
+public sealed record JournalArchivePreview(
+    int CandidateFileCount,
+    long TotalRawBytes,
+    long EstimatedCompressedBytes,
+    int MonthBucketCount,
+    int ExistingArchiveCount,
+    long ExistingArchiveBytes,
+    int RetainedRecentFiles,
+    string ArchiveDirectory,
+    IReadOnlyList<JournalArchiveMonthSummary> Archives)
+{
+    public static JournalArchivePreview Empty { get; } = new(
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        "",
+        Array.Empty<JournalArchiveMonthSummary>());
+}
+
+/// <summary>
+/// Result of executing a journal archive or restore operation.
+/// </summary>
+public sealed record JournalArchiveResult(
+    bool Success,
+    int ArchivedFileCount,
+    int CreatedOrUpdatedArchives,
+    long BytesBefore,
+    long BytesAfter,
+    string Message);

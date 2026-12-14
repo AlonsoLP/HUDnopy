@@ -47,7 +47,7 @@ public sealed class AlertSpeechService : IDisposable
     {
         private readonly CancellationTokenSource _cts = new();
 
-        public string Text { get; } = Text;
+        public string Text { get; set; } = Text;
         public string? AlertId { get; } = AlertId;
         public string? NotificationId { get; } = NotificationId;
         public AlertSeverity Severity { get; } = Severity;
@@ -84,6 +84,7 @@ public sealed class AlertSpeechService : IDisposable
     public event Action<bool>? SpeakingStateChanged;
     public Func<string?>? EffectivePiperVoiceProvider { get; set; }
     public Func<string?>? EffectiveVoiceDspProvider { get; set; }
+    public Func<string, string>? TextSanitizer { get; set; }
 
     internal string ResolveEffectivePiperVoiceId(string? overrideVoiceId = null)
     {
@@ -497,6 +498,13 @@ public sealed class AlertSpeechService : IDisposable
 
     private void EnqueueSpeech(SpeechRequest request)
     {
+        if (TextSanitizer is Func<string, string> sanitizer && !string.IsNullOrWhiteSpace(request.Text))
+        {
+            string cleaned = sanitizer(request.Text);
+            if (!string.IsNullOrWhiteSpace(cleaned))
+                request.Text = cleaned;
+        }
+
         if (_disposed || AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice") <= 0.001f)
         {
             request.Dispose();

@@ -313,13 +313,17 @@ public partial class WebServerService : IDisposable
         "ws.js",
         "covas.js",
         "ops-tactical.js",
+        "ops-exploration.js",
         "operations.js",
         "detail-popup.js",
         "avionics-maps.js",
         "ops-immersion.js",
         "render-helpers.js",
         "render-panels.js",
-        "render-core.js"
+        "render-exploration.js",
+        "render-operations.js",
+        "render-core.js",
+        "layout-editor.js"
     ];
 
     private sealed record StaticAssetBundle(
@@ -484,7 +488,224 @@ public partial class WebServerService : IDisposable
     private FieldNotesService? _fieldNotes;
     private GalnetVoiceReaderService? _galnetPlayer;
     private TelemetrySoundboardService? _cockpitSoundboard;
+    private StreamerPrivacyService? _streamerPrivacy;
+    private JournalArchiverService? _journalArchiver;
+    private ShipIntegrityService? _shipIntegrity;
+    private AsteroidRespawnService? _asteroidRespawns;
+    private CommsHubService? _commsHub;
+    private NotorietyTrackerService? _notorietyTracker;
+    private SlfCrewTrackerService? _slfCrewTracker;
+    private CombatPostMortemService? _combatPostMortem;
+    private BuckyballTimerService? _buckyballTimer;
+    private AfkGuardianService? _afkGuardian;
+    private CadetTutorService? _cadetTutor;
+    private CqcTrackerService? _cqcTracker;
+    private CodexTrackerService? _codexTracker;
+    private LoreRadarService? _loreRadar;
     private SpanshRouteWaypoint[] _activeSpanshRoute = [];
+
+    public ShipIntegrityService? ShipIntegrity
+    {
+        get => _shipIntegrity;
+        set
+        {
+            if (ReferenceEquals(_shipIntegrity, value))
+                return;
+            if (_shipIntegrity is not null)
+                _shipIntegrity.SnapshotUpdated -= OnShipIntegrityUpdated;
+            _shipIntegrity = value;
+            if (_shipIntegrity is not null && Volatile.Read(ref _disposed) == 0)
+                _shipIntegrity.SnapshotUpdated += OnShipIntegrityUpdated;
+        }
+    }
+
+    private void OnShipIntegrityUpdated(ShipIntegritySnapshot _) => OnBroadcastRequested();
+
+    public AsteroidRespawnService? AsteroidRespawns
+    {
+        get => _asteroidRespawns;
+        set
+        {
+            if (ReferenceEquals(_asteroidRespawns, value))
+                return;
+            if (_asteroidRespawns is not null)
+                _asteroidRespawns.Changed -= OnBroadcastRequested;
+            _asteroidRespawns = value;
+            if (_asteroidRespawns is not null && Volatile.Read(ref _disposed) == 0)
+                _asteroidRespawns.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public CommsHubService? CommsHub
+    {
+        get => _commsHub;
+        set
+        {
+            if (ReferenceEquals(_commsHub, value))
+                return;
+            if (_commsHub is not null)
+                _commsHub.Changed -= OnBroadcastRequested;
+            _commsHub = value;
+            if (_commsHub is not null && Volatile.Read(ref _disposed) == 0)
+                _commsHub.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public NotorietyTrackerService? NotorietyTracker
+    {
+        get => _notorietyTracker;
+        set
+        {
+            if (ReferenceEquals(_notorietyTracker, value))
+                return;
+            if (_notorietyTracker is not null)
+                _notorietyTracker.Changed -= OnBroadcastRequested;
+            _notorietyTracker = value;
+            if (_notorietyTracker is not null && Volatile.Read(ref _disposed) == 0)
+                _notorietyTracker.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public SlfCrewTrackerService? SlfCrewTracker
+    {
+        get => _slfCrewTracker;
+        set
+        {
+            if (ReferenceEquals(_slfCrewTracker, value))
+                return;
+            if (_slfCrewTracker is not null)
+                _slfCrewTracker.Changed -= OnBroadcastRequested;
+            _slfCrewTracker = value;
+            if (_slfCrewTracker is not null && Volatile.Read(ref _disposed) == 0)
+                _slfCrewTracker.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public CombatPostMortemService? CombatPostMortem
+    {
+        get => _combatPostMortem;
+        set
+        {
+            if (ReferenceEquals(_combatPostMortem, value))
+                return;
+            if (_combatPostMortem is not null)
+                _combatPostMortem.Changed -= OnBroadcastRequested;
+            _combatPostMortem = value;
+            if (_combatPostMortem is not null && Volatile.Read(ref _disposed) == 0)
+                _combatPostMortem.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public BuckyballTimerService? BuckyballTimer
+    {
+        get => _buckyballTimer;
+        set
+        {
+            if (ReferenceEquals(_buckyballTimer, value))
+                return;
+            if (_buckyballTimer is not null)
+                _buckyballTimer.Changed -= OnBroadcastRequested;
+            _buckyballTimer = value;
+            if (_buckyballTimer is not null && Volatile.Read(ref _disposed) == 0)
+                _buckyballTimer.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public AfkGuardianService? AfkGuardian
+    {
+        get => _afkGuardian;
+        set
+        {
+            if (ReferenceEquals(_afkGuardian, value))
+                return;
+            if (_afkGuardian is not null)
+                _afkGuardian.Changed -= OnBroadcastRequested;
+            _afkGuardian = value;
+            if (_afkGuardian is not null && Volatile.Read(ref _disposed) == 0)
+                _afkGuardian.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public CadetTutorService? CadetTutor
+    {
+        get => _cadetTutor;
+        set
+        {
+            if (ReferenceEquals(_cadetTutor, value))
+                return;
+            if (_cadetTutor is not null)
+                _cadetTutor.Changed -= OnBroadcastRequested;
+            _cadetTutor = value;
+            if (_cadetTutor is not null && Volatile.Read(ref _disposed) == 0)
+                _cadetTutor.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public CqcTrackerService? CqcTracker
+    {
+        get => _cqcTracker;
+        set
+        {
+            if (ReferenceEquals(_cqcTracker, value))
+                return;
+            if (_cqcTracker is not null)
+                _cqcTracker.Changed -= OnBroadcastRequested;
+            _cqcTracker = value;
+            if (_cqcTracker is not null && Volatile.Read(ref _disposed) == 0)
+                _cqcTracker.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public CodexTrackerService? CodexTracker
+    {
+        get => _codexTracker;
+        set
+        {
+            if (ReferenceEquals(_codexTracker, value))
+                return;
+            if (_codexTracker is not null)
+                _codexTracker.Changed -= OnBroadcastRequested;
+            _codexTracker = value;
+            if (_codexTracker is not null && Volatile.Read(ref _disposed) == 0)
+                _codexTracker.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public LoreRadarService? LoreRadar
+    {
+        get => _loreRadar;
+        set
+        {
+            if (ReferenceEquals(_loreRadar, value))
+                return;
+            if (_loreRadar is not null)
+                _loreRadar.Changed -= OnBroadcastRequested;
+            _loreRadar = value;
+            if (_loreRadar is not null && Volatile.Read(ref _disposed) == 0)
+                _loreRadar.Changed += OnBroadcastRequested;
+        }
+    }
+
+    public StreamerPrivacyService? StreamerPrivacy
+    {
+        get => _streamerPrivacy;
+        set
+        {
+            if (ReferenceEquals(_streamerPrivacy, value))
+                return;
+            if (_streamerPrivacy is not null)
+                _streamerPrivacy.PrivacyChanged -= OnBroadcastRequested;
+            _streamerPrivacy = value;
+            if (_streamerPrivacy is not null && Volatile.Read(ref _disposed) == 0)
+                _streamerPrivacy.PrivacyChanged += OnBroadcastRequested;
+        }
+    }
+
+    public JournalArchiverService? JournalArchiver
+    {
+        get => _journalArchiver;
+        set => _journalArchiver = value;
+    }
 
     public OutfittingBuildComparatorService? OutfittingComparator
     {
@@ -1461,6 +1682,32 @@ public partial class WebServerService : IDisposable
             _galnetPlayer.SnapshotUpdated -= OnGalnetPlayerUpdated;
         if (_cockpitSoundboard is not null)
             _cockpitSoundboard.SnapshotUpdated -= OnSoundboardUpdated;
+        if (_streamerPrivacy is not null)
+            _streamerPrivacy.PrivacyChanged -= OnBroadcastRequested;
+        if (_shipIntegrity is not null)
+            _shipIntegrity.SnapshotUpdated -= OnShipIntegrityUpdated;
+        if (_asteroidRespawns is not null)
+            _asteroidRespawns.Changed -= OnBroadcastRequested;
+        if (_commsHub is not null)
+            _commsHub.Changed -= OnBroadcastRequested;
+        if (_notorietyTracker is not null)
+            _notorietyTracker.Changed -= OnBroadcastRequested;
+        if (_slfCrewTracker is not null)
+            _slfCrewTracker.Changed -= OnBroadcastRequested;
+        if (_combatPostMortem is not null)
+            _combatPostMortem.Changed -= OnBroadcastRequested;
+        if (_buckyballTimer is not null)
+            _buckyballTimer.Changed -= OnBroadcastRequested;
+        if (_afkGuardian is not null)
+            _afkGuardian.Changed -= OnBroadcastRequested;
+        if (_cadetTutor is not null)
+            _cadetTutor.Changed -= OnBroadcastRequested;
+        if (_cqcTracker is not null)
+            _cqcTracker.Changed -= OnBroadcastRequested;
+        if (_codexTracker is not null)
+            _codexTracker.Changed -= OnBroadcastRequested;
+        if (_loreRadar is not null)
+            _loreRadar.Changed -= OnBroadcastRequested;
         _wingSync?.SetHostEndpointInfo("", "");
         if (_eliteBgsWatchlist is not null)
             _eliteBgsWatchlist.WatchlistUpdated -= OnBgsWatchlistUpdated;

@@ -415,7 +415,9 @@ public partial class WebServerService
 
                 if (!isObsLoopbackReadOnly && !isHardwareLoopbackReadOnly && !isWingHostWs && access is not null &&
                     context.Request.Path != "/login" && context.Request.Path != "/favicon.ico" &&
-                    context.Request.Path != "/manifest.json" && context.Request.Path != "/sw.js" && context.Request.Path != "/icon.svg" &&
+                    context.Request.Path != "/manifest.json" && context.Request.Path != "/sw.js" &&
+                    context.Request.Path != "/icon.svg" && context.Request.Path != "/icon-192.png" &&
+                    context.Request.Path != "/icon-512.png" && context.Request.Path != "/apple-touch-icon.png" &&
                     access.GetExpiry(context.Request.Cookies["hudnopy-session"]) is null)
                 {
                     if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path == "/")

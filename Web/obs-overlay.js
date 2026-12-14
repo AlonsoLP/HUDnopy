@@ -61,7 +61,7 @@ function applySnapshot(d) {
   const fuel = typeof d.fuelPercent === 'number' && Number.isFinite(d.fuelPercent) && d.fuelPercent >= 0 ? `${d.fuelPercent}%` : '---';
   setText('obsShipSub', `HULL ${hull} · FUEL ${fuel} · SHD ${d.shieldsUp ? 'UP' : 'DOWN'}`);
 
-  setText('obsSystemMain', d.currentSystem || '---');
+  setText('obsSystemMain', d.privacyActive ? `🕶 ${d.currentSystem || '[HIDDEN]'}` : (d.currentSystem || '---'));
   setText('obsSystemSub', d.stationName || d.bodyName || (d.isGameDetected ? 'Deep Space' : 'Standby'));
 
   setText('obsExobioMain', `🧬 ${fmtCredits(d.unsoldExobiologyCredits)}`);

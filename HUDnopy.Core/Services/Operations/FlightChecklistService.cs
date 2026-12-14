@@ -25,7 +25,7 @@ namespace HUDnopy.Services;
 /// Evaluates interactive pre-flight checklists against live Cargo, Modules, Fuel, Hull,
 /// and On-Foot telemetry with zero-LLM voice progression and Undocked safety checks.
 /// </summary>
-public sealed class FlightChecklistService : IDisposable
+public sealed class FlightChecklistService : ICommanderScopedService, IDisposable
 {
     private sealed class PersistedChecklistState
     {

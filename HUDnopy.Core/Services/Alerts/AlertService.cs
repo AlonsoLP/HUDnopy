@@ -39,6 +39,7 @@ public sealed partial class AlertService : IDisposable
     private int _alertsVersion;
     private int _cachedAlertsVersion = -1;
     private string _cachedAlertsLang = "";
+    private bool _cachedAlertsPrivacy;
     private AlertNotification[] _cachedAlertsSnapshot = Array.Empty<AlertNotification>();
     private readonly List<AlertNotification> _alerts = new();
     private readonly Dictionary<string, AlertNotification> _activeAlerts = new(StringComparer.OrdinalIgnoreCase);
@@ -94,6 +95,10 @@ public sealed partial class AlertService : IDisposable
     private int _lastPipAdviceUrgency;
 
     public TacticalEncounterService? TacticalEncounters { get; set; }
+    public StreamerPrivacyService? StreamerPrivacy { get; set; }
+    public ShipIntegrityService? ShipIntegrity { get; set; }
+    private string _lastBulkTaxSignature = "";
+    private string _lastShipIntegrityAlertKey = "";
     private string _lastRouteFinalSystem = "";
     private bool _hadActiveRoute;
     private volatile bool _inCombatNow;
@@ -125,10 +130,15 @@ public sealed partial class AlertService : IDisposable
         get
         {
             string language = _configService.Current.InterfaceLanguage;
+            var privacy = StreamerPrivacy;
+            bool privacyActive = privacy?.IsActiveForSurface("alert") == true;
+            ShipState? rawState = privacyActive ? _fileWatcher.State : null;
             lock (_alertsLock)
             {
                 if (_cachedAlertsVersion == _alertsVersion &&
-                    string.Equals(_cachedAlertsLang, language, StringComparison.Ordinal))
+                    string.Equals(_cachedAlertsLang, language, StringComparison.Ordinal) &&
+                    _cachedAlertsPrivacy == privacyActive &&
+                    !privacyActive)
                 {
                     return _cachedAlertsSnapshot;
                 }
@@ -141,11 +151,23 @@ public sealed partial class AlertService : IDisposable
                 {
                     var arr = new AlertNotification[_alerts.Count];
                     for (int i = 0; i < _alerts.Count; i++)
-                        arr[i] = CoreAlertTranslations.Translate(_alerts[i], language);
+                    {
+                        var translated = CoreAlertTranslations.Translate(_alerts[i], language);
+                        if (privacyActive && privacy is not null)
+                        {
+                            translated = translated with
+                            {
+                                Title = privacy.RedactFreeText(translated.Title, rawState, "alert"),
+                                Message = privacy.RedactFreeText(translated.Message, rawState, "alert")
+                            };
+                        }
+                        arr[i] = translated;
+                    }
                     _cachedAlertsSnapshot = arr;
                 }
                 _cachedAlertsVersion = _alertsVersion;
                 _cachedAlertsLang = language;
+                _cachedAlertsPrivacy = privacyActive;
                 return _cachedAlertsSnapshot;
             }
         }
@@ -578,6 +600,8 @@ public sealed partial class AlertService : IDisposable
         _wasSupercruiseAssistActive = false;
         _wasOdysseySuitShieldsUp = false;
         _wasCargoFullActive = false;
+        _lastBulkTaxSignature = "";
+        _lastShipIntegrityAlertKey = "";
         _wasFuelScoopFullActive = false;
         _wasScoopingFuel = false;
         _lastScoopingFuelUtc = DateTimeOffset.MinValue;
@@ -594,6 +618,7 @@ public sealed partial class AlertService : IDisposable
         _lastPipAdvisorUtc = DateTimeOffset.MinValue;
         _lastPipAdviceCode = "";
         _lastPipAdviceUrgency = 0;
+        _lastBulkTaxSignature = "";
         _lastRouteFinalSystem = "";
         _hadActiveRoute = false;
         _pledgedPower = "";
@@ -980,6 +1005,15 @@ public sealed partial class AlertService : IDisposable
                 };
         }
         var translated = CoreAlertTranslations.Translate(alert, _configService.Current.InterfaceLanguage);
+        if (StreamerPrivacy is { } privacy && privacy.IsActiveForSurface("alert"))
+        {
+            var rawState = _fileWatcher.State;
+            translated = translated with
+            {
+                Title = privacy.RedactFreeText(translated.Title, rawState, "alert"),
+                Message = privacy.RedactFreeText(translated.Message, rawState, "alert")
+            };
+        }
 
         bool alertsStateChanged = forceAlertsChanged;
         if (preference.VisualEnabled)

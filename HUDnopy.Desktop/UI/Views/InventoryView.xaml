@@ -14,6 +14,27 @@
                     <TextBlock Text="Manifiesto de carga (Cargo.json)" local:UiText.Key="cargoTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="13" />
                     <TextBlock x:Name="TxtCargoTradeProfitSummary" Visibility="Collapsed" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0" />
                     <controls:SegmentedBarControl x:Name="CargoHoldBar" Margin="0,8,0,0" Visibility="Collapsed" />
+                    <Border x:Name="BulkSalesTaxCard" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudDangerBrush}" BorderThickness="1" Padding="10" Margin="0,10,0,0">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button x:Name="BtnBulkTaxFindArdent" DockPanel.Dock="Right" Content="🔍 Buscar demanda sin Bulk Tax" local:UiText.Key="bulkTaxFindArdentBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="8,0,0,0" Click="BtnBulkTaxFindArdent_Click" />
+                                <TextBlock Text="⚠ PENALIZACIÓN POR VOLUMEN (BULK SALES TAX > 25% DEMANDA)" local:UiText.Key="bulkTaxTitle" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            </DockPanel>
+                            <TextBlock x:Name="TxtBulkSalesTaxSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
+                            <DataGrid x:Name="GridBulkSalesTax" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="180"
+                                      Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                      AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                      ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="130" />
+                                    <DataGridTextColumn Header="Cantidad" local:TableHeader.Key="quantity" Binding="{Binding CargoCount}" Width="80" MinWidth="70" />
+                                    <DataGridTextColumn Header="Demanda" local:TableHeader.Key="demand" Binding="{Binding DemandDisplay}" Width="105" MinWidth="90" />
+                                    <DataGridTextColumn Header="% Demanda" local:TableHeader.Key="bulkTaxRatioCol" Binding="{Binding DemandPercentDisplay}" Width="95" MinWidth="85" />
+                                    <DataGridTextColumn Header="Demanda >=" local:TableHeader.Key="bulkTaxMinDemandCol" Binding="{Binding RecommendedMinDemandDisplay}" Width="115" MinWidth="100" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
                 <Border x:Name="RareGoodsTrackerCard" DockPanel.Dock="Bottom" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,10,0,0">
                     <StackPanel>
@@ -140,6 +161,27 @@
                         </DataGrid>
                     </StackPanel>
                 </Border>
+                <Border x:Name="SynthesisAdvisorCard" DockPanel.Dock="Bottom" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,10,0,0">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock x:Name="LblSynthesisAdvisorTitle" DockPanel.Dock="Left" Text="GESTOR DE SÍNTESIS EN TIEMPO REAL (JUMPONIUM Y REPARACIÓN)" local:UiText.Key="synthesisAdvisorTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                            <TextBlock x:Name="TxtSynthesisSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" TextWrapping="Wrap" Margin="10,0,0,0" />
+                        </DockPanel>
+                        <TextBlock x:Name="TxtSynthesisEdgeWarning" Visibility="Collapsed" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridSynthesisAdvisor" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="205"
+                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Receta" local:TableHeader.Key="synthRecipeCol" Binding="{Binding Name}" Width="190" MinWidth="150" />
+                                <DataGridTextColumn Header="Grado" local:TableHeader.Key="synthTierCol" Binding="{Binding Tier}" Width="85" MinWidth="70" />
+                                <DataGridTextColumn Header="Cargas" local:TableHeader.Key="synthChargesCol" Binding="{Binding ChargesDisplay}" Width="85" MinWidth="75" />
+                                <DataGridTextColumn Header="Limitante" local:TableHeader.Key="synthLimitingCol" Binding="{Binding LimitingMaterial}" Width="140" MinWidth="115" />
+                                <DataGridTextColumn Header="Ingredientes" local:TableHeader.Key="synthIngredientsCol" Binding="{Binding IngredientsDisplay}" Width="*" MinWidth="220" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
                 <DataGrid x:Name="GridMaterials"
                           MaxHeight="260"
                           AutoGenerateColumns="False"
@@ -226,6 +268,26 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>
+                <Border x:Name="UnlockRoadmapCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                    <StackPanel>
+                        <TextBlock x:Name="LblUnlockRoadmapTitle" Text="🔓 HOJA DE RUTA: INGENIEROS Y TECH BROKERS" local:UiText.Key="unlockRoadmapTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" />
+                        <TextBlock x:Name="TxtUnlockRoadmapSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <DataGrid x:Name="GridUnlockRoadmap" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="260"
+                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Categoría" local:TableHeader.Key="category" Binding="{Binding Category}" Width="105" MinWidth="90" />
+                                <DataGridTextColumn Header="Objetivo" local:TableHeader.Key="unlockTargetCol" Binding="{Binding TargetName}" Width="170" MinWidth="140" />
+                                <DataGridTextColumn Header="Ubicación / Broker" local:TableHeader.Key="unlockSourceCol" Binding="{Binding RegionOrBroker}" Width="145" MinWidth="120" />
+                                <DataGridTextColumn Header="Estado" local:TableHeader.Key="status" Binding="{Binding StatusBadge}" Width="125" MinWidth="105" />
+                                <DataGridTextColumn Header="Avance" local:TableHeader.Key="unlockProgressCol" Binding="{Binding CompletionDisplay}" Width="75" MinWidth="65" />
+                                <DataGridTextColumn Header="Faltante" local:TableHeader.Key="unlockMissingCol" Binding="{Binding MissingDisplay}" Width="*" MinWidth="180" />
+                                <DataGridTextColumn Header="Prerrequisito" local:TableHeader.Key="unlockPrereqCol" Binding="{Binding PrereqDisplay}" Width="165" MinWidth="140" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </Border>
         <Border x:Name="OperationsBackpackSection" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="14">
@@ -280,8 +342,30 @@
                         <CheckBox x:Name="ChkMarketColonisationOnly" Content="🏗 Solo Colonización" local:UiText.Key="marketColonisationOnly" MinHeight="38" VerticalContentAlignment="Center" Foreground="{DynamicResource HudTextBrush}" Margin="0,0,0,6" Click="TableFilter_Changed" />
                     </WrapPanel>
                     <TextBlock x:Name="TxtMarketFilterStatus" Foreground="{DynamicResource HudMutedBrush}" FontSize="11" Margin="0,0,0,4" />
+                    <TextBlock x:Name="TxtMarketBulkTaxBanner" Foreground="{DynamicResource HudDangerBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
                     <TextBlock x:Name="TxtMarketColonisationSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
                 </StackPanel>
+                <Border x:Name="StationQuickFlipCard" DockPanel.Dock="Bottom" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <Button x:Name="BtnQuickFlipFindArdent" DockPanel.Dock="Right" Content="💰 Buscar comprador (Ardent)" local:UiText.Key="quickFlipArdentBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnQuickFlipFindArdent_Click" />
+                            <TextBlock x:Name="LblQuickFlipTitle" Text="💎 DETECTOR DE GANGAS EN ESTACIÓN (QUICK-FLIP)" local:UiText.Key="quickFlipTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock x:Name="TxtQuickFlipSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridQuickFlips" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="165"
+                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Mercancía" local:TableHeader.Key="commodity" Binding="{Binding DisplayName}" Width="*" MinWidth="135" />
+                                <DataGridTextColumn Header="Compra" local:TableHeader.Key="buy" Binding="{Binding BuyPriceDisplay}" Width="105" MinWidth="95" />
+                                <DataGridTextColumn Header="Media Gal." local:TableHeader.Key="meanPrice" Binding="{Binding MeanPriceDisplay}" Width="105" MinWidth="95" />
+                                <DataGridTextColumn Header="Descuento" local:TableHeader.Key="quickFlipDiscountCol" Binding="{Binding DiscountDisplay}" Width="150" MinWidth="130" />
+                                <DataGridTextColumn Header="Beneficio Est." local:TableHeader.Key="quickFlipProfitCol" Binding="{Binding ProfitDisplay}" Width="125" MinWidth="110" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
                 <Border DockPanel.Dock="Bottom" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,0">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,6">
@@ -385,16 +469,24 @@
                 </Border>
                 <Border x:Name="StoredModulesCard" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,12,0,0">
                     <StackPanel>
-                        <TextBlock Text="MÓDULOS ALMACENADOS (Frontier cAPI)" local:UiText.Key="storedModulesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,6" />
+                        <TextBlock Text="MÓDULOS ALMACENADOS (Frontier cAPI)" local:UiText.Key="storedModulesTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12" Margin="0,0,0,4" />
+                        <TextBlock x:Name="TxtStoredModulesOptimizerSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <WrapPanel Margin="0,0,0,8">
+                            <TextBox x:Name="TxtStoredModulesSearch" Width="210" MinHeight="38" Padding="6,4" Margin="0,0,8,4" VerticalContentAlignment="Center" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" CaretBrush="{DynamicResource HudAccentBrush}" BorderBrush="{DynamicResource HudBorderBrush}" local:UiText.TooltipKey="storedModulesSearchHint" TextChanged="StoredModulesFilter_Changed" />
+                            <CheckBox x:Name="ChkStoredModulesEngineered" Content="Ingeniería" local:UiText.Key="storedModulesEngOnly" Foreground="{DynamicResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,12,4" Checked="StoredModulesFilter_Changed" Unchecked="StoredModulesFilter_Changed" />
+                            <CheckBox x:Name="ChkStoredModulesDuplicates" Content="Duplicados" local:UiText.Key="storedModulesDupOnly" Foreground="{DynamicResource HudTextBrush}" VerticalAlignment="Center" Margin="0,0,0,4" Checked="StoredModulesFilter_Changed" Unchecked="StoredModulesFilter_Changed" />
+                        </WrapPanel>
                         <DataGrid x:Name="GridStoredModules" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="220"
                                   Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
                                   AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
                                   ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="Módulo" local:TableHeader.Key="equipment" Binding="{Binding DisplayName}" Width="2*" MinWidth="160" />
-                                <DataGridTextColumn Header="Ingeniería" local:TableHeader.Key="engineering" Binding="{Binding Engineering}" Width="*" MinWidth="120" />
-                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding StarSystem}" Width="140" />
-                                <DataGridTextColumn Header="Estación" local:TableHeader.Key="station" Binding="{Binding StationName}" Width="160" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Módulo" local:TableHeader.Key="equipment" Binding="{Binding DisplayName}" Width="2*" MinWidth="150" />
+                                <DataGridTextColumn Header="Ingeniería" local:TableHeader.Key="engineering" Binding="{Binding Engineering}" Width="*" MinWidth="115" />
+                                <DataGridTextColumn Header="Sistema" local:TableHeader.Key="system" Binding="{Binding StarSystem}" Width="130" />
+                                <DataGridTextColumn Header="Estación" local:TableHeader.Key="station" Binding="{Binding StationName}" Width="145" Visibility="Collapsed" />
+                                <DataGridTextColumn Header="Traslado" local:TableHeader.Key="transferCol" Binding="{Binding TransferDisplay}" Width="140" />
+                                <DataGridTextColumn Header="Dup." local:TableHeader.Key="dupCol" Binding="{Binding DuplicateBadge}" Width="125" />
                                 <DataGridTextColumn Header="Precio" local:TableHeader.Key="price" Binding="{Binding PriceDisplay}" Width="110" Visibility="Collapsed" />
                             </DataGrid.Columns>
                         </DataGrid>

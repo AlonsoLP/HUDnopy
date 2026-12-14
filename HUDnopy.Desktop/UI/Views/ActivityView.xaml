@@ -327,6 +327,66 @@
                         </DataGrid>
                     </StackPanel>
                 </Border>
+                <Border x:Name="CommsHubCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,10,0,0">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                                <CheckBox x:Name="ChkCommsTranslator" Content="Traducir chat (IA)" local:UiText.Key="commsTranslatorEnable" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalAlignment="Center" Margin="0,0,12,0" Click="ChkCommsTranslator_Click" />
+                                <CheckBox x:Name="ChkCommsSpeakTts" Content="Leer traducción (TTS)" local:UiText.Key="commsTranslatorSpeak" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalAlignment="Center" Margin="0,0,12,0" Click="ChkCommsSpeakTts_Click" />
+                                <Button x:Name="BtnClearCommsFeed" Content="🧹 Limpiar chat" local:UiText.Key="commsClearFeedBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnClearCommsFeed_Click" />
+                            </WrapPanel>
+                            <TextBlock x:Name="LblCommsHubTitle" Text="💬 TRADUCTOR DE CHAT Y RESPUESTAS RÁPIDAS" local:UiText.Key="commsHubTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <WrapPanel x:Name="CommsQuickReplyButtonsPanel" Margin="0,0,0,8" />
+                        <WrapPanel Margin="0,0,0,8">
+                            <ComboBox x:Name="CmbCommsChannel" Width="96" MinHeight="38" SelectedValuePath="Tag" SelectedIndex="0" Margin="0,0,6,4">
+                                <ComboBoxItem Content="/l Local" Tag="/l" />
+                                <ComboBoxItem Content="/w Wing" Tag="/w" />
+                                <ComboBoxItem Content="/s Squad" Tag="/s" />
+                                <ComboBoxItem Content="/sy System" Tag="/sy" />
+                            </ComboBox>
+                            <TextBox x:Name="TxtCommsCustomMsg" Width="280" MinHeight="38" Margin="0,0,6,4" Padding="8,4" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" VerticalContentAlignment="Center" />
+                            <Button x:Name="BtnSendCommsCustom" Content="➤ Enviar" local:UiText.Key="commsSendBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,4" Click="BtnSendCommsCustom_Click" />
+                            <Button x:Name="BtnSaveCommsPreset" Content="💾 Guardar botón" local:UiText.Key="commsSavePresetBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,0,4" Click="BtnSaveCommsPreset_Click" />
+                        </WrapPanel>
+                        <DataGrid x:Name="GridCommsFeed" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" MaxHeight="200"
+                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Hora" local:TableHeader.Key="time" Binding="{Binding TimestampDisplay}" Width="80" />
+                                <DataGridTextColumn Header="Canal" local:TableHeader.Key="commsChannelCol" Binding="{Binding Channel}" Width="85" />
+                                <DataGridTextColumn Header="CMDR" local:TableHeader.Key="commsSenderCol" Binding="{Binding Sender}" Width="140" />
+                                <DataGridTextColumn Header="Original" local:TableHeader.Key="commsOriginalCol" Binding="{Binding OriginalText}" Width="*" />
+                                <DataGridTextColumn Header="Traducido" local:TableHeader.Key="commsTranslatedCol" Binding="{Binding TranslatedText}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="CadetTutorCard" Background="{DynamicResource HudPanelAltBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1" Padding="10" Margin="0,10,0,0">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                                <CheckBox x:Name="ChkCadetTutorEnable" Content="Modo Cadete (0 tokens)" local:UiText.Key="cadetTutorEnable" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalAlignment="Center" Margin="0,0,10,0" Click="ChkCadetTutorEnable_Click" />
+                                <CheckBox x:Name="ChkCadetTutorSpeakTts" Content="Narrar (TTS)" local:UiText.Key="cadetTutorSpeakTts" Foreground="{DynamicResource HudTextBrush}" MinHeight="38" VerticalAlignment="Center" Margin="0,0,10,0" Click="ChkCadetTutorSpeakTts_Click" />
+                                <Button x:Name="BtnResetCadetMilestones" Content="↺ Reiniciar hitos" local:UiText.Key="cadetResetBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnResetCadetMilestones_Click" />
+                            </WrapPanel>
+                            <TextBlock x:Name="LblCadetTutorTitle" Text="🎓 MODO CADETE / TUTOR COVAS" local:UiText.Key="cadetTutorTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock x:Name="TxtCadetSummary" Foreground="{DynamicResource HudSecondaryBrush}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4" />
+                        <TextBlock x:Name="TxtCadetLatestTip" Foreground="{DynamicResource HudTextBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <DataGrid x:Name="GridCadetTips" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" MaxHeight="145"
+                                  Background="#090C10" Foreground="{DynamicResource HudTextBrush}" RowBackground="#0E131A"
+                                  AlternatingRowBackground="#131922" BorderBrush="#22FFFFFF" HeadersVisibility="Column"
+                                  ColumnHeaderStyle="{StaticResource HudDataGridHeaderStyle}" CellStyle="{StaticResource HudDataGridCellStyle}">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Hora" local:TableHeader.Key="time" Binding="{Binding TimeDisplay}" Width="80" />
+                                <DataGridTextColumn Header="Hito" local:TableHeader.Key="milestone" Binding="{Binding Title}" Width="190" />
+                                <DataGridTextColumn Header="Explicación" local:TableHeader.Key="details" Binding="{Binding Explanation}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </Border>
         <Border x:Name="ActivityRadioSection" Visibility="Collapsed" Background="{DynamicResource HudPanelBrush}" BorderBrush="{DynamicResource HudBorderBrush}" BorderThickness="1,2,1,1" Padding="16">
@@ -452,7 +512,11 @@
                 <TextBox x:Name="TxtLogbookPreview" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="180" MaxHeight="320" VerticalScrollBarVisibility="Auto" Background="#080A0E" Foreground="{DynamicResource HudTextBrush}" BorderBrush="{DynamicResource HudBorderBrush}" FontFamily="Consolas" FontSize="12" Padding="10,8" Margin="0,0,0,14" />
 
                 <DockPanel Margin="0,0,0,6">
-                    <Button x:Name="BtnOpenScreenshotsFolder" DockPanel.Dock="Right" Content="📁 Abrir carpeta" local:UiText.Key="screenshotsOpenFolderBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="8,0,0,0" Click="BtnOpenScreenshotsFolder_Click" />
+                    <WrapPanel DockPanel.Dock="Right">
+                        <Button x:Name="BtnGenerateDiscoveryCard" Content="🃏 Tarjeta Descubrimiento PNG" local:UiText.Key="discoveryCardGenerateBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,0" Click="BtnGenerateDiscoveryCard_Click" />
+                        <Button x:Name="BtnOpenLastDiscoveryCard" Content="🖼 Ver Tarjeta" local:UiText.Key="discoveryCardOpenBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Margin="0,0,6,0" Visibility="Collapsed" Click="BtnOpenLastDiscoveryCard_Click" />
+                        <Button x:Name="BtnOpenScreenshotsFolder" Content="📁 Abrir carpeta" local:UiText.Key="screenshotsOpenFolderBtn" Style="{StaticResource HudButtonStyle}" MinHeight="38" Padding="10,4" Click="BtnOpenScreenshotsFolder_Click" />
+                    </WrapPanel>
                     <TextBlock Text="CAPTURAS CONVERTIDAS RECIENTES" local:UiText.Key="screenshotsRecentTitle" Foreground="{DynamicResource HudAccentBrush}" FontWeight="Bold" FontSize="12.5" VerticalAlignment="Center" />
                 </DockPanel>
                 <TextBlock x:Name="TxtScreenshotsStatus" Text="Aún no se ha convertido ninguna captura en esta sesión." local:UiText.Key="screenshotsEmptyStatus" Foreground="{DynamicResource HudMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />

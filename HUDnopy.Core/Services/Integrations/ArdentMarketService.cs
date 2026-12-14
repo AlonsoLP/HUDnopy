@@ -82,7 +82,8 @@ public sealed class ArdentMarketService : IDisposable
         bool includeCarriers = false,
         CancellationToken ct = default,
         bool updateShipState = true,
-        bool forceRefresh = false)
+        bool forceRefresh = false,
+        int minDemand = 0)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, new List<ArdentMarketOfferItem>(), "Service disposed");
@@ -114,10 +115,11 @@ public sealed class ArdentMarketService : IDisposable
         DateTimeOffset now = DateTimeOffset.UtcNow;
         if (!forceRefresh && _offerCache.TryGetValue(cacheKey, out var cached) && now - cached.CachedAtUtc < OfferCacheTtl)
         {
+            var filteredCached = FilterOffersByMinDemand(cached.Offers, isSellMode, minDemand);
             long cachedSeq = updateShipState ? Interlocked.Increment(ref _shipStateUpdateSeq) : 0;
             if (updateShipState && cachedSeq > 0)
             {
-                var copyForState = new List<ArdentMarketOfferItem>(cached.Offers);
+                var copyForState = new List<ArdentMarketOfferItem>(filteredCached);
                 _fileWatcher.ApplyCapiEnrichment(s =>
                 {
                     if (Volatile.Read(ref _disposed) == 0 &&
@@ -128,8 +130,8 @@ public sealed class ArdentMarketService : IDisposable
                     }
                 });
             }
-            LastStatus = $"Ardent: {cached.Offers.Count} offers ({cleanCommodity})";
-            return (true, new List<ArdentMarketOfferItem>(cached.Offers), LastStatus);
+            LastStatus = $"Ardent: {filteredCached.Count} offers ({cleanCommodity})";
+            return (true, filteredCached, LastStatus);
         }
 
         if (Interlocked.Read(ref _cooldownUntilTicks) > now.UtcTicks)
@@ -178,7 +180,7 @@ public sealed class ArdentMarketService : IDisposable
                     return (false, new List<ArdentMarketOfferItem>(), LastStatus);
                 }
                 using var retryDoc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(retryResp.Content, 2 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
-                return FinalizeOffers(cacheKey, cleanCommodity, modeNorm, retryDoc.RootElement, updateShipState, requestSeq);
+                return FinalizeOffers(cacheKey, cleanCommodity, modeNorm, retryDoc.RootElement, updateShipState, requestSeq, minDemand);
             }
 
             if (!resp.IsSuccessStatusCode)
@@ -188,7 +190,7 @@ public sealed class ArdentMarketService : IDisposable
             }
 
             using var doc = await HttpClientHeaderDefaults.ReadBoundedJsonAsync(resp.Content, 2 * 1024 * 1024, effectiveCt).ConfigureAwait(false);
-            return FinalizeOffers(cacheKey, cleanCommodity, modeNorm, doc.RootElement, updateShipState, requestSeq);
+            return FinalizeOffers(cacheKey, cleanCommodity, modeNorm, doc.RootElement, updateShipState, requestSeq, minDemand);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -222,7 +224,8 @@ public sealed class ArdentMarketService : IDisposable
         string mode,
         JsonElement root,
         bool updateShipState,
-        long requestSeq)
+        long requestSeq,
+        int minDemand)
     {
         if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableArdentMarketApi)
         {
@@ -241,9 +244,12 @@ public sealed class ArdentMarketService : IDisposable
             _offerCache.Clear();
         _offerCache[cacheKey] = new CachedArdentOffers(new List<ArdentMarketOfferItem>(offers), DateTimeOffset.UtcNow);
 
+        bool isSellMode = !string.Equals(mode, "buy", StringComparison.OrdinalIgnoreCase);
+        var filteredOffers = FilterOffersByMinDemand(offers, isSellMode, minDemand);
+
         if (updateShipState && requestSeq > 0)
         {
-            var copyForState = new List<ArdentMarketOfferItem>(offers);
+            var copyForState = new List<ArdentMarketOfferItem>(filteredOffers);
             _fileWatcher.ApplyCapiEnrichment(state =>
             {
                 if (Volatile.Read(ref _disposed) == 0 &&
@@ -254,8 +260,18 @@ public sealed class ArdentMarketService : IDisposable
                 }
             });
         }
-        LastStatus = $"Ardent: {offers.Count} offers ({commodity})";
-        return (true, offers, LastStatus);
+        LastStatus = $"Ardent: {filteredOffers.Count} offers ({commodity})";
+        return (true, filteredOffers, LastStatus);
+    }
+
+    private static List<ArdentMarketOfferItem> FilterOffersByMinDemand(
+        List<ArdentMarketOfferItem> offers,
+        bool isSellMode,
+        int minDemand)
+    {
+        if (!isSellMode || minDemand <= 0 || offers.Count == 0)
+            return new List<ArdentMarketOfferItem>(offers);
+        return offers.Where(o => o.Quantity >= minDemand).ToList();
     }
 
     internal static List<ArdentMarketOfferItem> ParseOffers(string commodity, string mode, string json) =>
