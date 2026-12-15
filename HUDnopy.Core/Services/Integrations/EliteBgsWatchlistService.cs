@@ -259,9 +259,6 @@ public sealed class EliteBgsWatchlistService : IDisposable
             do
             {
                 Volatile.Write(ref _pendingTickRefresh, 0);
-                notifyWatchlist = null;
-                pendingConflicts = null;
-                pendingChanges = null;
 
                 if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableEliteBgsWatchlist)
                     return (false, new List<EliteBgsFactionWatchItem>(), "EliteBGS Watchlist is disabled.");
@@ -382,7 +379,12 @@ public sealed class EliteBgsWatchlistService : IDisposable
                     results.AddRange(TryGetSpanshFallbackItems(missingFactions));
 
                 var ordered = OrderWatchItems(results, latestWatchlist);
-                pendingChanges = ProcessBaselinesAndDeltas(ordered, succeededFactions, latestWatchlist, _configService.Current.EliteBgsInfluenceAlertThreshold);
+                var roundChanges = ProcessBaselinesAndDeltas(ordered, succeededFactions, latestWatchlist, _configService.Current.EliteBgsInfluenceAlertThreshold);
+                if (roundChanges.Count > 0)
+                {
+                    pendingChanges ??= new List<BgsWatchChangeEvent>(roundChanges.Count);
+                    pendingChanges.AddRange(roundChanges);
+                }
 
                 if (Volatile.Read(ref _disposed) != 0 || !_configService.Current.EnableEliteBgsWatchlist)
                     return (false, new List<EliteBgsFactionWatchItem>(), "EliteBGS Watchlist is disabled.");
@@ -390,7 +392,7 @@ public sealed class EliteBgsWatchlistService : IDisposable
                 _fileWatcher.ApplyCapiEnrichment(state => state.WatchedBgsFactions = ordered);
 
                 var activeConflictKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                pendingConflicts = new List<EliteBgsFactionWatchItem>();
+                pendingConflicts ??= new List<EliteBgsFactionWatchItem>();
                 lock (_historyLock)
                 {
                     foreach (var item in ordered.Where(static i => i.HasConflict))
@@ -491,7 +493,9 @@ public sealed class EliteBgsWatchlistService : IDisposable
     internal static List<EliteBgsFactionWatchItem> ParseFactionResponse(JsonElement root)
     {
         var list = new List<EliteBgsFactionWatchItem>();
-        if (!root.TryGetProperty("docs", out var docs) || docs.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("docs", out var docs) ||
+            docs.ValueKind != JsonValueKind.Array)
             return list;
 
         foreach (var factionDoc in docs.EnumerateArray())
@@ -731,6 +735,8 @@ public sealed class EliteBgsWatchlistService : IDisposable
         return emitted;
     }
 
+    private static readonly char[] StateSeparators = [',', ';'];
+
     internal static bool HasNewNotableState(
         string prevActive,
         string prevPending,
@@ -740,14 +746,17 @@ public sealed class EliteBgsWatchlistService : IDisposable
         static HashSet<string> ParseStateTokens(string a, string b)
         {
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string raw in new[] { a, b })
-            {
-                if (string.IsNullOrWhiteSpace(raw))
-                    continue;
-                foreach (string tok in raw.Split(new[] { ',', ';' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    set.Add(tok);
-            }
+            AddTokens(set, a);
+            AddTokens(set, b);
             return set;
+        }
+
+        static void AddTokens(HashSet<string> set, string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+            foreach (string tok in raw.Split(StateSeparators, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                set.Add(tok);
         }
 
         var prevTokens = ParseStateTokens(prevActive, prevPending);
@@ -776,8 +785,12 @@ public sealed class EliteBgsWatchlistService : IDisposable
             {
                 foreach (var b in list.Take(2000))
                 {
-                    if (!string.IsNullOrWhiteSpace(b.FactionName) && !string.IsNullOrWhiteSpace(b.SystemName))
+                    if (b is not null &&
+                        !string.IsNullOrWhiteSpace(b.FactionName) &&
+                        !string.IsNullOrWhiteSpace(b.SystemName))
+                    {
                         _baselines[$"{b.FactionName}|{b.SystemName}"] = b;
+                    }
                 }
             }
         }

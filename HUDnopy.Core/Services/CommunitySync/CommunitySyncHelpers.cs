@@ -92,7 +92,7 @@ internal static class CommunitySyncHelpers
         return dict;
     }
 
-    private static object? SanitizeJsonValue(JsonElement el, bool preserveLatLon = false, bool stripEddnForbidden = true) => el.ValueKind switch
+    private static object? SanitizeJsonValue(JsonElement el, bool preserveLatLon, bool stripEddnForbidden) => el.ValueKind switch
     {
         JsonValueKind.Object => SanitizeElementToDictionary(el, preserveLatLon, stripEddnForbidden),
         JsonValueKind.Array => SanitizeArray(el, preserveLatLon, stripEddnForbidden),

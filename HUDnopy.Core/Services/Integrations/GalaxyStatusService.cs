@@ -41,7 +41,7 @@ public sealed class GalaxyStatusService : IDisposable
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(10);
 
     private readonly HttpClient _httpClient;
-    private readonly PeriodicTimer _timer;
+    private readonly PeriodicTimer? _timer;
     private readonly CancellationTokenSource _loopCts = new();
     private readonly CancellationToken _lifetimeToken;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -60,7 +60,7 @@ public sealed class GalaxyStatusService : IDisposable
     {
         _lifetimeToken = _loopCts.Token;
         _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(12), allowAutoRedirect: false);
-        _timer = new PeriodicTimer(RefreshInterval);
+        _timer = autoStart ? new PeriodicTimer(RefreshInterval) : null;
         if (autoStart)
             _ = Task.Run(RunRefreshLoopAsync);
     }
@@ -82,7 +82,7 @@ public sealed class GalaxyStatusService : IDisposable
                 }
             }
 
-            while (await _timer.WaitForNextTickAsync(_lifetimeToken).ConfigureAwait(false))
+            while (_timer is not null && await _timer.WaitForNextTickAsync(_lifetimeToken).ConfigureAwait(false))
             {
                 try
                 {
@@ -174,14 +174,10 @@ public sealed class GalaxyStatusService : IDisposable
 
         if (publishedNext is not null && Volatile.Read(ref _disposed) == 0)
         {
-            var handlers = StatusUpdated;
-            if (handlers is not null)
+            foreach (var handler in Delegate.EnumerateInvocationList(StatusUpdated))
             {
-                foreach (Action<GalaxyStatusSnapshot> handler in handlers.GetInvocationList())
-                {
-                    try { handler(publishedNext); }
-                    catch (Exception ex) { AppDiagnosticsLogger.ExternalFailure("GalaxyStatus", "StatusUpdated subscriber failed", ex); }
-                }
+                try { handler(publishedNext); }
+                catch (Exception ex) { AppDiagnosticsLogger.ExternalFailure("GalaxyStatus", "StatusUpdated subscriber failed", ex); }
             }
             return publishedNext;
         }
@@ -323,7 +319,7 @@ public sealed class GalaxyStatusService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         try { _loopCts.Cancel(); } catch (ObjectDisposedException) { }
-        try { _timer.Dispose(); } catch { }
+        try { _timer?.Dispose(); } catch { }
         try { _loopCts.Dispose(); } catch { }
         _httpClient.Dispose();
     }

@@ -206,36 +206,58 @@ public partial class InputSimulatorService : IDisposable
             if (!focused)
                 return (false, focusMsg);
 
-            // Focus quick comms box (prefer bound QuickCommsPanel, fallback Enter)
+            // Focus quick comms box (prefer bound QuickCommsPanel with modifiers/secondary fallback, else Enter)
+            KeySpec openKey = new(0x0D, 0x1C, false);
+            List<KeySpec> openMods = new();
             var commsBinding = _bindingsService.Bindings.FirstOrDefault(b =>
                 string.Equals(b.ActionId, "QuickCommsPanel", StringComparison.OrdinalIgnoreCase));
-            if (commsBinding is not null && TryGetKeySpec(commsBinding.PrimaryKey, out var openKey))
+            if (commsBinding is not null)
             {
-                SendKey(openKey, keyUp: false, out _);
-                await Task.Delay(35, effectiveCt).ConfigureAwait(false);
-                SendKey(openKey, keyUp: true, out _);
+                bool resolvedComms = TryResolveKeyboardCombo(
+                    commsBinding.PrimaryDevice,
+                    commsBinding.PrimaryKey,
+                    commsBinding.PrimaryModifiers,
+                    out var pKey,
+                    out var pMods,
+                    out _);
+                if (!resolvedComms)
+                {
+                    resolvedComms = TryResolveKeyboardCombo(
+                        commsBinding.SecondaryDevice,
+                        commsBinding.SecondaryKey,
+                        commsBinding.SecondaryModifiers,
+                        out pKey,
+                        out pMods,
+                        out _);
+                }
+
+                if (resolvedComms)
+                {
+                    openKey = pKey;
+                    openMods = pMods;
+                }
             }
-            else
-            {
-                var enterKey = new KeySpec(0x0D, 0x1C, false);
-                SendKey(enterKey, keyUp: false, out _);
-                await Task.Delay(35, effectiveCt).ConfigureAwait(false);
-                SendKey(enterKey, keyUp: true, out _);
-            }
+
+            var (openedOk, openError) = await SendKeyComboHeldAsync(openKey, openMods, 35, effectiveCt).ConfigureAwait(false);
+            if (!openedOk)
+                return (false, string.Format(text["inputRejected"], openError));
 
             await Task.Delay(90, effectiveCt).ConfigureAwait(false);
 
             foreach (char ch in payload)
             {
-                SendUnicodeChar(ch, keyUp: false);
-                SendUnicodeChar(ch, keyUp: true);
+                effectiveCt.ThrowIfCancellationRequested();
+                if (!SendUnicodeChar(ch, keyUp: false))
+                    return (false, string.Format(text["inputRejected"], Marshal.GetLastWin32Error()));
+                if (!SendUnicodeChar(ch, keyUp: true))
+                    return (false, string.Format(text["releaseKey"], Marshal.GetLastWin32Error()));
             }
 
             await Task.Delay(60, effectiveCt).ConfigureAwait(false);
             var submitKey = new KeySpec(0x0D, 0x1C, false);
-            SendKey(submitKey, keyUp: false, out _);
-            await Task.Delay(35, effectiveCt).ConfigureAwait(false);
-            SendKey(submitKey, keyUp: true, out _);
+            var (submitOk, submitError) = await SendKeyComboHeldAsync(submitKey, Array.Empty<KeySpec>(), 35, effectiveCt).ConfigureAwait(false);
+            if (!submitOk)
+                return (false, string.Format(text["inputRejected"], submitError));
 
             CommandExecuted?.Invoke("CommsQuickReply", payload);
             return (true, payload);
@@ -255,6 +277,43 @@ public partial class InputSimulatorService : IDisposable
                 try { _executionLock.Release(); } catch (ObjectDisposedException) { }
             }
             linkedCts?.Dispose();
+        }
+    }
+
+    private static async Task<(bool Ok, int Error)> SendKeyComboHeldAsync(
+        KeySpec mainKey,
+        IReadOnlyList<KeySpec> modKeys,
+        int holdMs,
+        CancellationToken ct)
+    {
+        var pressedModifiers = new List<KeySpec>(modKeys.Count);
+        bool mainKeyPressed = false;
+        try
+        {
+            foreach (var mod in modKeys)
+            {
+                if (!SendKey(mod, keyUp: false, out int err))
+                    return (false, err);
+                pressedModifiers.Add(mod);
+            }
+
+            if (pressedModifiers.Count > 0)
+                await Task.Delay(20, ct).ConfigureAwait(false);
+
+            if (!SendKey(mainKey, keyUp: false, out int mainErr))
+                return (false, mainErr);
+
+            mainKeyPressed = true;
+            await Task.Delay(holdMs, ct).ConfigureAwait(false);
+            return (true, 0);
+        }
+        finally
+        {
+            if (mainKeyPressed)
+                SendKey(mainKey, keyUp: true, out _);
+
+            for (int i = pressedModifiers.Count - 1; i >= 0; i--)
+                SendKey(pressedModifiers[i], keyUp: true, out _);
         }
     }
 

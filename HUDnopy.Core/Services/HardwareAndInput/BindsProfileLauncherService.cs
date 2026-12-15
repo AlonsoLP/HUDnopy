@@ -124,7 +124,7 @@ public sealed class BindsProfileLauncherService : IDisposable
             _current = snapshot;
         }
 
-        SnapshotUpdated?.Invoke(snapshot);
+        RaiseSnapshotUpdated(snapshot);
     }
 
     /// <summary>
@@ -144,7 +144,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         {
             var emptySnap = RefreshSnapshotLockedWithStatus("No .binds files found to back up.");
             if (emptySnap is not null)
-                SnapshotUpdated?.Invoke(emptySnap);
+                RaiseSnapshotUpdated(emptySnap);
             return (false, "No .binds files found to back up.", null);
         }
 
@@ -205,7 +205,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
 
         if (published is not null)
-            SnapshotUpdated?.Invoke(published);
+            RaiseSnapshotUpdated(published);
 
         return (created, msg, createdEntry);
     }
@@ -243,19 +243,6 @@ public sealed class BindsProfileLauncherService : IDisposable
 
             string dir = ResolveSafeSubdirectory(_profilesRoot, slug);
             var existingManifest = TryReadManifest(Path.Combine(dir, "profile.json"));
-            if (Directory.Exists(dir))
-            {
-                foreach (var oldFile in Directory.GetFiles(dir))
-                    File.Delete(oldFile);
-            }
-            else
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            foreach (var (fileName, bytes) in fileContents)
-                File.WriteAllBytes(Path.Combine(dir, fileName), bytes);
-
             string nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
             var manifest = new VaultManifestDto
             {
@@ -269,9 +256,45 @@ public sealed class BindsProfileLauncherService : IDisposable
                 TotalBytes = totalBytes,
                 PrimaryPresetName = activePreset
             };
-            JournalEventHelpers.AtomicWriteUtf8File(
-                Path.Combine(dir, "profile.json"),
-                JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto));
+
+            string stageDir = $"{dir}.{Guid.NewGuid():N}.tmp";
+            string backupOldDir = $"{dir}.{Guid.NewGuid():N}.old";
+            bool movedOld = false;
+            try
+            {
+                Directory.CreateDirectory(stageDir);
+                foreach (var (fileName, bytes) in fileContents)
+                    File.WriteAllBytes(Path.Combine(stageDir, fileName), bytes);
+
+                JournalEventHelpers.AtomicWriteUtf8File(
+                    Path.Combine(stageDir, "profile.json"),
+                    JsonSerializer.Serialize(manifest, CoreJsonContext.Default.VaultManifestDto));
+
+                if (Directory.Exists(dir))
+                {
+                    Directory.Move(dir, backupOldDir);
+                    movedOld = true;
+                }
+
+                Directory.Move(stageDir, dir);
+
+                if (movedOld && Directory.Exists(backupOldDir))
+                {
+                    try { Directory.Delete(backupOldDir, recursive: true); } catch { }
+                }
+            }
+            catch
+            {
+                if (movedOld && !Directory.Exists(dir) && Directory.Exists(backupOldDir))
+                {
+                    try { Directory.Move(backupOldDir, dir); } catch { }
+                }
+                throw;
+            }
+            finally
+            {
+                try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true); } catch { }
+            }
 
             profileEntry = new BindsNamedProfileEntry(
                 slug, cleanName, manifest.Description, manifest.CreatedUtc, nowUtc,
@@ -287,7 +310,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
         _configService.Save();
 
-        SnapshotUpdated?.Invoke(published);
+        RaiseSnapshotUpdated(published);
         return (true, $"Profile '{cleanName}' saved.", profileEntry);
     }
 
@@ -377,7 +400,7 @@ public sealed class BindsProfileLauncherService : IDisposable
             published = BuildSnapshotLocked($"Applied profile '{displayName}'.");
             _current = published;
         }
-        SnapshotUpdated?.Invoke(published);
+        RaiseSnapshotUpdated(published);
         return (true, $"Applied profile '{displayName}'.");
     }
 
@@ -421,7 +444,7 @@ public sealed class BindsProfileLauncherService : IDisposable
         }
         _configService.Save();
 
-        SnapshotUpdated?.Invoke(published);
+        RaiseSnapshotUpdated(published);
         return (true, $"Deleted profile '{cleanId}'.");
     }
 
@@ -500,7 +523,7 @@ public sealed class BindsProfileLauncherService : IDisposable
             published = BuildSnapshotLocked($"Restored backup '{cleanId}'.");
             _current = published;
         }
-        SnapshotUpdated?.Invoke(published);
+        RaiseSnapshotUpdated(published);
         return (true, $"Restored backup '{cleanId}'.");
     }
 
@@ -563,7 +586,7 @@ public sealed class BindsProfileLauncherService : IDisposable
             string msg = $"Launched Elite Dangerous ({target.Mode}).";
             var snap = RefreshSnapshotLockedWithStatus(msg);
             if (snap is not null)
-                SnapshotUpdated?.Invoke(snap);
+                RaiseSnapshotUpdated(snap);
             return new GameLaunchResult(true, msg, target.Target);
         }
         catch (Exception ex)
@@ -794,20 +817,27 @@ public sealed class BindsProfileLauncherService : IDisposable
         if (!Directory.Exists(_profilesRoot))
             return list;
 
-        foreach (string dir in Directory.GetDirectories(_profilesRoot))
+        try
         {
-            string id = Path.GetFileName(dir);
-            var meta = TryReadManifest(Path.Combine(dir, "profile.json"));
-            int files = CollectBindsSourceFiles(dir).Count;
-            list.Add(new BindsNamedProfileEntry(
-                id,
-                string.IsNullOrWhiteSpace(meta?.Name) ? id : meta!.Name,
-                meta?.Description ?? "",
-                meta?.CreatedUtc ?? "",
-                meta?.UpdatedUtc ?? "",
-                meta?.PrimaryPresetName ?? "",
-                files,
-                dir));
+            foreach (string dir in Directory.GetDirectories(_profilesRoot))
+            {
+                string id = Path.GetFileName(dir);
+                var meta = TryReadManifest(Path.Combine(dir, "profile.json"));
+                int files = CollectBindsSourceFiles(dir).Count;
+                list.Add(new BindsNamedProfileEntry(
+                    id,
+                    string.IsNullOrWhiteSpace(meta?.Name) ? id : meta!.Name,
+                    meta?.Description ?? "",
+                    meta?.CreatedUtc ?? "",
+                    meta?.UpdatedUtc ?? "",
+                    meta?.PrimaryPresetName ?? "",
+                    files,
+                    dir));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnosticsLogger.Warn("BindsVault", $"Failed listing profiles under '{_profilesRoot}': {ex.Message}");
         }
 
         list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
@@ -820,20 +850,27 @@ public sealed class BindsProfileLauncherService : IDisposable
         if (!Directory.Exists(_backupsRoot))
             return list;
 
-        foreach (string dir in Directory.GetDirectories(_backupsRoot))
+        try
         {
-            string id = Path.GetFileName(dir);
-            var meta = TryReadManifest(Path.Combine(dir, "manifest.json"));
-            int fileCount = meta?.FileCount > 0 ? meta.FileCount : CollectBindsSourceFiles(dir).Count;
-            list.Add(new BindsBackupEntry(
-                id,
-                string.IsNullOrWhiteSpace(meta?.Reason) ? "snapshot" : meta!.Reason,
-                meta?.CreatedUtc ?? id,
-                meta?.ContentHash ?? "",
-                fileCount,
-                meta?.TotalBytes ?? 0,
-                dir,
-                meta?.PrimaryPresetName ?? ""));
+            foreach (string dir in Directory.GetDirectories(_backupsRoot))
+            {
+                string id = Path.GetFileName(dir);
+                var meta = TryReadManifest(Path.Combine(dir, "manifest.json"));
+                int fileCount = meta?.FileCount > 0 ? meta.FileCount : CollectBindsSourceFiles(dir).Count;
+                list.Add(new BindsBackupEntry(
+                    id,
+                    string.IsNullOrWhiteSpace(meta?.Reason) ? "snapshot" : meta!.Reason,
+                    meta?.CreatedUtc ?? id,
+                    meta?.ContentHash ?? "",
+                    fileCount,
+                    meta?.TotalBytes ?? 0,
+                    dir,
+                    meta?.PrimaryPresetName ?? ""));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnosticsLogger.Warn("BindsVault", $"Failed listing backups under '{_backupsRoot}': {ex.Message}");
         }
 
         list.Sort((a, b) => string.CompareOrdinal(b.Id, a.Id));
@@ -1004,7 +1041,26 @@ public sealed class BindsProfileLauncherService : IDisposable
         string cleaned = sb.ToString().Trim('-');
         if (string.IsNullOrEmpty(cleaned))
             cleaned = "profile";
+        if (IsReservedWindowsDeviceName(cleaned))
+            cleaned = "profile-" + cleaned;
         return cleaned.Length > 48 ? cleaned[..48].TrimEnd('-') : cleaned;
+    }
+
+    private static bool IsReservedWindowsDeviceName(string name)
+    {
+        string upper = name.ToUpperInvariant();
+        return upper is "CON" or "PRN" or "AUX" or "NUL"
+            or "COM1" or "COM2" or "COM3" or "COM4" or "COM5" or "COM6" or "COM7" or "COM8" or "COM9"
+            or "LPT1" or "LPT2" or "LPT3" or "LPT4" or "LPT5" or "LPT6" or "LPT7" or "LPT8" or "LPT9";
+    }
+
+    private void RaiseSnapshotUpdated(BindsLauncherSnapshot snapshot)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { h(snapshot); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("BindsVault", "SnapshotUpdated subscriber failed.", ex); }
+        }
     }
 
     private static string GenerateUniqueTimestampId(string parentDir, string prefix)

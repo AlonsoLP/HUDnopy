@@ -195,7 +195,7 @@ public sealed record MissionBoardEntry(
     public string CreditsDisplay => RewardCredits > 0 ? $"{RewardCredits:N0} CR" : "—";
 
     [JsonIgnore]
-    public string DistanceDisplay => DistanceLy > 0 ? $"{DistanceLy:0.1} Ly" : "—";
+    public string DistanceDisplay => DistanceLy > 0 ? $"{DistanceLy:0.0} Ly" : "—";
 
     [JsonIgnore]
     public string MatchBadges

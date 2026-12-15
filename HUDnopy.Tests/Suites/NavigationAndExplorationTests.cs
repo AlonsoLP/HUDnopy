@@ -15,10 +15,12 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using HUDnopy.Localization;
 using HUDnopy.Models;
 using HUDnopy.Services;
+using HUDnopy.Services.Integrations;
 
 namespace HUDnopy.Tests;
 
@@ -348,10 +350,10 @@ internal static partial class Program
             "Sub-moon ABC 5 i a must branch horizontally to the right of water-world moon ABC 5 i at the same Y (IndentLevel 2).");
         Assert(uStarA.StationCount == 1 && uStarC.StationCount == 1,
             "Expected station counts on root stars A and C in 69 Upsilon Tauri.");
-        Assert(!SpanshSystemDataService.IsSystemMapDisplayableStationType("Settlement", "Badeaux Cultivations") &&
-               !SpanshSystemDataService.IsSystemMapDisplayableStationType("Planetary Outpost", "Kozlov Survey") &&
-               !SpanshSystemDataService.IsSystemMapDisplayableStationType("", "Henslow Depot") &&
-               SpanshSystemDataService.IsSystemMapDisplayableStationType("Orbis Starport", "Galileo"),
+        Assert(!SpanshSystemDataService.IsSystemMapDisplayableStationType("Settlement") &&
+               !SpanshSystemDataService.IsSystemMapDisplayableStationType("Planetary Outpost") &&
+               !SpanshSystemDataService.IsSystemMapDisplayableStationType("") &&
+               SpanshSystemDataService.IsSystemMapDisplayableStationType("Orbis Starport"),
             "Minor Odyssey surface settlements and surface planetary outposts/depots must be filtered out from 2D System Map orbital station icons.");
 
         // 4. Block D (#6): Update semver comparison & opt-in default
@@ -780,5 +782,263 @@ internal static partial class Program
                jumpTrophy is not null && jumpTrophy.ValueDisplay.Contains("42.50", StringComparison.Ordinal) &&
                tdTrophy is not null && tdTrophy.LocationDisplay == "FidAlpha 2",
             $"ExpeditionAnalyticsService must filter FID before maxFiles cap, ignore PlayerControlled=false Touchdown, and format longestJump :0.00 (got files={fidStats.JournalsScanned}, jumps={fidStats.TotalJumps}, jump='{jumpTrophy?.ValueDisplay}', td='{tdTrophy?.LocationDisplay}').");
+
+        // 8. Block 5 deep audit regressions: corrupt JSON resilience, subscriber isolation, split journals, privacy & finite guards
+        using var b5RegScope = new TempTestDir("b5_reg");
+        var regCfg = CreateIsolatedConfig(b5RegScope.Path);
+        regCfg.Current.EnableAiCopilot = true;
+        regCfg.Current.AiActiveProvider = "gemini";
+        regCfg.Current.AiGeminiApiKey = "stub-key";
+        regCfg.Current.AiSpeakReplies = false;
+
+        var regStubAi = new StubAiProviderClient();
+        using var regStack = new TestCoreStack(regCfg, autoStartWatcher: false, providerClient: regStubAi);
+
+        // 8a. LoreRadarService: [null], unknown IDs, non-finite StarPos, and subscriber exception isolation
+        string loreDir = Path.Combine(b5RegScope.Path, "lore");
+        Directory.CreateDirectory(loreDir);
+        await File.WriteAllTextAsync(Path.Combine(loreDir, LoreRadarService.FileName), """[null, "gen-lycaon", "invalid-id", "  "]""");
+        using var regLore = new LoreRadarService(loreDir, regStack.Watcher, regStack.Hub, () => "en-GB");
+        Assert(regLore.GetSnapshot().TotalVisitedCount == 1, "LoreRadar must ignore null/invalid catalog IDs on load.");
+        regLore.MarkVisited("nonexistent-id", true);
+        Assert(regLore.GetSnapshot().TotalVisitedCount == 1, "LoreRadar.MarkVisited must reject non-catalog IDs.");
+        regStack.Watcher.ApplyCapiEnrichment(s => { s.StarPos = [double.NaN, 0.0, 0.0]; });
+        var nonFiniteLore = regLore.GetSnapshot();
+        Assert(nonFiniteLore.NearbyUnvisitedCount == 0, "LoreRadar must treat non-finite StarPos safely.");
+        regStack.Watcher.ApplyCapiEnrichment(s => { s.StarPos = [0.0, 0.0, 0.0]; });
+        int loreChangedCount = 0;
+        regLore.Changed += () => throw new InvalidOperationException("BoomLore");
+        regLore.Changed += () => loreChangedCount++;
+        regLore.MarkVisited("gen-thetis", true);
+        Assert(loreChangedCount == 1 && regLore.GetSnapshot().TotalVisitedCount == 2,
+            "LoreRadar.Changed must isolate failing subscribers.");
+
+        // 8b. CodexTrackerService: [null]/null fields, split journal *.02.log FID matching, and subscriber isolation
+        string codexDir = Path.Combine(b5RegScope.Path, "codex");
+        string codexSwitchDir = Path.Combine(b5RegScope.Path, "codex-b");
+        string splitJournalDir = Path.Combine(b5RegScope.Path, "split-journals");
+        Directory.CreateDirectory(codexDir);
+        Directory.CreateDirectory(codexSwitchDir);
+        Directory.CreateDirectory(splitJournalDir);
+        await File.WriteAllTextAsync(Path.Combine(codexDir, CodexTrackerService.FileName),
+            """{"LastRegion":"","HistoricalFilesScanned":-2,"Entries":[null,{"Region":null,"Category":null,"Name":"Lagrange Cloud","SystemName":null}]}""");
+        await File.WriteAllTextAsync(Path.Combine(splitJournalDir, "Journal.2026-12-02T100000.01.log"),
+            """{"timestamp":"2026-12-02T10:00:00Z","event":"Fileheader","part":1,"language":"English/UK"}""" + "\n" +
+            """{"timestamp":"2026-12-02T10:00:01Z","event":"LoadGame","Commander":"SplitCmdr","FID":"F5555555"}""" + "\n");
+        await File.WriteAllTextAsync(Path.Combine(splitJournalDir, "Journal.2026-12-02T100000.02.log"),
+            """{"timestamp":"2026-12-02T10:30:00Z","event":"CodexEntry","Region":"Odin's Hold","Category":"Cloud","Name":"SplitCloud","System":"Odin Split"}""" + "\n");
+        using var regCodex = new CodexTrackerService(codexDir, regStack.Watcher, regStack.Hub, () => "en-GB");
+        int codexChangedCount = 0;
+        regCodex.Changed += () => throw new InvalidOperationException("BoomCodex");
+        regCodex.Changed += () => codexChangedCount++;
+        var codexSnap = await regCodex.ScanHistoricalCodexAsync(splitJournalDir, "F5555555");
+        Assert(codexSnap.TotalDiscoveredEntries == 2 && codexChangedCount == 1,
+            $"CodexTracker must sanitize corrupt entries, include split .02.log journals, and isolate Changed (count={codexSnap.TotalDiscoveredEntries}).");
+
+        // 8c. BuckyballTimerService: corrupt PB filtering, >24h run display, CWE-1236 whitespace+formula CSV, subscriber isolation
+        string buckyDir = Path.Combine(b5RegScope.Path, "bucky");
+        Directory.CreateDirectory(buckyDir);
+        await File.WriteAllTextAsync(Path.Combine(buckyDir, BuckyballTimerService.FileName),
+            """[null,{"ShipType":"","StationType":"Coriolis","BestDockingSeconds":10},{"ShipType":"Asp","StationType":"Coriolis","BestDockingSeconds":-1},{"ShipType":"CobraMkIII","StationType":"Outpost","BestDockingSeconds":12.5,"BestStationName":null,"BestSystemName":null}]""");
+        using var regBucky = new BuckyballTimerService(buckyDir, regStack.Watcher, regStack.Hub, () => "en-GB");
+        int buckyChangedCount = 0;
+        regBucky.Changed += () => throw new InvalidOperationException("BoomBucky");
+        regBucky.Changed += () => buckyChangedCount++;
+        DateTimeOffset runStart = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);
+        regBucky.StartManualRun(runStart);
+        using (var formulaJumpDoc = JsonDocument.Parse("""{"StarSystem":" =CMD('x')","StarClass":"G"}"""))
+        {
+            regStack.Hub.Publish(new GameJournalEvent("FSDJump", runStart.AddHours(25).AddMinutes(1),
+                formulaJumpDoc.RootElement.Clone(), IsHistorical: false));
+        }
+        var longSnap = regBucky.GetSnapshot(nowOverride: runStart.AddHours(25).AddMinutes(1));
+        Assert(longSnap.PersonalBests.Count == 1 &&
+               longSnap.ElapsedRunDisplay == "25:01:00.0" &&
+               buckyChangedCount == 2,
+            $"Buckyball must filter invalid PBs, format >24h runs without truncation ('{longSnap.ElapsedRunDisplay}'), and isolate Changed.");
+        string formulaCsv = regBucky.ExportSplitsCsv();
+        Assert(formulaCsv.Contains("CobraMkIII", StringComparison.Ordinal) &&
+               formulaCsv.Contains("' =CMD('x')", StringComparison.Ordinal) &&
+               !formulaCsv.Contains(", =CMD", StringComparison.Ordinal),
+            $"Buckyball CSV must neutralize leading-whitespace formulas (CWE-1236): {formulaCsv}");
+
+        // 8d. FieldNotesService: corrupt JSON resilience & subscriber isolation
+        string notesDir = Path.Combine(b5RegScope.Path, "notes");
+        Directory.CreateDirectory(notesDir);
+        await File.WriteAllTextAsync(Path.Combine(notesDir, "field-notes.json"),
+            """{"Notes":[null,{"Id":null,"StarSystem":null,"BodyName":null,"Latitude":null,"Longitude":null,"NoteText":"  Crater Ridge  "}]}""");
+        var regNotes = new FieldNotesService(regCfg, regStack.Watcher, notesDir);
+        int notesSubCount = 0;
+        regNotes.SnapshotUpdated += _ => throw new InvalidOperationException("BoomNotes");
+        regNotes.SnapshotUpdated += _ => notesSubCount++;
+        var (noteAdded, _, _) = regNotes.AddNote("Bio ridge");
+        Assert(noteAdded && regNotes.CurrentSnapshot.TotalCount == 2 && notesSubCount == 1,
+            "FieldNotes must handle null/corrupt items on load and isolate SnapshotUpdated.");
+
+        // 8e. CommanderLogbookService: [null] load, :0.0 AI distance format (42.7 LY not 431 LY), subscriber isolation
+        string logDir = Path.Combine(b5RegScope.Path, "logbook");
+        string logJournalDir = Path.Combine(b5RegScope.Path, "log-journals");
+        Directory.CreateDirectory(logDir);
+        Directory.CreateDirectory(logJournalDir);
+        await File.WriteAllTextAsync(Path.Combine(logDir, "logbook-entries.json"),
+            """[null,{"Id":"seed1","CreatedUtc":"2026-12-01T00:00:00Z","Scope":"session","Title":"Seed","Period":"P","SystemsVisited":1,"TotalJumps":1,"TotalDistanceLy":10.0,"IsAiNarrative":false,"Markdown":"m","InaraBbCode":"b"}]""");
+        await File.WriteAllTextAsync(Path.Combine(logJournalDir, "Journal.2026-12-10T120000.01.log"),
+            """{"timestamp":"2026-12-10T12:00:00Z","event":"LoadGame","Commander":"LogCmdr","FID":"F7777777","Ship":"Mandalay"}""" + "\n" +
+            """{"timestamp":"2026-12-10T12:01:00Z","event":"FSDJump","StarSystem":"LogSys","JumpDist":42.7}""" + "\n");
+        regCfg.Current.JournalFolderPath = logJournalDir;
+        regStack.Watcher.ApplyCapiEnrichment(s => { s.CommanderFid = "F7777777"; s.CommanderName = "LogCmdr"; });
+        string? capturedLogFacts = null;
+        regStubAi.OnText = (_, _, msgs, _, _) =>
+        {
+            capturedLogFacts = msgs.LastOrDefault().Content;
+            return (true, "Logbook narrative complete.");
+        };
+        var regLogbook = new CommanderLogbookService(regCfg, regStack.Watcher, regStack.Ai, null, logDir);
+        Assert(regLogbook.GetEntries().Count == 1, "CommanderLogbook must ignore null entries on load.");
+        int logSubCount = 0;
+        regLogbook.EntriesChanged += () => throw new InvalidOperationException("BoomLogbook");
+        regLogbook.EntriesChanged += () => logSubCount++;
+        var (logOk, logEntry, logMsg) = await regLogbook.GenerateEntryAsync("session", useAiNarrative: true);
+        Assert(logOk && logEntry is not null && logSubCount == 1 &&
+               capturedLogFacts is not null && capturedLogFacts.Contains("42.7 LY", StringComparison.Ordinal) &&
+               !capturedLogFacts.Contains("431 LY", StringComparison.Ordinal),
+            $"CommanderLogbook AI facts must format TotalDistanceLy as '42.7 LY' and isolate EntriesChanged (ok={logOk}, msg='{logMsg}', facts='{capturedLogFacts}').");
+
+        // 8f. RouteFeederService: Distance To Arrival exclusion, 1,250 vs 12,34 parsing, IsNeutron/coords persistence, subscriber isolation
+        string feederPath = Path.Combine(b5RegScope.Path, "route-feeder.json");
+        await File.WriteAllTextAsync(feederPath,
+            """{"SourceName":"Spansh","LastCopiedSystem":"","Items":[null,{"Index":1,"SystemName":"Colonia","DistanceLy":22.5,"Details":"N","Completed":false,"TargetBodies":"","IsNeutron":true,"X":-9530.5,"Y":-910.28,"Z":19808.12,"StarClass":"N"}]}""");
+        using var regFeeder = new RouteFeederService(regCfg, regStack.Watcher, regStack.Hub, feederPath);
+        Assert(regFeeder.Current.TotalCount == 1 && regFeeder.Current.Items[0].IsNeutron &&
+               regFeeder.Current.Items[0].X == -9530.5 && regFeeder.Current.Items[0].StarClass == "N",
+            "RouteFeeder must preserve IsNeutron/X/Y/Z/StarClass across reload and skip null items.");
+        var arrivalParsed = RouteFeederService.ParseRouteText("\"System Name\",\"Distance To Arrival\"\n\"Sol\",\"1500\"");
+        var thousandsParsed = RouteFeederService.ParseRouteText("\"System Name\",\"Distance\"\n\"Sol\",\"1,250\"\n\"Eranin\",\"12,34\"");
+        Assert(arrivalParsed.Count == 1 && arrivalParsed[0].DistanceLy == 0 &&
+               thousandsParsed.Count == 2 && Math.Abs(thousandsParsed[0].DistanceLy - 1250.0) < 0.01 &&
+               Math.Abs(thousandsParsed[1].DistanceLy - 12.34) < 0.01,
+            $"RouteFeeder distance parsing mismatch: arr={arrivalParsed.FirstOrDefault()?.DistanceLy}, th={thousandsParsed.FirstOrDefault()?.DistanceLy}, dec={thousandsParsed.LastOrDefault()?.DistanceLy}.");
+        int feederSubCount = 0;
+        regFeeder.SnapshotUpdated += _ => throw new InvalidOperationException("BoomFeeder");
+        regFeeder.SnapshotUpdated += _ => feederSubCount++;
+        regFeeder.RefreshConfig();
+        Assert(feederSubCount == 1, "RouteFeeder.SnapshotUpdated must isolate failing subscribers.");
+
+        // 8g. Astrophotography, SystemMapLayoutBuilder, AnomalyEngine, Exobiology, ValueEstimator finite/null safety
+        var infState = new ShipState();
+        infState.ExplorationBodies.Add(new ExplorationBodyItem
+        {
+            BodyId = 10,
+            BodyName = "Parent",
+            PlanetClass = "Gas giant",
+            RadiusMeters = double.PositiveInfinity,
+            Rings = null!
+        });
+        infState.ExplorationBodies.Add(new ExplorationBodyItem
+        {
+            BodyId = 11,
+            DirectParentBodyId = 10,
+            BodyName = "Moon A",
+            Landable = true,
+            SemiMajorAxisMeters = double.PositiveInfinity,
+            OrbitalPeriodSeconds = double.PositiveInfinity,
+            MeanAnomalyDegrees = double.NaN,
+            Eccentricity = double.NaN
+        });
+        var infAstro = AstrophotographyService.Evaluate(infState, DateTimeOffset.UtcNow, "en-GB");
+        Assert(infAstro.Opportunities.Count == 0, "AstrophotographyService must safely ignore non-finite orbital values.");
+
+        var nullMap = SystemMapLayoutBuilder.Build(new List<ExplorationBodyItem>
+        {
+            null!,
+            new ExplorationBodyItem
+            {
+                BodyId = 0,
+                BodyName = null!,
+                PlanetClass = null!,
+                StarType = null!,
+                DirectParentType = null!,
+                AtmosphereType = null!,
+                Parents = null!,
+                Rings = null!
+            }
+        }, null);
+        Assert(nullMap.Nodes.Count >= 1, "SystemMapLayoutBuilder must survive null body entries and null properties.");
+
+        var nullFieldsBody = new ExplorationBodyItem
+        {
+            BodyName = "NullBody",
+            Landable = true,
+            BiologicalSignalCount = 1,
+            MassEarth = 1.0,
+            TerraformState = null!,
+            PlanetClass = "Water world",
+            Rings = null!,
+            AtmosphereComposition = null!,
+            Genuses = null!,
+            AnalysedSpecies = null!
+        };
+        var anomHits = ExplorationAnomalyEngine.EvaluateBodyAnomalies(nullFieldsBody);
+        ExobiologyPredictor.UpdateBodyInsights(nullFieldsBody);
+        ExplorationValueEstimator.UpdateEstimate(nullFieldsBody);
+        Assert(anomHits is not null && nullFieldsBody.EstimatedCredits > 0,
+            "Exploration engines must handle null fields cleanly.");
+
+        // 8h. ScreenshotManagerService: reserved Windows names, throwing renderer isolation, and Discord privacy redaction
+        Assert(ScreenshotManagerService.SanitizePathSegment("CON", 32) == "_CON" &&
+               ScreenshotManagerService.SanitizePathSegment("LPT1.txt", 32) == "_LPT1.txt",
+            "ScreenshotManagerService.SanitizePathSegment must neutralize reserved Windows device names.");
+        string shotsSrcDir = Path.Combine(b5RegScope.Path, "shots-src");
+        string shotsOutDir = Path.Combine(b5RegScope.Path, "shots-out");
+        Directory.CreateDirectory(shotsSrcDir);
+        Directory.CreateDirectory(shotsOutDir);
+        await File.WriteAllBytesAsync(Path.Combine(shotsSrcDir, "TestShot.bmp"), [0x42, 0x4D, 0x00]);
+        regCfg.Current.EnableScreenshotManager = true;
+        regCfg.Current.ScreenshotSourceFolder = shotsSrcDir;
+        regCfg.Current.ScreenshotOutputFolder = shotsOutDir;
+        regCfg.Current.StreamerPrivacyEnabled = true;
+        regCfg.Current.StreamerPrivacyScope = "global";
+        regCfg.Current.StreamerPrivacyHideLocation = true;
+        regCfg.Current.StreamerPrivacyHideTargetsAndCmdr = true;
+        regCfg.Current.EnableDiscord = false;
+        regCfg.Current.ScreenshotSendToDiscord = true;
+
+        var throwingRenderer = new B5ThrowingDiscoveryCardRenderer();
+        var passthroughConverter = new B5StubScreenshotConverter();
+        using var regShots = new ScreenshotManagerService(regCfg, regStack.Watcher, regStack.Hub, passthroughConverter, null, throwingRenderer);
+        var cardFail = await regShots.GenerateDiscoveryCardAsync(sourceImagePath: Path.Combine(shotsSrcDir, "TestShot.bmp"));
+        Assert(!cardFail.Success && cardFail.Message.Contains("Render boom", StringComparison.Ordinal),
+            $"GenerateDiscoveryCardAsync must catch renderer exceptions cleanly (msg='{cardFail.Message}').");
+        using var shotDoc = JsonDocument.Parse("""{"Filename":"\\ED_Pictures\\TestShot.bmp","System":"SecretSys","Body":"SecretSys 1"}""");
+        var (shotOk, _, shotMsg) = await regShots.ProcessScreenshotEventAsync(shotDoc.RootElement, DateTimeOffset.UtcNow);
+        Assert(shotOk, $"ProcessScreenshotEventAsync failed: {shotMsg}");
+    }
+
+    private sealed class B5ThrowingDiscoveryCardRenderer : IDiscoveryCardRenderer
+    {
+        public bool RenderDiscoveryCard(
+            string sourceImagePath,
+            string outputPngPath,
+            DiscoveryCardOverlayData overlay,
+            out string errorMessage)
+        {
+            throw new InvalidOperationException("Render boom");
+        }
+    }
+
+    private sealed class B5StubScreenshotConverter : IScreenshotImageConverter
+    {
+        public bool ConvertBmp(
+            string sourceBmpPath,
+            string targetPath,
+            string format,
+            int jpegQuality,
+            ScreenshotMetadata metadata,
+            out string errorMessage)
+        {
+            File.WriteAllBytes(targetPath, [0x89, 0x50, 0x4E, 0x47, 0x01]);
+            errorMessage = "";
+            return true;
+        }
     }
 }

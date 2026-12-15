@@ -10,9 +10,11 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading;
@@ -158,13 +160,104 @@ internal static class HttpClientHeaderDefaults
     /// <summary>
     /// Computes remaining whole seconds until either a local manual-action interval or a server Retry-After cooldown expires.
     /// </summary>
-    internal static int GetCooldownRemainingSeconds(long lastTicks, TimeSpan minInterval, long cooldownUntilTicks = 0)
+    internal static int GetCooldownRemainingSeconds(
+        long lastTicks,
+        TimeSpan minInterval,
+        long cooldownUntilTicks = 0,
+        long? nowUtcTicks = null)
     {
-        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        long nowTicks = nowUtcTicks ?? DateTimeOffset.UtcNow.UtcTicks;
         long minRemTicks = lastTicks > 0 ? Math.Max(0, (lastTicks + minInterval.Ticks) - nowTicks) : 0;
         long serverRemTicks = cooldownUntilTicks > nowTicks ? cooldownUntilTicks - nowTicks : 0;
         long maxRemTicks = Math.Max(minRemTicks, serverRemTicks);
         return maxRemTicks > 0 ? Math.Max(1, (int)Math.Ceiling(TimeSpan.FromTicks(maxRemTicks).TotalSeconds)) : 0;
+    }
+
+    internal static bool IsForbiddenIpAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        if (IPAddress.IsLoopback(ip) ||
+            ip.Equals(IPAddress.Any) ||
+            ip.Equals(IPAddress.IPv6Any) ||
+            ip.IsIPv6LinkLocal ||
+            ip.IsIPv6Multicast ||
+            ip.IsIPv6SiteLocal)
+        {
+            return true;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            Span<byte> b = stackalloc byte[4];
+            if (ip.TryWriteBytes(b, out int written) && written == 4)
+            {
+                if (b[0] == 0 || b[0] == 127 || b[0] == 10 ||
+                    (b[0] == 169 && b[1] == 254) ||
+                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                    (b[0] == 192 && b[1] == 168) ||
+                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
+                    b[0] >= 224)
+                {
+                    return true;
+                }
+            }
+        }
+        else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            Span<byte> b = stackalloc byte[16];
+            if (ip.TryWriteBytes(b, out int written) && written == 16 && (b[0] & 0xFE) == 0xFC)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static SocketsHttpHandler CreatePublicOnlySocketsHandler(bool allowAutoRedirect = false) => new()
+    {
+        AllowAutoRedirect = allowAutoRedirect,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        ConnectCallback = async (ctx, ct) =>
+        {
+            string host = ctx.DnsEndPoint.Host.Trim('[', ']');
+            IPAddress[] addresses = IPAddress.TryParse(host, out var literalIp)
+                ? [literalIp]
+                : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+
+            if (addresses.Length == 0 || addresses.Any(IsForbiddenIpAddress))
+                throw new HttpRequestException($"Blocked connection to non-public host '{host}'.");
+
+            Exception? lastErr = null;
+            foreach (var addr in addresses)
+            {
+                var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await socket.ConnectAsync(addr, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    socket.Dispose();
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    socket.Dispose();
+                    lastErr = ex;
+                }
+            }
+
+            throw lastErr ?? new HttpRequestException($"Failed connecting to host '{host}'.");
+        }
+    };
+
+    internal static HttpClient CreatePublicOnlyHttpClient(TimeSpan timeout, bool allowAutoRedirect = false)
+    {
+        HttpMessageHandler handler = TestHttpHandlerFactory?.Invoke() ?? CreatePublicOnlySocketsHandler(allowAutoRedirect);
+        return CreateHttpClient(timeout, handler, allowAutoRedirect);
     }
 
     /// <summary>

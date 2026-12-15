@@ -99,6 +99,8 @@ public sealed class ScreenshotManagerService : IDisposable
         CancellationToken ct = default)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (Volatile.Read(ref _disposed) != 0)
+            return new DiscoveryCardResult(false, "", "", "Screenshot manager disposed.", now);
         if (_discoveryCardRenderer is null)
             return new DiscoveryCardResult(false, "", "", "Discovery card renderer unavailable.", now);
 
@@ -120,9 +122,19 @@ public sealed class ScreenshotManagerService : IDisposable
         string sys = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CurrentSystem) ? "---" : state.CurrentSystem.Trim());
         string body = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.BodyName) ? "" : state.BodyName.Trim());
         string cmdr = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.CommanderName) ? "CMDR" : state.CommanderName.Trim());
-        string ship = hideSensitiveInfo ? StreamerPrivacyService.RedactedTag : (string.IsNullOrWhiteSpace(state.ShipName) ? state.ShipType : $"{state.ShipName} ({state.ShipType})");
-        double? gravityG = state.ApproachBodyGravityG ?? state.Gravity;
-        double? distSol = !hideSensitiveInfo && state.StarPos is { Length: >= 3 }
+        string shipTypeTrim = (state.ShipType ?? "").Trim();
+        string ship = hideSensitiveInfo
+            ? StreamerPrivacyService.RedactedTag
+            : (!string.IsNullOrWhiteSpace(state.ShipName) && !string.IsNullOrWhiteSpace(shipTypeTrim)
+                ? $"{state.ShipName.Trim()} ({shipTypeTrim})"
+                : (!string.IsNullOrWhiteSpace(state.ShipName) ? state.ShipName.Trim() : shipTypeTrim));
+        double? rawGrav = state.ApproachBodyGravityG ?? state.Gravity;
+        double? gravityG = rawGrav is double rg && double.IsFinite(rg) && rg > 0 ? rg : null;
+        double? distSol = !hideSensitiveInfo &&
+                          state.StarPos is { Length: >= 3 } &&
+                          double.IsFinite(state.StarPos[0]) &&
+                          double.IsFinite(state.StarPos[1]) &&
+                          double.IsFinite(state.StarPos[2])
             ? Math.Round(Math.Sqrt((state.StarPos[0] * state.StarPos[0]) + (state.StarPos[1] * state.StarPos[1]) + (state.StarPos[2] * state.StarPos[2])), 1)
             : null;
         var matchedBody = !string.IsNullOrWhiteSpace(body)
@@ -137,13 +149,32 @@ public sealed class ScreenshotManagerService : IDisposable
             ? outFolder
             : (Path.GetDirectoryName(source) ?? Path.GetDirectoryName(HttpClientHeaderDefaults.GetRoamingDataPath("DiscoveryCards")) ?? Path.GetTempPath());
         string cardsDir = Path.Combine(targetDirRoot, "DiscoveryCards");
-        Directory.CreateDirectory(cardsDir);
+        try
+        {
+            Directory.CreateDirectory(cardsDir);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed creating DiscoveryCards folder '{cardsDir}': {ex.Message}");
+            return new DiscoveryCardResult(false, "", "", $"Failed creating output directory: {ex.Message}", now);
+        }
 
         string safeSys = SanitizePathSegment(sys == StreamerPrivacyService.RedactedTag ? "REDACTED" : sys, 32);
-        string cardPath = ResolveUniqueTargetPath(cardsDir, $"HUDnopy_Discovery_{now:yyyyMMdd_HHmmss}_{safeSys}", ".png");
+        string cardPath = ResolveUniqueTargetPath(cardsDir, $"HUDnopy_Discovery_{now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture)}_{safeSys}", ".png");
 
         var overlay = new DiscoveryCardOverlayData(sys, body, bodyClass, gravityG, distSol, species, cmdr, ship, accentHex, now);
-        bool ok = _discoveryCardRenderer.RenderDiscoveryCard(source, cardPath, overlay, out string errMsg);
+        bool ok;
+        string errMsg;
+        try
+        {
+            ok = _discoveryCardRenderer.RenderDiscoveryCard(source, cardPath, overlay, out errMsg);
+        }
+        catch (Exception ex)
+        {
+            TryDeleteSilently(cardPath);
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Discovery card rendering failed: {ex.Message}");
+            return new DiscoveryCardResult(false, "", "", ex.Message, now);
+        }
         if (!ok || !File.Exists(cardPath))
             return new DiscoveryCardResult(false, "", "", string.IsNullOrWhiteSpace(errMsg) ? "Failed rendering discovery card." : errMsg, now);
 
@@ -151,13 +182,20 @@ public sealed class ScreenshotManagerService : IDisposable
             _lastDiscoveryCardPath = cardPath;
 
         var result = new DiscoveryCardResult(true, cardPath, Path.GetFileName(cardPath), $"Saved {Path.GetFileName(cardPath)}", now);
-        DiscoveryCardGenerated?.Invoke(result);
+        PublishDiscoveryCardGenerated(result);
 
         if (shareToDiscord && cfgEnableDiscord && _discord is not null && new FileInfo(cardPath).Length <= MaxDiscordBytes)
         {
-            byte[] pngBytes = await File.ReadAllBytesAsync(cardPath, ct).ConfigureAwait(false);
-            string title = string.IsNullOrWhiteSpace(body) ? $"📸 {sys}" : $"📸 {sys} · {body}";
-            await _discord.SendWebhookWithImageAsync(title, $"Discovery Card · CMDR {cmdr} · {ship}", pngBytes, result.FileName, 0xFF7100, ct).ConfigureAwait(false);
+            try
+            {
+                byte[] pngBytes = await File.ReadAllBytesAsync(cardPath, ct).ConfigureAwait(false);
+                string title = string.IsNullOrWhiteSpace(body) ? $"📸 {sys}" : $"📸 {sys} · {body}";
+                await _discord.SendWebhookWithImageAsync(title, $"Discovery Card · CMDR {cmdr} · {ship}", pngBytes, result.FileName, 0xFF7100, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppDiagnosticsLogger.Warn("ScreenshotManager", $"Discord upload failed for discovery card '{result.FileName}': {ex.Message}");
+            }
         }
 
         return result;
@@ -168,11 +206,14 @@ public sealed class ScreenshotManagerService : IDisposable
         if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath))
             return explicitPath;
 
+        string? recentOutputPath = null;
         lock (_historyLock)
         {
-            if (_recentItems.Count > 0 && File.Exists(_recentItems[0].OutputPath))
-                return _recentItems[0].OutputPath;
+            if (_recentItems.Count > 0)
+                recentOutputPath = _recentItems[0].OutputPath;
         }
+        if (!string.IsNullOrWhiteSpace(recentOutputPath) && File.Exists(recentOutputPath))
+            return recentOutputPath;
 
         string[] exts = [".png", ".jpg", ".jpeg", ".bmp"];
         foreach (string dir in new[] { outFolder, srcFolder })
@@ -269,6 +310,8 @@ public sealed class ScreenshotManagerService : IDisposable
         bool cfgDeleteOriginalBmp;
         bool cfgSendToDiscord;
         bool cfgEnableDiscord;
+        bool privacyHideLocation;
+        bool privacyHideCmdr;
 
         lock (ConfigService.StateSyncRoot)
         {
@@ -283,6 +326,10 @@ public sealed class ScreenshotManagerService : IDisposable
             cfgDeleteOriginalBmp = cfg.ScreenshotDeleteOriginalBmp;
             cfgSendToDiscord = cfg.ScreenshotSendToDiscord;
             cfgEnableDiscord = cfg.EnableDiscord;
+            bool privacyGlobal = cfg.StreamerPrivacyEnabled &&
+                                 !string.Equals(StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope), "obs-only", StringComparison.Ordinal);
+            privacyHideLocation = privacyGlobal && cfg.StreamerPrivacyHideLocation;
+            privacyHideCmdr = privacyGlobal && cfg.StreamerPrivacyHideTargetsAndCmdr;
         }
 
         if (!enabled)
@@ -343,7 +390,15 @@ public sealed class ScreenshotManagerService : IDisposable
         string targetDir = cfgSubfolderBySystem
             ? Path.Combine(baseOutputDir, SanitizePathSegment(systemName, 48))
             : baseOutputDir;
-        Directory.CreateDirectory(targetDir);
+        try
+        {
+            Directory.CreateDirectory(targetDir);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("ScreenshotManager", $"Failed creating output directory '{targetDir}': {ex.Message}");
+            return (false, null, $"Failed creating output directory: {ex.Message}");
+        }
 
         string baseName = FormatTemplateFilename(
             cfgTemplate,
@@ -432,17 +487,22 @@ public sealed class ScreenshotManagerService : IDisposable
                 _recentItems.RemoveRange(MaxRecentItems, _recentItems.Count - MaxRecentItems);
         }
 
-        ScreenshotProcessed?.Invoke(item);
+        PublishScreenshotProcessed(item);
         AppDiagnosticsLogger.Info("ScreenshotManager",
             $"Converted '{safeSourceName}' ({originalBytes / 1024} KB) -> '{item.OutputFileName}' ({convertedBytes / 1024} KB, -{savedPct}%).");
 
         if (cfgSendToDiscord && cfgEnableDiscord && _discord is not null)
-            _ = TrySendConvertedToDiscordAsync(item, cmdr, ct);
+            _ = TrySendConvertedToDiscordAsync(item, cmdr, privacyHideLocation, privacyHideCmdr, ct);
 
         return (true, item, $"Converted to {item.OutputFileName}");
     }
 
-    private async Task TrySendConvertedToDiscordAsync(ProcessedScreenshotItem item, string commanderName, CancellationToken ct)
+    private async Task TrySendConvertedToDiscordAsync(
+        ProcessedScreenshotItem item,
+        string commanderName,
+        bool hideLocation,
+        bool hideCmdr,
+        CancellationToken ct)
     {
         try
         {
@@ -454,12 +514,17 @@ public sealed class ScreenshotManagerService : IDisposable
             }
 
             byte[] bytes = await File.ReadAllBytesAsync(item.OutputPath, ct).ConfigureAwait(false);
-            string bodyPart = string.IsNullOrWhiteSpace(item.BodyName) ? "" : $" · {item.BodyName}";
-            string coordsPart = item.Latitude.HasValue && item.Longitude.HasValue
+            string displaySystem = hideLocation ? StreamerPrivacyService.RedactedTag : item.SystemName;
+            string displayBody = hideLocation
+                ? (string.IsNullOrWhiteSpace(item.BodyName) ? "" : StreamerPrivacyService.RedactedTag)
+                : item.BodyName;
+            string displayCmdr = hideCmdr ? StreamerPrivacyService.RedactedTag : commanderName;
+            string bodyPart = string.IsNullOrWhiteSpace(displayBody) ? "" : $" · {displayBody}";
+            string coordsPart = !hideLocation && item.Latitude.HasValue && item.Longitude.HasValue
                 ? $" ({item.Latitude.Value.ToString("0.00", CultureInfo.InvariantCulture)}, {item.Longitude.Value.ToString("0.00", CultureInfo.InvariantCulture)})"
                 : "";
-            string title = $"📸 {item.SystemName}{bodyPart}";
-            string desc = $"CMDR {commanderName} · {item.SystemName}{bodyPart}{coordsPart}";
+            string title = $"📸 {displaySystem}{bodyPart}";
+            string desc = $"CMDR {displayCmdr} · {displaySystem}{bodyPart}{coordsPart}";
             await _discord.SendWebhookWithImageAsync(title, desc, bytes, item.OutputFileName, 0xFF7100, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -568,7 +633,47 @@ public sealed class ScreenshotManagerService : IDisposable
             prevUnderscore = mapped == '_';
         }
         string result = sb.ToString().Trim('_', '.', ' ');
-        return string.IsNullOrWhiteSpace(result) ? "Unknown" : result;
+        if (string.IsNullOrWhiteSpace(result))
+            return "Unknown";
+
+        int dotIdx = result.IndexOf('.');
+        string stem = dotIdx >= 0 ? result[..dotIdx] : result;
+        if (IsReservedWindowsDeviceName(stem))
+        {
+            string prefixed = "_" + result;
+            result = prefixed.Length > maxLen ? prefixed[..maxLen] : prefixed;
+        }
+        return result;
+    }
+
+    private static bool IsReservedWindowsDeviceName(string stem)
+    {
+        if (stem.Length is < 3 or > 4)
+            return false;
+        string upper = stem.ToUpperInvariant();
+        if (upper is "CON" or "PRN" or "AUX" or "NUL")
+            return true;
+        return upper.Length == 4 &&
+               (upper.StartsWith("COM", StringComparison.Ordinal) || upper.StartsWith("LPT", StringComparison.Ordinal)) &&
+               upper[3] is >= '1' and <= '9';
+    }
+
+    private void PublishScreenshotProcessed(ProcessedScreenshotItem item)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(ScreenshotProcessed))
+        {
+            try { handler(item); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("ScreenshotManager", $"ScreenshotProcessed subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishDiscoveryCardGenerated(DiscoveryCardResult result)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(DiscoveryCardGenerated))
+        {
+            try { handler(result); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("ScreenshotManager", $"DiscoveryCardGenerated subscriber failed: {ex.Message}"); }
+        }
     }
 
     private static string ResolveUniqueTargetPath(string dir, string baseName, string ext)

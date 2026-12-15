@@ -244,6 +244,36 @@ internal static partial class Program
             "Daytime NightMode auto window (8..17) evaluation mismatch.");
 
         cfg.Current.NightModeSetting = NightModeEvaluator.ModeOff;
+        cfg.Current.ColorAccessibilityMode = ColorAccessibilityCatalog.ModeDeuteranopia;
+        var evalAccessOff = NightModeEvaluator.Evaluate(cfg.Current);
+        Assert(!evalAccessOff.IsActiveNow &&
+               evalAccessOff.AccentHex == "#38BDF8" &&
+               evalAccessOff.BackgroundHex == "#070A10",
+            $"NightModeEvaluator.Evaluate must honor ColorAccessibilityMode when NightMode is OFF (got accent={evalAccessOff.AccentHex}, bg={evalAccessOff.BackgroundHex}).");
+
+        // ConfigService must normalize null v0.9.0 collections, preserve OrdinalIgnoreCase on Ship*CovasProfiles, and unlock _themeApplyLock around ApplyPalette
+        string rawNullCfgDir = Path.Combine(tempDir, "NullNormalizeCfg");
+        Directory.CreateDirectory(rawNullCfgDir);
+        string rawNullCfgPath = Path.Combine(rawNullCfgDir, "config.json");
+        File.WriteAllText(rawNullCfgPath, """
+        {
+          "DashboardCardOrder": null,
+          "DashboardHiddenCards": null,
+          "CommsQuickReplies": null,
+          "ShipRoleCovasProfiles": { "COMBAT": { "Personality": "tactical" } },
+          "ShipSpecificCovasProfiles": { "Viper Actual": { "Personality": "covas" } },
+          "NightModeSetting": "invalid-mode"
+        }
+        """);
+        var normCfgSvc = new ConfigService(rawNullCfgPath);
+        Assert(normCfgSvc.Current.DashboardCardOrder is not null &&
+               normCfgSvc.Current.DashboardHiddenCards is not null &&
+               normCfgSvc.Current.CommsQuickReplies is not null &&
+               normCfgSvc.Current.ShipRoleCovasProfiles.ContainsKey("combat") &&
+               normCfgSvc.Current.ShipSpecificCovasProfiles.ContainsKey("viper actual") &&
+               normCfgSvc.Current.NightModeSetting == NightModeEvaluator.ModeOff,
+            "ConfigService.NormalizeAndValidate must normalize v0.9.0 nulls and preserve OrdinalIgnoreCase on COVAS dictionaries.");
+        cfg.Current.ColorAccessibilityMode = ColorAccessibilityCatalog.ModeStandard;
 
         // 2. Serve PWA PNG icons, manifest.json PNG entries, layout-editor.js ES module & POST /api/ui/night-mode
         await using var webScope = await TestWebServerScope.StartAsync(cfg, accessMode: "local");
@@ -558,6 +588,25 @@ internal static partial class Program
                 using var res = await webScope.Http.SendAsync(postClearPm);
                 Assert(res.StatusCode == HttpStatusCode.OK && !pmSvc.GetSnapshot().HasReport, "POST /api/combat/post-mortem/clear failed.");
             }
+
+            // Verify BuckyballTimerService halts active run + docking timer on Died & keeps monotonic JumpIndex past 200
+            buckySvc.StartManualRun(t0.AddMinutes(10));
+            PublishTestJournalEvent(webScope.Stack.Hub, "DockingGranted", t0.AddMinutes(10).AddSeconds(5), """{"StationName":"Shinrarta Station","StationType":"Orbis"}""");
+            PublishTestJournalEvent(webScope.Stack.Hub, "Died", t0.AddMinutes(10).AddSeconds(12), """{"KillerName":"CMDR Pirate"}""");
+            var bAfterDied = buckySvc.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+            Assert(!bAfterDied.IsRunActive && !bAfterDied.IsDockingTimerActive,
+                "BuckyballTimerService must stop active run and docking timer on Died.");
+
+            buckySvc.StartManualRun(t0.AddMinutes(12));
+            for (int j = 1; j <= BuckyballTimerService.MaxSplitsPerRun + 2; j++)
+            {
+                PublishTestJournalEvent(webScope.Stack.Hub, "FSDJump", t0.AddMinutes(12).AddSeconds(j * 10),
+                    $$$"""{"StarSystem":"Sys-{{{j}}}","StarClass":"G"}""");
+            }
+            var bOverflow = buckySvc.GetSnapshot(hideSensitiveLocation: false, language: "en-GB");
+            Assert(bOverflow.CurrentSplits.Count == BuckyballTimerService.MaxSplitsPerRun &&
+                   bOverflow.CurrentSplits[^1].JumpIndex == BuckyballTimerService.MaxSplitsPerRun + 2,
+                $"Buckyball JumpIndex must stay monotonic past {BuckyballTimerService.MaxSplitsPerRun}, got {bOverflow.CurrentSplits.LastOrDefault()?.JumpIndex}.");
         }
         finally
         {

@@ -9,6 +9,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -177,7 +178,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
             try { requestToCancel.Cancel(); } catch (ObjectDisposedException) { }
         }
         if (seqToPublish.HasValue)
-            PublishOrderedState(seqToPublish.Value);
+            PublishOrderedState();
         if (requestToStart is not null)
             _ = Task.Run(() => LoadSystemAsync(id64, requestToStart));
     }
@@ -271,7 +272,6 @@ public sealed partial class SpanshSystemDataService : IDisposable
         CancellationTokenSource request,
         SpanshSystemDataState state)
     {
-        long seq;
         lock (_sync)
         {
             if (Volatile.Read(ref _disposed) != 0 ||
@@ -280,14 +280,14 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 !ReferenceEquals(_activeRequest, request))
                 return false;
             _state = state;
-            seq = ++_publishSequence;
+            ++_publishSequence;
         }
 
-        PublishOrderedState(seq);
+        PublishOrderedState();
         return true;
     }
 
-    private void PublishOrderedState(long targetSeq)
+    private void PublishOrderedState()
     {
         lock (_publishGate)
         {
@@ -296,33 +296,40 @@ public sealed partial class SpanshSystemDataService : IDisposable
             _isPublishing = true;
         }
 
-        while (true)
+        try
         {
-            SpanshSystemDataState snapshot;
-            lock (_publishGate)
+            while (true)
             {
-                lock (_sync)
+                SpanshSystemDataState snapshot;
+                lock (_publishGate)
                 {
-                    if (Volatile.Read(ref _disposed) != 0 ||
-                        targetSeq < _publishSequence && _publishSequence <= _lastPublishedSequence ||
-                        _publishSequence <= _lastPublishedSequence)
+                    lock (_sync)
                     {
-                        _isPublishing = false;
-                        return;
+                        if (Volatile.Read(ref _disposed) != 0 ||
+                            _publishSequence <= _lastPublishedSequence)
+                        {
+                            _isPublishing = false;
+                            return;
+                        }
+
+                        snapshot = _state;
+                        _lastPublishedSequence = _publishSequence;
                     }
-
-                    snapshot = _state;
-                    _lastPublishedSequence = _publishSequence;
                 }
+
+                // Invoke external subscribers and telemetry updates outside all locks.
+                if (snapshot.Status is SpanshSystemDataStatus.Disabled or SpanshSystemDataStatus.WaitingForSystem)
+                    _fileWatcher.SyncSpanshSystemBodies(null);
+                else if (snapshot.Status == SpanshSystemDataStatus.Ready && snapshot.Snapshot is not null)
+                    _fileWatcher.SyncSpanshSystemBodies(snapshot.Snapshot);
+
+                RaiseStateChanged(snapshot);
             }
-
-            // Invoke external subscribers and telemetry updates outside all locks.
-            if (snapshot.Status is SpanshSystemDataStatus.Disabled or SpanshSystemDataStatus.WaitingForSystem)
-                _fileWatcher.SyncSpanshSystemBodies(null);
-            else if (snapshot.Status == SpanshSystemDataStatus.Ready && snapshot.Snapshot is not null)
-                _fileWatcher.SyncSpanshSystemBodies(snapshot.Snapshot);
-
-            RaiseStateChanged(snapshot);
+        }
+        finally
+        {
+            lock (_publishGate)
+                _isPublishing = false;
         }
     }
 
@@ -471,7 +478,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
             AppDiagnosticsLogger.Warn("Spansh.Cache", $"Failed to clear Spansh disk cache: {ex.Message}");
         }
         if (seqToPublish.HasValue)
-            PublishOrderedState(seqToPublish.Value);
+            PublishOrderedState();
     }
 
     private async Task<SpanshSystemSnapshot?> ReadCacheAsync(ulong id64, CancellationToken cancellationToken)
@@ -497,7 +504,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                 await using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
                 SpanshSystemSnapshot? snapshot = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
                     gzipStream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
-                if (snapshot?.Id64 == id64 && snapshot.SchemaVersion >= CurrentCacheSchemaVersion)
+                if (IsValidCachedSnapshot(snapshot, id64))
                 {
                     try { File.SetLastWriteTimeUtc(path, _timeProvider.GetUtcNow().UtcDateTime); } catch { }
                     StoreMemorySystemCache(snapshot);
@@ -519,7 +526,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     16 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
                 SpanshSystemSnapshot? legacy = await JsonSerializer.DeserializeAsync<SpanshSystemSnapshot>(
                     stream, SharedJsonOptions, cancellationToken).ConfigureAwait(false);
-                if (legacy?.Id64 == id64 && legacy.SchemaVersion >= CurrentCacheSchemaVersion)
+                if (IsValidCachedSnapshot(legacy, id64))
                 {
                     StoreMemorySystemCache(legacy);
                     return legacy;
@@ -639,12 +646,16 @@ public sealed partial class SpanshSystemDataService : IDisposable
         var bodyById = new Dictionary<int, SpanshApiBody>(sourceBodies.Count);
         foreach (var body in sourceBodies)
         {
+            if (body is null)
+                continue;
             if (body.BodyId.HasValue)
                 bodyById.TryAdd(body.BodyId.Value, body);
             if (body.Stations is null)
                 continue;
             foreach (var st in body.Stations)
             {
+                if (st is null)
+                    continue;
                 allStations.Add((body.Name ?? "", body.BodyId, st));
                 if (!string.IsNullOrWhiteSpace(st.Name))
                     seenStationNames.Add(st.Name);
@@ -654,6 +665,8 @@ public sealed partial class SpanshSystemDataService : IDisposable
         {
             foreach (var st in source.Stations)
             {
+                if (st is null)
+                    continue;
                 string stBodyName = st.Body?.Name ?? st.BodyName ?? "";
                 int? stBodyId = st.Body?.Id ?? st.BodyId;
                 if (string.IsNullOrWhiteSpace(stBodyName) && stBodyId.HasValue &&
@@ -670,10 +683,15 @@ public sealed partial class SpanshSystemDataService : IDisposable
                     if (!st.DistanceToArrival.HasValue || st.DistanceToArrival.Value < 100.0)
                     {
                         var primaryStar = sourceBodies.FirstOrDefault(b =>
-                            string.Equals(b.Name, $"{systemName} A", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(b.Name, systemName, StringComparison.OrdinalIgnoreCase)) ?? sourceBodies[0];
-                        stBodyName = primaryStar.Name ?? systemName;
-                        stBodyId ??= primaryStar.BodyId;
+                            b is not null &&
+                            (string.Equals(b.Name, $"{systemName} A", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(b.Name, systemName, StringComparison.OrdinalIgnoreCase)))
+                            ?? sourceBodies.FirstOrDefault(static b => b is not null);
+                        if (primaryStar is not null)
+                        {
+                            stBodyName = primaryStar.Name ?? systemName;
+                            stBodyId ??= primaryStar.BodyId;
+                        }
                     }
                     else
                     {
@@ -681,7 +699,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
                         double bestDiff = 15.0;
                         foreach (var b in sourceBodies)
                         {
-                            if (!b.DistanceToArrival.HasValue)
+                            if (b is null || !b.DistanceToArrival.HasValue)
                                 continue;
                             double diff = Math.Abs(b.DistanceToArrival.Value - st.DistanceToArrival.Value);
                             if (diff <= bestDiff)
@@ -707,7 +725,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
         var stationsByBodyName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in allStations)
         {
-            if (!IsSystemMapDisplayableStationType(item.Station.Type, item.Station.Name))
+            if (!IsSystemMapDisplayableStationType(item.Station.Type))
                 continue;
             string label = string.IsNullOrWhiteSpace(item.Station.Type)
                 ? (item.Station.Name ?? "")
@@ -777,6 +795,7 @@ public sealed partial class SpanshSystemDataService : IDisposable
             PowerInfo = powerInfo,
             FetchedAtUtc = fetchedAtUtc,
             Bodies = sourceBodies
+                .Where(static body => body is not null)
                 .OrderBy(body => body.DistanceToArrival ?? double.MaxValue)
                 .ThenBy(body => body.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(MaxDisplayedRecords)
@@ -838,9 +857,11 @@ public sealed partial class SpanshSystemDataService : IDisposable
 
             foreach (var st in stArr.EnumerateArray())
             {
+                if (st.ValueKind != JsonValueKind.Object)
+                    continue;
                 string stName = st.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String ? (np.GetString() ?? "") : "";
                 string stType = st.TryGetProperty("type", out var tp) && tp.ValueKind == JsonValueKind.String ? (tp.GetString() ?? "") : "";
-                if (string.IsNullOrWhiteSpace(stName) || !IsSystemMapDisplayableStationType(stType, stName))
+                if (string.IsNullOrWhiteSpace(stName) || !IsSystemMapDisplayableStationType(stType))
                     continue;
 
                 string bodyName = "";
@@ -852,7 +873,10 @@ public sealed partial class SpanshSystemDataService : IDisposable
                         bodyId = parsedId;
                 }
 
-                double? distLs = st.TryGetProperty("distanceToArrival", out var dp) && dp.ValueKind == JsonValueKind.Number && dp.TryGetDouble(out double dVal)
+                double? distLs = st.TryGetProperty("distanceToArrival", out var dp) &&
+                                 dp.ValueKind == JsonValueKind.Number &&
+                                 dp.TryGetDouble(out double dVal) &&
+                                 double.IsFinite(dVal)
                     ? dVal
                     : null;
 
@@ -1007,12 +1031,20 @@ public sealed partial class SpanshSystemDataService : IDisposable
         public List<SpanshApiStation>? Stations { get; set; }
     }
 
+    private static bool IsValidCachedSnapshot([NotNullWhen(true)] SpanshSystemSnapshot? snapshot, ulong id64) =>
+        snapshot is not null &&
+        snapshot.Id64 == id64 &&
+        snapshot.SchemaVersion >= CurrentCacheSchemaVersion &&
+        snapshot.Name is not null &&
+        snapshot.Bodies is not null &&
+        snapshot.Stations is not null;
+
     /// <summary>
     /// Returns true when a Spansh/EDSM station type represents an orbital starport, orbital outpost,
     /// megaship, or orbital installation shown on the 2D System Map (excluding surface ports,
     /// planetary outposts, Odyssey settlements, and Fleet Carriers).
     /// </summary>
-    internal static bool IsSystemMapDisplayableStationType(string? stationType, string? stationName = null)
+    internal static bool IsSystemMapDisplayableStationType(string? stationType)
     {
         string t = (stationType ?? "").Trim();
         if (string.IsNullOrWhiteSpace(t))

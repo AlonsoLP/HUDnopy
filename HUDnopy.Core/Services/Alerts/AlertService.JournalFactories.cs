@@ -40,7 +40,7 @@ public sealed partial class AlertService
 
             if (!wasDiscovered)
             {
-                string sys = GetJournalText(data, "StarSystem") ?? _fileWatcher.State.CurrentSystem;
+                string sys = GetJournalRawText(data, "StarSystem") ?? _fileWatcher.State.CurrentSystem;
                 if (isValuableClass || isTerraformable || !string.Equals(sys, _lastFirstDiscoverySystem, StringComparison.OrdinalIgnoreCase))
                 {
                     _lastFirstDiscoverySystem = sys;
@@ -193,8 +193,7 @@ public sealed partial class AlertService
                 string species = journalSpecies ?? "Especie orgánica";
                 string genus = GetJournalText(data, "Genus_Localised", "Genus") ?? "";
                 string body = ResolveOrganicBodyName(data);
-                message = string.Join(" · ", new[] { species, genus, body }
-                    .Where(value => !string.IsNullOrWhiteSpace(value)));
+                message = JoinNonEmpty(species, genus, body);
                 var organicParts = new List<object>
                 {
                     journalSpecies is null ? new LocalizedAlertArgument("organicSpecies") : journalSpecies
@@ -210,8 +209,7 @@ public sealed partial class AlertService
                 string codexName = journalCodexName ?? "Nuevo descubrimiento";
                 string? category = GetJournalText(data, "Category_Localised", "Category");
                 string? region = GetJournalText(data, "Region_Localised", "Region");
-                message = string.Join(" · ", new[] { codexName, category, region }
-                    .Where(value => !string.IsNullOrWhiteSpace(value)));
+                message = JoinNonEmpty(codexName, category, region);
                 var codexParts = new List<object>
                 {
                     journalCodexName is null ? new LocalizedAlertArgument("newDiscovery") : journalCodexName
@@ -395,11 +393,7 @@ public sealed partial class AlertService
                 double? rewardValue = GetJournalNumeric(data, "Amount", "TotalReward", "Reward");
                 string? rewardAmount = rewardValue?.ToString("N0");
                 string? rewardType = GetJournalText(data, "Type", "AwardingFaction", "Target_Localised", "Target", "VictimFaction", "Faction");
-                message = string.Join(" · ", new[]
-                {
-                    rewardType,
-                    rewardAmount == null ? null : $"{rewardAmount} CR"
-                }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                message = JoinNonEmpty(rewardType, rewardAmount == null ? null : $"{rewardAmount} CR");
                 if (message.Length == 0)
                     message = "Se ha registrado una recompensa en el Journal.";
                 string rewardTitleKey = eventType switch
@@ -424,11 +418,7 @@ public sealed partial class AlertService
                 string? crime = GetJournalText(data, "CrimeType_Localised", "CrimeType");
                 double? fineValue = GetJournalNumeric(data, "Fine", "Bounty");
                 string? fine = fineValue?.ToString("N0");
-                message = string.Join(" · ", new[]
-                {
-                    crime,
-                    fine == null ? null : $"Multa: {fine} CR"
-                }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                message = JoinNonEmpty(crime, fine == null ? null : $"Multa: {fine} CR");
                 if (message.Length == 0)
                     message = "El Journal ha registrado un delito.";
                 localization = crime is not null
@@ -480,11 +470,7 @@ public sealed partial class AlertService
                         countValue = totalTransferred;
                 }
                 string? count = countValue?.ToString("N0");
-                message = string.Join(" · ", new[]
-                {
-                    commodity,
-                    count == null ? null : $"Cantidad: {count}"
-                }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                message = JoinNonEmpty(commodity, count == null ? null : $"Cantidad: {count}");
                 if (message.Length == 0)
                     message = "Se ha registrado un cambio en la carga.";
                 string cargoTitleKey = eventType switch
@@ -553,19 +539,45 @@ public sealed partial class AlertService
 
     private string ResolveOrganicBodyName(JsonElement data)
     {
-        if (GetJournalText(data, "BodyName") is string bn)
+        if (GetJournalRawText(data, "BodyName") is string bn)
             return bn;
         if (TryGetJournalNumber(data, "Body", out double bodyIdVal))
         {
             int bodyId = (int)bodyIdVal;
-            var matched = _fileWatcher.State.ExplorationBodies.FirstOrDefault(b => b.BodyId == bodyId);
+            string currentSys = _fileWatcher.State.CurrentSystem;
+            var matched = _fileWatcher.State.ExplorationBodies.FirstOrDefault(b =>
+                b.BodyId == bodyId &&
+                (string.IsNullOrWhiteSpace(currentSys) ||
+                 string.Equals(b.SystemName, currentSys, StringComparison.OrdinalIgnoreCase)));
             if (matched is not null && !string.IsNullOrWhiteSpace(matched.BodyName))
                 return matched.BodyName;
             if (!string.IsNullOrWhiteSpace(_fileWatcher.State.BodyName))
                 return _fileWatcher.State.BodyName;
             return $"Body {bodyId}";
         }
-        return GetJournalText(data, "Body") ?? "";
+        return GetJournalRawText(data, "Body") ?? "";
+    }
+
+    private static string JoinNonEmpty(string? first, string? second, string? third = null)
+    {
+        bool has1 = !string.IsNullOrWhiteSpace(first);
+        bool has2 = !string.IsNullOrWhiteSpace(second);
+        bool has3 = !string.IsNullOrWhiteSpace(third);
+        if (!has1 && !has2 && !has3)
+            return "";
+        var sb = new System.Text.StringBuilder(64);
+        if (has1) sb.Append(first);
+        if (has2)
+        {
+            if (sb.Length > 0) sb.Append(" · ");
+            sb.Append(second);
+        }
+        if (has3)
+        {
+            if (sb.Length > 0) sb.Append(" · ");
+            sb.Append(third);
+        }
+        return sb.ToString();
     }
 
     private static string? GetJournalRawText(JsonElement data, string propertyName)
@@ -635,12 +647,12 @@ public sealed partial class AlertService
             return;
 
         var data = gameEvent.Data;
-        string? bodyName = GetJournalText(data, "BodyName");
+        string? bodyName = GetJournalRawText(data, "BodyName");
         if (string.IsNullOrWhiteSpace(bodyName))
             return;
 
         var st = _fileWatcher.State;
-        string sysName = GetJournalText(data, "StarSystem") ?? st.CurrentSystem;
+        string sysName = GetJournalRawText(data, "StarSystem") ?? st.CurrentSystem;
         var sysBodies = st.ExplorationBodies
             .Where(b => string.Equals(b.SystemName, sysName, StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -680,7 +692,7 @@ public sealed partial class AlertService
             return;
 
         var data = gameEvent.Data;
-        string sys = GetJournalText(data, "StarSystem") ?? _fileWatcher.State.CurrentSystem;
+        string sys = GetJournalRawText(data, "StarSystem") ?? _fileWatcher.State.CurrentSystem;
         if (string.IsNullOrWhiteSpace(sys) || string.Equals(sys, _lastHgeNotifiedSystem, StringComparison.OrdinalIgnoreCase))
             return;
 

@@ -605,6 +605,9 @@ export async function generateWebDiscoveryCard() {
       showToast(card?.message || card?.Message || 'Discovery Card generated!');
       return true;
     }
+    if (res) {
+      showToast(`⚠ ${card?.message || card?.Message || res.message || 'Discovery Card failed'}`);
+    }
     return false;
   } finally {
     if (btn) btn.disabled = false;

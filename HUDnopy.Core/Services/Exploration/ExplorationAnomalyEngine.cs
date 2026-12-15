@@ -106,7 +106,8 @@ public static class ExplorationAnomalyEngine
         }
 
         // 3. Giant ring system
-        if (body.Rings.Any(static r => r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad >= 500_000_000))
+        if (body.Rings is { Count: > 0 } &&
+            body.Rings.Any(static r => r is not null && r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad >= 500_000_000))
         {
             hits.Add(new BodyAnomalyHit(
                 "giant-ring",
@@ -170,12 +171,13 @@ public static class ExplorationAnomalyEngine
                     ? Math.Clamp(eVal, 0.0, 0.99)
                     : 0.0;
                 double periapsis = sma * (1.0 - safeEcc);
-                if (parent.Rings.Count > 0)
+                if (parent.Rings is { Count: > 0 })
                 {
                     bool matchedShepherd = false;
                     if (checkShepherd)
                     {
                         bool insideOrShepherd = parent.Rings.Any(r =>
+                            r is not null &&
                             r.InnerRadiusMeters is double ir && double.IsFinite(ir) &&
                             r.OuterRadiusMeters is double orad && double.IsFinite(orad) &&
                             orad > ir && sma >= ir * 0.88 && sma <= orad * 1.15);
@@ -194,7 +196,7 @@ public static class ExplorationAnomalyEngine
                         double maxOuter = 0;
                         foreach (var r in parent.Rings)
                         {
-                            if (r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > maxOuter)
+                            if (r is not null && r.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > maxOuter)
                                 maxOuter = orad;
                         }
                         double incDeg = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
@@ -219,11 +221,13 @@ public static class ExplorationAnomalyEngine
 
         // 9. Helium-rich gas giant / boxel indicator (Stellar Forge boxel property ~ >= 29% He)
         if (enabled && checkHelium &&
-            body.PlanetClass.Contains("gas giant", StringComparison.OrdinalIgnoreCase))
+            (body.PlanetClass?.Contains("gas giant", StringComparison.OrdinalIgnoreCase) ?? false) &&
+            body.AtmosphereComposition is { Count: > 0 })
         {
             double hePct = body.AtmosphereComposition
-                .Where(static a => a.Name.Equals("Helium", StringComparison.OrdinalIgnoreCase) ||
-                                   a.Name.Equals("Helio", StringComparison.OrdinalIgnoreCase))
+                .Where(static a => a is not null &&
+                                   (string.Equals(a.Name, "Helium", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(a.Name, "Helio", StringComparison.OrdinalIgnoreCase)))
                 .Select(static a => a.Percent)
                 .FirstOrDefault();
             if (double.IsFinite(hePct) && hePct >= HeliumRichBoxelThresholdPercent)

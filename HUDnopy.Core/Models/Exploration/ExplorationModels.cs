@@ -139,32 +139,44 @@ public class ExplorationBodyItem
         ? "---"
         : string.Join(", ", Rings.Select(ring => string.IsNullOrWhiteSpace(ring.Name) ? ring.RingClass : ring.Name));
     [JsonIgnore]
-    public string CompositionDisplay => JoinDisplay(new[]
+    public string CompositionDisplay
     {
-        FormatComposition("Hielo", Composition.Ice),
-        FormatComposition("Roca", Composition.Rock),
-        FormatComposition("Metal", Composition.Metal)
-    });
+        get
+        {
+            if (!Composition.Ice.HasValue && !Composition.Rock.HasValue && !Composition.Metal.HasValue)
+                return "—";
+            var sb = new System.Text.StringBuilder(48);
+            AppendPart(sb, FormatComposition("Hielo", Composition.Ice));
+            AppendPart(sb, FormatComposition("Roca", Composition.Rock));
+            AppendPart(sb, FormatComposition("Metal", Composition.Metal));
+            return sb.Length == 0 ? "—" : sb.ToString();
+        }
+    }
     [JsonIgnore]
     public string AtmosphereCompositionDisplay => AtmosphereComposition.Count == 0
         ? "---"
         : string.Join(", ", AtmosphereComposition.Select(item =>
             $"{item.Name} {item.Percent.ToString("0.##", ShipState.EsCulture)}%"));
     [JsonIgnore]
-    public string OrbitalDetailsDisplay => JoinDisplay(new[]
+    public string OrbitalDetailsDisplay
     {
-        AgeMillionsOfYears.HasValue ? $"Edad: {FormatExplorationNumber(AgeMillionsOfYears)} Ma" : "",
-        RotationPeriodSeconds.HasValue ? $"Rotación: {FormatExplorationNumber(RotationPeriodSeconds)} s" : "",
-        OrbitalPeriodSeconds.HasValue ? $"Órbita: {FormatExplorationNumber(OrbitalPeriodSeconds)} s" : "",
-        DistanceFromArrivalLs.HasValue ? $"Distancia de llegada: {FormatExplorationNumber(DistanceFromArrivalLs)} LS" : "",
-        SemiMajorAxisMeters.HasValue ? $"Semieje mayor: {FormatExplorationNumber(SemiMajorAxisMeters)} m" : "",
-        Eccentricity.HasValue ? $"Excentricidad: {Eccentricity.Value.ToString("0.###", ShipState.EsCulture)}" : "",
-        OrbitalInclination.HasValue ? $"Inclinación: {OrbitalInclination.Value.ToString("0.##", ShipState.EsCulture)}°" : "",
-        AxialTilt.HasValue ? $"Inclinación axial: {(AxialTilt.Value * (180.0 / Math.PI)).ToString("0.#", ShipState.EsCulture)}°" : "",
-        SurfacePressure.HasValue ? $"Presión superficial: {(SurfacePressure.Value < 10 ? SurfacePressure.Value.ToString("0.##", ShipState.EsCulture) : SurfacePressure.Value.ToString("N0", ShipState.EsCulture))} Pa" : "",
-        !string.IsNullOrWhiteSpace(Volcanism) ? $"Volcanismo: {Volcanism}" : "",
-        TidalLock.HasValue ? $"Bloqueo de marea: {(TidalLock.Value ? "Sí" : "No")}" : ""
-    });
+        get
+        {
+            var sb = new System.Text.StringBuilder(160);
+            if (AgeMillionsOfYears.HasValue) AppendPart(sb, $"Edad: {FormatExplorationNumber(AgeMillionsOfYears)} Ma");
+            if (RotationPeriodSeconds.HasValue) AppendPart(sb, $"Rotación: {FormatExplorationNumber(RotationPeriodSeconds)} s");
+            if (OrbitalPeriodSeconds.HasValue) AppendPart(sb, $"Órbita: {FormatExplorationNumber(OrbitalPeriodSeconds)} s");
+            if (DistanceFromArrivalLs.HasValue) AppendPart(sb, $"Distancia de llegada: {FormatExplorationNumber(DistanceFromArrivalLs)} LS");
+            if (SemiMajorAxisMeters.HasValue) AppendPart(sb, $"Semieje mayor: {FormatExplorationNumber(SemiMajorAxisMeters)} m");
+            if (Eccentricity.HasValue) AppendPart(sb, $"Excentricidad: {Eccentricity.Value.ToString("0.###", ShipState.EsCulture)}");
+            if (OrbitalInclination.HasValue) AppendPart(sb, $"Inclinación: {OrbitalInclination.Value.ToString("0.##", ShipState.EsCulture)}°");
+            if (AxialTilt.HasValue) AppendPart(sb, $"Inclinación axial: {(AxialTilt.Value * (180.0 / Math.PI)).ToString("0.#", ShipState.EsCulture)}°");
+            if (SurfacePressure.HasValue) AppendPart(sb, $"Presión superficial: {(SurfacePressure.Value < 10 ? SurfacePressure.Value.ToString("0.##", ShipState.EsCulture) : SurfacePressure.Value.ToString("N0", ShipState.EsCulture))} Pa");
+            if (!string.IsNullOrWhiteSpace(Volcanism)) AppendPart(sb, $"Volcanismo: {Volcanism}");
+            if (TidalLock.HasValue) AppendPart(sb, $"Bloqueo de marea: {(TidalLock.Value ? "Sí" : "No")}");
+            return sb.Length == 0 ? "—" : sb.ToString();
+        }
+    }
     public string GenusesDisplay => string.Join(", ", Genuses);
     public string AnalysedSpeciesDisplay => string.Join(", ", AnalysedSpecies);
     [JsonIgnore]
@@ -208,10 +220,13 @@ public class ExplorationBodyItem
     private static string FormatExplorationNumber(double? value) =>
         value?.ToString("N0", ShipState.EsCulture) ?? "";
 
-    private static string JoinDisplay(IEnumerable<string> values)
+    private static void AppendPart(System.Text.StringBuilder sb, string value)
     {
-        string display = string.Join(" · ", values.Where(value => value.Length > 0));
-        return display.Length == 0 ? "—" : display;
+        if (string.IsNullOrEmpty(value))
+            return;
+        if (sb.Length > 0)
+            sb.Append(" · ");
+        sb.Append(value);
     }
 
     private IEnumerable<string> GetInterestReasons()

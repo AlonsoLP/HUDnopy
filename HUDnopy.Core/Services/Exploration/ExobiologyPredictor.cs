@@ -256,8 +256,8 @@ internal static class ExobiologyPredictor
             ? !body.WasFootfalled.Value
             : (body.WasDiscovered == false || body.WasMapped == false);
 
-        string atmo = (body.AtmosphereType + " " + body.Atmosphere).ToLowerInvariant();
-        string planet = body.PlanetClass.ToLowerInvariant();
+        string atmo = ((body.AtmosphereType ?? "") + " " + (body.Atmosphere ?? "")).ToLowerInvariant();
+        string planet = (body.PlanetClass ?? "").ToLowerInvariant();
         double? tempOpt = body.SurfaceTemperatureKelvin is double tv && double.IsFinite(tv) && tv > 0 ? tv : null;
         double? gravG = body.SurfaceGravity is double gravVal && double.IsFinite(gravVal) ? gravVal / 9.80665 : null;
 
@@ -269,35 +269,44 @@ internal static class ExobiologyPredictor
             !atmoTrimmed.Contains("none") &&
             !atmoTrimmed.Contains("no atmosphere");
 
-        if (body.AnalysedSpecies.Count > 0 || body.Genuses.Count > 0)
+        if ((body.AnalysedSpecies is { Count: > 0 }) || (body.Genuses is { Count: > 0 }))
         {
             long total = 0;
             var labels = new List<string>();
             var coveredGenera = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             var seenSpecies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string rawSpecies in body.AnalysedSpecies)
+            if (body.AnalysedSpecies is not null)
             {
-                string species = (rawSpecies ?? "").Trim();
-                if (species.Length == 0 || !seenSpecies.Add(species))
-                    continue;
-                total += EstimateSpeciesCredits(species, firstFootfall);
-                labels.Add(species);
-                int spaceIdx = species.IndexOf(' ');
-                coveredGenera.Add(spaceIdx > 0 ? species[..spaceIdx] : species);
+                foreach (string rawSpecies in body.AnalysedSpecies)
+                {
+                    string species = (rawSpecies ?? "").Trim();
+                    if (species.Length == 0 || !seenSpecies.Add(species))
+                        continue;
+                    total += EstimateSpeciesCredits(species, firstFootfall);
+                    labels.Add(species);
+                    int spaceIdx = species.IndexOf(' ');
+                    coveredGenera.Add(spaceIdx > 0 ? species[..spaceIdx] : species);
+                }
             }
 
-            foreach (string genus in body.Genuses.Where(static g => !string.IsNullOrWhiteSpace(g)))
+            if (body.Genuses is not null)
             {
-                int spaceIdx = genus.IndexOf(' ');
-                string genusToken = spaceIdx > 0 ? genus[..spaceIdx] : genus;
-                if (coveredGenera.Contains(genusToken))
-                    continue;
+                foreach (string rawGenus in body.Genuses)
+                {
+                    if (string.IsNullOrWhiteSpace(rawGenus))
+                        continue;
+                    string genus = rawGenus.Trim();
+                    int spaceIdx = genus.IndexOf(' ');
+                    string genusToken = spaceIdx > 0 ? genus[..spaceIdx] : genus;
+                    if (coveredGenera.Contains(genusToken))
+                        continue;
 
-                string refined = RefineGenusWithPlanetContext(genus, hasAtmosphere, isHmc, isIcy, isRocky, atmo, tempOpt, gravG);
-                total += EstimateSpeciesCredits(refined, firstFootfall);
-                labels.Add(refined);
-                coveredGenera.Add(genusToken);
+                    string refined = RefineGenusWithPlanetContext(genus, hasAtmosphere, isHmc, isIcy, isRocky, atmo, tempOpt, gravG);
+                    total += EstimateSpeciesCredits(refined, firstFootfall);
+                    labels.Add(refined);
+                    coveredGenera.Add(genusToken);
+                }
             }
 
             body.EstimatedExobiologyCredits = total;
@@ -389,6 +398,6 @@ internal static class ExobiologyPredictor
     {
         if (credits >= 1_000_000)
             return $"{(credits / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture)} M CR";
-        return $"{credits:N0} CR";
+        return string.Create(CultureInfo.InvariantCulture, $"{credits:N0} CR");
     }
 }

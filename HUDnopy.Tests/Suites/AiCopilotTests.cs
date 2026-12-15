@@ -1037,6 +1037,207 @@ internal static partial class Program
                    !oaiErr2 && oaiMsg2.Contains("quota exceeded", StringComparison.OrdinalIgnoreCase) &&
                    oaiOk3 && oaiMsg3 == "Part one. Part two.",
                 $"OpenAI SSE string error / HTTP 200 error / array content failed: 1=({oaiErr1},'{oaiMsg1}'), 2=({oaiErr2},'{oaiMsg2}'), 3=({oaiOk3},'{oaiMsg3}').");
+
+            // 15. Block 4 regressions: Streamer Privacy redaction in COVAS, long field notes bypass, opt-in action guards,
+            //     malformed/null resilience, API key redaction in FetchAvailableModelsAsync, and proposal isolation.
+            var b4PrivacySvc = new StreamerPrivacyService(cfg);
+            fx.Ai.StreamerPrivacy = b4PrivacySvc;
+            try
+            {
+                b4PrivacySvc.SetPrivacy(enabled: true, scope: "global", hideLocation: true, hideCarrier: true, hideTargetsAndCmdr: true, hideCredits: true);
+                fx.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.CommanderName = "SecretPilot";
+                    s.CurrentSystem = "Raxxla Prime";
+                    s.BodyName = "Raxxla Prime 2";
+                    s.StationName = "Hidden Outpost";
+                    s.JumpTargetSystem = "Beagle Point";
+                    s.Credits = 9_876_543;
+                    s.UnsoldCartographyCredits = 1_234_567;
+                    s.UnsoldExobiologyCredits = 500_000;
+                    s.HasStatusTelemetry = true;
+                    s.HasFuelTelemetry = true;
+                    s.FuelMain = 16;
+                    s.FuelMax = 32;
+                    s.Carrier = new CarrierState { Name = "Private Carrier", Callsign = "P1V-X9Z", System = "Raxxla Prime", Fuel = 800 };
+                    s.CurrentTarget = new TargetShipState { Ship = "Fer-de-Lance", PilotName = "SecretTarget", LegalStatus = "Wanted", Bounty = 50000 };
+                });
+                foreach (string b4Query in new[] { "where am i", "credits", "unsold exploration", "carrier", "target", "next star", "stations" })
+                {
+                    var (b4QueryOk, b4QueryReply) = await fx.Ai.AskAsync(b4Query);
+                    Assert(b4QueryOk && b4QueryReply.Contains("[HIDDEN]", StringComparison.Ordinal) &&
+                           !b4QueryReply.Contains("Raxxla Prime", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("Hidden Outpost", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("Private Carrier", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("P1V-X9Z", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("SecretTarget", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("Beagle Point", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("9,876,543", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("9876543", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("1,734,567", StringComparison.OrdinalIgnoreCase) &&
+                           !b4QueryReply.Contains("1734567", StringComparison.OrdinalIgnoreCase),
+                        $"Zero-LLM query '{b4Query}' leaked sensitive data under Streamer Privacy: '{b4QueryReply}'.");
+                }
+
+                stub.OnText = (_, _, _, _, _) => (true, "Docked at Raxxla Prime with SecretPilot on Private Carrier.");
+                var (b4LlmOk, b4LlmReply) = await fx.Ai.AskAsync("give me a tactical summary");
+                string b4LastPrompt = stub.TextCalls[^1].SystemPrompt;
+                Assert(b4LlmOk &&
+                       !b4LastPrompt.Contains("Raxxla Prime", StringComparison.OrdinalIgnoreCase) &&
+                       !b4LastPrompt.Contains("SecretPilot", StringComparison.OrdinalIgnoreCase) &&
+                       !b4LastPrompt.Contains("Private Carrier", StringComparison.OrdinalIgnoreCase) &&
+                       !b4LastPrompt.Contains("9876543", StringComparison.OrdinalIgnoreCase) &&
+                       !b4LlmReply.Contains("Raxxla Prime", StringComparison.OrdinalIgnoreCase) &&
+                       !b4LlmReply.Contains("SecretPilot", StringComparison.OrdinalIgnoreCase) &&
+                       !b4LlmReply.Contains("Private Carrier", StringComparison.OrdinalIgnoreCase),
+                    $"LLM prompt or reply leaked data under Streamer Privacy: reply='{b4LlmReply}'.");
+
+                var b4ArrivalMsgs = new List<string>();
+                Action<string, string> b4ThrowingSub = (_, _) => throw new InvalidOperationException("Boom");
+                Action<string, string> b4GoodSub = (_, body) => b4ArrivalMsgs.Add(body);
+                fx.Ai.CopilotMessageAdded += b4ThrowingSub;
+                fx.Ai.CopilotMessageAdded += b4GoodSub;
+                try
+                {
+                    cfg.Current.AiSystemArrivalBriefing = true;
+                    lock (ConfigService.StateSyncRoot)
+                    {
+                        cfg.Current.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        cfg.Current.SystemNotes["Raxxla Prime"] = "Secret stash";
+                    }
+                    using var b4FsdDoc = JsonDocument.Parse("""{"StarSystem":"Raxxla Prime","SystemSecurity_Localised":"Anarchy"}""");
+                    fx.Hub.Publish(new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, b4FsdDoc.RootElement.Clone(), IsHistorical: false, IsReplay: false));
+                    Assert(b4ArrivalMsgs.Count == 1 &&
+                           !b4ArrivalMsgs[0].Contains("Raxxla Prime", StringComparison.OrdinalIgnoreCase) &&
+                           !b4ArrivalMsgs[0].Contains("Private Carrier", StringComparison.OrdinalIgnoreCase),
+                        $"Proactive FSDJump arrival briefing failed subscriber isolation or privacy redaction: '{string.Join("|", b4ArrivalMsgs)}'.");
+                }
+                finally
+                {
+                    fx.Ai.CopilotMessageAdded -= b4ThrowingSub;
+                    fx.Ai.CopilotMessageAdded -= b4GoodSub;
+                }
+            }
+            finally
+            {
+                b4PrivacySvc.SetPrivacy(enabled: false);
+            }
+
+            // Long field note (>140 chars) must still trigger Zero-LLM FieldNotes bypass
+            string b4NotesTempDir = Path.Combine(Path.GetTempPath(), $"hudnopy_b4_notes_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(b4NotesTempDir);
+            try
+            {
+                var b4NotesSvc = new FieldNotesService(cfg, fx.Watcher, Path.Combine(b4NotesTempDir, "field-notes.json"));
+                fx.Ai.FieldNotes = b4NotesSvc;
+                int b4LlmBeforeNote = stub.TextCalls.Count;
+                string b4LongNoteCmd = "guardar nota: " + new string('X', 160) + " end";
+                var (b4NoteOk, _) = await fx.Ai.AskAsync(b4LongNoteCmd);
+                Assert(b4NoteOk && stub.TextCalls.Count == b4LlmBeforeNote && b4NotesSvc.CurrentSnapshot.Notes.Count == 1,
+                    $"Long field note should bypass LLM: ok={b4NoteOk}, llmDelta={stub.TextCalls.Count - b4LlmBeforeNote}, notes={b4NotesSvc.CurrentSnapshot.Notes.Count}.");
+            }
+            finally
+            {
+                fx.Ai.FieldNotes = null;
+                try { Directory.Delete(b4NotesTempDir, recursive: true); } catch { }
+            }
+
+            // Spansh & Inara embedded actions must enforce opt-in flags
+            cfg.Current.EnableSpanshSystemData = false;
+            cfg.Current.EnableInaraSync = false;
+            cfg.Current.AiAllowActions = true;
+            int b4OptInLeaks = 0;
+            Action<string, string> b4RouteLeak = (_, _) => b4OptInLeaks++;
+            Action<string, bool> b4ItemLeak = (_, _) => b4OptInLeaks++;
+            Action b4TradeLeak = () => b4OptInLeaks++;
+            Action<string> b4MiningLeak = _ => b4OptInLeaks++;
+            Action b4ColLeak = () => b4OptInLeaks++;
+            fx.Ai.SpanshRouteRequested += b4RouteLeak;
+            fx.Ai.SpanshItemRequested += b4ItemLeak;
+            fx.Ai.SpanshTradeRequested += b4TradeLeak;
+            fx.Ai.SpanshMiningRequested += b4MiningLeak;
+            fx.Ai.ColonisationSupplierRequested += b4ColLeak;
+            try
+            {
+                stub.OnText = (_, _, _, _, _) => (true, "Executing. [[ACTION:SPANSH_ROUTE|neutron|Colonia]] [[ACTION:SPANSH_ITEM|FSD|true]] [[ACTION:SPANSH_TRADE|now]] [[ACTION:SPANSH_MINING|Platinum]] [[ACTION:COLONISATION_SUPPLIER|now]] [[ACTION:INARA_OPEN|system|Sol]]");
+                var (b4ActOk, b4ActReply) = await fx.Ai.AskAsync("run disabled actions");
+                Assert(b4ActOk && b4OptInLeaks == 0 &&
+                       b4ActReply.Contains("Spansh está desactivado", StringComparison.OrdinalIgnoreCase) &&
+                       b4ActReply.Contains("Inara está desactivado", StringComparison.OrdinalIgnoreCase),
+                    $"Disabled Spansh/Inara actions leaked events or omitted opt-in block: leaks={b4OptInLeaks}, reply='{b4ActReply}'.");
+            }
+            finally
+            {
+                fx.Ai.SpanshRouteRequested -= b4RouteLeak;
+                fx.Ai.SpanshItemRequested -= b4ItemLeak;
+                fx.Ai.SpanshTradeRequested -= b4TradeLeak;
+                fx.Ai.SpanshMiningRequested -= b4MiningLeak;
+                fx.Ai.ColonisationSupplierRequested -= b4ColLeak;
+            }
+
+            // Malformed/null JSON event data, null config dicts, invalid culture, and NaN HullHealth resilience
+            var b4SavedPrefs = cfg.Current.AlertPreferences;
+            var b4SavedSysNotes = cfg.Current.SystemNotes;
+            var b4SavedLang = cfg.Current.InterfaceLanguage;
+            try
+            {
+                cfg.Current.AlertPreferences = null!;
+                cfg.Current.SystemNotes = null!;
+                cfg.Current.InterfaceLanguage = "xx-INVALID";
+                fx.Watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.HullHealth = double.NaN;
+                    s.HasStatusTelemetry = true;
+                });
+                using var b4NullDataDoc = JsonDocument.Parse("null");
+                foreach (string b4EvName in new[] { "FSDJump", "Interdicted", "SAASignalsFound", "ProspectedAsteroid", "ShipTargeted" })
+                {
+                    fx.Hub.Publish(new GameJournalEvent(b4EvName, DateTimeOffset.UtcNow, b4NullDataDoc.RootElement.Clone(), IsHistorical: false, IsReplay: false));
+                }
+                stub.OnText = (_, _, _, _, _) => (true, "All good.");
+                var (b4ResilientOk, _) = await fx.Ai.AskAsync("status");
+                Assert(b4ResilientOk, "AskAsync with NaN HullHealth, null dicts, and invalid InterfaceLanguage must succeed cleanly.");
+            }
+            finally
+            {
+                cfg.Current.AlertPreferences = b4SavedPrefs;
+                cfg.Current.SystemNotes = b4SavedSysNotes;
+                cfg.Current.InterfaceLanguage = b4SavedLang;
+                fx.Watcher.ApplyCapiEnrichment(s => s.HullHealth = 100.0);
+            }
+
+            // HttpAiProviderClient.FetchAvailableModelsAsync must redact non-prefixed keys in outer catch
+            using (var b4FailingModelsClient = new HttpClient(new FakeHttpMessageHandler(_ => throw new HttpRequestException("Upstream failed for customkey_987654321"))))
+            using (var b4FailingModelsProvider = new HttpAiProviderClient(b4FailingModelsClient, ownsHttpClient: false))
+            {
+                var (b4ModOk, _, b4ModMsg) = await b4FailingModelsProvider.FetchAvailableModelsAsync("openai", "https://example.invalid/v1", "customkey_987654321");
+                Assert(!b4ModOk && b4ModMsg.Contains("[REDACTED]", StringComparison.Ordinal) && !b4ModMsg.Contains("customkey_987654321", StringComparison.Ordinal),
+                    $"FetchAvailableModelsAsync leaked API key in exception message: '{b4ModMsg}'.");
+            }
+
+            // AiConfigProposalManager comma rejection in AddBgsFaction & throwing ConfigProposalApplied isolation
+            fx.Ai.DismissAllConfigProposals();
+            string b4BadFactionProp = "Proposing. [[PROPOSE_CONFIG|AddBgsFaction|Alpha, Beta|Add two?]]";
+            fx.Ai.ExtractConfigProposals(ref b4BadFactionProp);
+            Assert(fx.Ai.GetPendingConfigProposals().Count == 0,
+                "AddBgsFaction proposal containing comma separator must be rejected.");
+
+            string b4GoodVolProp = "Proposing. [[PROPOSE_CONFIG|AudioVoiceVolumePercent|75|Set volume 75%?]]";
+            fx.Ai.ExtractConfigProposals(ref b4GoodVolProp);
+            var b4QueuedVol = fx.Ai.GetPendingConfigProposals();
+            Assert(b4QueuedVol.Count == 1, "Expected 1 valid AudioVoiceVolumePercent proposal.");
+            Action b4ThrowingApplied = () => throw new InvalidOperationException("UI listener failed");
+            fx.Ai.ConfigProposalApplied += b4ThrowingApplied;
+            try
+            {
+                var (b4PropOk, _) = fx.Ai.ApplyConfigProposal(b4QueuedVol[0].Id);
+                Assert(b4PropOk && cfg.Current.AudioVoiceVolumePercent == 75,
+                    $"ApplyConfigProposal must survive throwing ConfigProposalApplied subscriber (ok={b4PropOk}, vol={cfg.Current.AudioVoiceVolumePercent}).");
+            }
+            finally
+            {
+                fx.Ai.ConfigProposalApplied -= b4ThrowingApplied;
+            }
         }
     }
 }

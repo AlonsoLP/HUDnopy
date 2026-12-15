@@ -72,7 +72,8 @@ public sealed class StreamerPrivacyService
         if (string.Equals(scope, "obs-only", StringComparison.Ordinal))
             return string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase);
 
-        if (surface is "alert" or "tts")
+        if (string.Equals(surface, "alert", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase))
             return redactAlertsAndTts;
 
         return true;
@@ -106,6 +107,7 @@ public sealed class StreamerPrivacyService
             masked.CurrentSystem = RedactedTag;
             masked.BodyName = RedactedTag;
             masked.StationName = RedactedTag;
+            masked.ApproachBodyName = string.IsNullOrWhiteSpace(source.ApproachBodyName) ? "" : RedactedTag;
             masked.AssignedLandingStation = string.IsNullOrWhiteSpace(source.AssignedLandingStation) ? "" : RedactedTag;
             masked.DestinationName = string.IsNullOrWhiteSpace(source.DestinationName) ? "" : RedactedTag;
             masked.DestinationSystem = string.IsNullOrWhiteSpace(source.DestinationSystem) ? "" : RedactedTag;
@@ -118,6 +120,13 @@ public sealed class StreamerPrivacyService
             masked.Latitude = 0;
             masked.Longitude = 0;
             masked.Heading = 0;
+            masked.EdsmDiscoveryIntel = null;
+
+            if (source.SystemFactions.Count > 0)
+                masked.SystemFactions = new List<SystemFactionItem>();
+
+            if (source.NearestDssaCarriers.Count > 0)
+                masked.NearestDssaCarriers = new List<DssaCarrierItem>();
 
             if (source.Market is not null &&
                 (!string.IsNullOrWhiteSpace(source.Market.StationName) || !string.IsNullOrWhiteSpace(source.Market.StarSystem)))
@@ -128,6 +137,43 @@ public sealed class StreamerPrivacyService
                 if (!string.IsNullOrWhiteSpace(marketCopy.StarSystem))
                     marketCopy.StarSystem = RedactedTag;
                 masked.Market = marketCopy;
+            }
+
+            if (source.Outfitting is not null &&
+                (!string.IsNullOrWhiteSpace(source.Outfitting.StationName) || !string.IsNullOrWhiteSpace(source.Outfitting.StarSystem)))
+            {
+                var outfittingCopy = source.Outfitting.Snapshot();
+                if (!string.IsNullOrWhiteSpace(outfittingCopy.StationName))
+                    outfittingCopy.StationName = RedactedTag;
+                if (!string.IsNullOrWhiteSpace(outfittingCopy.StarSystem))
+                    outfittingCopy.StarSystem = RedactedTag;
+                masked.Outfitting = outfittingCopy;
+            }
+
+            if (source.Shipyard is not null &&
+                (!string.IsNullOrWhiteSpace(source.Shipyard.StationName) || !string.IsNullOrWhiteSpace(source.Shipyard.StarSystem)))
+            {
+                var shipyardCopy = source.Shipyard.Snapshot();
+                if (!string.IsNullOrWhiteSpace(shipyardCopy.StationName))
+                    shipyardCopy.StationName = RedactedTag;
+                if (!string.IsNullOrWhiteSpace(shipyardCopy.StarSystem))
+                    shipyardCopy.StarSystem = RedactedTag;
+                masked.Shipyard = shipyardCopy;
+            }
+
+            if (source.ActiveMissions.Count > 0)
+            {
+                var hiddenMissions = new List<MissionItem>(source.ActiveMissions.Count);
+                foreach (var mission in source.ActiveMissions)
+                {
+                    var mCopy = mission.Snapshot();
+                    if (!string.IsNullOrWhiteSpace(mCopy.DestinationSystem))
+                        mCopy.DestinationSystem = RedactedTag;
+                    if (!string.IsNullOrWhiteSpace(mCopy.DestinationStation))
+                        mCopy.DestinationStation = RedactedTag;
+                    hiddenMissions.Add(mCopy);
+                }
+                masked.ActiveMissions = hiddenMissions;
             }
 
             if (source.NavRoute.Count > 0)
@@ -199,6 +245,34 @@ public sealed class StreamerPrivacyService
             masked.StoredModules = hiddenModules;
         }
 
+        if ((hideLocation || hideCarrier) && source.StoredShips.Count > 0)
+        {
+            string? ownCallsign = source.Carrier?.Callsign?.Trim();
+            var hiddenShips = new List<StoredShipItem>(source.StoredShips.Count);
+            foreach (var ship in source.StoredShips)
+            {
+                var sCopy = ship.Snapshot();
+                if (hideLocation && !string.IsNullOrWhiteSpace(sCopy.StarSystem))
+                    sCopy.StarSystem = RedactedTag;
+
+                bool isCarrierStation = LooksLikeCarrierCallsign(sCopy.StationName) ||
+                    (!string.IsNullOrWhiteSpace(ownCallsign) &&
+                     sCopy.StationName.Contains(ownCallsign, StringComparison.OrdinalIgnoreCase));
+                if ((hideLocation || (hideCarrier && isCarrierStation)) &&
+                    !string.IsNullOrWhiteSpace(sCopy.StationName))
+                {
+                    sCopy.StationName = RedactedTag;
+                }
+                hiddenShips.Add(sCopy);
+            }
+            masked.StoredShips = hiddenShips;
+        }
+
+        if ((hideLocation || hideCarrier) && !string.IsNullOrWhiteSpace(source.CarrierMaterialsStation))
+        {
+            masked.CarrierMaterialsStation = RedactedTag;
+        }
+
         if (hideCarrier && source.Carrier is not null)
         {
             var carrier = source.Carrier.Snapshot();
@@ -219,6 +293,7 @@ public sealed class StreamerPrivacyService
         {
             masked.CommanderName = MaskedCmdr;
             masked.CommanderFid = "";
+            masked.InaraProfile = null;
             if (!string.IsNullOrWhiteSpace(source.ShipIdent) && source.ShipIdent != "---")
                 masked.ShipIdent = "XXX";
 
@@ -238,10 +313,49 @@ public sealed class StreamerPrivacyService
             masked.Credits = 0;
             masked.UnsoldCartographyCredits = 0;
             masked.UnsoldExobiologyCredits = 0;
+            masked.ShipRebuyCost = 0;
+            masked.CargoValueAtRiskCredits = 0;
             var stats = source.SessionStats.Snapshot();
             stats.NetCredits = 0;
             stats.CreditsPerHour = 0;
             masked.SessionStats = stats;
+
+            if (masked.Carrier is not null)
+            {
+                var carrier = ReferenceEquals(masked.Carrier, source.Carrier)
+                    ? source.Carrier.Snapshot()
+                    : masked.Carrier;
+                carrier.Balance = 0;
+                carrier.Reserve = 0;
+                carrier.Available = 0;
+                carrier.WeeklyUpkeep = 0;
+                masked.Carrier = carrier;
+            }
+        }
+
+        if (source.RecentEvents.Count > 0)
+        {
+            var hiddenEvents = new List<JournalEntryItem>(source.RecentEvents.Count);
+            foreach (var ev in source.RecentEvents)
+            {
+                var evCopy = ev.Snapshot();
+                if (!string.IsNullOrWhiteSpace(evCopy.Summary))
+                    evCopy.Summary = RedactFreeText(evCopy.Summary, source, surface);
+
+                if (evCopy.SummaryArguments is { Length: > 0 } rawArgs)
+                {
+                    var argsCopy = new object?[rawArgs.Length];
+                    for (int i = 0; i < rawArgs.Length; i++)
+                    {
+                        argsCopy[i] = rawArgs[i] is string strArg
+                            ? RedactFreeText(strArg, source, surface)
+                            : rawArgs[i];
+                    }
+                    evCopy.SummaryArguments = argsCopy;
+                }
+                hiddenEvents.Add(evCopy);
+            }
+            masked.RecentEvents = hiddenEvents;
         }
 
         return masked;
@@ -265,7 +379,9 @@ public sealed class StreamerPrivacyService
             if (!string.Equals(surface, "obs", StringComparison.OrdinalIgnoreCase))
                 return text;
         }
-        else if (surface is "alert" or "tts" && !redactAlertsAndTts)
+        else if ((string.Equals(surface, "alert", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(surface, "tts", StringComparison.OrdinalIgnoreCase)) &&
+                 !redactAlertsAndTts)
         {
             return text;
         }
@@ -274,28 +390,56 @@ public sealed class StreamerPrivacyService
             ? "redacted"
             : RedactedTag;
 
-        string output = text;
+        var tokens = new List<string>(16);
+        static void AddToken(List<string> list, string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+            string trimmed = raw.Trim();
+            if (trimmed.Length < 3 || trimmed is "---" or "[HIDDEN]" or "SIN SEÑAL" or "CMDR DESCONOCIDO")
+                return;
+            if (!list.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                list.Add(trimmed);
+        }
+
+        static void AddPersonToken(List<string> list, string? raw)
+        {
+            AddToken(list, raw);
+            string trimmed = (raw ?? "").Trim();
+            if (trimmed.StartsWith("CMDR ", StringComparison.OrdinalIgnoreCase))
+                AddToken(list, trimmed[5..]);
+        }
+
         if (hideLocation)
         {
-            output = ReplaceSensitiveToken(output, rawState.CurrentSystem, replacement);
-            output = ReplaceSensitiveToken(output, rawState.StationName, replacement);
-            output = ReplaceSensitiveToken(output, rawState.BodyName, replacement);
-            output = ReplaceSensitiveToken(output, rawState.DestinationSystem, replacement);
-            output = ReplaceSensitiveToken(output, rawState.JumpTargetSystem, replacement);
+            AddToken(tokens, rawState.BodyName);
+            AddToken(tokens, rawState.ApproachBodyName);
+            AddToken(tokens, rawState.StationName);
+            AddToken(tokens, rawState.CurrentSystem);
+            AddToken(tokens, rawState.DestinationSystem);
+            AddToken(tokens, rawState.JumpTargetSystem);
         }
 
         if (hideCarrier && rawState.Carrier is not null)
         {
-            output = ReplaceSensitiveToken(output, rawState.Carrier.Callsign, replacement);
-            output = ReplaceSensitiveToken(output, rawState.Carrier.Name, replacement);
-            output = ReplaceSensitiveToken(output, rawState.Carrier.Destination, replacement);
+            AddToken(tokens, rawState.Carrier.Callsign);
+            AddToken(tokens, rawState.Carrier.Name);
+            AddToken(tokens, rawState.Carrier.Destination);
         }
 
         if (hideTargetsAndCmdr)
         {
-            output = RedactCommanderOrPilot(output, rawState.CommanderName, replacement);
-            output = RedactCommanderOrPilot(output, rawState.CurrentTarget?.PilotName, replacement);
+            AddPersonToken(tokens, rawState.CommanderName);
+            AddPersonToken(tokens, rawState.CurrentTarget?.PilotName);
         }
+
+        if (tokens.Count == 0)
+            return text;
+
+        tokens.Sort(static (a, b) => b.Length.CompareTo(a.Length));
+        string output = text;
+        foreach (string token in tokens)
+            output = ReplaceSensitiveToken(output, token, replacement);
 
         return output;
     }
@@ -352,17 +496,6 @@ public sealed class StreamerPrivacyService
         PrivacyChanged?.Invoke();
     }
 
-    private static string RedactCommanderOrPilot(string input, string? token, string replacement)
-    {
-        if (string.IsNullOrWhiteSpace(token))
-            return input;
-        string trimmed = token.Trim();
-        string output = ReplaceSensitiveToken(input, trimmed, replacement);
-        if (trimmed.StartsWith("CMDR ", StringComparison.OrdinalIgnoreCase))
-            output = ReplaceSensitiveToken(output, trimmed[5..], replacement);
-        return output;
-    }
-
     private static string ReplaceSensitiveToken(string input, string? token, string replacement)
     {
         if (string.IsNullOrWhiteSpace(token))
@@ -371,9 +504,48 @@ public sealed class StreamerPrivacyService
         if (trimmed.Length < 3 || trimmed is "---" or "[HIDDEN]" or "SIN SEÑAL" or "CMDR DESCONOCIDO")
             return input;
 
-        return input.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
-            ? input.Replace(trimmed, replacement, StringComparison.OrdinalIgnoreCase)
-            : input;
+        if (trimmed.Length > 4)
+        {
+            return input.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+                ? input.Replace(trimmed, replacement, StringComparison.OrdinalIgnoreCase)
+                : input;
+        }
+
+        int searchStart = 0;
+        int idx = input.IndexOf(trimmed, searchStart, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+            return input;
+
+        System.Text.StringBuilder? sb = null;
+        int copiedUntil = 0;
+        while (idx >= 0)
+        {
+            bool startOk = idx == 0 || !char.IsLetterOrDigit(input[idx - 1]);
+            int afterIdx = idx + trimmed.Length;
+            bool endOk = afterIdx >= input.Length || !char.IsLetterOrDigit(input[afterIdx]);
+            if (startOk && endOk)
+            {
+                sb ??= new System.Text.StringBuilder(input.Length + 16);
+                sb.Append(input, copiedUntil, idx - copiedUntil);
+                sb.Append(replacement);
+                copiedUntil = afterIdx;
+                searchStart = afterIdx;
+            }
+            else
+            {
+                searchStart = idx + 1;
+            }
+
+            if (searchStart >= input.Length)
+                break;
+            idx = input.IndexOf(trimmed, searchStart, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (sb is null)
+            return input;
+
+        sb.Append(input, copiedUntil, input.Length - copiedUntil);
+        return sb.ToString();
     }
 
     private static bool LooksLikeCarrierCallsign(string? stationName)

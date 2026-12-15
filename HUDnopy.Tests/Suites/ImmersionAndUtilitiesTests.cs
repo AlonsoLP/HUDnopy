@@ -633,6 +633,36 @@ internal static partial class Program
                    alerts.Alerts.Count(static a => a.AlertId == "plugin-alert") == pluginAlertsBeforeReplay,
                 "DeclarativePluginService must ignore IsReplay events (no alerts or webhooks).");
 
+            // Non-object JSON data + throwing subscriber must not crash rule evaluation or block subsequent handlers
+            await File.WriteAllTextAsync(Path.Combine(pluginsDir, "field-check.plugin.json"), """
+            {
+              "id": "field-check",
+              "name": "Field Check",
+              "eventRules": [
+                { "eventType": "Shutdown", "fieldName": "Reason", "fieldEquals": "Normal", "alertTitle": "FieldHit", "alertMessage": "Hit {CurrentSystem}" }
+              ]
+            }
+            """);
+            plugins.ReloadPlugins();
+            plugins.SetPluginEnabled("field-check", true);
+            using (var arrDoc = JsonDocument.Parse("[1, 2, 3]"))
+            {
+                hub.Publish(new GameJournalEvent("Shutdown", DateTimeOffset.UtcNow, arrDoc.RootElement.Clone(), IsHistorical: false));
+            }
+
+            int isolatedSubscriberHits = 0;
+            Action<string, string> throwingHandler = (_, _) => throw new InvalidOperationException("Simulated plugin alert UI error");
+            Action<string, string> healthyHandler = (_, _) => isolatedSubscriberHits++;
+            plugins.PluginAlertRaised += throwingHandler;
+            plugins.PluginAlertRaised += healthyHandler;
+            using (var hitDoc = JsonDocument.Parse("""{"Reason":"Normal"}"""))
+            {
+                hub.Publish(new GameJournalEvent("Shutdown", DateTimeOffset.UtcNow, hitDoc.RootElement.Clone(), IsHistorical: false));
+            }
+            plugins.PluginAlertRaised -= throwingHandler;
+            plugins.PluginAlertRaised -= healthyHandler;
+            Assert(isolatedSubscriberHits >= 1, "DeclarativePluginService must isolate subscriber exceptions during PluginAlertRaised.");
+
             // 3. FlightRecorderService: record Journal frames -> compressed .hudrec.gz -> replay at 5x with 0 EDDN calls!
             using var recorder = new FlightRecorderService(watcher, hub, recDir);
             string recFile = Path.Combine(recDir, "test-flight.hudrec.gz");
@@ -697,6 +727,48 @@ internal static partial class Program
             }
             var bombRes = await recorder.StartReplayAsync(bombRec);
             Assert(!bombRes.Success, "StartReplayAsync must reject oversized single-line decompressed streams without allocating full line.");
+
+            // 3c. Bloque 2 FlightRecorder & InjectReplayFrame: batched Journal flush during replay + non-object JSON guard + superseding replay preserves IsReplayMode
+            watcher.SetReplayMode(true);
+            try
+            {
+                watcher.InjectReplayFrame("Journal", """{"timestamp":"2026-12-07T10:20:00Z","event":"Materials","Raw":[{"Name":"nickel","Count":7}]}""");
+                watcher.InjectReplayFrame("Status", "[1,2,3]");
+                watcher.InjectReplayFrame("Cargo", "null");
+                Assert(watcher.State.MaterialsInventory.Any(m => m.Name.Equals("nickel", StringComparison.OrdinalIgnoreCase) && m.Count == 7),
+                    "InjectReplayFrame in replay mode must flush pending Journal batches into ShipState.");
+            }
+            finally
+            {
+                watcher.SetReplayMode(false);
+            }
+
+            string slowRec1 = Path.Combine(recDir, "supersede-1.hudrec.gz");
+            string slowRec2 = Path.Combine(recDir, "supersede-2.hudrec.gz");
+            void WriteSlowRecording(string path, string systemName)
+            {
+                using var fsRec = new FileStream(path, FileMode.Create, FileAccess.Write);
+                using var gzRec = new System.IO.Compression.GZipStream(fsRec, System.IO.Compression.CompressionLevel.Fastest);
+                using var sw = new StreamWriter(gzRec, Encoding.UTF8);
+                for (int k = 0; k < 4; k++)
+                {
+                    string rawLine = $"{{\"timestamp\":\"2026-12-07T10:30:0{k}Z\",\"event\":\"FSDJump\",\"StarSystem\":\"{systemName}\",\"StarPos\":[0,0,0],\"StarClass\":\"G\"}}";
+                    string jsonFrame = JsonSerializer.Serialize(new RecordedTelemetryFrame { DtMs = k == 0 ? 0 : 120, Kind = "Journal", Raw = rawLine });
+                    sw.WriteLine(jsonFrame);
+                }
+            }
+            WriteSlowRecording(slowRec1, "OldReplaySystem");
+            WriteSlowRecording(slowRec2, "NewReplaySystem");
+
+            var s1 = await recorder.StartReplayAsync(slowRec1, speedMultiplier: 1.0);
+            Assert(s1.Success && watcher.IsReplayMode, "First replay must enable IsReplayMode.");
+            var s2 = await recorder.StartReplayAsync(slowRec2, speedMultiplier: 5.0);
+            Assert(s2.Success && watcher.IsReplayMode, "Superseding an active replay must preserve IsReplayMode for the second replay.");
+            await Task.Delay(120);
+            Assert(watcher.IsReplayMode || recorder.GetStatus().ActiveFileName == "supersede-2.hudrec.gz",
+                "Cancelled first replay must not clear IsReplayMode while second replay owns the session.");
+            recorder.StopReplay();
+            Assert(!watcher.IsReplayMode, "StopReplay must exit IsReplayMode cleanly.");
 
             // 4. Kestrel /api/recorder/* & /api/plugins* endpoints
             using var lease = await SharedRestWebHost.LeaseAsync(s =>
@@ -1176,6 +1248,27 @@ internal static partial class Program
                    reloadedVision.SavedPioneerFinds[0].ItemName == "Maverick Suit",
                 "Saved Pioneer finds must reload deterministically from pioneer-finds.json.");
 
+            // Reject overflow doubles in ReadLong, filter null JSON entries on load, and isolate throwing StateChanged listeners
+            var overflowPio = SpecializedVisionService.ParsePioneerResponse(
+                """{"shopKind":"pioneer","summary":"ok","items":[{"itemName":"Dominator","grade":3,"modifications":"None","priceCredits":1e30}]}""",
+                fx.Watcher.State);
+            Assert(overflowPio.Items.Count == 1 && overflowPio.Items[0].PriceCredits == 0,
+                $"Overflow double priceCredits should clamp/reject cleanly, got {overflowPio.Items[0].PriceCredits}.");
+
+            string nullEntryDir = Path.Combine(tempDir, "vision_null_entries");
+            Directory.CreateDirectory(nullEntryDir);
+            File.WriteAllText(Path.Combine(nullEntryDir, "pioneer-finds.json"),
+                """[{"Id":"x1","StarSystem":"Sol","StationName":"Abraham Lincoln","ShopKind":"pioneer","ItemName":"Dominator","Grade":3,"Modifications":"","PriceCredits":100}, null]""");
+            var nullFilteredVision = new SpecializedVisionService(cfg, fx.Watcher, fx.Ai, storageDirectoryOverride: nullEntryDir);
+            Assert(nullFilteredVision.SavedPioneerFinds.Count == 1,
+                $"SpecializedVisionService must filter null entries in pioneer-finds.json (count={nullFilteredVision.SavedPioneerFinds.Count}).");
+            Action throwingVisionSub = () => throw new InvalidOperationException("Boom");
+            nullFilteredVision.StateChanged += throwingVisionSub;
+            nullFilteredVision.ClearSavedPioneerFinds();
+            nullFilteredVision.StateChanged -= throwingVisionSub;
+            Assert(nullFilteredVision.SavedPioneerFinds.Count == 0,
+                "ClearSavedPioneerFinds must survive throwing StateChanged subscribers.");
+
             // Opt-in Discord share when disabled must make 0 network calls and fail cleanly
             int disabledDiscordHttpHits = 0;
             using (var discordMockScope = new MockHttpScope(_ =>
@@ -1459,6 +1552,12 @@ internal static partial class Program
             var savedHotas = vault.SaveCurrentAsProfile("HOTAS Desk", "Primary X56 layout");
             Assert(savedHotas.Success && savedHotas.Profile is not null && vault.Current.Profiles.Count == 1,
                 $"Failed to save named .binds profile: {savedHotas.Message}");
+
+            var reservedNameProfile = vault.SaveCurrentAsProfile("CON", "Reserved device name guard");
+            Assert(reservedNameProfile.Success && reservedNameProfile.Profile is not null &&
+                   reservedNameProfile.Profile.Id == "profile-con",
+                $"SaveCurrentAsProfile must prefix Windows reserved device names ('{reservedNameProfile.Profile?.Id}').");
+            vault.DeleteProfile("profile-con");
             string origCreatedUtc = savedHotas.Profile!.CreatedUtc;
             string expectedCreatedUtc = "2025-01-01 00:00:00 UTC";
             string profileJsonPath = Path.Combine(savedHotas.Profile.ProfileDirectory, "profile.json");
@@ -1591,8 +1690,9 @@ internal static partial class Program
             });
 
             var offSnap = await health.SampleNowAsync(forceNetworkProbe: false);
-            Assert(!offSnap.Enabled && probeCalls == 0,
-                "Disabled SystemHealthMonitorService must stay idle with 0 network probes.");
+            var forcedOffSnap = await health.SampleNowAsync(forceNetworkProbe: true);
+            Assert(!offSnap.Enabled && !forcedOffSnap.Enabled && !forcedOffSnap.GameRunning && probeCalls == 0,
+                "Disabled SystemHealthMonitorService must stay idle with 0 network probes even when forceNetworkProbe=true.");
 
             Assert(Math.Abs(SystemHealthMonitorService.ComputeCpuPercent(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10), 4) - 5.0) < 0.01 &&
                    SystemHealthMonitorService.ClassifyNetworkStatus(false, 20) == "off" &&

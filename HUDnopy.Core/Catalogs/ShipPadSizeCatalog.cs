@@ -94,6 +94,7 @@ public static class ShipPadSizeCatalog
             ["federation_corvette"] = "L",
             ["federal corvette"] = "L",
             ["cutter"] = "L",
+            ["imperial cutter"] = "L",
             ["empire_trader"] = "L",
             ["imperial clipper"] = "L",
             ["orca"] = "L",
@@ -132,9 +133,6 @@ public static class ShipPadSizeCatalog
             return "?";
 
         string st = stationType.Trim();
-        if (st.Contains("outpost", StringComparison.OrdinalIgnoreCase))
-            return "M";
-
         if (st.Contains("coriolis", StringComparison.OrdinalIgnoreCase) ||
             st.Contains("orbis", StringComparison.OrdinalIgnoreCase) ||
             st.Contains("ocellus", StringComparison.OrdinalIgnoreCase) ||
@@ -149,6 +147,9 @@ public static class ShipPadSizeCatalog
         {
             return "L";
         }
+
+        if (st.Contains("outpost", StringComparison.OrdinalIgnoreCase))
+            return "M";
 
         return "?";
     }
@@ -197,7 +198,7 @@ public static class ShipPadSizeCatalog
 
     private static string NormalizeCompact(string s)
     {
-        Span<char> buf = stackalloc char[s.Length];
+        Span<char> buf = s.Length <= 128 ? stackalloc char[s.Length] : new char[s.Length];
         int n = 0;
         foreach (char c in s)
         {

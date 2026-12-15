@@ -101,7 +101,7 @@ public sealed partial class GalnetService : IDisposable
                     Volatile.Write(ref _articles, result.Articles.ToArray());
             }
             if (shouldUpdate && Volatile.Read(ref _disposed) == 0)
-                ArticlesUpdated?.Invoke();
+                RaiseArticlesUpdated();
             return (true, $"GalNet: {result.Articles.Count}");
         }
 
@@ -226,6 +226,15 @@ public sealed partial class GalnetService : IDisposable
     {
         lock (_lock)
             Volatile.Write(ref _articles, articles is { Count: > 0 } ? [.. articles] : Array.Empty<GalnetArticle>());
-        ArticlesUpdated?.Invoke();
+        RaiseArticlesUpdated();
+    }
+
+    private void RaiseArticlesUpdated()
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(ArticlesUpdated))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("GalNet", $"ArticlesUpdated subscriber failed: {ex.Message}"); }
+        }
     }
 }

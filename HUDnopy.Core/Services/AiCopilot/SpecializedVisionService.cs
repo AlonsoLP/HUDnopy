@@ -67,6 +67,7 @@ public sealed class SpecializedVisionService
     private readonly string _storageDir;
     private readonly string _findsFilePath;
     private readonly object _sync = new();
+    private readonly Lock _ioLock = new();
 
     private MissionBoardScanResult? _lastMissionScan;
     private PioneerShopScanResult? _lastPioneerScan;
@@ -157,7 +158,7 @@ public sealed class SpecializedVisionService
 
         var parsed = ParseMissionBoardResponse(rawReply, state, missingWishlist, watchedFactions);
         Volatile.Write(ref _lastMissionScan, parsed);
-        StateChanged?.Invoke();
+        InvokeStateChangedSafe();
 
         if (speakSummary && cfg.AiSpeakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
             _alertSpeech.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(parsed.Summary, cfg.InterfaceLanguage));
@@ -192,7 +193,7 @@ public sealed class SpecializedVisionService
 
         var parsed = ParsePioneerResponse(rawReply, state);
         RecordPioneerScanResult(parsed);
-        StateChanged?.Invoke();
+        InvokeStateChangedSafe();
 
         if (speakSummary && cfg.AiSpeakReplies && _alertSpeech is not null && !string.IsNullOrWhiteSpace(parsed.Summary))
             _alertSpeech.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(parsed.Summary, cfg.InterfaceLanguage));
@@ -245,13 +246,14 @@ public sealed class SpecializedVisionService
 
     public void ClearSavedPioneerFinds()
     {
+        IReadOnlyList<PioneerShopItem> empty = Array.Empty<PioneerShopItem>();
         lock (_sync)
         {
-            Volatile.Write(ref _savedPioneerFinds, Array.Empty<PioneerShopItem>());
+            Volatile.Write(ref _savedPioneerFinds, empty);
             Volatile.Write(ref _lastPioneerScan, null);
-            PersistFindsLocked(_savedPioneerFinds);
         }
-        StateChanged?.Invoke();
+        PersistFinds(empty);
+        InvokeStateChangedSafe();
     }
 
     internal static MissionBoardScanResult ParseMissionBoardResponse(
@@ -472,6 +474,7 @@ public sealed class SpecializedVisionService
 
     private void RecordPioneerScanResult(PioneerShopScanResult parsed)
     {
+        IReadOnlyList<PioneerShopItem>? toPersist = null;
         lock (_sync)
         {
             if (parsed.Items.Count > 0)
@@ -493,44 +496,77 @@ public sealed class SpecializedVisionService
                     merged.RemoveRange(MaxStoredFinds, merged.Count - MaxStoredFinds);
 
                 Volatile.Write(ref _savedPioneerFinds, merged);
-                PersistFindsLocked(merged);
+                toPersist = merged;
             }
 
             Volatile.Write(ref _lastPioneerScan, parsed);
         }
+
+        if (toPersist is not null)
+            PersistFinds(toPersist);
     }
 
     private IReadOnlyList<PioneerShopItem> LoadFindsFromDisk()
     {
-        try
+        lock (_ioLock)
         {
-            if (!File.Exists(_findsFilePath))
-                return Array.Empty<PioneerShopItem>();
+            try
+            {
+                if (!File.Exists(_findsFilePath))
+                    return Array.Empty<PioneerShopItem>();
 
-            string json = File.ReadAllText(_findsFilePath, Encoding.UTF8);
-            var parsed = JsonSerializer.Deserialize<List<PioneerShopItem>>(json, HttpClientHeaderDefaults.CaseInsensitiveJsonOptions);
-            return parsed is { Count: > 0 } ? parsed : Array.Empty<PioneerShopItem>();
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to load pioneer-finds.json: {ex.Message}");
-            return Array.Empty<PioneerShopItem>();
+                string json = File.ReadAllText(_findsFilePath, Encoding.UTF8);
+                var parsed = JsonSerializer.Deserialize<List<PioneerShopItem?>>(json, HttpClientHeaderDefaults.CaseInsensitiveJsonOptions);
+                if (parsed is not { Count: > 0 })
+                    return Array.Empty<PioneerShopItem>();
+
+                var clean = parsed.Where(static i => i is not null).Select(static i => i!).ToList();
+                return clean.Count > 0 ? clean : Array.Empty<PioneerShopItem>();
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to load pioneer-finds.json: {ex.Message}");
+                return Array.Empty<PioneerShopItem>();
+            }
         }
     }
 
-    private void PersistFindsLocked(IReadOnlyList<PioneerShopItem> items)
+    private void PersistFinds(IReadOnlyList<PioneerShopItem> items)
     {
+        string json;
         try
         {
-            Directory.CreateDirectory(_storageDir);
-            string tmp = _findsFilePath + ".tmp";
-            string json = JsonSerializer.Serialize(items, StorageJsonOptions);
-            File.WriteAllText(tmp, json, Encoding.UTF8);
-            File.Move(tmp, _findsFilePath, overwrite: true);
+            json = JsonSerializer.Serialize(items, StorageJsonOptions);
         }
         catch (Exception ex)
         {
-            AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to save pioneer-finds.json: {ex.Message}");
+            AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to serialize pioneer-finds.json: {ex.Message}");
+            return;
+        }
+
+        lock (_ioLock)
+        {
+            try
+            {
+                Directory.CreateDirectory(_storageDir);
+                JournalEventHelpers.AtomicWriteUtf8File(_findsFilePath, json);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("SpecializedVision", $"Failed to save pioneer-finds.json: {ex.Message}");
+            }
+        }
+    }
+
+    private void InvokeStateChangedSafe()
+    {
+        var handler = StateChanged;
+        if (handler is null)
+            return;
+        foreach (var sub in Delegate.EnumerateInvocationList(handler))
+        {
+            try { sub(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("SpecializedVision", $"StateChanged subscriber failed: {ex.Message}"); }
         }
     }
 
@@ -670,8 +706,12 @@ public sealed class SpecializedVisionService
             return 0;
         if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long val))
             return val;
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d))
-            return (long)Math.Round(d);
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d) && double.IsFinite(d))
+        {
+            double rounded = Math.Round(d);
+            if (rounded >= long.MinValue && rounded <= long.MaxValue)
+                return (long)rounded;
+        }
         if (el.ValueKind == JsonValueKind.String)
         {
             string raw = (el.GetString() ?? "").Trim();

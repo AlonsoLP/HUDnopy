@@ -2072,7 +2072,7 @@ public partial class MainWindow
                         voiceGain,
                         rogerBeep: false);
                     using var done = new System.Threading.ManualResetEventSlim(false);
-                    using var output = AudioPlaybackHelper.CreateOutputPlayer(latencyMs: 80, deviceId: voiceDeviceId);
+                    using var output = AudioPlaybackHelper.CreateAndInitOutputPlayer(voiceDsp, latencyMs: 80, deviceId: voiceDeviceId);
                     EventHandler<NAudio.Wave.StoppedEventArgs> onStopped = (_, _) =>
                     {
                         try { done.Set(); } catch (ObjectDisposedException) { }
@@ -2080,7 +2080,6 @@ public partial class MainWindow
                     output.PlaybackStopped += onStopped;
                     try
                     {
-                        NAudio.Wave.WaveExtensionMethods.Init(output, voiceDsp);
                         output.Play();
                         try { done.Wait(TimeSpan.FromSeconds(15), cancelToken); }
                         catch (OperationCanceledException) { }

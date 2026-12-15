@@ -77,15 +77,18 @@ public sealed class AlertSoundService : IDisposable
         ReloadProfiles();
 
         string[] retiredAutomaticProfiles = { "AutoCombat", "AutoTransport", "AutoExploration" };
-        foreach (var preference in configService.Current.AlertPreferences.Values)
+        lock (ConfigService.StateSyncRoot)
         {
-            if (string.IsNullOrWhiteSpace(preference.SoundProfile) ||
-                retiredAutomaticProfiles.Contains(preference.SoundProfile, StringComparer.OrdinalIgnoreCase) ||
-                (!_profiles.ContainsKey(preference.SoundProfile) &&
-                 !preference.SoundProfile.StartsWith(FileProfilePrefix, StringComparison.OrdinalIgnoreCase)))
+            foreach (var preference in configService.Current.AlertPreferences.Values)
             {
-                preference.SoundProfile = "Auto";
-                MigratedProfileCount++;
+                if (string.IsNullOrWhiteSpace(preference.SoundProfile) ||
+                    retiredAutomaticProfiles.Contains(preference.SoundProfile, StringComparer.OrdinalIgnoreCase) ||
+                    (!_profiles.ContainsKey(preference.SoundProfile) &&
+                     !preference.SoundProfile.StartsWith(FileProfilePrefix, StringComparison.OrdinalIgnoreCase)))
+                {
+                    preference.SoundProfile = "Auto";
+                    MigratedProfileCount++;
+                }
             }
         }
 
@@ -108,7 +111,12 @@ public sealed class AlertSoundService : IDisposable
     {
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var errors = new List<string>();
-        foreach (string directory in _configService.Current.AlertSoundDirectories)
+        string[] directories;
+        lock (ConfigService.StateSyncRoot)
+        {
+            directories = _configService.Current.AlertSoundDirectories?.ToArray() ?? Array.Empty<string>();
+        }
+        foreach (string directory in directories)
         {
             try
             {
@@ -203,11 +211,20 @@ public sealed class AlertSoundService : IDisposable
             return;
 
         int safeGap = Math.Clamp(gapMs, 0, 150);
-        string key = $"seq:{cueId}:{safeGap}";
+        var noteHash = new HashCode();
+        for (int i = 0; i < notes.Length; i++)
+        {
+            double f = double.IsFinite(notes[i].FreqHz) ? Math.Clamp(notes[i].FreqHz, 220.0, 2400.0) : 880.0;
+            int d = Math.Clamp(notes[i].DurationMs, 40, 450);
+            noteHash.Add(f);
+            noteHash.Add(d);
+        }
+        string key = $"seq:{cueId}:{safeGap}:{noteHash.ToHashCode()}";
         if (!_synthesizedWaveCache.TryGetValue(key, out byte[]? cached))
         {
             cached = SynthesizeInstrumentSequenceBytes(notes, safeGap);
-            _synthesizedWaveCache.TryAdd(key, cached);
+            if (_synthesizedWaveCache.Count < 128)
+                _synthesizedWaveCache.TryAdd(key, cached);
         }
 
         StartBackgroundPlayback($"Instrument {cueId}", volume, () =>

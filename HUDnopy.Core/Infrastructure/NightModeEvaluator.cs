@@ -76,14 +76,18 @@ public static class NightModeEvaluator
         int start = Math.Clamp(cfg?.NightModeStartHour ?? 22, 0, 23);
         int end = Math.Clamp(cfg?.NightModeEndHour ?? 6, 0, 23);
         bool active = IsActive(cfg, localNowOverride);
+        var resolvedPalette = ColorAccessibilityCatalog.Resolve(
+            cfg?.ColorAccessibilityMode,
+            cfg?.ThemeAccentHex,
+            cfg?.ThemeSecondaryHex);
 
         return new NightModeSnapshot(
             mode,
             start,
             end,
             active,
-            active ? RedShiftAccentHex : (cfg?.ThemeAccentHex ?? "#FF7100"),
-            active ? RedShiftSecondaryHex : (cfg?.ThemeSecondaryHex ?? "#FFB300"),
-            active ? RedShiftBgHex : "#07080A");
+            active ? RedShiftAccentHex : resolvedPalette.AccentHex,
+            active ? RedShiftSecondaryHex : resolvedPalette.SecondaryHex,
+            active ? RedShiftBgHex : resolvedPalette.BgHex);
     }
 }

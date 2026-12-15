@@ -1867,6 +1867,18 @@ internal static partial class Program
             Assert(cOk && cReply == "LLM fallback reply" && stub.TextCalls.Count == 1 && ai.LlmTurns == 1,
                 $"Compound query must bypass instant zero-LLM matcher and invoke LLM (calls={stub.TextCalls.Count}, llm={ai.LlmTurns}).");
 
+            await using (var factionsWebScope = await TestWebServerScope.StartAsync(
+                cfg,
+                accessMode: "local",
+                attachWithStack: (_, srv) => srv.SpanshFactionsDump = dumpSvc))
+            {
+                string factionsJson = await factionsWebScope.Http.GetStringAsync($"{factionsWebScope.BaseUrl}/api/spansh/factions?q=Sirius");
+                Assert(factionsJson.Contains("\"systemCount\":2", StringComparison.Ordinal) &&
+                       factionsJson.Contains("\"controlledCount\":1", StringComparison.Ordinal) &&
+                       factionsJson.Contains("\"topSystemsDisplay\":", StringComparison.Ordinal),
+                    $"GET /api/spansh/factions must project systemCount, controlledCount, and topSystemsDisplay: {factionsJson}");
+            }
+
             dumpSvc.ClearIndex();
             Assert(!dumpSvc.GetStatus().HasIndex, "ClearIndex() must remove factions dump files and reset HasIndex.");
         }
@@ -2123,6 +2135,239 @@ internal static partial class Program
                    throttledRaven.Message.Contains("espera", StringComparison.Ordinal) &&
                    Volatile.Read(ref ravenFullProjectGets) == ravenGetsBeforeCooldownCheck,
                 $"Second immediate forced Raven sync must enforce cooldown without extra HTTP GETs (msg={throttledRaven.Message}).");
+
+            await RunBlock6AuditRegressionsAsync();
+        }
+    }
+
+    private static async Task RunBlock6AuditRegressionsAsync()
+    {
+        // B6.1 SSRF IP blocklist verification
+        Assert(HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Loopback) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("10.0.0.1")) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("172.16.5.4")) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("192.168.1.50")) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("169.254.169.254")) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("100.64.0.1")) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.IPv6Loopback) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("fc00::1")) &&
+               HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("::ffff:127.0.0.1")) &&
+               !HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("1.1.1.1")) &&
+               !HttpClientHeaderDefaults.IsForbiddenIpAddress(IPAddress.Parse("2606:4700:4700::1111")),
+            "HttpClientHeaderDefaults.IsForbiddenIpAddress must block private/loopback/CGNAT/ULA/mapped IPs while allowing public IPs.");
+
+        using var scope = new TempTestDir("b6_audit");
+        var cfg = CreateIsolatedConfig(scope.Path);
+        cfg.Current.EnableAiCopilot = false;
+        var bind = new BindingsService(cfg);
+        using var input = new InputSimulatorService(bind, cfg);
+        var hub = new GameEventHub();
+        using var watcher = new EliteFileWatcherService(cfg, input, hub, autoStart: false);
+        watcher.ApplyCapiEnrichment(s =>
+        {
+            s.CommanderName = "SecretPilot";
+            s.CurrentSystem = "SecretSystem";
+            s.BodyName = "SecretBody 1";
+            s.StationName = "SecretStation";
+            s.ShipType = "Mandalay";
+            s.ShipName = "SecretShip";
+            s.RawFlags |= (uint)EliteStatusFlags.Docked;
+        });
+
+        // B6.2 MobilePush Streamer Privacy redaction & Discord BuildPresenceText redaction
+        cfg.Current.EnableMobilePush = true;
+        cfg.Current.PushNtfyUrl = "https://ntfy.example.com/hudnopy_b6_test";
+        cfg.Current.StreamerPrivacyEnabled = true;
+        cfg.Current.StreamerPrivacyScope = "global";
+        cfg.Current.StreamerPrivacyHideLocation = true;
+        cfg.Current.StreamerPrivacyHideCarrier = true;
+        cfg.Current.StreamerPrivacyHideTargetsAndCmdr = true;
+
+        string pushSentBody = "";
+        using (new MockHttpScope(req =>
+        {
+            pushSentBody = req.Content is not null ? req.Content.ReadAsStringAsync().GetAwaiter().GetResult() : "";
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }))
+        {
+            using var pushSvc = new MobilePushNotificationService(cfg, watcher, hub);
+            var (pushOk, _) = await pushSvc.TestPushAsync();
+            Assert(pushOk &&
+                   pushSentBody.Contains(StreamerPrivacyService.RedactedTag, StringComparison.Ordinal) &&
+                   !pushSentBody.Contains("SecretPilot", StringComparison.OrdinalIgnoreCase) &&
+                   !pushSentBody.Contains("SecretSystem", StringComparison.OrdinalIgnoreCase),
+                $"MobilePush TestPushAsync must redact CMDR/system under global Streamer Privacy (body='{pushSentBody}').");
+        }
+
+        var (rpcDetails, rpcState) = DiscordIntegrationService.BuildPresenceText(
+            watcher.State, hideLocation: true, hideTargetsAndCmdr: true);
+        Assert(!rpcDetails.Contains("Secret", StringComparison.OrdinalIgnoreCase) &&
+               !rpcState.Contains("SecretShip", StringComparison.OrdinalIgnoreCase) &&
+               rpcState == "Ship: Mandalay",
+            $"Discord BuildPresenceText privacy mismatch: details='{rpcDetails}', state='{rpcState}'.");
+
+        // B6.3 SpanshFactionsDumpService corrupt [null] index & cache safety
+        string factionsDir = Path.Combine(scope.Path, "spansh-factions");
+        Directory.CreateDirectory(factionsDir);
+        await File.WriteAllTextAsync(Path.Combine(factionsDir, "factions-meta.json"),
+            """{"ETag":"e1","LastModified":null,"DownloadedAtUtc":"2026-12-10T00:00:00Z","FactionCount":1,"PresenceCount":1,"IndexSizeBytes":128}""");
+        using (var fs = File.Create(Path.Combine(factionsDir, "factions-index.json.gz")))
+        using (var gz = new GZipStream(fs, CompressionMode.Compress))
+        await using (var sw = new StreamWriter(gz, Encoding.UTF8))
+        {
+            await sw.WriteAsync("""[null,{"Name":"ValidFaction","Allegiance":"Independent","Government":"Democracy","Systems":[null,{"SystemName":"Sol","Id64":10477373803,"InfluencePercent":45.5,"State":"None","IsControlling":true}]}]""");
+        }
+        cfg.Current.EnableSpanshFactionsDump = true;
+        using (var fDump = new SpanshFactionsDumpService(cfg, cacheDirectory: factionsDir))
+        {
+            var foundFac = fDump.FindFaction("ValidFaction");
+            Assert(foundFac is not null && foundFac.Systems.Count == 1 && foundFac.Systems[0].SystemName == "Sol",
+                "SpanshFactionsDumpService must survive [null] entries in factions-index.json.gz.");
+        }
+
+        // B6.4 CommunitySync / EDSM / EDDN regressions
+        int replayHttpCalls = 0;
+        using (new MockHttpScope(req =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("api-v1/system", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"name":"EmptySys","information":{"allegiance":"Independent","population":null}}""", Encoding.UTF8, "application/json")
+                };
+            }
+            if (url.Contains("traffic", StringComparison.OrdinalIgnoreCase) ||
+                url.Contains("deaths", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"traffic":{"day":5,"week":12},"deaths":{"day":0,"week":1}}""", Encoding.UTF8, "application/json")
+                };
+            }
+            if (url.Contains("get-comment", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{}""", Encoding.UTF8, "application/json")
+                };
+            }
+            Interlocked.Increment(ref replayHttpCalls);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"msgnum":100}""", Encoding.UTF8, "application/json")
+            };
+        }))
+        {
+            cfg.Current.EnableEdsmSync = true;
+            cfg.Current.EnableInaraSync = true;
+            cfg.Current.InaraCommanderName = "SecretPilot";
+            cfg.Current.InaraApiKey = "inara-test";
+
+            using var edsmHttp = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(5));
+            var edsmClient = new EdsmSyncClient(edsmHttp, cfg, watcher, () => false, () => CancellationToken.None, _ => { });
+            string nullPopSummary = await edsmClient.QuerySystemSummaryAsync("EmptySys");
+            Assert(nullPopSummary.Contains("Lealtad: Independent", StringComparison.Ordinal) &&
+                   !nullPopSummary.Contains("error", StringComparison.OrdinalIgnoreCase),
+                $"EdsmSyncClient.QuerySystemSummaryAsync must handle population:null cleanly (got '{nullPopSummary}').");
+
+            int secondIntelSub = 0;
+            edsmClient.SystemIntelUpdated += _ => throw new InvalidOperationException("IntelSubBoom");
+            edsmClient.SystemIntelUpdated += _ => Interlocked.Increment(ref secondIntelSub);
+            var intelRes = await edsmClient.FetchSystemIntelAsync("EmptySys");
+            Assert(intelRes is not null && secondIntelSub == 1,
+                "EdsmSyncClient.SystemIntelUpdated must isolate failing subscribers without returning null.");
+
+            // EDDN StarPos [null, null, null] must fail validation with 0 uploads
+            var eddnClient = new EddnSyncClient(edsmHttp, () => false, _ => { });
+            int beforeEddnNullPos = Volatile.Read(ref replayHttpCalls);
+            using (var badPosDoc = JsonDocument.Parse("""{"event":"FSDJump","StarSystem":"Sol","StarPos":[null,null,null]}"""))
+            {
+                await eddnClient.SendJournalEventAsync(
+                    new GameJournalEvent("FSDJump", DateTimeOffset.UtcNow, badPosDoc.RootElement.Clone()),
+                    "https://eddn.edcd.io/schemas/journal/1",
+                    new ShipState { CurrentSystem = "Sol" },
+                    CancellationToken.None);
+            }
+            Assert(Volatile.Read(ref replayHttpCalls) == beforeEddnNullPos,
+                "EddnSyncClient must reject [null,null,null] StarPos with 0 uploads.");
+
+            // CommunitySync manual syncs must be blocked during Flight Recorder replay
+            using var commSync = new CommunitySyncService(cfg, watcher, hub);
+            watcher.SetReplayMode(true);
+            watcher.InjectReplayFrame("Journal", """{"timestamp":"2026-12-10T10:00:00Z","event":"FSDJump","StarSystem":"ReplaySys"}""");
+            int beforeReplaySync = Volatile.Read(ref replayHttpCalls);
+            var (syncEdsmOk, _) = await commSync.SyncEdsmAsync();
+            var (syncInaraOk, _) = await commSync.SyncInaraAsync();
+            Assert(!syncEdsmOk && !syncInaraOk && Volatile.Read(ref replayHttpCalls) == beforeReplaySync,
+                "CommunitySyncService must block manual syncs while IsReplayMode is active.");
+            watcher.SetReplayMode(false);
+        }
+
+        // B6.5 FrontierCapiService non-object JSON guards & EliteBgsWatchlistService [null] / non-object guards
+        cfg.Current.EnableFrontierCapi = true;
+        using (new MockHttpScope(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]", Encoding.UTF8, "application/json") }))
+        using (var capi = new FrontierCapiService(cfg, watcher, hub))
+        {
+            capi.SetTokensForTest("test-access-token");
+            var (capiOk, _) = await capi.SyncAllAsync(includeDockedEndpoints: true, bypassCooldown: true);
+            Assert(!capiOk, "FrontierCapi SyncAllAsync must survive non-object JSON arrays without throwing.");
+            using var arrDoc = JsonDocument.Parse("[]");
+            capi.ApplyMarketJson(arrDoc.RootElement);
+        }
+
+        using (var arrDoc = JsonDocument.Parse("[]"))
+        {
+            Assert(EliteBgsWatchlistService.ParseFactionResponse(arrDoc.RootElement).Count == 0,
+                "EliteBgsWatchlistService.ParseFactionResponse must reject non-object JSON cleanly.");
+        }
+        await File.WriteAllTextAsync(Path.Combine(scope.Path, "bgs-watchlist-history.json"),
+            """[null,{"FactionName":"TestFac","SystemName":"Sol","Influence":50.0,"ActiveStates":"","PendingStates":""}]""");
+        using (var bgsSvc = new EliteBgsWatchlistService(cfg, watcher))
+        {
+            Assert(bgsSvc is not null, "EliteBgsWatchlistService must survive [null] entries in persisted baselines.");
+        }
+
+        // B6.6 ArdentMarketService minDemand after >25 top low-demand offers
+        cfg.Current.EnableArdentMarketApi = true;
+        var offersJsonBuilder = new StringBuilder("[");
+        for (int i = 0; i < 26; i++)
+        {
+            offersJsonBuilder.Append($$"""{"systemName":"Sys{{i}}","stationName":"Low{{i}}","distance":10,"sellPrice":300000,"demand":100,"maxLandingPadSize":"L"},""");
+        }
+        offersJsonBuilder.Append("""{"systemName":"HighSys","stationName":"HighHub1","distance":20,"sellPrice":250000,"demand":5000,"maxLandingPadSize":"L"},""");
+        offersJsonBuilder.Append("""{"systemName":"HighSys","stationName":"HighHub2","distance":25,"sellPrice":240000,"demand":4000,"maxLandingPadSize":"L"}]""");
+        string ardentLotsJson = offersJsonBuilder.ToString();
+
+        using (new MockHttpScope(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(ardentLotsJson, Encoding.UTF8, "application/json")
+        }))
+        using (var ardentHigh = new ArdentMarketService(cfg, watcher))
+        {
+            var (ardHighOk, ardHighList, _) = await ardentHigh.SearchCommodityAsync("platinum", "sell", "Sol", minDemand: 2000, updateShipState: false);
+            Assert(ardHighOk && ardHighList.Count == 2 && ardHighList[0].StationName == "HighHub1",
+                $"ArdentMarketService must filter minDemand before slicing top 25 (count={ardHighList.Count}).");
+        }
+
+        // B6.7 GalpediaService & GalnetService event subscriber isolation
+        using (var galHttp = new HttpClient(new FakeHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound))))
+        using (var galp = new GalpediaService(galHttp, Path.Combine(scope.Path, "galp_b6.json"), () => false))
+        {
+            int galpSubs = 0;
+            galp.EntryUpdated += () => throw new InvalidOperationException("GalpBoom");
+            galp.EntryUpdated += () => galpSubs++;
+            await galp.LookupStationAsync("Jameson Memorial", "en-GB");
+            Assert(galpSubs == 1, "GalpediaService.EntryUpdated must isolate failing subscribers.");
+        }
+
+        using (var galnet = new GalnetService())
+        {
+            int galnetSubs = 0;
+            galnet.ArticlesUpdated += () => throw new InvalidOperationException("GalnetBoom");
+            galnet.ArticlesUpdated += () => galnetSubs++;
+            galnet.SetArticlesForTest([new GalnetArticle("g1", "2026-12-10", "Headline", "Body")]);
+            Assert(galnetSubs == 1, "GalnetService.ArticlesUpdated must isolate failing subscribers.");
         }
     }
 }

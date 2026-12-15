@@ -616,6 +616,8 @@ internal sealed class InaraSyncClient
             {
                 int idx = 0;
                 int okCount = 0;
+                var toCommit = new List<QueuedInaraEntry>(batch.Count);
+                var toClearStaged = new List<QueuedInaraEntry>();
                 foreach (var evResp in evRespArr.EnumerateArray())
                 {
                     if (idx >= batch.Count)
@@ -625,7 +627,7 @@ internal sealed class InaraSyncClient
                     if (accepted)
                     {
                         okCount++;
-                        CommitFingerprint(batch[idx]);
+                        toCommit.Add(batch[idx]);
                     }
                     else
                     {
@@ -635,21 +637,21 @@ internal sealed class InaraSyncClient
                             ApplyBackoffCooldown();
                         string evName = batch[idx].Event.TryGetValue("eventName", out object? nObj) ? nObj as string ?? "" : "";
                         AppDiagnosticsLogger.Warn("CommunitySync.Inara", $"Inara rejected event '{evName}' with eventStatus {evStatus}: {GetStr(evResp, "eventStatusText") ?? ""}");
-                        ClearStagedFingerprintIfMatches(batch[idx]);
+                        toClearStaged.Add(batch[idx]);
                     }
                     idx++;
                 }
                 for (; idx < batch.Count; idx++)
                 {
                     okCount++;
-                    CommitFingerprint(batch[idx]);
+                    toCommit.Add(batch[idx]);
                 }
+                ApplyBatchFingerprints(toCommit, toClearStaged);
                 acceptedCount = okCount;
             }
             else
             {
-                foreach (var entry in batch)
-                    CommitFingerprint(entry);
+                ApplyBatchFingerprints(batch, Array.Empty<QueuedInaraEntry>());
             }
 
             if (acceptedCount > 0)
@@ -699,40 +701,51 @@ internal sealed class InaraSyncClient
         return false;
     }
 
-    private void CommitFingerprint(QueuedInaraEntry entry)
+    private void ApplyBatchFingerprints(IReadOnlyList<QueuedInaraEntry> toCommit, IReadOnlyList<QueuedInaraEntry> toClearStaged)
     {
+        if (toCommit.Count == 0 && toClearStaged.Count == 0)
+            return;
+
         lock (_stateLock)
         {
-            if (!string.IsNullOrEmpty(entry.MaterialsFingerprint))
+            foreach (var entry in toCommit)
             {
-                _lastMaterialsFingerprint = entry.MaterialsFingerprint;
-                if (_stagedMaterialsFingerprint == entry.MaterialsFingerprint)
-                    _stagedMaterialsFingerprint = "";
+                if (!string.IsNullOrEmpty(entry.MaterialsFingerprint))
+                {
+                    _lastMaterialsFingerprint = entry.MaterialsFingerprint;
+                    if (_stagedMaterialsFingerprint == entry.MaterialsFingerprint)
+                        _stagedMaterialsFingerprint = "";
+                }
+                if (!string.IsNullOrEmpty(entry.LoadoutFingerprint))
+                {
+                    _lastLoadoutFingerprint = entry.LoadoutFingerprint;
+                    if (_stagedLoadoutFingerprint == entry.LoadoutFingerprint)
+                        _stagedLoadoutFingerprint = "";
+                }
             }
-            if (!string.IsNullOrEmpty(entry.LoadoutFingerprint))
+
+            foreach (var entry in toClearStaged)
             {
-                _lastLoadoutFingerprint = entry.LoadoutFingerprint;
-                if (_stagedLoadoutFingerprint == entry.LoadoutFingerprint)
+                if (!string.IsNullOrEmpty(entry.MaterialsFingerprint) && _stagedMaterialsFingerprint == entry.MaterialsFingerprint)
+                    _stagedMaterialsFingerprint = "";
+                if (!string.IsNullOrEmpty(entry.LoadoutFingerprint) && _stagedLoadoutFingerprint == entry.LoadoutFingerprint)
                     _stagedLoadoutFingerprint = "";
             }
         }
     }
 
-    private void ClearStagedFingerprintIfMatches(QueuedInaraEntry entry)
+    private void ResetStagedFingerprints(IEnumerable<QueuedInaraEntry> batch)
     {
         lock (_stateLock)
         {
-            if (!string.IsNullOrEmpty(entry.MaterialsFingerprint) && _stagedMaterialsFingerprint == entry.MaterialsFingerprint)
-                _stagedMaterialsFingerprint = "";
-            if (!string.IsNullOrEmpty(entry.LoadoutFingerprint) && _stagedLoadoutFingerprint == entry.LoadoutFingerprint)
-                _stagedLoadoutFingerprint = "";
+            foreach (var entry in batch)
+            {
+                if (!string.IsNullOrEmpty(entry.MaterialsFingerprint) && _stagedMaterialsFingerprint == entry.MaterialsFingerprint)
+                    _stagedMaterialsFingerprint = "";
+                if (!string.IsNullOrEmpty(entry.LoadoutFingerprint) && _stagedLoadoutFingerprint == entry.LoadoutFingerprint)
+                    _stagedLoadoutFingerprint = "";
+            }
         }
-    }
-
-    private void ResetStagedFingerprints(IEnumerable<QueuedInaraEntry> batch)
-    {
-        foreach (var entry in batch)
-            ClearStagedFingerprintIfMatches(entry);
     }
 
     private void ApplyBackoffCooldown()

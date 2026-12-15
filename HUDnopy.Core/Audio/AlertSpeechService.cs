@@ -501,8 +501,12 @@ public sealed class AlertSpeechService : IDisposable
         if (TextSanitizer is Func<string, string> sanitizer && !string.IsNullOrWhiteSpace(request.Text))
         {
             string cleaned = sanitizer(request.Text);
-            if (!string.IsNullOrWhiteSpace(cleaned))
-                request.Text = cleaned;
+            if (string.IsNullOrWhiteSpace(cleaned))
+            {
+                request.Dispose();
+                return;
+            }
+            request.Text = cleaned;
         }
 
         if (_disposed || AudioPlaybackHelper.ComputeChannelGain(_configService.Current, "voice") <= 0.001f)
@@ -883,7 +887,13 @@ public sealed class AlertSpeechService : IDisposable
                     {
                         synthesizer.SpeakCompleted -= onCompleted;
                         lock (synthGate)
-                            synthDisposed = true;
+                        {
+                            if (!synthDisposed)
+                            {
+                                synthDisposed = true;
+                                try { synthesizer.SpeakAsyncCancelAll(); } catch { }
+                            }
+                        }
                         try { synthesizer.SetOutputToNull(); } catch { }
                     }
                 }

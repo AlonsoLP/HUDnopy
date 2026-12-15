@@ -183,6 +183,14 @@ internal sealed class EdsmSyncClient
         {
             await EnsureDiscardListLoadedAsync(ct).ConfigureAwait(false);
 
+            long postDiscardCooldown = Interlocked.Read(ref _cooldownUntilTicks);
+            long postDiscardRem = postDiscardCooldown - DateTimeOffset.UtcNow.UtcTicks;
+            if (postDiscardRem > 0)
+            {
+                RequeueBatch(batch);
+                return $"EDSM cooldown ({(int)Math.Ceiling(TimeSpan.FromTicks(postDiscardRem).TotalSeconds)}s)";
+            }
+
             var discardSet = _discardEvents;
             batch.RemoveAll(ev => ev.TryGetValue("event", out object? evObj) && evObj is string evName && discardSet.Contains(evName));
             if (batch.Count == 0)
@@ -501,7 +509,7 @@ internal sealed class EdsmSyncClient
                 return null;
 
             var intel = new EdsmSystemIntel(cleanSys, trafficDay, trafficWeek, deathsDay, deathsWeek, remoteComment);
-            SystemIntelUpdated?.Invoke(intel);
+            RaiseSystemIntelUpdated(intel);
             return intel;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -680,7 +688,7 @@ internal sealed class EdsmSyncClient
                 _fileWatcher.SyncEdsmSystemBodies(cleanSys, currentState.SystemAddress, edsmBodies);
 
             if (!_isDisposed() && _configService.Current.EnableEdsmSync)
-                DiscoveryUpdated?.Invoke(intel);
+                RaiseDiscoveryUpdated(intel);
             return intel;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1107,7 +1115,7 @@ internal sealed class EdsmSyncClient
                 if (info.TryGetProperty("government", out var gv) && gv.ValueKind == JsonValueKind.String) parts.Add($"Gobierno: {gv.GetString()}");
                 if (info.TryGetProperty("economy", out var ec) && ec.ValueKind == JsonValueKind.String) parts.Add($"Economía: {ec.GetString()}");
                 if (info.TryGetProperty("security", out var se) && se.ValueKind == JsonValueKind.String) parts.Add($"Seguridad: {se.GetString()}");
-                if (info.TryGetProperty("population", out var po) && po.TryGetInt64(out long pop) && pop > 0) parts.Add($"Población: {pop:N0}");
+                if (info.TryGetProperty("population", out var po) && po.ValueKind == JsonValueKind.Number && po.TryGetInt64(out long pop) && pop > 0) parts.Add($"Población: {pop:N0}");
                 if (info.TryGetProperty("faction", out var fa) && fa.ValueKind == JsonValueKind.String) parts.Add($"Facción controladora: {fa.GetString()}");
             }
 
@@ -1129,6 +1137,24 @@ internal sealed class EdsmSyncClient
         {
             AppDiagnosticsLogger.ExternalFailure("CommunitySync.EDSM", $"EDSM system summary query failed for '{cleanSys}'", ex);
             return $"EDSM error for {cleanSys}: {ex.Message}";
+        }
+    }
+
+    private void RaiseSystemIntelUpdated(EdsmSystemIntel intel)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(SystemIntelUpdated))
+        {
+            try { handler(intel); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CommunitySync.EDSM", $"SystemIntelUpdated subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void RaiseDiscoveryUpdated(EdsmSystemDiscoveryIntel intel)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(DiscoveryUpdated))
+        {
+            try { handler(intel); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CommunitySync.EDSM", $"DiscoveryUpdated subscriber failed: {ex.Message}"); }
         }
     }
 

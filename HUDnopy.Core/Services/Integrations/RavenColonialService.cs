@@ -49,6 +49,7 @@ public sealed partial class RavenColonialService : IDisposable
     private string _lastStatus = "Raven Colonial idle (opt-in)";
     private long _lastForcedSyncTicks;
     private long _cooldownUntilTicks;
+    private long _contribEpoch;
     private int _contribPendingCount;
     private int _disposed;
 
@@ -124,6 +125,7 @@ public sealed partial class RavenColonialService : IDisposable
                     Interlocked.Exchange(ref _lastForcedSyncTicks, DateTimeOffset.UtcNow.UtcTicks);
 
                 string? pendingStamp = null;
+                long startContribEpoch = Interlocked.Read(ref _contribEpoch);
                 bool alreadyUpToDate = false;
                 if (!force)
                 {
@@ -184,10 +186,13 @@ public sealed partial class RavenColonialService : IDisposable
                         else
                         {
                             _fileWatcher.ApplyExternalColonisationSnapshot(snapshot);
-                            if (pendingStamp is not null)
-                                Volatile.Write(ref _lastRemoteStamp, pendingStamp);
-                            else if (force)
-                                Volatile.Write(ref _lastRemoteStamp, "");
+                            if (Interlocked.Read(ref _contribEpoch) == startContribEpoch)
+                            {
+                                if (pendingStamp is not null)
+                                    Volatile.Write(ref _lastRemoteStamp, pendingStamp);
+                                else if (force)
+                                    Volatile.Write(ref _lastRemoteStamp, "");
+                            }
                             string label = string.IsNullOrWhiteSpace(snapshot.ProjectName) ? buildId : snapshot.ProjectName;
                             outcome = StoreStatus(true, $"Raven synced: {label} ({snapshot.Resources.Count} items)");
                         }
@@ -242,6 +247,17 @@ public sealed partial class RavenColonialService : IDisposable
         if (!cfg.EnableRavenColonial || !cfg.RavenColonialAutoContribute)
             return;
 
+        lock (ConfigService.StateSyncRoot)
+        {
+            var cur = _configService.Current;
+            if (cur.StreamerPrivacyEnabled &&
+                !string.Equals(StreamerPrivacyService.NormalizeScope(cur.StreamerPrivacyScope), "obs-only", StringComparison.Ordinal) &&
+                (cur.StreamerPrivacyHideLocation || cur.StreamerPrivacyHideTargetsAndCmdr))
+            {
+                return;
+            }
+        }
+
         string buildId = (cfg.RavenColonialBuildId ?? "").Trim();
         if (!IsValidBuildId(buildId))
             return;
@@ -275,7 +291,8 @@ public sealed partial class RavenColonialService : IDisposable
             return;
         }
 
-        _ = SendContributionAsync(buildId, cleanCmdr, dict, cfg.RavenColonialApiKey);
+        string apiKey = cfg.RavenColonialApiKey;
+        _ = Task.Run(() => SendContributionAsync(buildId, cleanCmdr, dict, apiKey));
     }
 
     private async Task SendContributionAsync(
@@ -305,6 +322,7 @@ public sealed partial class RavenColonialService : IDisposable
             }
             if (resp.IsSuccessStatusCode)
             {
+                Interlocked.Increment(ref _contribEpoch);
                 Volatile.Write(ref _lastRemoteStamp, "");
                 SetStatus(true, $"Raven contribution sent ({cargo.Values.Sum():N0} t).");
             }

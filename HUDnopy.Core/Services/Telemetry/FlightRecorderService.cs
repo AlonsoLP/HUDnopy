@@ -72,6 +72,7 @@ public sealed class FlightRecorderService : IDisposable
 
     private CancellationTokenSource? _replayCts;
     private Task? _replayTask;
+    private long _replayGeneration;
     private int _replayPaused;
     private long _speedBits = BitConverter.DoubleToInt64Bits(1.0);
     private int _replayIndex;
@@ -173,7 +174,15 @@ public sealed class FlightRecorderService : IDisposable
             frames = _framesRecorded;
         }
 
-        CleanupRecordingStreams(commit: true);
+        bool committed = CleanupRecordingStreams(commit: true);
+        if (!committed)
+        {
+            lock (_syncLock)
+                _statusText = $"Failed to save {Path.GetFileName(finalPath)}";
+            RaiseStatusChanged();
+            return (false, "", frames);
+        }
+
         lock (_syncLock)
             _statusText = $"Saved {Path.GetFileName(finalPath)} ({frames} frames)";
         RaiseStatusChanged();
@@ -210,27 +219,53 @@ public sealed class FlightRecorderService : IDisposable
         SetReplaySpeed(speedMultiplier);
         Volatile.Write(ref _replayPaused, 0);
 
-        CancellationTokenSource cts;
-        lock (_syncLock)
-        {
-            if (Volatile.Read(ref _disposed) != 0)
-                return (false, "Recorder disposed.");
+        _fileWatcher.SetReplayMode(true);
 
-            // If another concurrent StartReplayAsync installed a CTS after our StopReplay(), cancel & replace safely.
-            if (_replayCts is not null)
+        bool started = false;
+        while (true)
+        {
+            CancellationTokenSource? displacedCts = null;
+            Task? displacedTask = null;
+
+            lock (_syncLock)
             {
-                try { _replayCts.Cancel(); } catch { }
-                try { _replayCts.Dispose(); } catch { }
+                if (Volatile.Read(ref _disposed) != 0)
+                    break;
+
+                if (_replayCts is not null)
+                {
+                    displacedCts = _replayCts;
+                    displacedTask = _replayTask;
+                    _replayCts = null;
+                    _replayTask = null;
+                }
+                else
+                {
+                    var cts = new CancellationTokenSource();
+                    _replayCts = cts;
+                    long runId = ++_replayGeneration;
+                    _replayIndex = 0;
+                    _replayTotal = frames.Count;
+                    _activeFileName = Path.GetFileName(inputPath);
+                    _statusText = $"Replaying {_activeFileName} ({frames.Count} frames)";
+                    _replayTask = Task.Run(() => RunReplayLoopAsync(frames, cts, runId));
+                    started = true;
+                    break;
+                }
             }
 
-            _replayCts = new CancellationTokenSource();
-            cts = _replayCts;
-            _replayIndex = 0;
-            _replayTotal = frames.Count;
-            _activeFileName = Path.GetFileName(inputPath);
-            _statusText = $"Replaying {_activeFileName} ({frames.Count} frames)";
-            _fileWatcher.SetReplayMode(true);
-            _replayTask = Task.Run(() => RunReplayLoopAsync(frames, cts.Token));
+            try { displacedCts.Cancel(); } catch (ObjectDisposedException) { }
+            if (displacedTask is not null)
+            {
+                try { displacedTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            }
+            try { displacedCts.Dispose(); } catch { }
+        }
+
+        if (!started)
+        {
+            _fileWatcher.SetReplayMode(false);
+            return (false, "Recorder disposed.");
         }
 
         RaiseStatusChanged();
@@ -310,8 +345,9 @@ public sealed class FlightRecorderService : IDisposable
             RaiseStatusChanged();
     }
 
-    private async Task RunReplayLoopAsync(List<RecordedTelemetryFrame> frames, CancellationToken ct)
+    private async Task RunReplayLoopAsync(List<RecordedTelemetryFrame> frames, CancellationTokenSource ownCts, long runId)
     {
+        CancellationToken ct = ownCts.Token;
         try
         {
             for (int i = 0; i < frames.Count; i++)
@@ -352,26 +388,25 @@ public sealed class FlightRecorderService : IDisposable
         }
         finally
         {
-            if (_fileWatcher.IsReplayMode && Volatile.Read(ref _disposed) == 0)
-                _fileWatcher.SetReplayMode(false);
-
-            CancellationTokenSource? completedCts = null;
+            bool isOwner;
             lock (_syncLock)
             {
-                if (_replayCts is not null && _replayCts.Token == ct)
+                isOwner = _replayGeneration == runId && ReferenceEquals(_replayCts, ownCts);
+                if (isOwner)
                 {
-                    completedCts = _replayCts;
                     _replayCts = null;
                     _replayTask = null;
+                    Volatile.Write(ref _replayPaused, 0);
+                    _statusText = $"Replay complete ({_activeFileName})";
                 }
-                Volatile.Write(ref _replayPaused, 0);
-                _statusText = $"Replay complete ({_activeFileName})";
             }
-            if (completedCts is not null)
+            if (isOwner)
             {
-                try { completedCts.Dispose(); } catch { }
+                try { ownCts.Dispose(); } catch { }
+                if (_fileWatcher.IsReplayMode && Volatile.Read(ref _disposed) == 0)
+                    _fileWatcher.SetReplayMode(false);
+                RaiseStatusChanged();
             }
-            RaiseStatusChanged();
         }
     }
 
@@ -518,10 +553,11 @@ public sealed class FlightRecorderService : IDisposable
         }
     }
 
-    private void CleanupRecordingStreams(bool commit)
+    private bool CleanupRecordingStreams(bool commit)
     {
         string tempPath = "";
         string finalPath = "";
+        bool committed = !commit;
 
         lock (_syncLock)
         {
@@ -543,9 +579,14 @@ public sealed class FlightRecorderService : IDisposable
             try
             {
                 if (commit && !string.IsNullOrEmpty(finalPath))
+                {
                     File.Move(tempPath, finalPath, overwrite: true);
+                    committed = true;
+                }
                 else
+                {
                     File.Delete(tempPath);
+                }
             }
             catch (Exception ex)
             {
@@ -561,6 +602,12 @@ public sealed class FlightRecorderService : IDisposable
                 catch { }
             }
         }
+        else if (commit && !string.IsNullOrEmpty(finalPath) && File.Exists(finalPath))
+        {
+            committed = true;
+        }
+
+        return committed;
     }
 
     public void Dispose()

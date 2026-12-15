@@ -164,10 +164,7 @@ public sealed partial class GalpediaService : IDisposable
         if (_ownsHttp)
             _http.DefaultRequestHeaders.UserAgent.TryParseAdd($"(Elite Dangerous Telemetry HUD; {HttpClientHeaderDefaults.RepositoryUrl})");
 
-        _cachePath = customCachePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "HUDnopy",
-            "galpedia_cache.json");
+        _cachePath = customCachePath ?? HttpClientHeaderDefaults.GetLocalDataPath("galpedia_cache.json");
 
         LoadCacheFromDisk();
     }
@@ -679,8 +676,14 @@ public sealed partial class GalpediaService : IDisposable
 
     private void RaiseEntryUpdated()
     {
-        if (Volatile.Read(ref _disposed) == 0)
-            EntryUpdated?.Invoke();
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        foreach (var handler in Delegate.EnumerateInvocationList(EntryUpdated))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("Galpedia", $"EntryUpdated subscriber failed: {ex.Message}"); }
+        }
     }
 
     private void SaveToCache(string key, GalpediaEntry entry)

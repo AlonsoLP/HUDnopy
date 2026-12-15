@@ -76,7 +76,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
         _aiCopilot = aiCopilot;
         _discord = discord;
 
-        _httpClient = HttpClientHeaderDefaults.CreateHttpClient(TimeSpan.FromSeconds(12), allowAutoRedirect: false);
+        _httpClient = HttpClientHeaderDefaults.CreatePublicOnlyHttpClient(TimeSpan.FromSeconds(12), allowAutoRedirect: false);
         _lifetimeToken = _disposeCts.Token;
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
@@ -131,51 +131,24 @@ public sealed partial class MobilePushNotificationService : IDisposable
             host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (IPAddress.TryParse(host, out var ip) && IsForbiddenIpAddress(ip))
+        if (IPAddress.TryParse(host, out var ip) && HttpClientHeaderDefaults.IsForbiddenIpAddress(ip))
             return false;
 
         return true;
     }
 
-    private static bool IsForbiddenIpAddress(IPAddress ip)
+    private (bool HideLocation, bool HideCarrier, bool HideTargetsAndCmdr) GetGlobalPrivacyFlags()
     {
-        if (ip.IsIPv4MappedToIPv6)
-            ip = ip.MapToIPv4();
-
-        if (IPAddress.IsLoopback(ip) ||
-            ip.Equals(IPAddress.Any) ||
-            ip.Equals(IPAddress.IPv6Any) ||
-            ip.IsIPv6LinkLocal ||
-            ip.IsIPv6Multicast ||
-            ip.IsIPv6SiteLocal)
+        lock (ConfigService.StateSyncRoot)
         {
-            return true;
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-        {
-            Span<byte> b = stackalloc byte[4];
-            if (ip.TryWriteBytes(b, out int written) && written == 4)
+            var cfg = _configService.Current;
+            if (!cfg.StreamerPrivacyEnabled ||
+                string.Equals(StreamerPrivacyService.NormalizeScope(cfg.StreamerPrivacyScope), "obs-only", StringComparison.Ordinal))
             {
-                if (b[0] == 0 || b[0] == 127 || b[0] == 10 ||
-                    (b[0] == 169 && b[1] == 254) ||
-                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-                    (b[0] == 192 && b[1] == 168) ||
-                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
-                    b[0] >= 224)
-                {
-                    return true;
-                }
+                return (false, false, false);
             }
+            return (cfg.StreamerPrivacyHideLocation, cfg.StreamerPrivacyHideCarrier, cfg.StreamerPrivacyHideTargetsAndCmdr);
         }
-        else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            Span<byte> b = stackalloc byte[16];
-            if (ip.TryWriteBytes(b, out int written) && written == 16 && (b[0] & 0xFE) == 0xFC)
-                return true;
-        }
-
-        return false;
     }
 
     /// <summary>
@@ -238,9 +211,13 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (!shouldTrigger)
             return;
 
-        string carrierName = string.IsNullOrWhiteSpace(state.Carrier.Name) ? "Fleet Carrier" : $"{state.Carrier.Name} [{state.Carrier.Callsign}]";
+        var (hideLocation, hideCarrier, _) = GetGlobalPrivacyFlags();
+        string carrierName = hideCarrier
+            ? "Fleet Carrier"
+            : (string.IsNullOrWhiteSpace(state.Carrier.Name) ? "Fleet Carrier" : $"{state.Carrier.Name} [{state.Carrier.Callsign}]");
+        string carrierSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.Carrier.System;
         string title = "⛽ Fleet Carrier Low Tritium";
-        string body = $"{carrierName} in {state.Carrier.System}: Tritium depot at {fuel} t (threshold {threshold} t).";
+        string body = $"{carrierName} in {carrierSys}: Tritium depot at {fuel} t (threshold {threshold} t).";
 
         if (wantPush)
             _ = SendPushAsync(title, body, priority: "high");
@@ -284,6 +261,7 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (!cfg.EnableMobilePush)
             return;
 
+        var (hideLocation, hideCarrier, _) = GetGlobalPrivacyFlags();
         var state = _fileWatcher.State;
         if (cfg.PushOnCarrierJump && gameEvent.EventType is "CarrierJumpRequest" or "CarrierJump" or "CarrierJumpCancelled")
         {
@@ -298,15 +276,17 @@ public sealed partial class MobilePushNotificationService : IDisposable
                 _lastCarrierJumpStampTicks = nowTicks;
             }
 
-            string carrier = state.Carrier is { } fc && !string.IsNullOrWhiteSpace(fc.Name)
+            string carrier = !hideCarrier && state.Carrier is { } fc && !string.IsNullOrWhiteSpace(fc.Name)
                 ? $"{fc.Name} [{fc.Callsign}]"
                 : "Fleet Carrier";
-            string dest = JsonElementExtensions.GetStr(gameEvent.Data, "SystemName")
+            string rawDest = JsonElementExtensions.GetStr(gameEvent.Data, "SystemName")
                 ?? JsonElementExtensions.GetStr(gameEvent.Data, "StarSystem")
                 ?? state.CurrentSystem;
+            string dest = hideLocation ? StreamerPrivacyService.RedactedTag : rawDest;
+            string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
 
             if (gameEvent.EventType == "CarrierJumpCancelled")
-                _ = SendPushAsync("🚫 Carrier Jump Cancelled", $"{carrier} jump cancelled in {state.CurrentSystem}.", "default");
+                _ = SendPushAsync("🚫 Carrier Jump Cancelled", $"{carrier} jump cancelled in {curSys}.", "default");
             else if (gameEvent.EventType == "CarrierJumpRequest")
                 _ = SendPushAsync("🚢 Carrier Jump Scheduled", $"{carrier} → {dest}.", "default");
             else
@@ -317,8 +297,10 @@ public sealed partial class MobilePushNotificationService : IDisposable
             string pClass = JsonElementExtensions.GetStr(gameEvent.Data, "PlanetClass") ?? "";
             if (pClass.Equals("Earthlike body", StringComparison.OrdinalIgnoreCase))
             {
-                string body = JsonElementExtensions.GetStr(gameEvent.Data, "BodyName") ?? state.CurrentSystem;
-                _ = SendPushAsync("🌍 Earth-Like World Scanned", $"{body} ({state.CurrentSystem})", "default");
+                string rawBody = JsonElementExtensions.GetStr(gameEvent.Data, "BodyName") ?? state.CurrentSystem;
+                string body = hideLocation ? StreamerPrivacyService.RedactedTag : rawBody;
+                string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
+                _ = SendPushAsync("🌍 Earth-Like World Scanned", $"{body} ({curSys})", "default");
             }
         }
         else if (cfg.PushOnValuableDiscovery && gameEvent.EventType == "ScanOrganic")
@@ -328,8 +310,10 @@ public sealed partial class MobilePushNotificationService : IDisposable
             {
                 string species = JsonElementExtensions.GetStr(gameEvent.Data, "Species_Localised")
                     ?? JsonElementExtensions.GetStr(gameEvent.Data, "Species") ?? "Organic";
-                string loc = !string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName : state.CurrentSystem;
-                _ = SendPushAsync("🧬 Exobiology Completed", $"{species} on {loc} ({state.CurrentSystem})", "default");
+                string rawLoc = !string.IsNullOrWhiteSpace(state.BodyName) ? state.BodyName : state.CurrentSystem;
+                string loc = hideLocation ? StreamerPrivacyService.RedactedTag : rawLoc;
+                string curSys = hideLocation ? StreamerPrivacyService.RedactedTag : state.CurrentSystem;
+                _ = SendPushAsync("🧬 Exobiology Completed", $"{species} on {loc} ({curSys})", "default");
             }
         }
     }
@@ -344,11 +328,13 @@ public sealed partial class MobilePushNotificationService : IDisposable
             return Task.FromResult((false, $"Push: espera {waitSeconds} s antes de volver a probar."));
 
         Interlocked.Exchange(ref _lastManualTestTicks, DateTimeOffset.UtcNow.UtcTicks);
+        var (hideLocation, _, hideCmdr) = GetGlobalPrivacyFlags();
         var st = _fileWatcher.State;
-        string cmdr = HttpClientHeaderDefaults.CleanCommanderName(st.CommanderName);
+        string cmdr = hideCmdr ? StreamerPrivacyService.RedactedTag : HttpClientHeaderDefaults.CleanCommanderName(st.CommanderName);
+        string sys = hideLocation ? StreamerPrivacyService.RedactedTag : st.CurrentSystem;
         return SendPushAsync(
             "🔔 HUDnopy Push Test",
-            $"CMDR {cmdr} · System {st.CurrentSystem} · Notifications active.",
+            $"CMDR {cmdr} · System {sys} · Notifications active.",
             priority: "default",
             ct: ct);
     }
@@ -362,15 +348,6 @@ public sealed partial class MobilePushNotificationService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "Mobile push service disposed.");
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableMobilePush)
-            return (false, "Mobile push is disabled.");
-
-        bool hasNtfy = !string.IsNullOrWhiteSpace(cfg.PushNtfyUrl);
-        bool hasTelegram = !string.IsNullOrWhiteSpace(cfg.PushTelegramBotToken) || !string.IsNullOrWhiteSpace(cfg.PushTelegramChatId);
-        if (!hasNtfy && !hasTelegram)
-            return (false, "No ntfy URL or Telegram bot configured.");
-
         CancellationTokenSource? linkedCts = null;
         bool gateAcquired = false;
         try
@@ -382,8 +359,29 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
             if (Volatile.Read(ref _disposed) != 0)
                 return (false, "Mobile push service disposed.");
-            if (!_configService.Current.EnableMobilePush)
+
+            bool enabled;
+            string ntfyUrl;
+            string ntfyToken;
+            string tgToken;
+            string tgChatId;
+            lock (ConfigService.StateSyncRoot)
+            {
+                var cur = _configService.Current;
+                enabled = cur.EnableMobilePush;
+                ntfyUrl = cur.PushNtfyUrl;
+                ntfyToken = cur.PushNtfyToken;
+                tgToken = cur.PushTelegramBotToken;
+                tgChatId = cur.PushTelegramChatId;
+            }
+
+            if (!enabled)
                 return (false, "Mobile push is disabled.");
+
+            bool hasNtfy = !string.IsNullOrWhiteSpace(ntfyUrl);
+            bool hasTelegram = !string.IsNullOrWhiteSpace(tgToken) || !string.IsNullOrWhiteSpace(tgChatId);
+            if (!hasNtfy && !hasTelegram)
+                return (false, "No ntfy URL or Telegram bot configured.");
 
             var results = new List<string>(2);
             bool anySuccess = false;
@@ -391,33 +389,43 @@ public sealed partial class MobilePushNotificationService : IDisposable
 
             if (hasNtfy)
             {
-                if (!TryValidateNtfyUrl(cfg.PushNtfyUrl, out Uri? ntfyUri, out string ntfyErr) || ntfyUri is null)
+                if (!TryValidateNtfyUrl(ntfyUrl, out Uri? ntfyUri, out string ntfyErr) || ntfyUri is null)
                 {
                     results.Add(ntfyErr);
                     anyFailure = true;
                 }
                 else
                 {
-                    var (ok, msg) = await SendNtfyAsync(ntfyUri, cfg.PushNtfyToken, title, body, priority, effectiveCt).ConfigureAwait(false);
+                    var (ok, msg) = await SendNtfyAsync(ntfyUri, ntfyToken, title, body, priority, effectiveCt).ConfigureAwait(false);
                     if (ok) anySuccess = true;
                     else anyFailure = true;
                     results.Add(msg);
                 }
             }
 
-            if (hasTelegram && Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableMobilePush)
+            if (hasTelegram && Volatile.Read(ref _disposed) == 0)
             {
-                if (!TryValidateTelegram(cfg.PushTelegramBotToken, cfg.PushTelegramChatId, out string tgErr))
+                bool stillEnabled;
+                lock (ConfigService.StateSyncRoot)
                 {
-                    results.Add(string.IsNullOrEmpty(tgErr) ? "Telegram configuration incomplete." : tgErr);
-                    anyFailure = true;
+                    stillEnabled = _configService.Current.EnableMobilePush;
+                    tgToken = _configService.Current.PushTelegramBotToken;
+                    tgChatId = _configService.Current.PushTelegramChatId;
                 }
-                else
+                if (stillEnabled)
                 {
-                    var (ok, msg) = await SendTelegramAsync(cfg.PushTelegramBotToken.Trim(), cfg.PushTelegramChatId.Trim(), title, body, effectiveCt).ConfigureAwait(false);
-                    if (ok) anySuccess = true;
-                    else anyFailure = true;
-                    results.Add(msg);
+                    if (!TryValidateTelegram(tgToken, tgChatId, out string tgErr))
+                    {
+                        results.Add(string.IsNullOrEmpty(tgErr) ? "Telegram configuration incomplete." : tgErr);
+                        anyFailure = true;
+                    }
+                    else
+                    {
+                        var (ok, msg) = await SendTelegramAsync(tgToken.Trim(), tgChatId.Trim(), title, body, effectiveCt).ConfigureAwait(false);
+                        if (ok) anySuccess = true;
+                        else anyFailure = true;
+                        results.Add(msg);
+                    }
                 }
             }
 

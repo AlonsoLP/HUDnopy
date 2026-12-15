@@ -107,13 +107,16 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
             }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     public async Task<CodexTrackerSnapshot> ScanHistoricalCodexAsync(string? journalFolderPath, string? commanderFid, CancellationToken ct = default)
     {
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(journalFolderPath))
             return GetSnapshot();
+
+        string expectedStoragePath;
+        lock (_syncLock) expectedStoragePath = _storagePath;
 
         var refs = JournalArchiverService.EnumerateAllJournals(journalFolderPath);
         string fidNorm = (commanderFid ?? "").Trim();
@@ -123,31 +126,31 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
 
         await Task.Run(() =>
         {
+            DateTimeOffset fallbackNow = DateTimeOffset.UtcNow;
             foreach (var jref in refs.OrderBy(static r => r.LastWriteUtc))
             {
                 ct.ThrowIfCancellationRequested();
                 bool matchFid = string.IsNullOrEmpty(fidNorm);
-                if (!matchFid && JournalArchiverService.TryReadJournalHeader(jref, out string headerFid, out _, out _, out _) &&
-                    string.Equals(headerFid, fidNorm, StringComparison.OrdinalIgnoreCase))
+                if (!matchFid &&
+                    EliteFileWatcherService.TryResolveJournalSessionFid(journalFolderPath, jref, refs, out string fileFid) &&
+                    string.Equals(fileFid, fidNorm, StringComparison.OrdinalIgnoreCase))
                 {
                     matchFid = true;
                 }
-                if (!matchFid && string.IsNullOrEmpty(fidNorm))
-                    matchFid = true;
                 if (!matchFid)
                     continue;
 
                 filesScanned++;
-                foreach (string line in JournalArchiverService.ReadJournalLines(jref))
+                foreach (string line in JournalArchiverService.ReadJournalLines(jref, ct))
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (string.IsNullOrWhiteSpace(line) || !line.Contains("\"CodexEntry\"", StringComparison.Ordinal))
+                    if (string.IsNullOrWhiteSpace(line) || line[0] != '{' || !line.Contains("\"CodexEntry\"", StringComparison.Ordinal))
                         continue;
 
                     try
                     {
                         using var doc = JsonDocument.Parse(line);
-                        var parsed = TryParseCodexEntry(doc.RootElement, DateTimeOffset.UtcNow);
+                        var parsed = TryParseCodexEntry(doc.RootElement, fallbackNow);
                         if (parsed is not null)
                         {
                             scannedEntries.Add(parsed);
@@ -162,21 +165,31 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
             }
         }, ct).ConfigureAwait(false);
 
-        string path;
-        string json;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _historicalFilesScanned = Math.Max(_historicalFilesScanned, filesScanned);
-            foreach (var e in scannedEntries)
-                _entries[$"{e.Region}|{e.Name}"] = e;
-            if (!string.IsNullOrWhiteSpace(latestRegion))
-                _lastRegion = latestRegion;
-            path = _storagePath;
-            json = SerializeLocked();
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    !string.Equals(_storagePath, expectedStoragePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    return GetSnapshot();
+                }
+
+                _historicalFilesScanned = Math.Max(_historicalFilesScanned, filesScanned);
+                foreach (var e in scannedEntries)
+                    _entries[$"{e.Region}|{e.Name}"] = e;
+                if (!string.IsNullOrWhiteSpace(latestRegion))
+                    _lastRegion = latestRegion;
+                path = _storagePath;
+                json = SerializeLocked();
+            }
+
+            WriteToDiskLocked(path, json);
         }
 
-        WriteToDisk(path, json);
-        Changed?.Invoke();
+        PublishChanged();
         return GetSnapshot();
     }
 
@@ -195,9 +208,6 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
             filesScanned = _historicalFilesScanned;
             entriesCopy = _entries.Values.ToList();
         }
-
-        if (hideSensitiveLocation && entriesCopy.Count > 0)
-            entriesCopy = entriesCopy.Select(e => e with { SystemName = StreamerPrivacyService.RedactedTag }).ToList();
 
         string currentRegion = GalacticCodexCatalog.InferRegionFromStarPos(state, lastReg);
         var byRegion = entriesCopy
@@ -282,18 +292,22 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
         if (parsed is null)
             return;
 
-        string path;
-        string json;
-        lock (_syncLock)
+        lock (_ioLock)
         {
-            _entries[$"{parsed.Region}|{parsed.Name}"] = parsed;
-            _lastRegion = parsed.Region;
-            path = _storagePath;
-            json = SerializeLocked();
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                _entries[$"{parsed.Region}|{parsed.Name}"] = parsed;
+                _lastRegion = parsed.Region;
+                path = _storagePath;
+                json = SerializeLocked();
+            }
+
+            WriteToDiskLocked(path, json);
         }
 
-        WriteToDisk(path, json);
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     private static CodexDiscoveredEntry? TryParseCodexEntry(JsonElement root, DateTimeOffset fallbackTs)
@@ -323,14 +337,25 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
 
     private void ApplyPersistedLocked(CodexPersistedState s)
     {
-        if (!string.IsNullOrWhiteSpace(s.LastRegion))
-            _lastRegion = s.LastRegion;
+        _lastRegion = !string.IsNullOrWhiteSpace(s.LastRegion) ? s.LastRegion.Trim() : "Inner Orion Spur";
         _historicalFilesScanned = Math.Max(0, s.HistoricalFilesScanned);
         _entries.Clear();
         if (s.Entries is not null)
         {
             foreach (var e in s.Entries)
-                _entries[$"{e.Region}|{e.Name}"] = e;
+            {
+                if (e is null || string.IsNullOrWhiteSpace(e.Name))
+                    continue;
+
+                var normalized = e with
+                {
+                    Region = string.IsNullOrWhiteSpace(e.Region) ? "Inner Orion Spur" : e.Region.Trim(),
+                    Category = string.IsNullOrWhiteSpace(e.Category) ? "Phenomena" : e.Category.Trim(),
+                    Name = e.Name.Trim(),
+                    SystemName = e.SystemName ?? "—"
+                };
+                _entries[$"{normalized.Region}|{normalized.Name}"] = normalized;
+            }
         }
     }
 
@@ -360,12 +385,18 @@ public sealed class CodexTrackerService : ICommanderScopedService, IDisposable
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static void WriteToDiskLocked(string path, string json)
     {
-        lock (_ioLock)
+        try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
+        catch (Exception ex) { AppDiagnosticsLogger.Warn("CodexTracker", $"Failed saving '{path}': {ex.Message}"); }
+    }
+
+    private void PublishChanged()
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
         {
-            try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
-            catch (Exception ex) { AppDiagnosticsLogger.Warn("CodexTracker", $"Failed saving '{path}': {ex.Message}"); }
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CodexTracker", $"Changed subscriber failed: {ex.Message}"); }
         }
     }
 

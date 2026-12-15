@@ -28,7 +28,7 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
     private readonly ConfigService _configService;
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly Func<DateTimeOffset> _utcNow;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
 
     private double? _targetLat;
     private double? _targetLon;
@@ -63,8 +63,8 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         EliteFileWatcherService fileWatcher,
         Func<DateTimeOffset>? utcNowProvider = null)
     {
-        _configService = configService;
-        _fileWatcher = fileWatcher;
+        _configService = configService ?? throw new ArgumentNullException(nameof(configService));
+        _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
         _utcNow = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
         _fileWatcher.StateUpdated += OnShipStateUpdated;
         EvaluateState(_fileWatcher.State);
@@ -129,8 +129,8 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             string turnCue = Math.Abs(delta) <= 4
                 ? "on heading"
                 : delta > 0
-                    ? $"turn right {Math.Round(delta):0} degrees"
-                    : $"turn left {Math.Round(Math.Abs(delta)):0} degrees";
+                    ? $"turn right {Math.Round(delta).ToString("0", CultureInfo.InvariantCulture)} degrees"
+                    : $"turn left {Math.Round(Math.Abs(delta)).ToString("0", CultureInfo.InvariantCulture)} degrees";
             return $"Target bearing {WrapHeadingDegrees(brg).ToString(CultureInfo.InvariantCulture)} degrees, distance {snap.DistanceDisplay}, {turnCue}. {snap.GlideAdvice}";
         }
 
@@ -266,11 +266,11 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
             _current = published;
         }
 
-        SnapshotUpdated?.Invoke(published);
+        PublishSnapshot(published);
         if (!string.IsNullOrWhiteSpace(voiceMessage))
-            VoiceGuidanceRequested?.Invoke(voiceMessage);
+            PublishVoiceGuidance(voiceMessage);
         if (toneCue is { } cue)
-            GlideToneRequested?.Invoke(cue.Freq, cue.Ms);
+            PublishGlideTone(cue.Freq, cue.Ms);
 
         return published;
     }
@@ -287,39 +287,71 @@ public sealed class PlanetaryNavigationAssistService : IDisposable
         if (landed)
             return ("landed", "off", "Landed");
 
+        double safeAlt = double.IsFinite(altitudeMeters) ? altitudeMeters : 0.0;
+        double safeVspd = double.IsFinite(verticalSpeedMps) ? verticalSpeedMps : 0.0;
+        double safeFpa = double.IsFinite(flightPathAngleDeg) ? flightPathAngleDeg : 0.0;
+        double? safeReq = requiredAngleDeg is double r && double.IsFinite(r) ? r : null;
+
         if (glideMode)
-            return ("glide", "glide-active", $"GLIDE ACTIVE ({flightPathAngleDeg:0}°)");
+            return ("glide", "glide-active", string.Create(CultureInfo.InvariantCulture, $"GLIDE ACTIVE ({safeFpa:0}°)"));
 
-        if (supercruise && altitudeMeters is >= 25_000 and <= 500_000)
+        if (supercruise && safeAlt is >= 25_000 and <= 500_000)
         {
-            if (flightPathAngleDeg > 54.0)
-                return ("approach", "steep", $"TOO STEEP ({flightPathAngleDeg:0}°) — Pitch up toward 35°–45°");
+            if (safeFpa > 54.0)
+                return ("approach", "steep", string.Create(CultureInfo.InvariantCulture, $"TOO STEEP ({safeFpa:0}°) — Pitch up toward 35°–45°"));
 
-            if (flightPathAngleDeg >= 24.0 && flightPathAngleDeg <= 50.0)
+            if (safeFpa >= 24.0 && safeFpa <= 50.0)
             {
-                string reqSuffix = requiredAngleDeg.HasValue ? $" · Req {requiredAngleDeg.Value:0}°" : "";
-                return ("approach", "optimal", $"ON GLIDESLOPE ({flightPathAngleDeg:0}°{reqSuffix})");
+                string reqSuffix = safeReq.HasValue ? string.Create(CultureInfo.InvariantCulture, $" · Req {safeReq.Value:0}°") : "";
+                return ("approach", "optimal", string.Create(CultureInfo.InvariantCulture, $"ON GLIDESLOPE ({safeFpa:0}°{reqSuffix})"));
             }
 
-            if (flightPathAngleDeg > 1.0 && flightPathAngleDeg < 18.0 &&
-                (requiredAngleDeg is null || requiredAngleDeg.Value >= 18.0))
+            if (safeFpa > 1.0 && safeFpa < 18.0 &&
+                (safeReq is null || safeReq.Value >= 18.0))
             {
-                return ("approach", "shallow", $"SHALLOW ({flightPathAngleDeg:0}°) — Nose down for Glide");
+                return ("approach", "shallow", string.Create(CultureInfo.InvariantCulture, $"SHALLOW ({safeFpa:0}°) — Nose down for Glide"));
             }
 
-            return ("orbital", "off", requiredAngleDeg.HasValue
-                ? $"ORBITAL · Req {requiredAngleDeg.Value:0}°"
+            return ("orbital", "off", safeReq.HasValue
+                ? string.Create(CultureInfo.InvariantCulture, $"ORBITAL · Req {safeReq.Value:0}°")
                 : "ORBITAL APPROACH");
         }
 
-        if (!supercruise && !glideMode && altitudeMeters is > 5.0 and <= 2_500.0)
+        if (!supercruise && !glideMode && safeAlt is > 5.0 and <= 2_500.0)
         {
-            if (verticalSpeedMps < -45.0)
-                return ("final", "sink-rate", $"SINK RATE ({Math.Abs(verticalSpeedMps):0} m/s) — Arrest descent");
-            return ("final", "optimal", $"FINAL DESCENT ({altitudeMeters:0} m · {verticalSpeedMps:0} m/s)");
+            if (safeVspd < -45.0)
+                return ("final", "sink-rate", string.Create(CultureInfo.InvariantCulture, $"SINK RATE ({Math.Abs(safeVspd):0} m/s) — Arrest descent"));
+            return ("final", "optimal", string.Create(CultureInfo.InvariantCulture, $"FINAL DESCENT ({safeAlt:0} m · {safeVspd:0} m/s)"));
         }
 
         return ("idle", "off", "Standby");
+    }
+
+    private void PublishSnapshot(PlanetaryNavigationSnapshot snap)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { handler(snap); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("PlanetaryNav", $"SnapshotUpdated subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishVoiceGuidance(string message)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(VoiceGuidanceRequested))
+        {
+            try { handler(message); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("PlanetaryNav", $"VoiceGuidanceRequested subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishGlideTone(double freq, int durationMs)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(GlideToneRequested))
+        {
+            try { handler(freq, durationMs); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("PlanetaryNav", $"GlideToneRequested subscriber failed: {ex.Message}"); }
+        }
     }
 
     private void UpdateVelocityEstimateLocked(ShipState state, DateTimeOffset now)

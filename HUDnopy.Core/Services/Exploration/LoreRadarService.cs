@@ -9,6 +9,7 @@
 // -----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -29,6 +30,8 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
     public const string FileName = "lore-visited.json";
     public const double DefaultAlertRadiusLy = 50.0;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private static readonly FrozenSet<string> ValidSiteIds =
+        LoreRadarCatalog.Sites.Select(static s => s.Id).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly EliteFileWatcherService _fileWatcher;
     private readonly GameEventHub _gameEvents;
@@ -84,7 +87,11 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
                 if (loaded is not null)
                 {
                     _visitedIds.Clear();
-                    foreach (var id in loaded) _visitedIds.Add(id);
+                    foreach (var id in loaded)
+                    {
+                        if (!string.IsNullOrWhiteSpace(id) && ValidSiteIds.Contains(id.Trim()))
+                            _visitedIds.Add(id.Trim());
+                    }
                 }
                 else if (isInitialAdoption && _visitedIds.Count > 0)
                 {
@@ -103,28 +110,36 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
             }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     public LoreRadarSnapshot MarkVisited(string landmarkId, bool visited = true)
     {
-        if (string.IsNullOrWhiteSpace(landmarkId))
+        if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(landmarkId))
             return GetSnapshot();
 
-        string path;
-        string json;
-        lock (_syncLock)
+        string trimmed = landmarkId.Trim();
+        if (!ValidSiteIds.Contains(trimmed))
+            return GetSnapshot();
+
+        lock (_ioLock)
         {
-            if (visited)
-                _visitedIds.Add(landmarkId.Trim());
-            else
-                _visitedIds.Remove(landmarkId.Trim());
-            path = _storagePath;
-            json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
+            string path;
+            string json;
+            lock (_syncLock)
+            {
+                if (visited)
+                    _visitedIds.Add(trimmed);
+                else
+                    _visitedIds.Remove(trimmed);
+                path = _storagePath;
+                json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
+            }
+
+            WriteToDiskLocked(path, json);
         }
 
-        WriteToDisk(path, json);
-        Changed?.Invoke();
+        PublishChanged();
         return GetSnapshot();
     }
 
@@ -133,7 +148,10 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         string lang = !string.IsNullOrWhiteSpace(language) ? language : (_getLanguage?.Invoke() ?? "en-GB");
         var flight = FlightTranslations.ForLanguage(lang);
         ShipState state = _fileWatcher.State;
-        bool hasPos = state.StarPos is { Length: >= 3 };
+        bool hasPos = state.StarPos is { Length: >= 3 } &&
+                      double.IsFinite(state.StarPos[0]) &&
+                      double.IsFinite(state.StarPos[1]) &&
+                      double.IsFinite(state.StarPos[2]);
         double sx = hasPos ? state.StarPos![0] : 0;
         double sy = hasPos ? state.StarPos![1] : 0;
         double sz = hasPos ? state.StarPos![2] : 0;
@@ -235,29 +253,31 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         if (!string.IsNullOrWhiteSpace(sysName))
         {
             bool newlyVisited = false;
-            string path = "";
-            string json = "";
-            lock (_syncLock)
+            lock (_ioLock)
             {
-                foreach (var site in LoreRadarCatalog.Sites)
+                string path = "";
+                string json = "";
+                lock (_syncLock)
                 {
-                    if (string.Equals(site.SystemName, sysName, StringComparison.OrdinalIgnoreCase) &&
-                        _visitedIds.Add(site.Id))
+                    foreach (var site in LoreRadarCatalog.Sites)
                     {
-                        newlyVisited = true;
+                        if (string.Equals(site.SystemName, sysName, StringComparison.OrdinalIgnoreCase) &&
+                            _visitedIds.Add(site.Id))
+                        {
+                            newlyVisited = true;
+                        }
+                    }
+                    if (newlyVisited)
+                    {
+                        path = _storagePath;
+                        json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
                     }
                 }
                 if (newlyVisited)
-                {
-                    path = _storagePath;
-                    json = JsonSerializer.Serialize(_visitedIds.OrderBy(static x => x).ToList(), JsonOptions);
-                }
+                    WriteToDiskLocked(path, json);
             }
             if (newlyVisited)
-            {
-                WriteToDisk(path, json);
-                Changed?.Invoke();
-            }
+                PublishChanged();
         }
 
         CheckProximityAlerts(_fileWatcher.State);
@@ -268,6 +288,8 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         if (state.StarPos is not { Length: >= 3 })
             return;
         double sx = state.StarPos[0], sy = state.StarPos[1], sz = state.StarPos[2];
+        if (!double.IsFinite(sx) || !double.IsFinite(sy) || !double.IsFinite(sz))
+            return;
 
         var newlyTriggered = new List<LoreLandmarkRow>();
         lock (_syncLock)
@@ -298,9 +320,9 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         }
 
         foreach (var hit in newlyTriggered)
-            NearbyLoreDetected?.Invoke(hit);
+            PublishNearbyLore(hit);
         if (newlyTriggered.Count > 0)
-            Changed?.Invoke();
+            PublishChanged();
     }
 
     private void LoadFromDisk()
@@ -312,7 +334,11 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         lock (_syncLock)
         {
             _visitedIds.Clear();
-            foreach (var id in loaded) _visitedIds.Add(id);
+            foreach (var id in loaded)
+            {
+                if (!string.IsNullOrWhiteSpace(id) && ValidSiteIds.Contains(id.Trim()))
+                    _visitedIds.Add(id.Trim());
+            }
         }
     }
 
@@ -333,12 +359,27 @@ public sealed class LoreRadarService : ICommanderScopedService, IDisposable
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static void WriteToDiskLocked(string path, string json)
     {
-        lock (_ioLock)
+        try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
+        catch (Exception ex) { AppDiagnosticsLogger.Warn("LoreRadar", $"Failed saving '{path}': {ex.Message}"); }
+    }
+
+    private void PublishChanged()
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
         {
-            try { JournalEventHelpers.AtomicWriteUtf8File(path, json); }
-            catch (Exception ex) { AppDiagnosticsLogger.Warn("LoreRadar", $"Failed saving '{path}': {ex.Message}"); }
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("LoreRadar", $"Changed subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishNearbyLore(LoreLandmarkRow hit)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(NearbyLoreDetected))
+        {
+            try { handler(hit); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("LoreRadar", $"NearbyLoreDetected subscriber failed: {ex.Message}"); }
         }
     }
 

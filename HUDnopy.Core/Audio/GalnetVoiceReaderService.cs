@@ -79,6 +79,7 @@ public sealed class GalnetVoiceReaderService : IDisposable
             Volatile.Write(ref _currentSnapshot, snap);
         }
 
+        bool idleAfterDispatch = false;
         try
         {
             SpeakArticleChunks(selected);
@@ -86,10 +87,22 @@ public sealed class GalnetVoiceReaderService : IDisposable
         finally
         {
             lock (_sync)
+            {
                 _dispatchingSpeechCount = Math.Max(0, _dispatchingSpeechCount - 1);
+                if (_dispatchingSpeechCount == 0 && _isPlaying && !_isPaused &&
+                    _alertSpeech is not null && !_alertSpeech.IsSpeaking)
+                {
+                    _isPlaying = false;
+                    idleAfterDispatch = true;
+                    snap = BuildSnapshotLocked(articles);
+                    Volatile.Write(ref _currentSnapshot, snap);
+                }
+            }
         }
         PublishSnapshot(snap);
-        return (true, $"Reading GalNet [{snap.CurrentIndex + 1}/{snap.TotalArticles}]: {selected.Title}");
+        return idleAfterDispatch
+            ? (true, $"GalNet playback finished: {selected.Title}")
+            : (true, $"Reading GalNet [{snap.CurrentIndex + 1}/{snap.TotalArticles}]: {selected.Title}");
     }
 
     /// <summary>Skips forward to the next GalNet article and begins reading immediately.</summary>
@@ -171,7 +184,16 @@ public sealed class GalnetVoiceReaderService : IDisposable
             finally
             {
                 lock (_sync)
+                {
                     _dispatchingSpeechCount = Math.Max(0, _dispatchingSpeechCount - 1);
+                    if (_dispatchingSpeechCount == 0 && _isPlaying && !_isPaused &&
+                        _alertSpeech is not null && !_alertSpeech.IsSpeaking)
+                    {
+                        _isPlaying = false;
+                        snap = BuildSnapshotLocked(articles);
+                        Volatile.Write(ref _currentSnapshot, snap);
+                    }
+                }
             }
             PublishSnapshot(snap);
             return (true, $"Resumed GalNet: {resumeArticle.Title}");

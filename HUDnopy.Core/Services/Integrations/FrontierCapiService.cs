@@ -48,6 +48,7 @@ public sealed class FrontierCapiService : IDisposable
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private readonly SemaphoreSlim _tokenRefreshLock = new(1, 1);
     private readonly Lock _tokenStateLock = new();
+    private readonly Lock _tokenIoLock = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _lifetimeToken;
 
@@ -175,7 +176,7 @@ public sealed class FrontierCapiService : IDisposable
             }
             catch (Exception ex)
             {
-                return (false, $"No se pudo abrir el puerto loopback {port}: {ex.Message}");
+                return (false, $"No se pudo abrir el puerto loopback {port}: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             }
 
             UpdateStatus("Esperando inicio de sesión en el navegador (Frontier)...");
@@ -185,7 +186,7 @@ public sealed class FrontierCapiService : IDisposable
             }
             catch (Exception ex)
             {
-                return (false, $"No se pudo abrir el navegador: {ex.Message}");
+                return (false, $"No se pudo abrir el navegador: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
             }
 
             string? receivedCode = null;
@@ -224,8 +225,14 @@ public sealed class FrontierCapiService : IDisposable
                         if (!reqPath.StartsWith("/callback", StringComparison.OrdinalIgnoreCase) ||
                             !string.Equals(context.Request.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase))
                         {
-                            context.Response.StatusCode = 404;
-                            context.Response.Close();
+                            try
+                            {
+                                context.Response.StatusCode = 404;
+                                context.Response.Close();
+                            }
+                            catch (Exception ex) when (ex is HttpListenerException or IOException)
+                            {
+                            }
                             continue;
                         }
 
@@ -283,7 +290,7 @@ public sealed class FrontierCapiService : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    return (false, $"Error recibiendo respuesta de Frontier: {ex.Message}");
+                    return (false, $"Error recibiendo respuesta de Frontier: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
                 }
                 finally
                 {
@@ -361,10 +368,13 @@ public sealed class FrontierCapiService : IDisposable
     public void Disconnect()
     {
         Interlocked.Increment(ref _authEpoch);
-        lock (_tokenStateLock)
+        lock (_tokenIoLock)
         {
-            _tokens = null;
-            _hasSyncedFleetCarrier = false;
+            lock (_tokenStateLock)
+            {
+                _tokens = null;
+                _hasSyncedFleetCarrier = false;
+            }
             try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
         }
         UpdateStatus("Desconectado de Frontier cAPI.");
@@ -428,11 +438,19 @@ public sealed class FrontierCapiService : IDisposable
                     body.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
                 {
                     AppDiagnosticsLogger.Warn("FrontierCapi", "OAuth2 refresh token rejected (invalid_grant); clearing stored tokens.");
-                    lock (_tokenStateLock)
+                    lock (_tokenIoLock)
                     {
-                        if (Interlocked.Read(ref _authEpoch) == epoch)
+                        bool cleared = false;
+                        lock (_tokenStateLock)
                         {
-                            _tokens = null;
+                            if (Interlocked.Read(ref _authEpoch) == epoch)
+                            {
+                                _tokens = null;
+                                cleared = true;
+                            }
+                        }
+                        if (cleared)
+                        {
                             try { if (File.Exists(_tokenFilePath)) File.Delete(_tokenFilePath); } catch { }
                         }
                     }
@@ -488,21 +506,31 @@ public sealed class FrontierCapiService : IDisposable
             int expiresIn = (int)Math.Clamp(expiresRaw, 60L, 86400L * 30L);
             if (string.IsNullOrWhiteSpace(access))
                 return false;
+            if (!allowFallbackRefreshToken && string.IsNullOrWhiteSpace(parsedRefresh))
+                return false;
 
-            lock (_tokenStateLock)
+            CapiTokenStore? nextTokens = null;
+            lock (_tokenIoLock)
             {
-                if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != expectedEpoch)
-                    return false;
-
-                string refresh = parsedRefresh ?? (allowFallbackRefreshToken ? (_tokens?.RefreshToken ?? "") : "");
-                var nextTokens = new CapiTokenStore
+                lock (_tokenStateLock)
                 {
-                    AccessToken = access,
-                    RefreshToken = refresh,
-                    ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(expiresIn)
-                };
-                _tokens = nextTokens;
-                persistedToDisk = SaveTokensToDiskLocked(nextTokens);
+                    if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != expectedEpoch)
+                        return false;
+
+                    string refresh = parsedRefresh ?? (_tokens?.RefreshToken ?? "");
+                    if (string.IsNullOrWhiteSpace(refresh))
+                        return false;
+
+                    nextTokens = new CapiTokenStore
+                    {
+                        AccessToken = access,
+                        RefreshToken = refresh,
+                        ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(expiresIn)
+                    };
+                    _tokens = nextTokens;
+                }
+
+                persistedToDisk = SaveTokensToDiskUnderIoLock(nextTokens, expectedEpoch);
                 return true;
             }
         }
@@ -576,25 +604,32 @@ public sealed class FrontierCapiService : IDisposable
                 using (pDoc)
                 {
                     var profileRoot = pDoc.RootElement;
-                    if (profileRoot.TryGetProperty("commander", out var cmdrEl) && cmdrEl.ValueKind == JsonValueKind.Object)
+                    if (profileRoot.ValueKind != JsonValueKind.Object)
                     {
-                        string cleanCapi = HttpClientHeaderDefaults.CleanCommanderName(GetStr(cmdrEl, "name"));
-                        var curState = _fileWatcher.State;
-                        if (curState.IsGameDetected &&
-                            HttpClientHeaderDefaults.IsValidCommanderName(curState.CommanderName) &&
-                            HttpClientHeaderDefaults.IsValidCommanderName(cleanCapi))
+                        AppDiagnosticsLogger.Warn("FrontierCapi", "/profile sync returned non-object JSON.");
+                    }
+                    else
+                    {
+                        if (profileRoot.TryGetProperty("commander", out var cmdrEl) && cmdrEl.ValueKind == JsonValueKind.Object)
                         {
-                            string cleanLive = HttpClientHeaderDefaults.CleanCommanderName(curState.CommanderName);
-                            if (!string.Equals(cleanCapi, cleanLive, StringComparison.OrdinalIgnoreCase))
+                            string cleanCapi = HttpClientHeaderDefaults.CleanCommanderName(GetStr(cmdrEl, "name"));
+                            var curState = _fileWatcher.State;
+                            if (curState.IsGameDetected &&
+                                HttpClientHeaderDefaults.IsValidCommanderName(curState.CommanderName) &&
+                                HttpClientHeaderDefaults.IsValidCommanderName(cleanCapi))
                             {
-                                pendingStatus = $"Frontier cAPI account mismatch ({cleanCapi} vs {cleanLive}) — skipping sync.";
-                                return (false, pendingStatus);
+                                string cleanLive = HttpClientHeaderDefaults.CleanCommanderName(curState.CommanderName);
+                                if (!string.Equals(cleanCapi, cleanLive, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    pendingStatus = $"Frontier cAPI account mismatch ({cleanCapi} vs {cleanLive}) — skipping sync.";
+                                    return (false, pendingStatus);
+                                }
                             }
                         }
+                        ApplyProfileJson(profileRoot);
+                        syncedParts.Add("Perfil/Flota");
                     }
-                    ApplyProfileJson(profileRoot);
                 }
-                syncedParts.Add("Perfil/Flota");
             }
             else if (ShouldAbortEndpoint(pErr))
             {
@@ -627,9 +662,15 @@ public sealed class FrontierCapiService : IDisposable
             }
             if (fcOk && fcDoc is not null)
             {
-                using (fcDoc) ApplyFleetCarrierJson(fcDoc.RootElement);
-                _hasSyncedFleetCarrier = true;
-                syncedParts.Add("Portanaves");
+                using (fcDoc)
+                {
+                    if (fcDoc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        ApplyFleetCarrierJson(fcDoc.RootElement);
+                        _hasSyncedFleetCarrier = true;
+                        syncedParts.Add("Portanaves");
+                    }
+                }
             }
             else if (fcErr is "NO_CONTENT" or "HTTP 404")
             {
@@ -653,8 +694,14 @@ public sealed class FrontierCapiService : IDisposable
             if (cgStatus is not null) pendingStatus = cgStatus;
             if (cgOk && cgDoc is not null)
             {
-                using (cgDoc) ApplyCommunityGoalsJson(cgDoc.RootElement);
-                syncedParts.Add("CGs");
+                using (cgDoc)
+                {
+                    if (cgDoc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        ApplyCommunityGoalsJson(cgDoc.RootElement);
+                        syncedParts.Add("CGs");
+                    }
+                }
             }
             else if (ShouldAbortEndpoint(cgErr))
             {
@@ -672,8 +719,14 @@ public sealed class FrontierCapiService : IDisposable
                 if (mStatus is not null) pendingStatus = mStatus;
                 if (mOk && mDoc is not null)
                 {
-                    using (mDoc) ApplyMarketJson(mDoc.RootElement);
-                    syncedParts.Add("Mercado");
+                    using (mDoc)
+                    {
+                        if (mDoc.RootElement.ValueKind == JsonValueKind.Object)
+                        {
+                            ApplyMarketJson(mDoc.RootElement);
+                            syncedParts.Add("Mercado");
+                        }
+                    }
                 }
                 else if (ShouldAbortEndpoint(mErr))
                 {
@@ -688,8 +741,14 @@ public sealed class FrontierCapiService : IDisposable
                 if (sStatus is not null) pendingStatus = sStatus;
                 if (sOk && sDoc is not null)
                 {
-                    using (sDoc) ApplyShipyardJson(sDoc.RootElement);
-                    syncedParts.Add("Astillero");
+                    using (sDoc)
+                    {
+                        if (sDoc.RootElement.ValueKind == JsonValueKind.Object)
+                        {
+                            ApplyShipyardJson(sDoc.RootElement);
+                            syncedParts.Add("Astillero");
+                        }
+                    }
                 }
                 else if (ShouldAbortEndpoint(sErr))
                 {
@@ -792,6 +851,9 @@ public sealed class FrontierCapiService : IDisposable
 
     private void ApplyProfileJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
+
         var ships = new List<StoredShipItem>();
         if (root.TryGetProperty("ships", out var shipsProp))
         {
@@ -907,7 +969,7 @@ public sealed class FrontierCapiService : IDisposable
             // If the game is closed, populate basic commander data from /profile
             if (!state.IsGameDetected)
             {
-                if (root.TryGetProperty("commander", out var cmdr))
+                if (root.TryGetProperty("commander", out var cmdr) && cmdr.ValueKind == JsonValueKind.Object)
                 {
                     string? name = GetStr(cmdr, "name");
                     if (!string.IsNullOrWhiteSpace(name))
@@ -915,11 +977,11 @@ public sealed class FrontierCapiService : IDisposable
                     if (GetLong(cmdr, "credits") is long cr)
                         state.Credits = cr;
                 }
-                if (root.TryGetProperty("lastSystem", out var ls) && GetStr(ls, "name") is string sysName && !string.IsNullOrWhiteSpace(sysName))
+                if (root.TryGetProperty("lastSystem", out var ls) && ls.ValueKind == JsonValueKind.Object && GetStr(ls, "name") is string sysName && !string.IsNullOrWhiteSpace(sysName))
                     state.CurrentSystem = sysName;
-                if (root.TryGetProperty("lastStarport", out var lsp) && GetStr(lsp, "name") is string staName && !string.IsNullOrWhiteSpace(staName))
+                if (root.TryGetProperty("lastStarport", out var lsp) && lsp.ValueKind == JsonValueKind.Object && GetStr(lsp, "name") is string staName && !string.IsNullOrWhiteSpace(staName))
                     state.StationName = staName;
-                if (root.TryGetProperty("ship", out var curShip) && GetStr(curShip, "name") is string shType && !string.IsNullOrWhiteSpace(shType))
+                if (root.TryGetProperty("ship", out var curShip) && curShip.ValueKind == JsonValueKind.Object && GetStr(curShip, "name") is string shType && !string.IsNullOrWhiteSpace(shType))
                     state.ShipType = shType;
             }
         });
@@ -927,6 +989,8 @@ public sealed class FrontierCapiService : IDisposable
 
     private void ApplyFleetCarrierJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
         string callsign = GetStr(root, "name", "callsign") ?? GetStr(root, "callsign") ?? "";
         string nameHex = GetStr(root, "name", "vanityName") ?? GetStr(root, "vanityName") ?? "";
         string decodedName = DecodeHexUtf8(nameHex);
@@ -1307,6 +1371,9 @@ public sealed class FrontierCapiService : IDisposable
 
     private void ApplyCommunityGoalsJson(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            return;
+
         var goals = new List<CommunityGoalItem>();
         if (root.TryGetProperty("activeInitiatives", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
@@ -1348,7 +1415,9 @@ public sealed class FrontierCapiService : IDisposable
 
     internal void ApplyMarketJson(JsonElement root)
     {
-        if (!root.TryGetProperty("commodities", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("commodities", out var arr) ||
+            arr.ValueKind != JsonValueKind.Array)
             return;
 
         string station = GetStr(root, "name") ?? _fileWatcher.State.StationName;
@@ -1404,7 +1473,8 @@ public sealed class FrontierCapiService : IDisposable
 
     private void ApplyShipyardJson(JsonElement root)
     {
-        if (!root.TryGetProperty("ships", out var shipsObj) ||
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("ships", out var shipsObj) ||
             shipsObj.ValueKind != JsonValueKind.Object ||
             !shipsObj.TryGetProperty("shipyard_list", out var listObj))
             return;
@@ -1462,7 +1532,7 @@ public sealed class FrontierCapiService : IDisposable
     // Windows CurrentUser DPAPI token protection (System.Security.Cryptography.ProtectedData)
     // =========================================================================
 
-    private bool SaveTokensToDiskLocked(CapiTokenStore tokens)
+    private bool SaveTokensToDiskUnderIoLock(CapiTokenStore tokens, long expectedEpoch)
     {
         string tempPath = $"{_tokenFilePath}.{Guid.NewGuid():N}.tmp";
         try
@@ -1473,6 +1543,8 @@ public sealed class FrontierCapiService : IDisposable
             {
                 byte[] encrypted = ProtectedData.Protect(plain, optionalEntropy: null, DataProtectionScope.CurrentUser);
                 File.WriteAllBytes(tempPath, encrypted);
+                if (Volatile.Read(ref _disposed) != 0 || Interlocked.Read(ref _authEpoch) != expectedEpoch)
+                    return false;
                 File.Move(tempPath, _tokenFilePath, overwrite: true);
                 return true;
             }
@@ -1491,24 +1563,27 @@ public sealed class FrontierCapiService : IDisposable
 
     private void LoadTokensFromDisk()
     {
-        try
+        lock (_tokenIoLock)
         {
-            if (!File.Exists(_tokenFilePath)) return;
-            byte[] encrypted = File.ReadAllBytes(_tokenFilePath);
-            byte[] plain = ProtectedData.Unprotect(encrypted, optionalEntropy: null, DataProtectionScope.CurrentUser);
             try
             {
-                _tokens = JsonSerializer.Deserialize<CapiTokenStore>(Encoding.UTF8.GetString(plain));
+                if (!File.Exists(_tokenFilePath)) return;
+                byte[] encrypted = File.ReadAllBytes(_tokenFilePath);
+                byte[] plain = ProtectedData.Unprotect(encrypted, optionalEntropy: null, DataProtectionScope.CurrentUser);
+                try
+                {
+                    _tokens = JsonSerializer.Deserialize<CapiTokenStore>(plain);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(plain);
+                }
             }
-            finally
+            catch (Exception ex)
             {
-                CryptographicOperations.ZeroMemory(plain);
+                AppDiagnosticsLogger.Warn("FrontierCapi", $"Failed to load DPAPI-protected cAPI tokens: {AppDiagnosticsLogger.SanitizeText(ex.Message)}");
+                _tokens = null;
             }
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("FrontierCapi", $"Failed to load DPAPI-protected cAPI tokens: {ex.Message}");
-            _tokens = null;
         }
     }
 

@@ -362,7 +362,7 @@ public sealed partial class SpanshSystemDataService
         var payload = new Dictionary<string, object>
         {
             ["filters"] = filters,
-            ["sort"] = new object[] { new { distance = new { direction = "asc" } } },
+            ["sort"] = DistanceAscSort,
             ["size"] = 8,
             ["page"] = 0
         };

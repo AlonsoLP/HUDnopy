@@ -50,7 +50,9 @@ internal interface IAiProviderClient : IDisposable
         IReadOnlyList<AiConfigProposal> pendingProposals,
         SentenceStreamSpeaker? streamSpeaker = null,
         List<(string Role, string Content)>? history = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        int? maxTokensOverride = null,
+        int? thinkingBudgetOverride = null);
 
     /// <summary>Transcribes WAV audio via an OpenAI/Groq-compatible Whisper HTTP endpoint.</summary>
     Task<(bool Success, string Transcript)> TranscribeWithWhisperAsync(

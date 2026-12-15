@@ -772,7 +772,7 @@ internal static partial class Program
             }
 
             using (var badRouteDoc = JsonDocument.Parse("""{"Route":["malformed",{"StarSystem":"Sol","StarPos":[0,0,0]},{"StarSystem":"Lave"}]}"""))
-                Assert(engine.ApplyNavRouteJson(badRouteDoc.RootElement, emitUpdateEvent: false) &&
+                Assert(engine.ApplyNavRouteJson(badRouteDoc.RootElement) &&
                        engine.CreateSnapshot().NavRoute.Count == 2,
                     "ApplyNavRouteJson must skip malformed non-object items and handle missing StarPos.");
 
@@ -787,6 +787,105 @@ internal static partial class Program
             var fastHdr = HeaderTelemetry.Present(swapSnap, hdrCfg, "en-GB", onlyEnabled: true).Select(m => m.Id).ToArray();
             Assert(fullHdr.SequenceEqual(fastHdr) && fastHdr.Length == 3 && !fastHdr.Contains("credits") && !fastHdr.Contains("radio"),
                 "HeaderTelemetry.Present(..., onlyEnabled: true) must match enabled modules cleanly.");
+
+            // Block 2 Audit regressions (CMDR switch leak, history restore clobber, cross-system ApproachBody, FSS signals, numeric CarrierID, EDSM shipyard purge, replay CarrierJumpRequest, non-object JSON, display formatting)
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:10:00Z","event":"LoadGame","Commander":"CmdrOne","FID":"F10001","Ship":"Anaconda","Credits":5000000}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:10:05Z","event":"Materials","Raw":[{"Name":"iron","Count":12}]}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:10:10Z","event":"MissionAccepted","MissionID":9001,"Name":"Courier Job","Faction":"Pilot Fed"}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:10:15Z","event":"LoadGame","Commander":"CmdrTwo","FID":"F20002","Ship":"SideWinder","Credits":1000}""", flushBatch: true);
+            var cmdr2Snap = engine.CreateSnapshot();
+            Assert(cmdr2Snap.CommanderFid == "F20002" &&
+                   cmdr2Snap.ActiveMissions.Count == 0 &&
+                   cmdr2Snap.MaterialsInventory.Count == 0 &&
+                   cmdr2Snap.NavRoute.Count == 0,
+                $"Same-session LoadGame CMDR switch must clear missions, materials, and route (missions={cmdr2Snap.ActiveMissions.Count}, mats={cmdr2Snap.MaterialsInventory.Count}, route={cmdr2Snap.NavRoute.Count}).");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:00Z","event":"Location","StarSystem":"LiveSystemA","SystemAddress":90001}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:05Z","event":"Scan","SystemName":"LiveSystemA","SystemAddress":90001,"BodyName":"LiveSystemA 1","BodyID":1,"SurfaceGravity":19.6133}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:10Z","event":"FSSBodySignals","SystemAddress":90001,"BodyName":"LiveSystemA 1","BodyID":1,"Signals":[{"Type":"$SAA_SignalType_Biological;","Count":3}]}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:12Z","event":"FSSBodySignals","SystemAddress":90001,"BodyName":"LiveSystemA 1","BodyID":1}""", flushBatch: true);
+            var sigBody = engine.CreateSnapshot().ExplorationBodies.FirstOrDefault(b => b.BodyName == "LiveSystemA 1");
+            Assert(sigBody?.BiologicalSignalCount == 3,
+                "FSSBodySignals without a valid Signals array must preserve existing BiologicalSignalCount.");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:20Z","event":"Location","StarSystem":"LiveSystemB","SystemAddress":90002}""", flushBatch: true);
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:25Z","event":"ApproachBody","StarSystem":"LiveSystemB","Body":"LiveSystemA 1"}""", flushBatch: true);
+            Assert(engine.CreateSnapshot().ApproachBodyGravityG is null,
+                "ApproachBody must not match gravity from a body in a previously visited system.");
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:30Z","event":"ApproachBody","StarSystem":"LiveSystemB","Body":"LiveSystemB 2"}""", flushBatch: true);
+            using (var histLocDoc = JsonDocument.Parse("""{"timestamp":"2026-12-06T09:00:00Z","event":"Location","StarSystem":"OldHistorySys","SystemAddress":11111}"""))
+            {
+                engine.TryMarkExplorationHistoryRequested("90002");
+                engine.CompleteExplorationHistoryRestore("90002", new List<(string, JsonElement)> { ("Location", histLocDoc.RootElement.Clone()) });
+            }
+            var afterRestore = engine.CreateSnapshot();
+            Assert(afterRestore.SystemAddress == "90002" && afterRestore.ApproachBodyName == "LiveSystemB 2",
+                $"CompleteExplorationHistoryRestore must preserve live SystemAddress and ApproachBodyName (addr='{afterRestore.SystemAddress}', body='{afterRestore.ApproachBodyName}').");
+
+            using (var fcMatsDoc = JsonDocument.Parse("""{"CarrierID":3701234,"Items":[]}"""))
+            {
+                engine.ApplyCarrierMaterialsJson(fcMatsDoc.RootElement);
+                Assert(engine.CreateSnapshot().CarrierMaterialsStation == "3701234",
+                    "ApplyCarrierMaterialsJson must fall back to numeric CarrierID.");
+            }
+
+            engine.ApplyJournalLine("""{"timestamp":"2026-12-07T10:11:35Z","event":"Docked","StarSystem":"LiveSystemB","StationName":"Orbital","StationType":"Coriolis"}""", flushBatch: true);
+            bool appliedEdsmShipyard = engine.TryApplyEdsmShipyardFallback("LiveSystemB", "Orbital", new ShipyardSnapshot
+            {
+                Timestamp = DateTimeOffset.UtcNow,
+                StationName = "Orbital",
+                StarSystem = "LiveSystemB",
+                DataSource = "EDSM",
+                Items = [new ShipyardItem { ShipType = "cobra3", DisplayName = "Cobra MkIII", ShipPrice = 349718 }]
+            });
+            Assert(appliedEdsmShipyard && engine.CreateSnapshot().Shipyard.Available,
+                "TryApplyEdsmShipyardFallback must populate EDSM Shipyard while docked.");
+            engine.PurgeDisabledExternalData(new AppConfig { EnableEdsmSync = false });
+            Assert(!engine.CreateSnapshot().Shipyard.Available,
+                "PurgeDisabledExternalData must clear EDSM Shipyard when EnableEdsmSync is disabled.");
+
+            var replayCarrierState = new ShipState();
+            CarrierJournal.Reset();
+            using (var replayStats = JsonDocument.Parse("""{"timestamp":"2023-01-01T10:00:00Z","event":"CarrierStats","CarrierID":3708888,"Callsign":"RPL-01","Name":"ReplayFC"}"""))
+            using (var replayJump = JsonDocument.Parse("""{"timestamp":"2023-01-01T10:01:00Z","event":"CarrierJumpRequest","CarrierID":3708888,"SystemName":"Colonia","Body":"Colonia 1","DepartureTime":"2023-01-01T10:16:00Z"}"""))
+            {
+                CarrierJournal.Apply(replayCarrierState, "CarrierStats", replayStats.RootElement, updateCache: false);
+                CarrierJournal.Apply(replayCarrierState, "CarrierJumpRequest", replayJump.RootElement, updateCache: false);
+                Assert(replayCarrierState.Carrier?.Destination == "Colonia" && replayCarrierState.Carrier.DepartureTime.HasValue,
+                    "CarrierJournal.Apply during replay must evaluate DepartureTime relative to event timestamp.");
+            }
+            CarrierJournal.Reset();
+
+            using (var arrayDoc = JsonDocument.Parse("[1,2,3]"))
+            {
+                Assert(TelemetryStateEngine.ReadJsonString(arrayDoc.RootElement, "x", "ok") == "ok" &&
+                       TelemetryStateEngine.ReadJsonIdentifier(arrayDoc.RootElement, "id") == "" &&
+                       !engine.ApplyNavRouteJson(arrayDoc.RootElement),
+                    "Non-object JsonElement inputs must safely return fallback values without throwing.");
+            }
+
+            var boardEntry = new MissionBoardEntry("Faction", "Target", "Mission", "Credits", "", 1000, 12.6, false, false, false, false, "");
+            Assert(boardEntry.DistanceDisplay.Contains("12", StringComparison.Ordinal) &&
+                   boardEntry.DistanceDisplay.EndsWith("6 Ly", StringComparison.Ordinal),
+                $"MissionBoardEntry.DistanceDisplay must format with :0.0 instead of :0.1 (got '{boardEntry.DistanceDisplay}').");
+
+            var nanHeaderState = new ShipState
+            {
+                CommanderName = "CMDR Test",
+                HasStatusTelemetry = true,
+                HasFuelCapacity = true,
+                FuelMain = double.NaN,
+                FuelMax = 32
+            };
+            var hdrFallback = HeaderTelemetry.Present(nanHeaderState, new AppConfig { HeaderModules = ["fuel"] }, "zz-INVALID", onlyEnabled: true);
+            Assert(hdrFallback.Count == 1 && hdrFallback[0].Value == "---",
+                "HeaderTelemetry.Present must fall back safely on invalid culture and non-finite FuelMain.");
+
+            var nanSplit = new BuckyballJumpSplit(1, DateTimeOffset.UtcNow, "Sol", "G", 10, double.NaN);
+            var longSplit = new BuckyballJumpSplit(2, DateTimeOffset.UtcNow, "Colonia", "G", 10, 25 * 3600 + 62.3);
+            Assert(nanSplit.ElapsedDisplay == "00:00:00.0" && longSplit.ElapsedDisplay == "25:01:02.3",
+                $"BuckyballJumpSplit.ElapsedDisplay must guard NaN and format >=24h totals (got '{longSplit.ElapsedDisplay}').");
         }
     }
 

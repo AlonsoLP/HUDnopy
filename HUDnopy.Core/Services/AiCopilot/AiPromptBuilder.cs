@@ -395,7 +395,7 @@ internal sealed class AiPromptBuilder
             ["cr"] = s.Credits,
             ["mode"] = activeMode,
             ["ship"] = $"{s.ShipType} ({s.ShipName}/{s.ShipIdent})",
-            ["hull"] = Math.Round(s.HullHealth, 1),
+            ["hull"] = double.IsFinite(s.HullHealth) ? Math.Round(s.HullHealth, 1) : 0.0,
             ["shld"] = s.ShieldsUp ? "ON" : "OFF",
             ["fuel"] = string.Format(CultureInfo.InvariantCulture, "{0:0.0}/{1:0.0}t", s.FuelMain, s.FuelMax),
             ["cargo"] = $"{s.CargoUsed}/{s.CargoCapacity}t",
@@ -856,15 +856,10 @@ internal sealed class AiPromptBuilder
         return string.Join("\n", chunks.Take(5));
     }
 
-    private static readonly List<string> EmptyStringList = new();
-    private static readonly List<(string NormFull, string[] NormTokens)> EmptyEngineerList = new();
-    private static readonly List<(string NormType, string NormDest)> EmptyPassengerList = new();
-    private static readonly List<NormalizedStoredShipEntry> EmptyShipList = new();
-
-    private static List<string> GetNormalizedFactions(IReadOnlyList<SystemFactionItem> factions)
+    private static IReadOnlyList<string> GetNormalizedFactions(IReadOnlyList<SystemFactionItem> factions)
     {
         if (factions.Count == 0)
-            return EmptyStringList;
+            return Array.Empty<string>();
         return FactionsNormCache.GetValue(factions, static list =>
         {
             var res = new List<string>(list.Count);
@@ -880,10 +875,10 @@ internal sealed class AiPromptBuilder
         });
     }
 
-    private static List<(string NormFull, string[] NormTokens)> GetNormalizedEngineers(IReadOnlyList<EngineerProgressItem> engineers)
+    private static IReadOnlyList<(string NormFull, string[] NormTokens)> GetNormalizedEngineers(IReadOnlyList<EngineerProgressItem> engineers)
     {
         if (engineers.Count == 0)
-            return EmptyEngineerList;
+            return Array.Empty<(string, string[])>();
         return EngineersNormCache.GetValue(engineers, static list =>
         {
             var res = new List<(string, string[])>(list.Count);
@@ -902,10 +897,10 @@ internal sealed class AiPromptBuilder
         });
     }
 
-    private static List<(string NormType, string NormDest)> GetNormalizedPassengers(IReadOnlyList<PassengerItem> passengers)
+    private static IReadOnlyList<(string NormType, string NormDest)> GetNormalizedPassengers(IReadOnlyList<PassengerItem> passengers)
     {
         if (passengers.Count == 0)
-            return EmptyPassengerList;
+            return Array.Empty<(string, string)>();
         return PassengersNormCache.GetValue(passengers, static list =>
         {
             var res = new List<(string, string)>(list.Count);
@@ -919,10 +914,10 @@ internal sealed class AiPromptBuilder
         });
     }
 
-    private static List<NormalizedStoredShipEntry> GetNormalizedStoredShips(IReadOnlyList<StoredShipItem> storedShips)
+    private static IReadOnlyList<NormalizedStoredShipEntry> GetNormalizedStoredShips(IReadOnlyList<StoredShipItem> storedShips)
     {
         if (storedShips.Count == 0)
-            return EmptyShipList;
+            return Array.Empty<NormalizedStoredShipEntry>();
         return StoredShipsNormCache.GetValue(storedShips, static list =>
         {
             var res = new List<NormalizedStoredShipEntry>(list.Count);

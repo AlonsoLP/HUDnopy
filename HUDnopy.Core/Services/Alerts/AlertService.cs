@@ -178,6 +178,10 @@ public sealed partial class AlertService : IDisposable
         get
         {
             string language = _configService.Current.InterfaceLanguage;
+            var privacy = StreamerPrivacy;
+            bool privacyActive = privacy?.IsActiveForSurface("alert") == true;
+            ShipState? rawState = privacyActive ? _fileWatcher.State : null;
+
             List<AlertNotification> rawActive;
             lock (_alertsLock)
             {
@@ -208,6 +212,19 @@ public sealed partial class AlertService : IDisposable
 
             if (bannerMatches is null || bannerMatches.Count == 0)
                 return Array.Empty<AlertNotification>();
+
+            if (privacyActive && privacy is not null)
+            {
+                for (int i = 0; i < bannerMatches.Count; i++)
+                {
+                    var item = bannerMatches[i];
+                    bannerMatches[i] = item with
+                    {
+                        Title = privacy.RedactFreeText(item.Title, rawState, "alert"),
+                        Message = privacy.RedactFreeText(item.Message, rawState, "alert")
+                    };
+                }
+            }
 
             bannerMatches.Sort(static (a, b) =>
             {
@@ -618,7 +635,6 @@ public sealed partial class AlertService : IDisposable
         _lastPipAdvisorUtc = DateTimeOffset.MinValue;
         _lastPipAdviceCode = "";
         _lastPipAdviceUrgency = 0;
-        _lastBulkTaxSignature = "";
         _lastRouteFinalSystem = "";
         _hadActiveRoute = false;
         _pledgedPower = "";
@@ -836,7 +852,18 @@ public sealed partial class AlertService : IDisposable
             return;
         lock (_reportedServiceErrors)
         {
-            _reportedServiceErrors.Remove(serviceName);
+            if (_reportedServiceErrors.Remove(serviceName) && _reportedServiceOrder.Count > 0)
+            {
+                int remaining = _reportedServiceOrder.Count;
+                for (int i = 0; i < remaining; i++)
+                {
+                    if (_reportedServiceOrder.TryDequeue(out string? entry) &&
+                        !string.Equals(entry, serviceName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _reportedServiceOrder.Enqueue(entry);
+                    }
+                }
+            }
         }
     }
 
@@ -903,23 +930,6 @@ public sealed partial class AlertService : IDisposable
     {
         lock (_alertsLock)
             return _canopyProtocolBannerActive;
-    }
-
-    private void ClearConditionCacheForId(string alertId)
-    {
-        switch (alertId)
-        {
-            case "fuel-low":
-            case "fuel-critical":
-                _lastFuelPctRounded = null;
-                break;
-            case "hull-critical":
-                _lastHullPctRounded = null;
-                break;
-            case "high-gravity":
-                _lastHighGravRounded = null;
-                break;
-        }
     }
 
     private void SetCondition(string alertId, bool isActive, string title, string message, AlertSeverity severity, AlertLocalization? localization = null)

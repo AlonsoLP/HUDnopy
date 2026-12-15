@@ -209,7 +209,8 @@ public sealed class ApplicationServices : IDisposable
             {
                 if (string.IsNullOrWhiteSpace(hit?.Name))
                     return;
-                bool hideLoc = StreamerPrivacy?.IsActiveForSurface("desktop") == true &&
+                bool hideLoc = (StreamerPrivacy?.IsActiveForSurface("alert") == true ||
+                                StreamerPrivacy?.IsActiveForSurface("desktop") == true) &&
                                StreamerPrivacy.GetSettings().HideLocation;
                 string sysName = hideLoc ? StreamerPrivacyService.RedactedTag : hit.SystemName;
                 Alerts?.NotifyPluginAlert($"Lore Radar: {hit.Name}", $"{sysName} ({hit.DistanceDisplay}) — {hit.LoreTeaser}");

@@ -30,7 +30,18 @@ public sealed record BuckyballJumpSplit(
     public string SplitDisplay => string.Create(CultureInfo.InvariantCulture, $"{SplitSeconds:0.0} s");
 
     [JsonIgnore]
-    public string ElapsedDisplay => TimeSpan.FromSeconds(Math.Max(0.0, ElapsedSeconds)).ToString(@"hh\:mm\:ss\.f", CultureInfo.InvariantCulture);
+    public string ElapsedDisplay
+    {
+        get
+        {
+            if (!double.IsFinite(ElapsedSeconds) || ElapsedSeconds <= 0.0)
+                return "00:00:00.0";
+            var ts = TimeSpan.FromSeconds(ElapsedSeconds);
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{(long)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 100}");
+        }
+    }
 }
 
 /// <summary>

@@ -126,8 +126,8 @@ public sealed partial class AiCopilotService
             {
                 await Task.Delay(delay, token);
                 string alert = string.Format(OperationsTranslations.ForLanguage(language)["covasTimerDone"], reason);
-                CopilotMessageAdded?.Invoke("COVAS ⏱", alert);
-                TimerCompleted?.Invoke(reason, alert);
+                InvokeSafe(CopilotMessageAdded, "COVAS ⏱", RedactForDisplayIfPrivacyActive(alert), nameof(CopilotMessageAdded));
+                InvokeSafe(TimerCompleted, reason, RedactForDisplayIfPrivacyActive(alert), nameof(TimerCompleted));
                 if (_configService.Current.AiSpeakReplies)
                     _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(alert, language));
             }
@@ -196,7 +196,7 @@ public sealed partial class AiCopilotService
                             if (cfg.AiSpeakReplies)
                             {
                                 _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(fullText, cfg.InterfaceLanguage));
-                                _lastSpokenReply = fullText;
+                                Volatile.Write(ref _lastSpokenReply, fullText);
                                 actionSpoke = true;
                             }
                             actionLogs.Add($"📰 GalNet #{idx + 1}: {art.Title}\n{art.Body}");
@@ -236,6 +236,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "SPANSH_ROUTE":
+                    if (!_configService.Current.EnableSpanshSystemData)
+                    {
+                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        break;
+                    }
                     string[] parts = param.Split(new[] { '|', ':' }, 2, StringSplitOptions.TrimEntries);
                     if (parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[1]))
                     {
@@ -245,6 +250,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "SPANSH_ITEM":
+                    if (!_configService.Current.EnableSpanshSystemData)
+                    {
+                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        break;
+                    }
                     string[] itemParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
                     if (itemParts.Length >= 1 && !string.IsNullOrWhiteSpace(itemParts[0]))
                     {
@@ -257,7 +267,7 @@ public sealed partial class AiCopilotService
                 case "COPY":
                     if (!string.IsNullOrWhiteSpace(param))
                     {
-                        CopySystemRequested?.Invoke(param);
+                        InvokeSafe(CopySystemRequested, param, nameof(CopySystemRequested));
                         actionLogs.Add($"📋 Copiado al portapapeles: {param}");
                     }
                     break;
@@ -295,11 +305,21 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "SPANSH_TRADE":
+                    if (!_configService.Current.EnableSpanshSystemData)
+                    {
+                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        break;
+                    }
                     SpanshTradeRequested?.Invoke();
                     actionLogs.Add("💰 Planificando ruta comercial en Spansh...");
                     break;
 
                 case "SPANSH_MINING":
+                    if (!_configService.Current.EnableSpanshSystemData)
+                    {
+                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        break;
+                    }
                     if (!string.IsNullOrWhiteSpace(param))
                     {
                         SpanshMiningRequested?.Invoke(param);
@@ -308,6 +328,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "COLONISATION_SUPPLIER":
+                    if (!_configService.Current.EnableSpanshSystemData)
+                    {
+                        actionLogs.Add("⚠ Spansh está desactivado en Ajustes -> Integraciones.");
+                        break;
+                    }
                     ColonisationSupplierRequested?.Invoke();
                     actionLogs.Add("🏗 Buscando proveedor cercano de colonización en Spansh...");
                     break;
@@ -425,7 +450,7 @@ public sealed partial class AiCopilotService
                         if (added)
                         {
                             _configService.Save();
-                            MemoryChanged?.Invoke();
+                            InvokeSafe(MemoryChanged, nameof(MemoryChanged));
                         }
                         actionLogs.Add($"🧠 Recordado: {param}");
                     }
@@ -444,7 +469,7 @@ public sealed partial class AiCopilotService
                         if (removed > 0)
                         {
                             _configService.Save();
-                            MemoryChanged?.Invoke();
+                            InvokeSafe(MemoryChanged, nameof(MemoryChanged));
                             actionLogs.Add($"🧹 Olvidado ({removed}): {param}");
                         }
                     }
@@ -666,6 +691,11 @@ public sealed partial class AiCopilotService
                     break;
 
                 case "INARA_OPEN":
+                    if (!_configService.Current.EnableInaraSync)
+                    {
+                        actionLogs.Add("⚠ Inara está desactivado en Ajustes -> Integraciones.");
+                        break;
+                    }
                     {
                         string[] iParts = param.Split('|', 2, StringSplitOptions.TrimEntries);
                         string iKind = iParts.Length >= 1 ? iParts[0] : "system";
@@ -675,9 +705,14 @@ public sealed partial class AiCopilotService
                         if (!string.IsNullOrWhiteSpace(iTarget))
                         {
                             string url = CommunitySyncService.BuildInaraDeepLink(iKind, iTarget);
+                            if (!url.StartsWith("https://inara.cz/", StringComparison.OrdinalIgnoreCase))
+                            {
+                                actionLogs.Add("⚠ URL de Inara inválida.");
+                                break;
+                            }
                             try
                             {
-                                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
+                                using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
                                 actionLogs.Add($"🌐 Inara abierto ({iKind}): {iTarget}");
                             }
                             catch (Exception ex)
@@ -720,7 +755,7 @@ public sealed partial class AiCopilotService
                         if (dsOk && carriers.Count > 0)
                         {
                             var top = carriers[0];
-                            CopySystemRequested?.Invoke(top.SystemName);
+                            InvokeSafe(CopySystemRequested, top.SystemName, nameof(CopySystemRequested));
                             actionLogs.Add($"🛰 DSSA más cercano: {top.Callsign} {top.Name} en {top.SystemName} ({top.DistanceDisplay})");
                         }
                         else
@@ -914,11 +949,11 @@ public sealed partial class AiCopilotService
         if (string.IsNullOrWhiteSpace(normalizedInput) || ShouldRejectVoiceMacroInput(rawPrompt, normalizedInput))
             return (false, "");
 
-        int inputWordCount = normalizedInput.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        int inputWordCount = CountWords(normalizedInput);
         VoiceMacroDefinition? match = null;
         foreach (var macro in macrosSnapshot)
         {
-            if (string.IsNullOrWhiteSpace(macro.TriggerPhrase) || string.IsNullOrWhiteSpace(macro.Steps))
+            if (macro is null || string.IsNullOrWhiteSpace(macro.TriggerPhrase) || string.IsNullOrWhiteSpace(macro.Steps))
                 continue;
 
             var aliases = macro.TriggerPhrase.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -928,7 +963,7 @@ public sealed partial class AiCopilotService
                 if (string.IsNullOrWhiteSpace(normAlias))
                     continue;
 
-                int aliasWordCount = normAlias.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+                int aliasWordCount = CountWords(normAlias);
                 if (inputWordCount <= aliasWordCount + 1 &&
                     (normalizedInput.Equals(normAlias, StringComparison.Ordinal) ||
                      normalizedInput.StartsWith(normAlias + " ", StringComparison.Ordinal) ||
@@ -1001,10 +1036,29 @@ public sealed partial class AiCopilotService
         if (speakOverride && cfg.AiSpeakReplies)
         {
             _speechService.SpeakCustomText(AiTextUtilities.NormalizeTextForSpeech(spoken, cfg.InterfaceLanguage));
-            _lastSpokenReply = spoken;
+            Volatile.Write(ref _lastSpokenReply, spoken);
         }
 
         string reply = logs.Count > 0 ? $"{spoken}\n\n{string.Join("\n", logs)}" : spoken;
         return (true, reply);
+    }
+
+    private static int CountWords(ReadOnlySpan<char> text)
+    {
+        int count = 0;
+        bool inWord = false;
+        foreach (char c in text)
+        {
+            if (c == ' ')
+            {
+                inWord = false;
+            }
+            else if (!inWord)
+            {
+                inWord = true;
+                count++;
+            }
+        }
+        return count;
     }
 }

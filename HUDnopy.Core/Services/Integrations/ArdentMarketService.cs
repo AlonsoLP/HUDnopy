@@ -269,9 +269,12 @@ public sealed class ArdentMarketService : IDisposable
         bool isSellMode,
         int minDemand)
     {
-        if (!isSellMode || minDemand <= 0 || offers.Count == 0)
-            return new List<ArdentMarketOfferItem>(offers);
-        return offers.Where(o => o.Quantity >= minDemand).ToList();
+        if (offers.Count == 0)
+            return new List<ArdentMarketOfferItem>(0);
+        IEnumerable<ArdentMarketOfferItem> query = isSellMode && minDemand > 0
+            ? offers.Where(o => o.Quantity >= minDemand)
+            : offers;
+        return query.Take(25).ToList();
     }
 
     internal static List<ArdentMarketOfferItem> ParseOffers(string commodity, string mode, string json) =>
@@ -354,8 +357,8 @@ public sealed class ArdentMarketService : IDisposable
                     int priceCmp = a.Price.CompareTo(b.Price);
                     return priceCmp != 0 ? priceCmp : a.DistanceLy.CompareTo(b.DistanceLy);
                 });
-            if (list.Count > 25)
-                list.RemoveRange(25, list.Count - 25);
+            if (list.Count > 250)
+                list.RemoveRange(250, list.Count - 250);
             offers = list;
             return true;
         }

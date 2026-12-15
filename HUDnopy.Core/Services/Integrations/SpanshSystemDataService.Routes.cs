@@ -413,8 +413,10 @@ public sealed partial class SpanshSystemDataService
                 var bodies = bArr.EnumerateArray()
                     .Select(static b => GetStr(b, "name") ?? "")
                     .Where(static n => !string.IsNullOrWhiteSpace(n))
-                    .Take(3);
-                detailParts.Add(string.Join(", ", bodies));
+                    .Take(3)
+                    .ToList();
+                if (bodies.Count > 0)
+                    detailParts.Add(string.Join(", ", bodies));
             }
 
             list.Add(new SpanshRouteWaypoint(idx++, sys, dist > 0 ? $"{dist:0.0} AL" : "—", string.Join(" · ", detailParts), isNeutron, false, wx, wy, wz, starClass));

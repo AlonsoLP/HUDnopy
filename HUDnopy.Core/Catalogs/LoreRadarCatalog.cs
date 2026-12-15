@@ -38,7 +38,7 @@ public static class LoreRadarCatalog
         new("gen-odysseus", "Generation Ship", "Odysseus", "Ross 859", "Ross 859 B 1", -89.56, 20.13, -38.94, "Rogue AI lockdown inside generational hull"),
         new("gen-demeter", "Generation Ship", "Demeter", "Misisture", "Misisture 2", -66.59, -63.13, 35.81, "Agricultural biome collapse during voyage"),
         new("gen-phobos", "Generation Ship", "Phobos", "Coelaci", "Orbit", -64.44, 83.22, -60.22, "Extreme fear experiment during transit"),
-        new("gen-achilles", "Generation Ship", "Achilles", "HR 2351", "HR 2351 4", -129.06, -34.25, -49.59, "Engine failure stranded far short of target"),
+        new("gen-achilles", "Generation Ship", "Achlys", "HIP 114458", "HIP 114458 A 2", -84.78, -117.03, 16.97, "Autopilot brought dead vessel to destination ELW"),
         new("gen-artemis", "Generation Ship", "Artemis", "Mu Cassiopeia", "C 1", 72.41, -74.06, 85.56, "Sabotage and cryopod failure logs"),
         new("gen-spear-of-hope", "Generation Ship", "Spear of Hope", "HIP 21654", "A 1 a", -117.75, -94.00, -104.25, "Last surviving crew message log"),
         new("gen-lazarus", "Generation Ship", "Lazarus", "Virudnir", "Virudnir 6", 69.56, -77.19, 98.72, "Automated hibernation distress beacon"),

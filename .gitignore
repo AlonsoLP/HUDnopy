@@ -35,9 +35,22 @@ route-feeder.json
 rare-goods.json
 field-notes.json
 bgs-history.json
+bgs-watchlist-history.json
 logbook-entries.json
 pioneer-finds.json
 flight-checklists.json
+session-ledger.json
+tactical-encounters.json
+ship-integrity.json
+asteroid-respawns.json
+notoriety-tracker.json
+slf-crew.json
+combat-postmortem.json
+buckyball-records.json
+cadet-milestones.json
+cqc-tracker.json
+codex-tracker.json
+lore-visited.json
 Spansh/
 logs/
 HUDnopy-Support-*.zip
@@ -50,6 +63,8 @@ Logbook/
 FieldNotes/
 Vision/
 Replays/
+Recordings/
+DiscoveryCards/
 Plugins/
 
 # OS metadata
@@ -59,3 +74,4 @@ Thumbs.db
 # Local development notes
 copilot.txt
 AGENTS.md
+AUDIT_BLOCKS.md

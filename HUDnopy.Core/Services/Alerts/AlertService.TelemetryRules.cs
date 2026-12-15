@@ -1026,8 +1026,12 @@ public sealed partial class AlertService
         return $"{Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes))}m";
     }
 
-    private static double GetFuelPercent(StateSnapshot state) =>
-        Math.Clamp(state.FuelMain / state.FuelMax * 100, 0, 100);
+    private static double GetFuelPercent(StateSnapshot state)
+    {
+        if (!double.IsFinite(state.FuelMain) || !double.IsFinite(state.FuelMax) || state.FuelMax <= 0)
+            return 0;
+        return Math.Clamp(state.FuelMain / state.FuelMax * 100, 0, 100);
+    }
 
     private static StateSnapshot Capture(ShipState state) => new(
         state.IsGameDetected,

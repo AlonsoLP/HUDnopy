@@ -36,7 +36,7 @@ public partial class EliteFileWatcherService
             bool hadStamp = _snapshotFileStamps.ContainsKey(path);
             bool writtenInSession = _sessionStartUtc != DateTime.MinValue && fileStamp.LastWriteUtcTicks >= _sessionStartUtc.Ticks;
             bool emitUpdate = _hasCompletedInitialJournalLoad && (hadStamp || writtenInSession);
-            if (_engine.ApplyNavRouteJson(doc.RootElement, emitUpdateEvent: false))
+            if (_engine.ApplyNavRouteJson(doc.RootElement))
             {
                 MarkSnapshotFileRead(path);
                 if (emitUpdate)
@@ -57,13 +57,13 @@ public partial class EliteFileWatcherService
         TryReadStampedSnapshot(path, root => _engine.ApplyCargoJson(root), captureKind: "Cargo");
 
     private void ReadMarketJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "Market", (root, emit) => _engine.ApplyMarketJson(root, emit));
+        TryReadStampedPublishableSnapshot(path, "Market", root => _engine.ApplyMarketJson(root));
 
     private void ReadOutfittingJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "Outfitting", (root, emit) => _engine.ApplyOutfittingJson(root, emit));
+        TryReadStampedPublishableSnapshot(path, "Outfitting", root => _engine.ApplyOutfittingJson(root));
 
     private void ReadShipyardJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "Shipyard", (root, emit) => _engine.ApplyShipyardJson(root, emit));
+        TryReadStampedPublishableSnapshot(path, "Shipyard", root => _engine.ApplyShipyardJson(root));
 
     private void ReadModulesInfoJson(string path) =>
         TryReadStampedSnapshot(path, root => _engine.ApplyModulesInfoJson(root));
@@ -75,7 +75,7 @@ public partial class EliteFileWatcherService
         TryReadStampedSnapshot(path, root => _engine.ApplyShipLockerJson(root));
 
     private void ReadCarrierMaterialsJson(string path) =>
-        TryReadStampedPublishableSnapshot(path, "FCMaterials", (root, emit) => _engine.ApplyCarrierMaterialsJson(root, emit));
+        TryReadStampedPublishableSnapshot(path, "FCMaterials", root => _engine.ApplyCarrierMaterialsJson(root));
 
     private void TryReadStampedSnapshot(string path, Func<JsonElement, bool> apply, string? captureKind = null)
     {
@@ -102,7 +102,7 @@ public partial class EliteFileWatcherService
     private void TryReadStampedSnapshot(string path, Action<JsonElement> apply, string? captureKind = null) =>
         TryReadStampedSnapshot(path, root => { apply(root); return true; }, captureKind);
 
-    private void TryReadStampedPublishableSnapshot(string path, string snapshotName, Action<JsonElement, bool> apply)
+    private void TryReadStampedPublishableSnapshot(string path, string snapshotName, Action<JsonElement> apply)
     {
         if (!ShouldReadSnapshotFile(path, out var fileStamp)) return;
         try
@@ -113,7 +113,7 @@ public partial class EliteFileWatcherService
             bool writtenInSession = _sessionStartUtc != DateTime.MinValue && fileStamp.LastWriteUtcTicks >= _sessionStartUtc.Ticks;
             bool emitUpdate = _hasCompletedInitialJournalLoad && (hadStamp || writtenInSession);
             // Apply state first and update stamp BEFORE queueing SnapshotFileUpdated so state & stamps stay consistent.
-            apply(doc.RootElement, false);
+            apply(doc.RootElement);
             MarkSnapshotFileRead(path);
             if (emitUpdate)
                 QueueSnapshotPublish(snapshotName, doc.RootElement.Clone());
@@ -173,11 +173,15 @@ public partial class EliteFileWatcherService
         {
             try
             {
-                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                if (ct.IsCancellationRequested ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    Volatile.Read(ref _isReplayMode) != 0)
                     return;
 
                 var (snapshot, transientFailure) = await FetchEdsmShipyardInternalAsync(system, station, ct);
-                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                if (ct.IsCancellationRequested ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    Volatile.Read(ref _isReplayMode) != 0)
                     return;
 
                 if (snapshot is null)

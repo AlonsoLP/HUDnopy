@@ -119,7 +119,7 @@ internal sealed class AiConfigProposalManager
             removed = _pendingConfigProposals.RemoveAll(e => e.Proposal.Id.Equals(proposalId, StringComparison.Ordinal)) > 0;
         }
         if (removed)
-            ConfigProposalApplied?.Invoke();
+            InvokeConfigProposalAppliedSafe();
         return removed;
     }
 
@@ -148,7 +148,7 @@ internal sealed class AiConfigProposalManager
             _pendingConfigProposals.Clear();
         }
         if (removed > 0)
-            ConfigProposalApplied?.Invoke();
+            InvokeConfigProposalAppliedSafe();
         return removed;
     }
 
@@ -613,6 +613,7 @@ internal sealed class AiConfigProposalManager
             case "aiwakeword":
                 val = val.Trim('"', '\'', '«', '»', ' ');
                 if (string.IsNullOrWhiteSpace(val) || val.Contains('<') || val.Contains('>') || val == "?" ||
+                    val.IndexOfAny([',', '\r', '\n']) >= 0 ||
                     val.Equals("null", StringComparison.OrdinalIgnoreCase) || val.Equals("none", StringComparison.OrdinalIgnoreCase) ||
                     val.Equals("ninguno", StringComparison.OrdinalIgnoreCase) || val.Equals("valor", StringComparison.OrdinalIgnoreCase))
                     return false;
@@ -649,7 +650,7 @@ internal sealed class AiConfigProposalManager
                 _pendingConfigProposals.RemoveAt(0);
             _pendingConfigProposals.Add((proposal, Environment.TickCount64));
         }
-        ConfigProposalSuggested?.Invoke(proposal);
+        InvokeConfigProposalSuggestedSafe(proposal);
     }
 
     internal void ExtractConfigProposals(ref string text)
@@ -716,7 +717,7 @@ internal sealed class AiConfigProposalManager
 
         if (appliedMessages.Count == 0)
         {
-            ConfigProposalApplied?.Invoke();
+            InvokeConfigProposalAppliedSafe();
             return (0, string.IsNullOrWhiteSpace(lastErr) ? "Proposals expired or already applied." : lastErr);
         }
 
@@ -732,12 +733,13 @@ internal sealed class AiConfigProposalManager
                 for (int i = rollbackActions.Count - 1; i >= 0; i--)
                     rollbackActions[i]();
             }
-            ConfigProposalApplied?.Invoke();
+            RestoreFailedProposals(batch);
+            InvokeConfigProposalAppliedSafe();
             return (0, $"Failed saving configuration: {ex.Message}");
         }
 
         RunCoalescedPostSaveSideEffects(cfg, sideEffects);
-        ConfigProposalApplied?.Invoke();
+        InvokeConfigProposalAppliedSafe();
 
         if (failed > 0)
             return (appliedMessages.Count, $"{appliedMessages.Count} COVAS changes applied ({failed} failed: {lastErr}).");
@@ -848,7 +850,7 @@ internal sealed class AiConfigProposalManager
                 sideEffects.Add("bgs");
                 return true;
             case "addbgsfaction":
-                if (string.IsNullOrWhiteSpace(val)) { errorMsg = "Empty faction name."; return false; }
+                if (string.IsNullOrWhiteSpace(val) || val.IndexOfAny([',', '\r', '\n']) >= 0) { errorMsg = "Invalid faction name."; return false; }
                 {
                     var list = (cfg.EliteBgsWatchedFactions ?? "")
                         .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -1077,6 +1079,54 @@ internal sealed class AiConfigProposalManager
         }
 
         return bestIdx;
+    }
+
+    private void RestoreFailedProposals(IReadOnlyList<AiConfigProposal> batch)
+    {
+        if (batch.Count == 0)
+            return;
+
+        long now = Environment.TickCount64;
+        lock (_proposalLock)
+        {
+            PruneExpiredConfigProposalsUnsafe();
+            foreach (var proposal in batch)
+            {
+                bool alreadyQueued = _pendingConfigProposals.Any(e =>
+                    e.Proposal.Key.Equals(proposal.Key, StringComparison.OrdinalIgnoreCase) &&
+                    e.Proposal.Value.Equals(proposal.Value, StringComparison.OrdinalIgnoreCase));
+                if (alreadyQueued)
+                    continue;
+
+                while (_pendingConfigProposals.Count >= 30)
+                    _pendingConfigProposals.RemoveAt(0);
+                _pendingConfigProposals.Add((proposal, now));
+            }
+        }
+    }
+
+    private void InvokeConfigProposalSuggestedSafe(AiConfigProposal proposal)
+    {
+        var handler = ConfigProposalSuggested;
+        if (handler is null)
+            return;
+        foreach (var sub in Delegate.EnumerateInvocationList(handler))
+        {
+            try { sub(proposal); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("AI.Proposal", $"ConfigProposalSuggested subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void InvokeConfigProposalAppliedSafe()
+    {
+        var handler = ConfigProposalApplied;
+        if (handler is null)
+            return;
+        foreach (var sub in Delegate.EnumerateInvocationList(handler))
+        {
+            try { sub(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("AI.Proposal", $"ConfigProposalApplied subscriber failed: {ex.Message}"); }
+        }
     }
 
     /// <summary>

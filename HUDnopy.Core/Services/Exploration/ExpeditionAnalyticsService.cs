@@ -234,19 +234,31 @@ public static class ExpeditionAnalyticsService
                                     break;
 
                                 case "SellOrganicData":
-                                    if (root.TryGetProperty("BioData", out var bioData) && bioData.ValueKind == JsonValueKind.Array)
                                     {
-                                        foreach (var bioEntry in bioData.EnumerateArray())
+                                        long bioEarnings = root.TryGetProperty("TotalEarnings", out var bioTe) &&
+                                                           bioTe.ValueKind == JsonValueKind.Number &&
+                                                           bioTe.TryGetInt64(out long bioTeCr) &&
+                                                           bioTeCr > 0
+                                            ? bioTeCr
+                                            : 0;
+                                        if (bioEarnings > 0)
                                         {
-                                            if (bioEntry.ValueKind != JsonValueKind.Object)
-                                                continue;
-                                            if (bioEntry.TryGetProperty("Value", out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long vCr) && vCr > 0)
-                                                local.Earnings += vCr;
-                                            if (bioEntry.TryGetProperty("Bonus", out var bon) && bon.ValueKind == JsonValueKind.Number && bon.TryGetInt64(out long bCr) && bCr > 0)
-                                                local.Earnings += bCr;
+                                            local.Earnings += bioEarnings;
                                         }
+                                        else if (root.TryGetProperty("BioData", out var bioData) && bioData.ValueKind == JsonValueKind.Array)
+                                        {
+                                            foreach (var bioEntry in bioData.EnumerateArray())
+                                            {
+                                                if (bioEntry.ValueKind != JsonValueKind.Object)
+                                                    continue;
+                                                if (bioEntry.TryGetProperty("Value", out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out long vCr) && vCr > 0)
+                                                    local.Earnings += vCr;
+                                                if (bioEntry.TryGetProperty("Bonus", out var bon) && bon.ValueKind == JsonValueKind.Number && bon.TryGetInt64(out long bCr) && bCr > 0)
+                                                    local.Earnings += bCr;
+                                            }
+                                        }
+                                        break;
                                     }
-                                    break;
 
                                 case "RedeemVoucher":
                                     if (root.TryGetProperty("Amount", out var amt) && amt.ValueKind == JsonValueKind.Number && amt.TryGetInt64(out long amtCr) && amtCr > 0)
@@ -554,7 +566,7 @@ public static class ExpeditionAnalyticsService
 
             if (merged.TryGetValue(systemFilter, out var exactBucket) && exactBucket.VisitCount > 0)
             {
-                return $"Sistema '{exactBucket.SystemName}': {exactBucket.VisitCount} visita(s) registrada(s) en los últimos {scannedFiles} diarios. Última visita: {exactBucket.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}, primera en este rango: {exactBucket.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}{(exactBucket.ElwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {exactBucket.ElwBodies.Count}" : "")}.";
+                return $"Sistema '{exactBucket.SystemName}': {exactBucket.VisitCount} visita(s) registrada(s) en los últimos {scannedFiles} diarios. Última visita: {exactBucket.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}, primera en este rango: {exactBucket.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}{(exactBucket.ElwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {exactBucket.ElwBodies.Count}" : "")}.";
             }
 
             var orderedMatches = merged.Values
@@ -569,11 +581,11 @@ public static class ExpeditionAnalyticsService
             if (orderedMatches.Count == 1)
             {
                 var single = orderedMatches[0];
-                return $"Sistema '{single.SystemName}': {single.VisitCount} visita(s) registrada(s) en los últimos {scannedFiles} diarios. Última visita: {single.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}, primera en este rango: {single.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}{(single.ElwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {single.ElwBodies.Count}" : "")}.";
+                return $"Sistema '{single.SystemName}': {single.VisitCount} visita(s) registrada(s) en los últimos {scannedFiles} diarios. Última visita: {single.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}, primera en este rango: {single.FirstVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}{(single.ElwBodies.Count > 0 ? $". Planetas tipo Tierra detectados ahí: {single.ElwBodies.Count}" : "")}.";
             }
 
             string summaryList = string.Join(" | ", orderedMatches.Take(5).Select(static b =>
-                $"{b.SystemName}: {b.VisitCount} visita(s), última {b.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?"}{(b.ElwBodies.Count > 0 ? $", {b.ElwBodies.Count} ELW" : "")}"));
+                $"{b.SystemName}: {b.VisitCount} visita(s), última {b.LastVisit?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "?"}{(b.ElwBodies.Count > 0 ? $", {b.ElwBodies.Count} ELW" : "")}"));
             return $"Coincidencias parciales para '{systemFilter}' ({orderedMatches.Count} sistemas en los últimos {scannedFiles} diarios): {summaryList}.";
         }, ct);
     }
@@ -642,6 +654,7 @@ public static class ExpeditionAnalyticsService
                 return CareerTrophyAndHeatmapSnapshot.Empty;
 
             var partials = new ConcurrentBag<TrophyFileData>();
+            int scannedFiles = 0;
             var parallelOptions = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
@@ -660,6 +673,7 @@ public static class ExpeditionAnalyticsService
                     cached.LastWriteUtcTicks == mtimeTicks)
                 {
                     partials.Add(cached.Data);
+                    Interlocked.Increment(ref scannedFiles);
                     return;
                 }
 
@@ -723,7 +737,7 @@ public static class ExpeditionAnalyticsService
                                         if (evProp.GetString() == "FSDJump")
                                         {
                                             double jDist = ReadDouble(root, "JumpDist");
-                                            if (jDist > local.LongestJumpLy)
+                                            if (double.IsFinite(jDist) && jDist > local.LongestJumpLy)
                                             {
                                                 local.LongestJumpLy = jDist;
                                                 local.LongestJumpSystem = sys;
@@ -784,7 +798,10 @@ public static class ExpeditionAnalyticsService
                                             {
                                                 if (b.ValueKind != JsonValueKind.Object)
                                                     continue;
-                                                totalBio += ReadLong(b, "Value") + ReadLong(b, "Bonus");
+                                                long val = ReadLong(b, "Value");
+                                                long bon = ReadLong(b, "Bonus");
+                                                if (val > 0) totalBio += val;
+                                                if (bon > 0) totalBio += bon;
                                             }
                                         }
                                         RecordPayout(local, totalBio, "Vista Genomics", evTs);
@@ -805,6 +822,7 @@ public static class ExpeditionAnalyticsService
                     }
                     TrophyFileCache[fullPath] = new CachedTrophyEntry(len, mtimeTicks, local);
                     partials.Add(local);
+                    Interlocked.Increment(ref scannedFiles);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -932,7 +950,7 @@ public static class ExpeditionAnalyticsService
                 .ToList();
 
             return new CareerTrophyAndHeatmapSnapshot(
-                JournalsScanned: files.Count,
+                JournalsScanned: scannedFiles,
                 UniqueSystemsWithCoords: coordSystems.Count,
                 FarthestFromSolLy: Math.Round(farthestLy, 1),
                 FarthestSystemName: farthestSys,

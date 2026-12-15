@@ -324,13 +324,22 @@ public sealed class CommsHubService : IDisposable
 
         Changed?.Invoke();
 
-        if (translateActive && !_disposeCts.IsCancellationRequested)
+        if (translateActive && Volatile.Read(ref _disposed) == 0)
         {
-            var task = TranslateInBackgroundAsync(id, from, message, targetLang, _disposeCts.Token);
-            lock (_syncLock)
+            try
             {
-                _pendingTranslations.RemoveAll(static t => t.IsCompleted);
-                _pendingTranslations.Add(task);
+                if (!_disposeCts.IsCancellationRequested)
+                {
+                    var task = TranslateInBackgroundAsync(id, from, message, targetLang, _disposeCts.Token);
+                    lock (_syncLock)
+                    {
+                        _pendingTranslations.RemoveAll(static t => t.IsCompleted);
+                        _pendingTranslations.Add(task);
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
             }
         }
     }

@@ -198,9 +198,11 @@ internal sealed partial class TelemetryStateEngine
         _stateDirty = true;
     }
 
-    public bool ApplyNavRouteJson(JsonElement root, bool emitUpdateEvent = false)
+    public bool ApplyNavRouteJson(JsonElement root)
     {
-        if (!root.TryGetProperty("Route", out var routeProp) || routeProp.ValueKind != JsonValueKind.Array)
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("Route", out var routeProp) ||
+            routeProp.ValueKind != JsonValueKind.Array)
             return false;
 
         var list = new List<RouteWaypoint>();
@@ -269,11 +271,6 @@ internal sealed partial class TelemetryStateEngine
         _state.NavRoute = list;
         UpdateRouteFuelAnalysis();
         _stateDirty = true;
-        if (emitUpdateEvent)
-        {
-            _callbacks.SyncPublishedSnapshot(_state.Snapshot());
-            _callbacks.PublishSnapshotFileUpdated("NavRoute", root.Clone());
-        }
         return true;
     }
 
@@ -312,7 +309,7 @@ internal sealed partial class TelemetryStateEngine
         return true;
     }
 
-    public void ApplyMarketJson(JsonElement root, bool emitUpdateEvent = false)
+    public void ApplyMarketJson(JsonElement root)
     {
         var snapshot = new MarketSnapshot
         {
@@ -349,14 +346,9 @@ internal sealed partial class TelemetryStateEngine
         _state.Market = snapshot;
         SyncMarketColonisationNeeds(force: true);
         _stateDirty = true;
-        if (emitUpdateEvent)
-        {
-            _callbacks.SyncPublishedSnapshot(_state.Snapshot());
-            _callbacks.PublishSnapshotFileUpdated("Market", root.Clone());
-        }
     }
 
-    public void ApplyOutfittingJson(JsonElement root, bool emitUpdateEvent = false)
+    public void ApplyOutfittingJson(JsonElement root)
     {
         var snapshot = new OutfittingSnapshot
         {
@@ -389,11 +381,6 @@ internal sealed partial class TelemetryStateEngine
 
         _state.Outfitting = snapshot;
         _stateDirty = true;
-        if (emitUpdateEvent)
-        {
-            _callbacks.SyncPublishedSnapshot(_state.Snapshot());
-            _callbacks.PublishSnapshotFileUpdated("Outfitting", root.Clone());
-        }
     }
 
     public void RelocalizeModuleNames()
@@ -426,7 +413,7 @@ internal sealed partial class TelemetryStateEngine
         }
     }
 
-    public void ApplyShipyardJson(JsonElement root, bool emitUpdateEvent = false)
+    public void ApplyShipyardJson(JsonElement root)
     {
         var snapshot = new ShipyardSnapshot
         {
@@ -462,11 +449,6 @@ internal sealed partial class TelemetryStateEngine
         if (!keepExisting)
             _state.Shipyard = snapshot;
         _stateDirty = true;
-        if (emitUpdateEvent)
-        {
-            _callbacks.SyncPublishedSnapshot(_state.Snapshot());
-            _callbacks.PublishSnapshotFileUpdated("Shipyard", root.Clone());
-        }
     }
 
     public bool ApplyModulesInfoJson(JsonElement root)
@@ -550,11 +532,11 @@ internal sealed partial class TelemetryStateEngine
         _stateDirty = true;
     }
 
-    public void ApplyCarrierMaterialsJson(JsonElement root, bool emitUpdateEvent = false)
+    public void ApplyCarrierMaterialsJson(JsonElement root)
     {
         string station = ReadJsonString(root, "CarrierName");
         if (string.IsNullOrWhiteSpace(station))
-            station = ReadJsonString(root, "CarrierID");
+            station = ReadJsonIdentifier(root, "CarrierID");
 
         var items = new List<CarrierMaterialItem>();
         if (root.TryGetProperty("Items", out var itemsProp) && itemsProp.ValueKind == JsonValueKind.Array)
@@ -585,11 +567,6 @@ internal sealed partial class TelemetryStateEngine
             .ThenBy(static i => i.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
         _stateDirty = true;
-        if (emitUpdateEvent)
-        {
-            _callbacks.SyncPublishedSnapshot(_state.Snapshot());
-            _callbacks.PublishSnapshotFileUpdated("FCMaterials", root.Clone());
-        }
     }
 
     public void ApplyExternalColonisationSnapshot(ColonisationSnapshot incoming)
@@ -766,17 +743,21 @@ internal sealed partial class TelemetryStateEngine
     }
 
     internal static string ReadJsonString(JsonElement data, string propertyName, string fallback = "") =>
-        data.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
+        data.ValueKind == JsonValueKind.Object &&
+        data.TryGetProperty(propertyName, out var value) &&
+        value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? fallback
             : fallback;
 
     internal static string ReadJsonIdentifier(JsonElement data, string propertyName) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(propertyName, out var value) &&
         value.ValueKind is JsonValueKind.String or JsonValueKind.Number
             ? value.ToString()
             : "";
 
     internal static long? ReadJsonInt64(JsonElement data, string propertyName) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(propertyName, out var value) &&
         value.ValueKind == JsonValueKind.Number &&
         value.TryGetInt64(out long number)
@@ -787,12 +768,14 @@ internal sealed partial class TelemetryStateEngine
         ReadJsonNullableBool(data, propertyName) ?? false;
 
     internal static bool? ReadJsonNullableBool(JsonElement data, string propertyName) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(propertyName, out var value) &&
         value.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? value.GetBoolean()
             : null;
 
     internal static DateTimeOffset? ReadJsonTimestamp(JsonElement data, string propertyName) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(propertyName, out var value) &&
         value.ValueKind == JsonValueKind.String &&
         DateTimeOffset.TryParse(value.GetString(), out var timestamp)
@@ -800,6 +783,7 @@ internal sealed partial class TelemetryStateEngine
             : null;
 
     internal static double? TryGetStatusDouble(JsonElement data, string propertyName) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(propertyName, out var value) &&
         value.ValueKind == JsonValueKind.Number &&
         value.TryGetDouble(out double number) &&

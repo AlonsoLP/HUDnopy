@@ -212,8 +212,21 @@ internal static partial class Program
             $"Zero-LLM bulk sales tax query failed (ok={aiBulkOk}, reply='{aiBulkReply}', calls={stubAi.TextCalls.Count}).");
 
         // 2. Streamer Privacy Mode (obs-only vs global, immutable clone, Alert/TTS redaction, Zero-LLM toggle, REST & OBS)
-        rawState.Carrier = new CarrierState { Name = "Shadow Carrier", Callsign = "SEC-99", System = "Jameson System", Destination = "Colonia" };
+        rawState.Carrier = new CarrierState { Name = "Shadow Carrier", Callsign = "SEC-99", System = "Jameson System", Destination = "Colonia", Balance = 5_000_000_000 };
         rawState.CurrentTarget = new TargetShipState { PilotName = "CMDR Victim", Faction = "Secret Wing" };
+        rawState.ApproachBodyName = "Shinrarta Dezhra A 1";
+        rawState.ShipRebuyCost = 12_345_678;
+        rawState.CargoValueAtRiskCredits = 987_654;
+        rawState.CarrierMaterialsStation = "SEC-99 Bartender";
+        rawState.Outfitting = new OutfittingSnapshot { StationName = "Jameson Memorial", StarSystem = "Jameson System" };
+        rawState.Shipyard = new ShipyardSnapshot { StationName = "Jameson Memorial", StarSystem = "Jameson System" };
+        rawState.EdsmDiscoveryIntel = new EdsmSystemDiscoveryIntel { SystemName = "Jameson System", KnownBodiesCount = 10 };
+        rawState.InaraProfile = new InaraCommanderProfile { CommanderName = "SecretPilot", SquadronName = "Secret Squadron" };
+        rawState.SystemFactions = [new SystemFactionItem { Name = "Pilots Federation" }];
+        rawState.NearestDssaCarriers = [new DssaCarrierItem("DSS-01", "DSSA Near", "Jameson System", "Inner Orion Spur", "Active", 12.3, 0, 0, 0)];
+        rawState.ActiveMissions = [new MissionItem { Name = "Courier", DestinationSystem = "Jameson System", DestinationStation = "Jameson Memorial" }];
+        rawState.StoredShips = [new StoredShipItem { ShipType = "Anaconda", StarSystem = "Jameson System", StationName = "Jameson Memorial" }];
+        rawState.RecentEvents = [new JournalEntryItem { EventType = "FSDJump", Summary = "Jumped to Jameson System", SummaryArguments = ["Jameson System", 42] }];
 
         privacySvc.SetPrivacy(enabled: true, scope: "obs-only", hideLocation: true, hideCarrier: true, hideTargetsAndCmdr: true, hideCredits: true, redactAlertsAndTts: true);
         Assert(privacySvc.IsActiveForSurface("obs") &&
@@ -225,23 +238,49 @@ internal static partial class Program
         Assert(privacySvc.IsActiveForSurface("desktop") &&
                privacySvc.IsActiveForSurface("web") &&
                privacySvc.IsActiveForSurface("obs") &&
-               privacySvc.IsActiveForSurface("tts"),
-            "global scope must cover desktop, web, obs, and tts.");
+               privacySvc.IsActiveForSurface("tts") &&
+               privacySvc.IsActiveForSurface("TTS") &&
+               privacySvc.IsActiveForSurface("ALERT"),
+            "global scope must cover desktop, web, obs, and case-insensitive alert/tts.");
 
         var masked = privacySvc.CreateSanitizedSnapshot(rawState, "web");
         Assert(masked != rawState &&
                masked.CurrentSystem == StreamerPrivacyService.RedactedTag &&
                masked.StationName == StreamerPrivacyService.RedactedTag &&
                masked.BodyName == StreamerPrivacyService.RedactedTag &&
+               masked.ApproachBodyName == StreamerPrivacyService.RedactedTag &&
                masked.StarPos is null &&
                masked.CommanderName == StreamerPrivacyService.MaskedCmdr &&
+               masked.InaraProfile is null &&
+               masked.EdsmDiscoveryIntel is null &&
+               masked.SystemFactions.Count == 0 &&
+               masked.NearestDssaCarriers.Count == 0 &&
+               masked.Outfitting.StationName == StreamerPrivacyService.RedactedTag &&
+               masked.Shipyard.StationName == StreamerPrivacyService.RedactedTag &&
+               masked.ActiveMissions[0].DestinationSystem == StreamerPrivacyService.RedactedTag &&
+               masked.StoredShips[0].StarSystem == StreamerPrivacyService.RedactedTag &&
+               masked.CarrierMaterialsStation == StreamerPrivacyService.RedactedTag &&
+               !masked.RecentEvents[0].Summary.Contains("Jameson System", StringComparison.OrdinalIgnoreCase) &&
+               !string.Equals(masked.RecentEvents[0].SummaryArguments[0]?.ToString(), "Jameson System", StringComparison.OrdinalIgnoreCase) &&
                masked.Carrier?.Name == StreamerPrivacyService.RedactedTag &&
                masked.Carrier?.Callsign == StreamerPrivacyService.MaskedCallsign &&
+               masked.Carrier?.Balance == 0 &&
                masked.CurrentTarget?.PilotName == StreamerPrivacyService.RedactedTag &&
                masked.Credits == 0 &&
+               masked.ShipRebuyCost == 0 &&
+               masked.CargoValueAtRiskCredits == 0 &&
                rawState.CurrentSystem == "Jameson System" &&
-               rawState.Credits == 95000000,
-            "StreamerPrivacyService must mask clone fields without mutating raw ShipState.");
+               rawState.Credits == 95000000 &&
+               rawState.ActiveMissions[0].DestinationSystem == "Jameson System" &&
+               rawState.RecentEvents[0].Summary == "Jumped to Jameson System" &&
+               Equals(rawState.RecentEvents[0].SummaryArguments[0], "Jameson System"),
+            "StreamerPrivacyService must mask all clone fields without mutating raw ShipState.");
+
+        // RedactFreeText prefix ordering & whole-word guard for short system names ("Sol" vs "Sol A 1" and "Solar")
+        var shortSysState = new ShipState { CurrentSystem = "Sol", BodyName = "Sol A 1" };
+        string shortRedacted = privacySvc.RedactFreeText("Solar flare over Sol A 1 near Sol", shortSysState, "alert");
+        Assert(shortRedacted == "Solar flare over [HIDDEN] near [HIDDEN]",
+            $"RedactFreeText must replace longest tokens first and avoid corrupting substrings of short tokens: '{shortRedacted}'.");
 
         // RedactFreeText + AlertSpeechService.TextSanitizer
         string redactedAlert = privacySvc.RedactFreeText("Arrived at Jameson System near Shadow Carrier", rawState, "alert");
@@ -283,6 +322,8 @@ internal static partial class Program
                previewBefore.ExistingArchiveCount == 0,
             $"Journal archive preview mismatch before archive: candidates={previewBefore.CandidateFileCount}, retained={previewBefore.RetainedRecentFiles}");
 
+        DateTime expectedOldJan1Utc = File.GetLastWriteTimeUtc(oldJan1);
+
         using (var postArchRun = new HttpRequestMessage(HttpMethod.Post, $"{webScope.BaseUrl}/api/journals/archive/run"))
         {
             postArchRun.Headers.Add("Origin", webScope.BaseUrl);
@@ -308,8 +349,9 @@ internal static partial class Program
         var archivedEntry = JournalArchiverService.TryFindJournalByName(journalDir, "Journal.2025-01-10T100000.01.log", includeArchives: true);
         Assert(archivedEntry is not null &&
                archivedEntry.IsArchived &&
+               Math.Abs((archivedEntry.LastWriteUtc.UtcDateTime - expectedOldJan1Utc).TotalSeconds) <= 2.5 &&
                JournalArchiverService.ReadJournalLines(archivedEntry).Any(l => l.Contains("Raxxla Prime", StringComparison.Ordinal)),
-            "Transparent TryFindJournalByName / ReadJournalLines failed for archived ZIP entry.");
+            $"Transparent TryFindJournalByName / ReadJournalLines / UTC timestamp check failed (delta={(archivedEntry?.LastWriteUtc.UtcDateTime - expectedOldJan1Utc)?.TotalSeconds}s).");
 
         using var cmdrSvc = new CommanderProfileService(cfg, watcher, webScope.Stack.Hub);
         var multiCmdr = cmdrSvc.ScanJournalFolder(50);
@@ -344,8 +386,13 @@ internal static partial class Program
             Assert(restoreRes.StatusCode == HttpStatusCode.OK, $"POST /api/journals/archive/restore failed: {restoreRes.StatusCode}");
         }
 
-        Assert(File.Exists(oldJan1) && File.Exists(oldJan2) && !File.Exists(expectedZipPath),
-            "RestoreArchiveMonthAsync(deleteArchiveAfterRestore: true) must extract logs back and remove ZIP.");
+        Assert(File.Exists(oldJan1) && File.Exists(oldJan2) && !File.Exists(expectedZipPath) &&
+               Math.Abs((File.GetLastWriteTimeUtc(oldJan1) - expectedOldJan1Utc).TotalSeconds) <= 2.5,
+            "RestoreArchiveMonthAsync(deleteArchiveAfterRestore: true) must extract logs back with preserved UTC timestamp and remove ZIP.");
+
+        archiverSvc.Dispose();
+        var afterDisposeRes = await archiverSvc.ArchiveOldJournalsAsync();
+        Assert(!afterDisposeRes.Success, "Disposed JournalArchiverService must fail gracefully without ObjectDisposedException.");
     }
 
     private static async Task TestV090Block2StoredModulesIntegrityAndPassengersAsync()

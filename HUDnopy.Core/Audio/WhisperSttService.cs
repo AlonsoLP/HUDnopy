@@ -340,8 +340,8 @@ public sealed partial class WhisperSttService : IDisposable
                     await Task.Run(() =>
                     {
                         Directory.CreateDirectory(stagingDir);
-                        ExtractZipSafely(zipPath, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
-                        MergeDirectoryContents(stagingDir, _rootDir);
+                        AudioPlaybackHelper.ExtractZipSafely(zipPath, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
+                        AudioPlaybackHelper.MergeDirectoryContents(stagingDir, _rootDir);
                     }, opCt).ConfigureAwait(false);
 
                     _cachedExePath = null;
@@ -399,21 +399,6 @@ public sealed partial class WhisperSttService : IDisposable
         {
             if (lockAcquired)
                 try { _installLock.Release(); } catch (ObjectDisposedException) { }
-        }
-    }
-
-    private static void MergeDirectoryContents(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
-        {
-            string targetSubDir = Path.Combine(destDir, Path.GetFileName(subDir));
-            MergeDirectoryContents(subDir, targetSubDir);
-        }
-        foreach (string file in Directory.EnumerateFiles(sourceDir))
-        {
-            string destFile = Path.Combine(destDir, Path.GetFileName(file));
-            File.Move(file, destFile, overwrite: true);
         }
     }
 
@@ -909,54 +894,6 @@ public sealed partial class WhisperSttService : IDisposable
         }
     }
 
-    private static void ExtractZipSafely(string zipPath, string destinationDir, int maxEntries, long maxTotalBytes)
-    {
-        string rootFull = Path.GetFullPath(destinationDir);
-        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
-            rootFull += Path.DirectorySeparatorChar;
-
-        using var archive = ZipFile.OpenRead(zipPath);
-        if (archive.Entries.Count > maxEntries)
-            throw new InvalidDataException($"Zip archive exceeds entry limit ({archive.Entries.Count} > {maxEntries}).");
-
-        long totalBytes = 0;
-        Span<byte> buf = stackalloc byte[8192];
-        foreach (var entry in archive.Entries)
-        {
-            uint unixMode = (uint)(entry.ExternalAttributes >> 16) & 0xF000u;
-            if (unixMode == 0xA000u)
-                continue;
-
-            string destPath = Path.GetFullPath(Path.Combine(rootFull, entry.FullName));
-            if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Blocked unsafe zip entry path: '{entry.FullName}'.");
-
-            if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
-            {
-                Directory.CreateDirectory(destPath);
-                continue;
-            }
-
-            if (entry.Length > maxTotalBytes || totalBytes + entry.Length > maxTotalBytes)
-                throw new InvalidDataException("Zip archive uncompressed size exceeds limit.");
-
-            string? parentDir = Path.GetDirectoryName(destPath);
-            if (!string.IsNullOrEmpty(parentDir))
-                Directory.CreateDirectory(parentDir);
-
-            using var entryStream = entry.Open();
-            using var outFs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            int read;
-            while ((read = entryStream.Read(buf)) > 0)
-            {
-                totalBytes += read;
-                if (totalBytes > maxTotalBytes)
-                    throw new InvalidDataException("Zip archive extracted byte limit exceeded.");
-                outFs.Write(buf[..read]);
-            }
-        }
-    }
-
     private async Task<IReadOnlyList<(string Url, string? Sha256)>> ResolveWhisperZipUrlsAsync(CancellationToken ct)
     {
         var candidates = new List<(string Url, string? Sha256)>();
@@ -972,6 +909,8 @@ public sealed partial class WhisperSttService : IDisposable
                 {
                     foreach (var release in doc.RootElement.EnumerateArray())
                     {
+                        if (release.ValueKind != JsonValueKind.Object)
+                            continue;
                         bool isDraft = release.TryGetProperty("draft", out var dProp) && dProp.ValueKind == JsonValueKind.True;
                         bool isPre = release.TryGetProperty("prerelease", out var pProp) && pProp.ValueKind == JsonValueKind.True;
                         if (isDraft || isPre)
@@ -980,8 +919,10 @@ public sealed partial class WhisperSttService : IDisposable
                             continue;
                         foreach (var asset in assets.EnumerateArray())
                         {
-                            string name = asset.TryGetProperty("name", out var np) ? (np.GetString() ?? "") : "";
-                            string dl = asset.TryGetProperty("browser_download_url", out var dp) ? (dp.GetString() ?? "") : "";
+                            if (asset.ValueKind != JsonValueKind.Object)
+                                continue;
+                            string name = asset.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String ? (np.GetString() ?? "") : "";
+                            string dl = asset.TryGetProperty("browser_download_url", out var dp) && dp.ValueKind == JsonValueKind.String ? (dp.GetString() ?? "") : "";
                             if (name.Equals("whisper-bin-x64.zip", StringComparison.OrdinalIgnoreCase) &&
                                 IsValidGitHubReleaseUrl(dl) &&
                                 seen.Add(dl))

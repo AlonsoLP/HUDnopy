@@ -310,13 +310,21 @@ public class MarketCommodityItem
     {
         get
         {
-            string display = string.Join(" · ", new[]
+            if (!Consumer && !Producer && !Rare)
+                return "—";
+            var sb = new System.Text.StringBuilder(28);
+            if (Consumer) sb.Append("Consumidor");
+            if (Producer)
             {
-                Consumer ? "Consumidor" : "",
-                Producer ? "Productor" : "",
-                Rare ? "Rara" : ""
-            }.Where(value => value.Length > 0));
-            return display.Length == 0 ? "—" : display;
+                if (sb.Length > 0) sb.Append(" · ");
+                sb.Append("Productor");
+            }
+            if (Rare)
+            {
+                if (sb.Length > 0) sb.Append(" · ");
+                sb.Append("Rara");
+            }
+            return sb.ToString();
         }
     }
 }

@@ -119,8 +119,8 @@ internal static class ExplorationValueEstimator
             return false;
 
         string planetClass = body.PlanetClass.Replace('_', ' ').Replace('-', ' ').ToLowerInvariant();
-        bool terraformable = body.TerraformState.Equals("Terraformable", StringComparison.OrdinalIgnoreCase) ||
-                             body.TerraformState.Equals("Candidate for terraforming", StringComparison.OrdinalIgnoreCase);
+        bool terraformable = string.Equals(body.TerraformState, "Terraformable", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(body.TerraformState, "Candidate for terraforming", StringComparison.OrdinalIgnoreCase);
         double kPlanet = planetClass switch
         {
             "metal rich body" => 21790 + (terraformable ? 65631 : 0),

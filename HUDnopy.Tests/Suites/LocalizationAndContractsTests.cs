@@ -1269,5 +1269,12 @@ internal static partial class Program
         }
         Assert(mojibakeHits.Count == 0,
             $"UTF-8 mojibake sequence(s) detected in: {string.Join(", ", mojibakeHits.Take(10))}");
+
+        string renderExpJs = ReadRepoTextCached("Web", "js", "render-exploration.js");
+        string opsImmJs = ReadRepoTextCached("Web", "js", "ops-immersion.js");
+        Assert(renderExpJs.Contains("calcSingle(rem)", StringComparison.Ordinal) &&
+               !renderExpJs.Contains("const step = calcSingle(maxPerJump)", StringComparison.Ordinal) &&
+               opsImmJs.Contains("Discovery Card failed", StringComparison.Ordinal),
+            "Web Jump Sandbox must use remaining tank fuel (calcSingle(rem)) and generateWebDiscoveryCard must surface error toasts.");
     }
 }

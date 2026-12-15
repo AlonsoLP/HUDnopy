@@ -16,6 +16,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using HUDnopy.Models;
 
@@ -25,9 +26,12 @@ namespace HUDnopy.Services;
 /// Manages persistent multi-hop exploration/trade routes (from Spansh, CSV, or pasted text lists),
 /// advancing automatically on FSDJump and emitting clipboard copy & voice announcement events.
 /// </summary>
-public sealed class RouteFeederService : IDisposable
+public sealed partial class RouteFeederService : IDisposable
 {
     public const int MaxRouteWaypoints = 2000;
+
+    [GeneratedRegex(@"^\d{1,3}(?:,\d{3})+$", RegexOptions.CultureInvariant)]
+    private static partial Regex ThousandsCommaIntRegex();
 
     internal sealed class RouteFeederItemDto
     {
@@ -37,6 +41,11 @@ public sealed class RouteFeederService : IDisposable
         public string Details { get; set; } = "";
         public bool Completed { get; set; }
         public string TargetBodies { get; set; } = "";
+        public bool IsNeutron { get; set; }
+        public double? X { get; set; }
+        public double? Y { get; set; }
+        public double? Z { get; set; }
+        public string? StarClass { get; set; }
     }
 
     internal sealed class RouteFeederPersistenceDto
@@ -72,9 +81,9 @@ public sealed class RouteFeederService : IDisposable
         GameEventHub gameEvents,
         string? persistencePathOverride = null)
     {
-        _configService = configService;
-        _fileWatcher = fileWatcher;
-        _gameEvents = gameEvents;
+        _configService = configService ?? throw new ArgumentNullException(nameof(configService));
+        _fileWatcher = fileWatcher ?? throw new ArgumentNullException(nameof(fileWatcher));
+        _gameEvents = gameEvents ?? throw new ArgumentNullException(nameof(gameEvents));
 
         if (!string.IsNullOrWhiteSpace(persistencePathOverride))
         {
@@ -112,7 +121,7 @@ public sealed class RouteFeederService : IDisposable
 
         if (sysCol >= 0 && lines.Length >= 2)
         {
-            int distCol = FindColumnIndex(firstCols, "Distance", "Distance To Arrival", "Dist", "Distance (Ly)");
+            int distCol = FindColumnIndex(firstCols, "Distance", "Distance (Ly)", "Jump Distance", "Dist", "Distance Remaining");
             int bodyCol = FindColumnIndex(firstCols, "Body Name", "Body", "Planet");
             int subtypeCol = FindColumnIndex(firstCols, "Body Subtype", "Subtype", "Species", "Description", "Landmark");
             int valCol = FindColumnIndex(firstCols, "Estimated Scan Value", "Total Scan Value", "Value", "Scan Value");
@@ -260,78 +269,82 @@ public sealed class RouteFeederService : IDisposable
             return (false, null);
 
         string cleanSys = currentSystem.Trim();
-        bool autoCopy = GetAutoCopyEnabled();
-        bool voiceEnabled = allowVoice && GetVoiceAnnounceEnabled();
+        var (autoCopy, rawVoice) = GetConfigFlags();
+        bool voiceEnabled = allowVoice && rawVoice;
 
         RouteFeederSnapshot published;
         string? toCopy = null;
         string? toSpeak = null;
-        string persistenceJson;
         bool changed = false;
 
-        lock (_sync)
+        lock (_ioSync)
         {
-            if (_items.Count == 0)
-                return (false, null);
-
-            int matchedIdx = -1;
-            for (int i = 0; i < _items.Count; i++)
+            string persistenceJson;
+            lock (_sync)
             {
-                if (string.Equals(_items[i].SystemName, cleanSys, StringComparison.OrdinalIgnoreCase))
-                {
-                    matchedIdx = i;
-                    break;
-                }
-            }
+                if (_items.Count == 0)
+                    return (false, null);
 
-            if (matchedIdx >= 0)
-            {
-                for (int i = 0; i <= matchedIdx; i++)
+                int matchedIdx = -1;
+                for (int i = 0; i < _items.Count; i++)
                 {
-                    if (!_items[i].Completed)
+                    if (string.Equals(_items[i].SystemName, cleanSys, StringComparison.OrdinalIgnoreCase))
                     {
-                        _items[i] = _items[i] with { Completed = true };
-                        changed = true;
+                        matchedIdx = i;
+                        break;
                     }
                 }
-            }
 
-            var next = _items.FirstOrDefault(static item => !item.Completed);
-            if (next is not null && autoCopy &&
-                !string.Equals(_lastCopiedSystem, next.SystemName, StringComparison.OrdinalIgnoreCase))
-            {
-                _lastCopiedSystem = next.SystemName;
-                toCopy = next.SystemName;
-                changed = true;
-                _statusMessage = $"Next hop copied: {next.SystemName}";
-                if (voiceEnabled)
+                if (matchedIdx >= 0)
                 {
-                    toSpeak = string.IsNullOrWhiteSpace(next.TargetBodies)
-                        ? $"Next route system copied: {next.SystemName}."
-                        : $"Next route system copied: {next.SystemName}. Targets: {next.TargetBodies}.";
+                    for (int i = 0; i <= matchedIdx; i++)
+                    {
+                        if (!_items[i].Completed)
+                        {
+                            _items[i] = _items[i] with { Completed = true };
+                            changed = true;
+                        }
+                    }
                 }
-            }
-            else if (next is null && changed)
-            {
-                _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
-                if (voiceEnabled)
-                    toSpeak = "External navigation route complete.";
+
+                var next = _items.FirstOrDefault(static item => !item.Completed);
+                if (next is not null && autoCopy &&
+                    !string.Equals(_lastCopiedSystem, next.SystemName, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastCopiedSystem = next.SystemName;
+                    toCopy = next.SystemName;
+                    changed = true;
+                    _statusMessage = $"Next hop copied: {next.SystemName}";
+                    if (voiceEnabled)
+                    {
+                        toSpeak = string.IsNullOrWhiteSpace(next.TargetBodies)
+                            ? $"Next route system copied: {next.SystemName}."
+                            : $"Next route system copied: {next.SystemName}. Targets: {next.TargetBodies}.";
+                    }
+                }
+                else if (next is null && changed)
+                {
+                    _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                    if (voiceEnabled)
+                        toSpeak = "External navigation route complete.";
+                }
+
+                if (!changed)
+                    return (false, null);
+
+                published = BuildSnapshotLocked(autoCopy, rawVoice);
+                _current = published;
+                persistenceJson = SerializePersistedStateLocked();
             }
 
-            if (!changed)
-                return (false, null);
-
-            published = BuildSnapshotLocked();
-            _current = published;
-            persistenceJson = SerializePersistedStateLocked();
+            SavePersistedStateJsonLocked(persistenceJson);
         }
 
-        SavePersistedStateJson(persistenceJson);
-        SnapshotUpdated?.Invoke(published);
+        PublishSnapshot(published);
         if (!string.IsNullOrWhiteSpace(toCopy))
-            ClipboardCopyRequested?.Invoke(toCopy);
+            PublishClipboardCopy(toCopy);
         if (!string.IsNullOrWhiteSpace(toSpeak))
-            VoiceAnnouncementRequested?.Invoke(toSpeak);
+            PublishVoiceAnnouncement(toSpeak);
 
         return (true, toCopy);
     }
@@ -341,44 +354,48 @@ public sealed class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return _current;
 
-        bool autoCopy = GetAutoCopyEnabled();
+        var (autoCopy, voiceAnnounce) = GetConfigFlags();
         RouteFeederSnapshot published;
         string? toCopy = null;
-        string persistenceJson;
 
-        lock (_sync)
+        lock (_ioSync)
         {
-            if (_items.Count == 0)
-                return _current;
-
-            int idx = _items.FindIndex(static i => !i.Completed);
-            if (idx >= 0)
-                _items[idx] = _items[idx] with { Completed = true };
-
-            var next = _items.FirstOrDefault(static i => !i.Completed);
-            if (next is not null)
+            string persistenceJson;
+            lock (_sync)
             {
-                _statusMessage = $"Stepped to {next.SystemName}";
-                if (autoCopy)
+                if (_items.Count == 0)
+                    return _current;
+
+                int idx = _items.FindIndex(static i => !i.Completed);
+                if (idx >= 0)
+                    _items[idx] = _items[idx] with { Completed = true };
+
+                var next = _items.FirstOrDefault(static i => !i.Completed);
+                if (next is not null)
                 {
-                    _lastCopiedSystem = next.SystemName;
-                    toCopy = next.SystemName;
+                    _statusMessage = $"Stepped to {next.SystemName}";
+                    if (autoCopy)
+                    {
+                        _lastCopiedSystem = next.SystemName;
+                        toCopy = next.SystemName;
+                    }
                 }
-            }
-            else
-            {
-                _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                else
+                {
+                    _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                }
+
+                published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
+                _current = published;
+                persistenceJson = SerializePersistedStateLocked();
             }
 
-            published = BuildSnapshotLocked();
-            _current = published;
-            persistenceJson = SerializePersistedStateLocked();
+            SavePersistedStateJsonLocked(persistenceJson);
         }
 
-        SavePersistedStateJson(persistenceJson);
-        SnapshotUpdated?.Invoke(published);
+        PublishSnapshot(published);
         if (!string.IsNullOrWhiteSpace(toCopy))
-            ClipboardCopyRequested?.Invoke(toCopy);
+            PublishClipboardCopy(toCopy);
         return published;
     }
 
@@ -387,49 +404,53 @@ public sealed class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return _current;
 
-        bool autoCopy = GetAutoCopyEnabled();
+        var (autoCopy, voiceAnnounce) = GetConfigFlags();
         RouteFeederSnapshot published;
         string? toCopy = null;
-        string persistenceJson;
 
-        lock (_sync)
+        lock (_ioSync)
         {
-            if (_items.Count == 0)
-                return _current;
-
-            int lastCompleted = -1;
-            for (int i = _items.Count - 1; i >= 0; i--)
+            string persistenceJson;
+            lock (_sync)
             {
-                if (_items[i].Completed)
+                if (_items.Count == 0)
+                    return _current;
+
+                int lastCompleted = -1;
+                for (int i = _items.Count - 1; i >= 0; i--)
                 {
-                    lastCompleted = i;
-                    break;
+                    if (_items[i].Completed)
+                    {
+                        lastCompleted = i;
+                        break;
+                    }
                 }
+
+                if (lastCompleted >= 0)
+                    _items[lastCompleted] = _items[lastCompleted] with { Completed = false };
+
+                var next = _items.FirstOrDefault(static i => !i.Completed);
+                if (next is not null)
+                {
+                    _statusMessage = $"Rewound to {next.SystemName}";
+                    if (autoCopy)
+                    {
+                        _lastCopiedSystem = next.SystemName;
+                        toCopy = next.SystemName;
+                    }
+                }
+
+                published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
+                _current = published;
+                persistenceJson = SerializePersistedStateLocked();
             }
 
-            if (lastCompleted >= 0)
-                _items[lastCompleted] = _items[lastCompleted] with { Completed = false };
-
-            var next = _items.FirstOrDefault(static i => !i.Completed);
-            if (next is not null)
-            {
-                _statusMessage = $"Rewound to {next.SystemName}";
-                if (autoCopy)
-                {
-                    _lastCopiedSystem = next.SystemName;
-                    toCopy = next.SystemName;
-                }
-            }
-
-            published = BuildSnapshotLocked();
-            _current = published;
-            persistenceJson = SerializePersistedStateLocked();
+            SavePersistedStateJsonLocked(persistenceJson);
         }
 
-        SavePersistedStateJson(persistenceJson);
-        SnapshotUpdated?.Invoke(published);
+        PublishSnapshot(published);
         if (!string.IsNullOrWhiteSpace(toCopy))
-            ClipboardCopyRequested?.Invoke(toCopy);
+            PublishClipboardCopy(toCopy);
         return published;
     }
 
@@ -438,28 +459,33 @@ public sealed class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "");
 
+        var (autoCopy, voiceAnnounce) = GetConfigFlags();
         RouteFeederSnapshot published;
         string? target;
-        string persistenceJson;
 
-        lock (_sync)
+        lock (_ioSync)
         {
-            var next = _items.FirstOrDefault(static i => !i.Completed) ?? _items.LastOrDefault();
-            target = next?.SystemName;
-            if (string.IsNullOrWhiteSpace(target))
-                return (false, "");
+            string persistenceJson;
+            lock (_sync)
+            {
+                var next = _items.FirstOrDefault(static i => !i.Completed) ?? _items.LastOrDefault();
+                target = next?.SystemName;
+                if (string.IsNullOrWhiteSpace(target))
+                    return (false, "");
 
-            _lastCopiedSystem = target;
-            _statusMessage = $"Copied next system: {target}";
-            published = BuildSnapshotLocked();
-            _current = published;
-            persistenceJson = SerializePersistedStateLocked();
+                _lastCopiedSystem = target;
+                _statusMessage = $"Copied next system: {target}";
+                published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
+                _current = published;
+                persistenceJson = SerializePersistedStateLocked();
+            }
+
+            SavePersistedStateJsonLocked(persistenceJson);
         }
 
-        SavePersistedStateJson(persistenceJson);
-        SnapshotUpdated?.Invoke(published);
-        ClipboardCopyRequested?.Invoke(target);
-        return (true, target);
+        PublishSnapshot(published);
+        PublishClipboardCopy(target!);
+        return (true, target!);
     }
 
     public void ClearRoute()
@@ -467,21 +493,26 @@ public sealed class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
+        var (autoCopy, voiceAnnounce) = GetConfigFlags();
         RouteFeederSnapshot published;
-        string persistenceJson;
-        lock (_sync)
+        lock (_ioSync)
         {
-            _items.Clear();
-            _sourceName = "";
-            _lastCopiedSystem = "";
-            _statusMessage = "No active route loaded.";
-            published = BuildSnapshotLocked();
-            _current = published;
-            persistenceJson = SerializePersistedStateLocked();
+            string persistenceJson;
+            lock (_sync)
+            {
+                _items.Clear();
+                _sourceName = "";
+                _lastCopiedSystem = "";
+                _statusMessage = "No active route loaded.";
+                published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
+                _current = published;
+                persistenceJson = SerializePersistedStateLocked();
+            }
+
+            SavePersistedStateJsonLocked(persistenceJson);
         }
 
-        SavePersistedStateJson(persistenceJson);
-        SnapshotUpdated?.Invoke(published);
+        PublishSnapshot(published);
     }
 
     public void RefreshConfig()
@@ -489,48 +520,100 @@ public sealed class RouteFeederService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
+        var (autoCopy, voiceAnnounce) = GetConfigFlags();
         RouteFeederSnapshot published;
         lock (_sync)
         {
-            published = BuildSnapshotLocked();
+            published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
             _current = published;
         }
-        SnapshotUpdated?.Invoke(published);
+        PublishSnapshot(published);
     }
 
     private (bool Success, string Message, RouteFeederSnapshot Snapshot) LoadItemsCore(
         List<RouteFeederItem> parsed,
         string sourceName)
     {
-        RouteFeederSnapshot published;
-        string persistenceJson;
-        lock (_sync)
-        {
-            _items.Clear();
-            _items.AddRange(parsed);
-            _sourceName = sourceName;
-            _lastCopiedSystem = "";
-            _statusMessage = $"Loaded {_items.Count} waypoint(s) from {sourceName}.";
-            published = BuildSnapshotLocked();
-            _current = published;
-            persistenceJson = SerializePersistedStateLocked();
-        }
-
-        SavePersistedStateJson(persistenceJson);
-        SnapshotUpdated?.Invoke(published);
-
+        var (autoCopy, voiceAnnounce) = GetConfigFlags();
         string liveSystem = _fileWatcher.State.CurrentSystem;
-        if (!string.IsNullOrWhiteSpace(liveSystem) && liveSystem != "---")
+        bool hasLiveSystem = !string.IsNullOrWhiteSpace(liveSystem) && liveSystem != "---";
+
+        RouteFeederSnapshot published;
+        string? toCopy = null;
+
+        lock (_ioSync)
         {
-            AdvanceForSystem(liveSystem, allowVoice: false);
-        }
-        else if (GetAutoCopyEnabled())
-        {
-            RequestCopyCurrent();
+            string persistenceJson;
+            lock (_sync)
+            {
+                _items.Clear();
+                _items.AddRange(parsed);
+                _sourceName = sourceName;
+                _lastCopiedSystem = "";
+                _statusMessage = $"Loaded {_items.Count} waypoint(s) from {sourceName}.";
+
+                if (hasLiveSystem)
+                {
+                    string cleanLive = liveSystem.Trim();
+                    int matchedIdx = -1;
+                    for (int i = 0; i < _items.Count; i++)
+                    {
+                        if (string.Equals(_items[i].SystemName, cleanLive, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchedIdx = i;
+                            break;
+                        }
+                    }
+
+                    bool advanced = false;
+                    if (matchedIdx >= 0)
+                    {
+                        for (int i = 0; i <= matchedIdx; i++)
+                        {
+                            if (!_items[i].Completed)
+                            {
+                                _items[i] = _items[i] with { Completed = true };
+                                advanced = true;
+                            }
+                        }
+                    }
+
+                    var next = _items.FirstOrDefault(static item => !item.Completed);
+                    if (next is not null && autoCopy)
+                    {
+                        _lastCopiedSystem = next.SystemName;
+                        toCopy = next.SystemName;
+                        _statusMessage = $"Next hop copied: {next.SystemName}";
+                    }
+                    else if (next is null && advanced)
+                    {
+                        _statusMessage = $"Route complete ({_items.Count}/{_items.Count}).";
+                    }
+                }
+                else if (autoCopy)
+                {
+                    var next = _items.FirstOrDefault(static i => !i.Completed) ?? _items.LastOrDefault();
+                    if (next is not null && !string.IsNullOrWhiteSpace(next.SystemName))
+                    {
+                        _lastCopiedSystem = next.SystemName;
+                        toCopy = next.SystemName;
+                        _statusMessage = $"Copied next system: {next.SystemName}";
+                    }
+                }
+
+                published = BuildSnapshotLocked(autoCopy, voiceAnnounce);
+                _current = published;
+                persistenceJson = SerializePersistedStateLocked();
+            }
+
+            SavePersistedStateJsonLocked(persistenceJson);
         }
 
-        var latest = _current;
-        return (true, latest.StatusMessage, latest);
+        PublishSnapshot(published);
+        if (!string.IsNullOrWhiteSpace(toCopy))
+            PublishClipboardCopy(toCopy);
+
+        return (true, published.StatusMessage, published);
     }
 
     private void OnJournalEventReceived(GameJournalEvent ev)
@@ -554,7 +637,7 @@ public sealed class RouteFeederService : IDisposable
             AdvanceForSystem(sys, allowVoice: string.Equals(ev.EventType, "FSDJump", StringComparison.OrdinalIgnoreCase));
     }
 
-    private RouteFeederSnapshot BuildSnapshotLocked()
+    private RouteFeederSnapshot BuildSnapshotLocked(bool autoCopy, bool voiceAnnounce)
     {
         int total = _items.Count;
         int completed = _items.Count(static i => i.Completed);
@@ -564,8 +647,8 @@ public sealed class RouteFeederService : IDisposable
 
         return new RouteFeederSnapshot(
             _sourceName,
-            GetAutoCopyEnabled(),
-            GetVoiceAnnounceEnabled(),
+            autoCopy,
+            voiceAnnounce,
             total,
             completed,
             remaining,
@@ -577,59 +660,71 @@ public sealed class RouteFeederService : IDisposable
             _items.ToArray());
     }
 
-    private bool GetAutoCopyEnabled()
+    private (bool AutoCopy, bool VoiceAnnounce) GetConfigFlags()
     {
         lock (ConfigService.StateSyncRoot)
-            return _configService.Current.RouteFeederAutoCopy;
-    }
-
-    private bool GetVoiceAnnounceEnabled()
-    {
-        lock (ConfigService.StateSyncRoot)
-            return _configService.Current.RouteFeederVoiceAnnounce;
+            return (_configService.Current.RouteFeederAutoCopy, _configService.Current.RouteFeederVoiceAnnounce);
     }
 
     private void LoadPersistedState()
     {
-        if (!File.Exists(_persistencePath))
-            return;
-
-        try
+        var (autoCopy, voiceAnnounce) = GetConfigFlags();
+        RouteFeederPersistenceDto? dto;
+        lock (_ioSync)
         {
-            string json = File.ReadAllText(_persistencePath, Encoding.UTF8);
-            var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.RouteFeederPersistenceDto);
-            if (dto is null)
+            if (!File.Exists(_persistencePath))
                 return;
 
-            lock (_sync)
+            try
             {
-                _sourceName = dto.SourceName ?? "";
-                _lastCopiedSystem = dto.LastCopiedSystem ?? "";
-                _items.Clear();
-                if (dto.Items is not null)
-                {
-                    foreach (var row in dto.Items)
-                    {
-                        if (string.IsNullOrWhiteSpace(row.SystemName))
-                            continue;
-                        _items.Add(new RouteFeederItem(
-                            row.Index > 0 ? row.Index : _items.Count + 1,
-                            row.SystemName.Trim(),
-                            double.IsFinite(row.DistanceLy) && row.DistanceLy > 0 ? row.DistanceLy : 0,
-                            row.Details ?? "",
-                            row.Completed,
-                            row.TargetBodies ?? ""));
-                    }
-                }
-                _statusMessage = _items.Count > 0
-                    ? $"Restored {_items.Count} waypoint(s) ({_items.Count(static x => !x.Completed)} left)."
-                    : "No active route loaded.";
-                _current = BuildSnapshotLocked();
+                string json = File.ReadAllText(_persistencePath, Encoding.UTF8);
+                dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.RouteFeederPersistenceDto);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to load persisted route: {ex.Message}");
+                return;
             }
         }
-        catch (Exception ex)
+
+        if (dto is null)
+            return;
+
+        lock (_sync)
         {
-            AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to load persisted route: {ex.Message}");
+            _sourceName = dto.SourceName ?? "";
+            _lastCopiedSystem = dto.LastCopiedSystem ?? "";
+            _items.Clear();
+            if (dto.Items is not null)
+            {
+                foreach (var row in dto.Items)
+                {
+                    if (_items.Count >= MaxRouteWaypoints)
+                        break;
+                    if (row is null || string.IsNullOrWhiteSpace(row.SystemName))
+                        continue;
+
+                    double? x = row.X is double xv && double.IsFinite(xv) ? xv : null;
+                    double? y = row.Y is double yv && double.IsFinite(yv) ? yv : null;
+                    double? z = row.Z is double zv && double.IsFinite(zv) ? zv : null;
+                    _items.Add(new RouteFeederItem(
+                        row.Index > 0 ? row.Index : _items.Count + 1,
+                        row.SystemName.Trim(),
+                        double.IsFinite(row.DistanceLy) && row.DistanceLy > 0 ? row.DistanceLy : 0,
+                        row.Details ?? "",
+                        row.Completed,
+                        row.TargetBodies ?? "",
+                        row.IsNeutron,
+                        x,
+                        y,
+                        z,
+                        row.StarClass));
+                }
+            }
+            _statusMessage = _items.Count > 0
+                ? $"Restored {_items.Count} waypoint(s) ({_items.Count(static x => !x.Completed)} left)."
+                : "No active route loaded.";
+            _current = BuildSnapshotLocked(autoCopy, voiceAnnounce);
         }
     }
 
@@ -646,23 +741,56 @@ public sealed class RouteFeederService : IDisposable
                 DistanceLy = i.DistanceLy,
                 Details = i.Details,
                 Completed = i.Completed,
-                TargetBodies = i.TargetBodies
+                TargetBodies = i.TargetBodies,
+                IsNeutron = i.IsNeutron,
+                X = i.X,
+                Y = i.Y,
+                Z = i.Z,
+                StarClass = i.StarClass
             }).ToList()
         };
 
         return JsonSerializer.Serialize(dto, CoreJsonContext.Default.RouteFeederPersistenceDto);
     }
 
-    private void SavePersistedStateJson(string json)
+    private static void SavePersistedStateJsonLocked(string persistencePath, string json)
     {
         try
         {
-            lock (_ioSync)
-                JournalEventHelpers.AtomicWriteUtf8File(_persistencePath, json);
+            JournalEventHelpers.AtomicWriteUtf8File(persistencePath, json);
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("RouteFeeder", $"Failed to save route state: {ex.Message}");
+        }
+    }
+
+    private void SavePersistedStateJsonLocked(string json) => SavePersistedStateJsonLocked(_persistencePath, json);
+
+    private void PublishSnapshot(RouteFeederSnapshot snap)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(SnapshotUpdated))
+        {
+            try { handler(snap); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("RouteFeeder", $"SnapshotUpdated subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishClipboardCopy(string sys)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(ClipboardCopyRequested))
+        {
+            try { handler(sys); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("RouteFeeder", $"ClipboardCopyRequested subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void PublishVoiceAnnouncement(string text)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(VoiceAnnouncementRequested))
+        {
+            try { handler(text); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("RouteFeeder", $"VoiceAnnouncementRequested subscriber failed: {ex.Message}"); }
         }
     }
 
@@ -682,7 +810,9 @@ public sealed class RouteFeederService : IDisposable
         }
         else if (lastComma >= 0)
         {
-            s = s.Replace(',', '.');
+            s = ThousandsCommaIntRegex().IsMatch(s)
+                ? s.Replace(",", "", StringComparison.Ordinal)
+                : s.Replace(',', '.');
         }
 
         return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double dist) &&

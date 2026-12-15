@@ -126,12 +126,16 @@ internal static partial class Program
             webScope.Stack.Config.Current.StreamerPrivacyEnabled = false;
         }
 
-        // 3. E.3 Pad Size Guard (including SCO catalog checks, Spansh Outpost station lookup, and privacy redaction)
+        // 3. E.3 Pad Size Guard (including SCO catalog checks, CraterOutpost=L, Imperial Cutter=L, bounded stackalloc, Spansh Outpost station lookup, and privacy redaction)
         Assert(ShipPadSizeCatalog.ResolveShipPadSize("mandalay") == "M" &&
                ShipPadSizeCatalog.ResolveShipPadSize("cobramkv") == "S" &&
                ShipPadSizeCatalog.ResolveShipPadSize("panthermkii") == "L" &&
-               ShipPadSizeCatalog.ResolveShipPadSize("anaconda") == "L",
-            "ShipPadSizeCatalog SCO/ship mapping mismatch.");
+               ShipPadSizeCatalog.ResolveShipPadSize("anaconda") == "L" &&
+               ShipPadSizeCatalog.ResolveShipPadSize("Imperial Cutter") == "L" &&
+               ShipPadSizeCatalog.ResolveShipPadSize(new string('x', 512)) == "?" &&
+               ShipPadSizeCatalog.InferStationMaxPadSize("CraterOutpost") == "L" &&
+               ShipPadSizeCatalog.InferStationMaxPadSize("Outpost") == "M",
+            "ShipPadSizeCatalog SCO/pad/cutter/length mapping mismatch.");
 
         var padSnap = PadSizeGuardEvaluator.Evaluate(state, "en-GB");
         Assert(padSnap.ShipPadSize == "L" && padSnap.HasConflicts && padSnap.ConflictCount == 2,
@@ -307,6 +311,40 @@ internal static partial class Program
             cadetSvc.SwitchCommanderDirectory(cmdrAlphaDir, isInitialAdoption: false);
             Assert(cadetSvc.GetSnapshot().CompletedCount == 1, "CadetTutor must retain Alpha commander milestones.");
 
+            // Null JSON lists + non-object/non-numeric journal events + throwing subscriber + FR/DE/RU/PT localization completeness
+            string corruptCadetDir = Path.Combine(tempDir, "cadet-corrupt");
+            Directory.CreateDirectory(corruptCadetDir);
+            File.WriteAllText(Path.Combine(corruptCadetDir, CadetTutorService.FileName), """{"CompletedIds":null,"RecentTips":null}""");
+            var isolatedHub = new GameEventHub();
+            using (var corruptCadetSvc = new CadetTutorService(webScope.Stack.Config, webScope.Stack.Watcher, isolatedHub, corruptCadetDir))
+            {
+                Assert(corruptCadetSvc.GetSnapshot().CompletedCount == 0, "CadetTutor must tolerate null JSON arrays cleanly.");
+                PublishTestJournalEvent(isolatedHub, "ShieldState", DateTimeOffset.UtcNow, "null");
+                PublishTestJournalEvent(isolatedHub, "ApproachBody", DateTimeOffset.UtcNow, """{"SurfaceGravity":"bad"}""");
+
+                Action<CadetMilestoneTip> throwingTipSub = _ => throw new InvalidOperationException("Boom");
+                corruptCadetSvc.TipTriggered += throwingTipSub;
+                try
+                {
+                    PublishTestJournalEvent(isolatedHub, "HeatWarning", DateTimeOffset.UtcNow, "{}");
+                    Assert(corruptCadetSvc.GetSnapshot().CompletedCount == 1,
+                        "CadetTutor must complete milestone even when a TipTriggered subscriber throws.");
+                }
+                finally
+                {
+                    corruptCadetSvc.TipTriggered -= throwingTipSub;
+                }
+
+                string enHeatTitle = corruptCadetSvc.GetSnapshot("en-GB").RecentTips.First(t => t.MilestoneId == "first-overheat").Title;
+                foreach (string lang in new[] { "fr-FR", "de-DE", "ru-RU", "pt-BR" })
+                {
+                    string localizedTitle = corruptCadetSvc.GetSnapshot(lang).RecentTips.First(t => t.MilestoneId == "first-overheat").Title;
+                    Assert(!string.Equals(localizedTitle, enHeatTitle, StringComparison.Ordinal),
+                        $"CadetTutor milestone 'first-overheat' must be localized in '{lang}' instead of falling back to English ('{localizedTitle}').");
+                }
+                corruptCadetSvc.ResetMilestones();
+            }
+
             // 3. F.3 CQC Tracker (historical ZIP audit + live CQC kills/streak + manual match REST)
             var cqcAudit = await cqcSvc!.AuditHistoricalCqcAsync(journalDir, "F800222");
             Assert(cqcAudit.RankLevel == 5 && cqcAudit.RankName == "Champion" &&
@@ -455,12 +493,29 @@ internal static partial class Program
                     $"Codex ZIP scan failed ({res.StatusCode}, total={codexAfterZip.TotalDiscoveredEntries}, files={codexAfterZip.HistoricalFilesScanned}).");
             }
 
-            // Live CodexEntry ingestion in Inner Orion Spur ($Codex_RegionName_1;) + StarPos region inference
+            // Official Frontier Codex region ID mapping + all 15 exobiology genera + Achlys distinct system
+            Assert(GalacticCodexCatalog.NormalizeRegionName("$Codex_RegionName_1;") == "Galactic Centre" &&
+                   GalacticCodexCatalog.NormalizeRegionName("$Codex_RegionName_18;") == "Inner Orion Spur" &&
+                   GalacticCodexCatalog.NormalizeRegionName("$Codex_RegionName_25;") == "Hieronymus Delta" &&
+                   GalacticCodexCatalog.NormalizeRegionName("$Codex_RegionName_42;") == "The Void",
+                "GalacticCodexCatalog $Codex_RegionName_N; mapping mismatch.");
+
+            var bioKeywords = GalacticCodexCatalog.CoreChecklist.First(static b => b.Key == "bio").Keywords;
+            Assert(ExobiologyVisualGuideCatalog.All.All(g => bioKeywords.Any(k => g.GenusKey.Contains(k, StringComparison.OrdinalIgnoreCase))),
+                "GalacticCodexCatalog CoreChecklist['bio'] must cover all 15 Odyssey exobiology genera.");
+
+            var achlys = LoreRadarCatalog.Sites.First(static s => s.Id == "gen-achilles");
+            var epimetheus = LoreRadarCatalog.Sites.First(static s => s.Id == "gen-epimetheus");
+            Assert(achlys.SystemName == "HIP 114458" && epimetheus.SystemName == "HR 2351" &&
+                   !string.Equals(achlys.SystemName, epimetheus.SystemName, StringComparison.OrdinalIgnoreCase),
+                $"LoreRadarCatalog Achlys/Epimetheus mismatch: achlys={achlys.SystemName}, epimetheus={epimetheus.SystemName}");
+
+            // Live CodexEntry ingestion in Inner Orion Spur ($Codex_RegionName_18;) + StarPos region inference
             PublishTestJournalEvent(
                 webScope.Stack.Hub,
                 "CodexEntry",
                 DateTimeOffset.UtcNow,
-                """{"Region":"$Codex_RegionName_1;","Category":"Geological","Name":"Silicate Magma","System":"Sol"}""");
+                """{"Region":"$Codex_RegionName_18;","Category":"Geological","Name":"Silicate Magma","System":"Sol"}""");
             var codexLive = codexSvc!.GetSnapshot(false, "en-GB");
             Assert(codexLive.CurrentRegion == "Inner Orion Spur" &&
                    codexLive.TotalDiscoveredEntries == 3 &&

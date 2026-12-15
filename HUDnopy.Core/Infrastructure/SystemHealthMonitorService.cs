@@ -107,7 +107,7 @@ public sealed class SystemHealthMonitorService : IDisposable
         }
 
         if (resetSnap is not null)
-            HealthUpdated?.Invoke(resetSnap);
+            RaiseHealthUpdated(resetSnap);
     }
 
     /// <summary>
@@ -128,10 +128,10 @@ public sealed class SystemHealthMonitorService : IDisposable
             probeEnabled = _configService.Current.EnableFrontierLatencyProbe;
         }
 
-        if (!stripEnabled && !forceNetworkProbe)
+        if (!stripEnabled && (!forceNetworkProbe || !probeEnabled))
         {
             _current = ProcessNetworkHealthSnapshot.Empty;
-            HealthUpdated?.Invoke(ProcessNetworkHealthSnapshot.Empty);
+            RaiseHealthUpdated(ProcessNetworkHealthSnapshot.Empty);
             return ProcessNetworkHealthSnapshot.Empty;
         }
 
@@ -201,7 +201,7 @@ public sealed class SystemHealthMonitorService : IDisposable
 
             _current = snap;
             if (Volatile.Read(ref _disposed) == 0)
-                HealthUpdated?.Invoke(snap);
+                RaiseHealthUpdated(snap);
             return snap;
         }
         finally
@@ -372,6 +372,15 @@ public sealed class SystemHealthMonitorService : IDisposable
             }
             catch { }
         });
+    }
+
+    private void RaiseHealthUpdated(ProcessNetworkHealthSnapshot snapshot)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(HealthUpdated))
+        {
+            try { h(snapshot); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("SystemHealth", "HealthUpdated subscriber failed.", ex); }
+        }
     }
 
     public void Dispose()

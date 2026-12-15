@@ -34,6 +34,7 @@ internal sealed class EddnSyncClient
     private const string EddnDockingGrantedSchema = "https://eddn.edcd.io/schemas/dockinggranted/1";
     private const string EddnApproachSettlementSchema = "https://eddn.edcd.io/schemas/approachsettlement/1";
     private const int MaxQueuedUploads = 64;
+    private static readonly string[] SystemPropertyNames = ["StarSystem", "System", "SystemName"];
 
     private static readonly FrozenDictionary<string, string> EddnJournalSchemas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -113,7 +114,7 @@ internal sealed class EddnSyncClient
         }
         if (!systemMismatch && hasValidSystem)
         {
-            foreach (string sysKey in new[] { "StarSystem", "System", "SystemName" })
+            foreach (string sysKey in SystemPropertyNames)
             {
                 if (message.TryGetValue(sysKey, out object? rawSys) &&
                     rawSys is string msgSys &&
@@ -191,7 +192,15 @@ internal sealed class EddnSyncClient
             return v switch
             {
                 double[] arr => arr.Length == 3 && arr.All(double.IsFinite),
-                IReadOnlyList<object?> list => list.Count == 3,
+                IReadOnlyList<object?> list => list.Count == 3 && list.All(IsFiniteNumericObject),
+                _ => false
+            };
+
+            static bool IsFiniteNumericObject(object? item) => item switch
+            {
+                double d => double.IsFinite(d),
+                float f => float.IsFinite(f),
+                long or int or short or byte or sbyte or uint or ushort or ulong or decimal => true,
                 _ => false
             };
         }
@@ -381,6 +390,8 @@ internal sealed class EddnSyncClient
             if (string.IsNullOrWhiteSpace(rawName))
                 continue;
             string cleanName = rawName.Trim().TrimStart('$').Replace("_name;", "", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(cleanName))
+                continue;
             string category = GetStr(item, "Category") ?? "";
             if (category.Contains("NonMarketable", StringComparison.OrdinalIgnoreCase))
                 continue;

@@ -278,8 +278,8 @@ public sealed class PiperTtsService : IDisposable
             await Task.Run(() =>
             {
                 Directory.CreateDirectory(stagingDir);
-                ExtractZipSafely(finalZip, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
-                MergeDirectoryContents(stagingDir, BaseDirectory);
+                AudioPlaybackHelper.ExtractZipSafely(finalZip, stagingDir, MaxZipEntries, MaxZipUncompressedBytes);
+                AudioPlaybackHelper.MergeDirectoryContents(stagingDir, BaseDirectory);
             }, ct).ConfigureAwait(false);
             try { File.Delete(finalZip); } catch { }
 
@@ -307,21 +307,6 @@ public sealed class PiperTtsService : IDisposable
         finally
         {
             try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
-        }
-    }
-
-    private static void MergeDirectoryContents(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
-        {
-            string targetSubDir = Path.Combine(destDir, Path.GetFileName(subDir));
-            MergeDirectoryContents(subDir, targetSubDir);
-        }
-        foreach (string file in Directory.EnumerateFiles(sourceDir))
-        {
-            string destFile = Path.Combine(destDir, Path.GetFileName(file));
-            File.Move(file, destFile, overwrite: true);
         }
     }
 
@@ -481,7 +466,16 @@ public sealed class PiperTtsService : IDisposable
                     foreach (string key in invalidKeys)
                         map.Remove(key);
 
-                    File.WriteAllText(jsonPath, root.ToJsonString(IndentedUnsafeJsonOptions), Utf8NoBom);
+                    string tempPath = $"{jsonPath}.{Guid.NewGuid():N}.tmp";
+                    try
+                    {
+                        File.WriteAllText(tempPath, root.ToJsonString(IndentedUnsafeJsonOptions), Utf8NoBom);
+                        File.Move(tempPath, jsonPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                    }
                 }
             }
             return true;
@@ -538,55 +532,6 @@ public sealed class PiperTtsService : IDisposable
             return resp;
         }
         throw new HttpRequestException("Too many redirects while downloading Piper resource.");
-    }
-
-    private static void ExtractZipSafely(string zipPath, string destinationDir, int maxEntries, long maxTotalBytes)
-    {
-        string rootFull = Path.GetFullPath(destinationDir);
-        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
-            rootFull += Path.DirectorySeparatorChar;
-
-        using var archive = ZipFile.OpenRead(zipPath);
-        if (archive.Entries.Count > maxEntries)
-            throw new InvalidDataException($"Zip archive exceeds entry limit ({archive.Entries.Count} > {maxEntries}).");
-
-        long totalBytes = 0;
-        Span<byte> buf = stackalloc byte[8192];
-        foreach (var entry in archive.Entries)
-        {
-            // Skip Unix symlink entries (st_mode S_IFLNK == 0xA000).
-            uint unixMode = (uint)(entry.ExternalAttributes >> 16) & 0xF000u;
-            if (unixMode == 0xA000u)
-                continue;
-
-            string destPath = Path.GetFullPath(Path.Combine(rootFull, entry.FullName));
-            if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Blocked unsafe zip entry path: '{entry.FullName}'.");
-
-            if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
-            {
-                Directory.CreateDirectory(destPath);
-                continue;
-            }
-
-            if (entry.Length > maxTotalBytes || totalBytes + entry.Length > maxTotalBytes)
-                throw new InvalidDataException("Zip archive uncompressed size exceeds limit.");
-
-            string? parentDir = Path.GetDirectoryName(destPath);
-            if (!string.IsNullOrEmpty(parentDir))
-                Directory.CreateDirectory(parentDir);
-
-            using var entryStream = entry.Open();
-            using var outFs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            int read;
-            while ((read = entryStream.Read(buf)) > 0)
-            {
-                totalBytes += read;
-                if (totalBytes > maxTotalBytes)
-                    throw new InvalidDataException("Zip archive extracted byte limit exceeded.");
-                outFs.Write(buf[..read]);
-            }
-        }
     }
 
     private async Task<(bool Success, string Error)> DownloadFileAtomicallyAsync(

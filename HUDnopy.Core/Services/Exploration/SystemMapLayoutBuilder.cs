@@ -166,19 +166,23 @@ public static partial class SystemMapLayoutBuilder
         if (bodies is null || bodies.Count == 0)
             return new SystemMapLayoutResult(nodes, brackets, 420, 150, spineLines, moonBrackets);
 
+        var validBodies = bodies.Where(static b => b is not null).ToList();
+        if (validBodies.Count == 0)
+            return new SystemMapLayoutResult(nodes, brackets, 420, 150, spineLines, moonBrackets);
+
         string sysPrefix = string.IsNullOrWhiteSpace(systemName)
-            ? (bodies[0].SystemName ?? "")
+            ? (validBodies[0].SystemName ?? "")
             : systemName;
 
-        var entries = bodies
+        var entries = validBodies
             .OrderBy(static b => b.BodyId ?? int.MaxValue)
             .ThenBy(static b => !IsStarBody(b))
-            .ThenBy(static b => b.BodyName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static b => b.BodyName ?? "", StringComparer.OrdinalIgnoreCase)
             .Take(80)
             .Select(b => new TreeEntry
             {
                 Body = b,
-                RelativeName = StripSystemPrefix(b.BodyName, sysPrefix),
+                RelativeName = StripSystemPrefix(b.BodyName ?? "", sysPrefix),
                 IsStar = IsStarBody(b)
             })
             .ToList();
@@ -724,9 +728,11 @@ public static partial class SystemMapLayoutBuilder
         static int? GetOutermostNullBarycentreId(ExplorationBodyItem body)
         {
             int? lastNull = null;
+            if (body.Parents is not { Count: > 0 })
+                return null;
             foreach (var p in body.Parents)
             {
-                if (p.Type.Equals("Null", StringComparison.OrdinalIgnoreCase))
+                if (p is not null && string.Equals(p.Type, "Null", StringComparison.OrdinalIgnoreCase))
                     lastNull = p.BodyId;
             }
             return lastNull;
@@ -790,7 +796,7 @@ public static partial class SystemMapLayoutBuilder
         var siblingNullCounts = new Dictionary<int, int>();
         foreach (var c in parent.Children)
         {
-            if (c.Body.DirectParentType.Equals("Null", StringComparison.OrdinalIgnoreCase) &&
+            if (string.Equals(c.Body.DirectParentType, "Null", StringComparison.OrdinalIgnoreCase) &&
                 c.Body.BarycentreId.HasValue)
             {
                 int bid = c.Body.BarycentreId.Value;
@@ -828,7 +834,7 @@ public static partial class SystemMapLayoutBuilder
             if (indentLevel == 1 &&
                 cIdx > 0 &&
                 prevChildNodeIdx >= 0 &&
-                child.Body.DirectParentType.Equals("Null", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(child.Body.DirectParentType, "Null", StringComparison.OrdinalIgnoreCase) &&
                 child.Body.BarycentreId.HasValue &&
                 parent.Children[cIdx - 1].Body.BarycentreId == child.Body.BarycentreId &&
                 siblingNullCounts.GetValueOrDefault(child.Body.BarycentreId.Value) == 2)
@@ -903,13 +909,14 @@ public static partial class SystemMapLayoutBuilder
                 // Otherwise, walk the full Parents array after the leading Null entry(ies) to find the first
                 // non-root Planet or orbiting non-root Star (e.g. a brown dwarf like "69 Upsilon Tauri ABC 3" or "ABC 5"
                 // whose binary moons have Parents: [{"Null": X}, {"Star": 31}, {"Null": 0}]!).
-                if (b.Parents.Count > 1)
+                if (b.Parents is { Count: > 1 })
                 {
                     for (int i = 1; i < b.Parents.Count; i++)
                     {
                         var pRef = b.Parents[i];
-                        if ((pRef.Type.Equals("Planet", StringComparison.OrdinalIgnoreCase) ||
-                             pRef.Type.Equals("Star", StringComparison.OrdinalIgnoreCase)) &&
+                        if (pRef is not null &&
+                            (string.Equals(pRef.Type, "Planet", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(pRef.Type, "Star", StringComparison.OrdinalIgnoreCase)) &&
                             byBodyId.TryGetValue(pRef.BodyId, out var ancestorBody) &&
                             !ancestorBody.IsRootStar)
                         {
@@ -962,17 +969,17 @@ public static partial class SystemMapLayoutBuilder
     {
         if (body.BarycentreId.HasValue)
             return body.BarycentreId.Value;
-        var firstNull = body.Parents.FirstOrDefault(static p => p.Type.Equals("Null", StringComparison.OrdinalIgnoreCase));
+        var firstNull = body.Parents?.FirstOrDefault(static p => p is not null && string.Equals(p.Type, "Null", StringComparison.OrdinalIgnoreCase));
         return firstNull is not null ? firstNull.BodyId : null;
     }
 
     private static IEnumerable<int> GetNullBarycentreIds(ExplorationBodyItem body)
     {
-        if (body.Parents.Count > 0)
+        if (body.Parents is { Count: > 0 })
         {
             foreach (var p in body.Parents)
             {
-                if (p.Type.Equals("Null", StringComparison.OrdinalIgnoreCase))
+                if (p is not null && string.Equals(p.Type, "Null", StringComparison.OrdinalIgnoreCase))
                     yield return p.BodyId;
             }
             yield break;
@@ -987,8 +994,9 @@ public static partial class SystemMapLayoutBuilder
         if (starBody.Rings is null || starBody.Rings.Count == 0)
             return null;
         return starBody.Rings.FirstOrDefault(static r =>
-            r.Name.Contains("Belt", StringComparison.OrdinalIgnoreCase) ||
-            r.RingClass.Contains("Belt", StringComparison.OrdinalIgnoreCase));
+            r is not null &&
+            ((r.Name?.Contains("Belt", StringComparison.OrdinalIgnoreCase) ?? false) ||
+             (r.RingClass?.Contains("Belt", StringComparison.OrdinalIgnoreCase) ?? false)));
     }
 
     private static SystemMapNode CreateNode(
@@ -1004,7 +1012,7 @@ public static partial class SystemMapLayoutBuilder
         int indentLevel)
     {
         double radius = ResolveBodyRadiusPx(body, isStar, isRootStar, isMoon);
-        double gravityG = body.SurfaceGravity.HasValue ? body.SurfaceGravity.Value / 9.80665 : 0;
+        double gravityG = body.SurfaceGravity is double sg && double.IsFinite(sg) ? sg / 9.80665 : 0;
         bool isHighG = !isStar && body.Landable == true && gravityG >= 1.5;
         bool hasBio = !isStar && body.BiologicalSignalCount > 0;
         bool isTerraformable = !isStar &&
@@ -1014,9 +1022,10 @@ public static partial class SystemMapLayoutBuilder
         bool isPristine = !isStar && body.HasPristineRing;
         bool isFirstDisc = body.WasDiscovered == false;
 
+        string bodyType = body.BodyType ?? "";
         bool isEarthLike = !isStar &&
-                           (body.BodyType.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
-                            body.BodyType.Contains("Earthlike", StringComparison.OrdinalIgnoreCase));
+                           (bodyType.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) ||
+                            bodyType.Contains("Earthlike", StringComparison.OrdinalIgnoreCase));
         bool hasRings = HasRealRings(body);
         string? atmosphereHalo = isStar ? null : ResolveAtmosphereHaloHex(body.AtmosphereType, body.Atmosphere);
 
@@ -1029,9 +1038,9 @@ public static partial class SystemMapLayoutBuilder
             : body.IsExternalOnly ? "#64748B"
             : "#94A3B8";
 
-        string shortLabel = StripSystemPrefix(body.BodyName, sysPrefix);
+        string shortLabel = StripSystemPrefix(body.BodyName ?? "", sysPrefix);
         if (string.IsNullOrWhiteSpace(shortLabel))
-            shortLabel = isStar ? (string.IsNullOrWhiteSpace(body.StarType) ? "★" : body.StarType) : body.BodyName;
+            shortLabel = isStar ? (string.IsNullOrWhiteSpace(body.StarType) ? "★" : body.StarType) : (body.BodyName ?? "");
         if (shortLabel.Length > 10)
             shortLabel = shortLabel[..10];
 
@@ -1082,15 +1091,19 @@ public static partial class SystemMapLayoutBuilder
         if (body.Rings is null || body.Rings.Count == 0)
             return false;
         return body.Rings.Any(static r =>
-            !r.Name.Contains("Belt", StringComparison.OrdinalIgnoreCase) &&
-            !r.RingClass.Contains("Belt", StringComparison.OrdinalIgnoreCase));
+            r is not null &&
+            !(r.Name?.Contains("Belt", StringComparison.OrdinalIgnoreCase) ?? false) &&
+            !(r.RingClass?.Contains("Belt", StringComparison.OrdinalIgnoreCase) ?? false));
     }
 
-    internal static bool IsStarBody(ExplorationBodyItem body) =>
-        !string.IsNullOrWhiteSpace(body.StarType) ||
-        body.BodyType.Contains("Star", StringComparison.OrdinalIgnoreCase) ||
-        body.BodyType.Contains("Black Hole", StringComparison.OrdinalIgnoreCase) ||
-        body.BodyType.Contains("White Dwarf", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsStarBody(ExplorationBodyItem body)
+    {
+        string bodyType = body.BodyType ?? "";
+        return !string.IsNullOrWhiteSpace(body.StarType) ||
+               bodyType.Contains("Star", StringComparison.OrdinalIgnoreCase) ||
+               bodyType.Contains("Black Hole", StringComparison.OrdinalIgnoreCase) ||
+               bodyType.Contains("White Dwarf", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string StripSystemPrefix(string bodyName, string sysPrefix)
     {
@@ -1141,7 +1154,7 @@ public static partial class SystemMapLayoutBuilder
         if (isMoon)
             return 7.5;
 
-        if (b.BodyType.Contains("Gas giant", StringComparison.OrdinalIgnoreCase))
+        if ((b.BodyType ?? "").Contains("Gas giant", StringComparison.OrdinalIgnoreCase))
             return 16;
 
         return 11.5;
@@ -1152,16 +1165,17 @@ public static partial class SystemMapLayoutBuilder
         if (isStar)
             return ResolveStarFillHex(b.StarType);
 
-        string cls = b.BodyType;
-        bool hasAtmosphere = !string.IsNullOrWhiteSpace(b.AtmosphereType) &&
-                             !b.AtmosphereType.Equals("None", StringComparison.OrdinalIgnoreCase) &&
-                             !b.AtmosphereType.Equals("No atmosphere", StringComparison.OrdinalIgnoreCase);
+        string cls = b.BodyType ?? "";
+        string atmoType = b.AtmosphereType ?? "";
+        bool hasAtmosphere = !string.IsNullOrWhiteSpace(atmoType) &&
+                             !atmoType.Equals("None", StringComparison.OrdinalIgnoreCase) &&
+                             !atmoType.Equals("No atmosphere", StringComparison.OrdinalIgnoreCase);
 
         // High-value terrestrial worlds
         if (cls.Contains("Earth-like", StringComparison.OrdinalIgnoreCase) || cls.Contains("Earthlike", StringComparison.OrdinalIgnoreCase))
             return "#1E6BD6";
         if (cls.Contains("Water world", StringComparison.OrdinalIgnoreCase))
-            return b.AtmosphereType.Contains("CarbonDioxide", StringComparison.OrdinalIgnoreCase) ? "#4B86A8" : "#0E6BA8";
+            return atmoType.Contains("CarbonDioxide", StringComparison.OrdinalIgnoreCase) ? "#4B86A8" : "#0E6BA8";
         if (cls.Contains("Ammonia world", StringComparison.OrdinalIgnoreCase))
             return "#7D6B3A";
 

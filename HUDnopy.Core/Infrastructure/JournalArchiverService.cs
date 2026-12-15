@@ -54,7 +54,23 @@ public sealed partial class JournalArchiverService : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _archiveLock.Dispose();
+
+        bool acquired = false;
+        try
+        {
+            acquired = _archiveLock.Wait(250);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _archiveLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+        try { _archiveLock.Dispose(); } catch { }
     }
 
     /// <summary>
@@ -377,9 +393,20 @@ public sealed partial class JournalArchiverService : IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return new JournalArchiveResult(false, 0, 0, 0, 0, "Service disposed.");
 
-        await _archiveLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            await _archiveLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return new JournalArchiveResult(false, 0, 0, 0, 0, "Service disposed.");
+        }
+
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return new JournalArchiveResult(false, 0, 0, 0, 0, "Service disposed.");
+
             var (folder, retainDays, retainMinFiles) = ResolveParameters(journalFolderOverride, retainDaysOverride, retainMinFilesOverride);
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
                 return new JournalArchiveResult(false, 0, 0, 0, 0, "Journal folder does not exist.");
@@ -431,7 +458,7 @@ public sealed partial class JournalArchiverService : IDisposable
                                 continue;
 
                             var entry = tempZipArchive.CreateEntry(srcFile.Name, CompressionLevel.Optimal);
-                            entry.LastWriteTime = srcFile.LastWriteTimeUtc;
+                            entry.LastWriteTime = ToArchiveDosTimestamp(srcFile.LastWriteTimeUtc);
                             using (var inStream = new FileStream(srcFile.FullName, FileMode.Open, FileAccess.Read, FileShare.Read))
                             using (var outStream = entry.Open())
                             {
@@ -526,7 +553,7 @@ public sealed partial class JournalArchiverService : IDisposable
         }
         finally
         {
-            _archiveLock.Release();
+            try { _archiveLock.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -551,9 +578,20 @@ public sealed partial class JournalArchiverService : IDisposable
             return new JournalArchiveResult(false, 0, 0, 0, 0, "Invalid archive filename.");
         }
 
-        await _archiveLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            await _archiveLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return new JournalArchiveResult(false, 0, 0, 0, 0, "Service disposed.");
+        }
+
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return new JournalArchiveResult(false, 0, 0, 0, 0, "Service disposed.");
+
             var (folder, _, _) = ResolveParameters(journalFolderOverride, null, null);
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
                 return new JournalArchiveResult(false, 0, 0, 0, 0, "Journal folder does not exist.");
@@ -640,8 +678,21 @@ public sealed partial class JournalArchiverService : IDisposable
         }
         finally
         {
-            _archiveLock.Release();
+            try { _archiveLock.Release(); } catch (ObjectDisposedException) { }
         }
+    }
+
+    internal static DateTimeOffset ToArchiveDosTimestamp(DateTime utcTime)
+    {
+        DateTime utc = utcTime.Kind == DateTimeKind.Utc
+            ? utcTime
+            : DateTime.SpecifyKind(utcTime, DateTimeKind.Utc);
+        DateTime local = utc.ToLocalTime();
+        if (local.Year < 1980)
+            return new DateTimeOffset(new DateTime(1980, 1, 1, 0, 0, 0, DateTimeKind.Local));
+        if (local.Year > 2107)
+            return new DateTimeOffset(new DateTime(2107, 12, 31, 23, 59, 58, DateTimeKind.Local));
+        return new DateTimeOffset(local);
     }
 
     private (string Folder, int RetainDays, int RetainMinFiles) ResolveParameters(

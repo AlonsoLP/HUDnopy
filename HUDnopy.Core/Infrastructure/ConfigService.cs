@@ -214,6 +214,11 @@ public class ConfigService
         }
         cfg.AlertSoundDirectories ??= new List<string>();
         cfg.AlertPreferences ??= AlertDefinitions.CreateDefaultPreferences();
+        cfg.DashboardCardOrder ??= new List<string>();
+        cfg.DashboardHiddenCards ??= new List<string>();
+        cfg.CommsQuickReplies ??= CommsQuickReplyPreset.CreateDefaults();
+        cfg.ShipRoleCovasProfiles ??= ShipCovasProfile.CreateDefaultRoleProfiles();
+        cfg.ShipSpecificCovasProfiles ??= new Dictionary<string, ShipCovasProfile>(StringComparer.OrdinalIgnoreCase);
         cfg.SurfaceBookmarks ??= new List<SurfaceBookmarkItem>();
         cfg.EngineeringWishlistBlueprints ??= new List<string>();
         cfg.SystemNotes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -230,6 +235,9 @@ public class ConfigService
         cfg.AlertPreferences = EnsureOrdinalIgnoreCase(cfg.AlertPreferences);
         cfg.SystemNotes = EnsureOrdinalIgnoreCase(cfg.SystemNotes);
         cfg.MaterialWishlist = EnsureOrdinalIgnoreCase(cfg.MaterialWishlist);
+        cfg.ShipRoleCovasProfiles = EnsureOrdinalIgnoreCase(cfg.ShipRoleCovasProfiles);
+        cfg.ShipSpecificCovasProfiles = EnsureOrdinalIgnoreCase(cfg.ShipSpecificCovasProfiles);
+        cfg.NightModeSetting = NightModeEvaluator.NormalizeMode(cfg.NightModeSetting);
 
         cfg.SpeechRate = Math.Clamp(cfg.SpeechRate, -5, 5);
         cfg.OverlayOpacity = double.IsFinite(cfg.OverlayOpacity) ? Math.Clamp(cfg.OverlayOpacity, 0.2, 1.0) : 0.84;
@@ -837,8 +845,12 @@ public class ConfigService
             {
                 return;
             }
+        }
 
-            applier.ApplyPalette(palette);
+        applier.ApplyPalette(palette);
+
+        lock (_themeApplyLock)
+        {
             _lastAppliedThemeApplier = applier;
             _lastAppliedAccentHex = palette.AccentHex;
             _lastAppliedSecondaryHex = palette.SecondaryHex;

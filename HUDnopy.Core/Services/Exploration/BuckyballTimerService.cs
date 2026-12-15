@@ -43,6 +43,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
 
     private string _storagePath;
     private bool _runActive;
+    private int _nextJumpIndex;
     private DateTimeOffset? _runStartedUtc;
     private DateTimeOffset? _lastJumpUtc;
     private DateTimeOffset? _lastRecordedTimestampUtc;
@@ -99,7 +100,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 if (loaded is not null)
                 {
                     _personalBests.Clear();
-                    _personalBests.AddRange(loaded);
+                    _personalBests.AddRange(SanitizePersonalBests(loaded));
                 }
                 else if (isInitialAdoption && _personalBests.Count > 0)
                 {
@@ -120,16 +121,20 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             }
         }
 
-        Changed?.Invoke();
+        PublishChanged();
     }
 
     /// <summary>Manually starts a Buckyball split timer run immediately.</summary>
     public BuckyballTimerSnapshot StartManualRun(DateTimeOffset? nowOverride = null)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot(nowOverride: nowOverride);
+
         DateTimeOffset now = nowOverride ?? DateTimeOffset.UtcNow;
         lock (_syncLock)
         {
             _splits.Clear();
+            _nextJumpIndex = 0;
             _runActive = true;
             _runStartedUtc = now;
             _lastJumpUtc = now;
@@ -141,18 +146,21 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         }
 
         var snap = GetSnapshot(nowOverride: now);
-        Changed?.Invoke();
+        PublishChanged();
         return snap;
     }
 
     /// <summary>Resets active splits and docking timer while keeping saved docking personal bests.</summary>
     public BuckyballTimerSnapshot ResetRun()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return GetSnapshot();
+
         lock (_syncLock)
             ResetRunStateLocked();
 
         var snap = GetSnapshot();
-        Changed?.Invoke();
+        PublishChanged();
         return snap;
     }
 
@@ -222,7 +230,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         }
 
         string shipType = string.IsNullOrWhiteSpace(state.ShipType) ? "—" : state.ShipType.Trim();
-        string elapsedDisplay = TimeSpan.FromSeconds(Math.Max(0.0, elapsedRun)).ToString(@"hh\:mm\:ss\.f", CultureInfo.InvariantCulture);
+        string elapsedDisplay = FormatElapsedRun(elapsedRun);
         string dockDisplay = string.Create(CultureInfo.InvariantCulture, $"{currentDocking:0.0} s");
 
         string badge = runActive
@@ -315,6 +323,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                 lock (_syncLock)
                 {
                     _splits.Clear();
+                    _nextJumpIndex = 0;
                     _runActive = true;
                     _runStartedUtc = ev.Timestamp;
                     _lastJumpUtc = ev.Timestamp;
@@ -337,6 +346,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     if (!_runActive || !_runStartedUtc.HasValue)
                     {
                         _splits.Clear();
+                        _nextJumpIndex = 0;
                         _runActive = true;
                         _runStartedUtc = ev.Timestamp;
                         _lastJumpUtc = ev.Timestamp;
@@ -346,7 +356,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
                     double elapsedSec = Math.Round(Math.Max(0.0, (ev.Timestamp - _runStartedUtc.Value).TotalSeconds), 1);
 
                     _splits.Add(new BuckyballJumpSplit(
-                        JumpIndex: _splits.Count + 1,
+                        JumpIndex: ++_nextJumpIndex,
                         TimestampUtc: ev.Timestamp,
                         SystemName: sys,
                         StarClass: starClass,
@@ -396,70 +406,98 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
             }
             case "Docked":
             {
-                string stationName = JsonElementExtensions.GetStr(ev.Data, "StationName") ?? _activeStationTarget;
+                string? rawStationName = JsonElementExtensions.GetStr(ev.Data, "StationName");
                 string stationType = JsonElementExtensions.GetStr(ev.Data, "StationType") ?? "";
                 string sysName = JsonElementExtensions.GetStr(ev.Data, "StarSystem") ?? state.CurrentSystem;
                 string shipType = string.IsNullOrWhiteSpace(state.ShipType) ? "Unknown Ship" : state.ShipType.Trim();
+                bool persistPb = false;
 
-                lock (_syncLock)
+                lock (_ioLock)
                 {
-                    if (string.IsNullOrWhiteSpace(stationType))
-                        stationType = string.IsNullOrWhiteSpace(_activeStationType) ? "Starport" : _activeStationType;
-
-                    if (_dockingTimerActive && _dockingStartedUtc.HasValue)
+                    lock (_syncLock)
                     {
-                        double dockSeconds = Math.Round(Math.Max(0.1, (ev.Timestamp - _dockingStartedUtc.Value).TotalSeconds), 1);
-                        _lastDockingSeconds = dockSeconds;
+                        string stationName = string.IsNullOrWhiteSpace(rawStationName) ? _activeStationTarget : rawStationName;
+                        if (string.IsNullOrWhiteSpace(stationName))
+                            stationName = "—";
+                        if (string.IsNullOrWhiteSpace(stationType))
+                            stationType = string.IsNullOrWhiteSpace(_activeStationType) ? "Starport" : _activeStationType;
 
-                        int existingIdx = _personalBests.FindIndex(p =>
-                            string.Equals(p.ShipType, shipType, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(p.StationType, stationType, StringComparison.OrdinalIgnoreCase));
-
-                        if (existingIdx < 0)
+                        if (_dockingTimerActive && _dockingStartedUtc.HasValue)
                         {
-                            _personalBests.Add(new DockingPersonalBest(
-                                shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp));
-                            _lastDockingWasNewPb = true;
+                            double dockSeconds = Math.Round(Math.Max(0.1, (ev.Timestamp - _dockingStartedUtc.Value).TotalSeconds), 1);
+                            _lastDockingSeconds = dockSeconds;
+
+                            int existingIdx = _personalBests.FindIndex(p =>
+                                string.Equals(p.ShipType, shipType, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(p.StationType, stationType, StringComparison.OrdinalIgnoreCase));
+
+                            if (existingIdx < 0)
+                            {
+                                _personalBests.Add(new DockingPersonalBest(
+                                    shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp));
+                                _lastDockingWasNewPb = true;
+                                persistPb = true;
+                            }
+                            else if (dockSeconds < _personalBests[existingIdx].BestDockingSeconds)
+                            {
+                                _personalBests[existingIdx] = new DockingPersonalBest(
+                                    shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp);
+                                _lastDockingWasNewPb = true;
+                                persistPb = true;
+                            }
+                            else
+                            {
+                                _lastDockingWasNewPb = false;
+                            }
+                        }
+
+                        _dockingTimerActive = false;
+                        _dockingStartedUtc = null;
+                        _activeStationTarget = stationName;
+                        _activeStationType = stationType;
+                        if (_runActive)
+                            _lastRecordedTimestampUtc = ev.Timestamp;
+                        _runActive = false;
+                        updated = true;
+
+                        if (persistPb)
+                        {
                             pathToWrite = _storagePath;
                             jsonToWrite = JsonSerializer.Serialize(_personalBests, JsonOptions);
-                        }
-                        else if (dockSeconds < _personalBests[existingIdx].BestDockingSeconds)
-                        {
-                            _personalBests[existingIdx] = new DockingPersonalBest(
-                                shipType, stationType, stationName, sysName, dockSeconds, ev.Timestamp);
-                            _lastDockingWasNewPb = true;
-                            pathToWrite = _storagePath;
-                            jsonToWrite = JsonSerializer.Serialize(_personalBests, JsonOptions);
-                        }
-                        else
-                        {
-                            _lastDockingWasNewPb = false;
                         }
                     }
 
-                    _dockingTimerActive = false;
-                    _dockingStartedUtc = null;
-                    _activeStationTarget = stationName;
-                    _activeStationType = stationType;
-                    if (_runActive)
-                        _lastRecordedTimestampUtc = ev.Timestamp;
-                    _runActive = false;
-                    updated = true;
+                    if (pathToWrite is not null && jsonToWrite is not null)
+                        WriteToDiskLocked(pathToWrite, jsonToWrite);
+                }
+                break;
+            }
+            case "Died":
+            {
+                lock (_syncLock)
+                {
+                    if (_runActive || _dockingTimerActive)
+                    {
+                        if (_runActive)
+                            _lastRecordedTimestampUtc = ev.Timestamp;
+                        _runActive = false;
+                        _dockingTimerActive = false;
+                        _dockingStartedUtc = null;
+                        updated = true;
+                    }
                 }
                 break;
             }
         }
 
-        if (pathToWrite is not null && jsonToWrite is not null)
-            WriteToDisk(pathToWrite, jsonToWrite);
-
         if (updated)
-            Changed?.Invoke();
+            PublishChanged();
     }
 
     private void ResetRunStateLocked()
     {
         _splits.Clear();
+        _nextJumpIndex = 0;
         _runActive = false;
         _runStartedUtc = null;
         _lastJumpUtc = null;
@@ -472,11 +510,54 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         _lastDockingWasNewPb = false;
     }
 
+    private static string FormatElapsedRun(double elapsedSeconds)
+    {
+        double safe = double.IsFinite(elapsedSeconds) && elapsedSeconds > 0 ? elapsedSeconds : 0.0;
+        long totalTenths = (long)Math.Min(Math.Round(safe * 10.0, MidpointRounding.AwayFromZero), 99_999L * 36_000L);
+        long tenths = totalTenths % 10;
+        long totalSec = totalTenths / 10;
+        long sec = totalSec % 60;
+        long totalMin = totalSec / 60;
+        long min = totalMin % 60;
+        long hours = totalMin / 60;
+        return string.Create(CultureInfo.InvariantCulture, $"{hours:00}:{min:00}:{sec:00}.{tenths:0}");
+    }
+
+    private static List<DockingPersonalBest> SanitizePersonalBests(IEnumerable<DockingPersonalBest> items)
+    {
+        var result = new List<DockingPersonalBest>();
+        foreach (var p in items)
+        {
+            if (p is null ||
+                string.IsNullOrWhiteSpace(p.ShipType) ||
+                string.IsNullOrWhiteSpace(p.StationType) ||
+                !double.IsFinite(p.BestDockingSeconds) ||
+                p.BestDockingSeconds <= 0)
+            {
+                continue;
+            }
+
+            result.Add(p with
+            {
+                ShipType = p.ShipType.Trim(),
+                StationType = p.StationType.Trim(),
+                BestStationName = string.IsNullOrWhiteSpace(p.BestStationName) ? "—" : p.BestStationName.Trim(),
+                BestSystemName = string.IsNullOrWhiteSpace(p.BestSystemName) ? "—" : p.BestSystemName.Trim()
+            });
+        }
+        return result;
+    }
+
     private static string CsvCell(string? value)
     {
         string text = value ?? "";
-        if (text.Length > 0 && text[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+        string trimmed = text.TrimStart();
+        if (text.Length > 0 &&
+            (text[0] is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n' ||
+             (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@')))
+        {
             text = "'" + text;
+        }
         if (text.IndexOfAny([',', '"', '\r', '\n']) >= 0)
             return $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
         return text;
@@ -493,7 +574,7 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         lock (_syncLock)
         {
             _personalBests.Clear();
-            _personalBests.AddRange(loaded);
+            _personalBests.AddRange(SanitizePersonalBests(loaded));
         }
     }
 
@@ -516,18 +597,24 @@ public sealed class BuckyballTimerService : ICommanderScopedService, IDisposable
         }
     }
 
-    private void WriteToDisk(string path, string json)
+    private static void WriteToDiskLocked(string path, string json)
     {
-        lock (_ioLock)
+        try
         {
-            try
-            {
-                JournalEventHelpers.AtomicWriteUtf8File(path, json);
-            }
-            catch (Exception ex)
-            {
-                AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed saving '{path}': {ex.Message}");
-            }
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.Warn("BuckyballTimer", $"Failed saving '{path}': {ex.Message}");
+        }
+    }
+
+    private void PublishChanged()
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(Changed))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("BuckyballTimer", $"Changed subscriber failed: {ex.Message}"); }
         }
     }
 

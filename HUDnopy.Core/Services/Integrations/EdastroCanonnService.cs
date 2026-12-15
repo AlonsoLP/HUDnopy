@@ -58,10 +58,11 @@ public sealed class EdastroCanonnService : IDisposable
     private long _canonnCooldownUntilTicks;
     private int _canonnPendingCount;
     private int _canonnUploadedCount;
+    private volatile string _lastStatus = "";
     private int _disposed;
 
     public int CanonnUploadedCount => Volatile.Read(ref _canonnUploadedCount);
-    public string LastStatus { get; private set; } = "";
+    public string LastStatus { get => _lastStatus; private set => _lastStatus = value; }
     public event Action? StatusChanged;
 
     public EdastroCanonnService(
@@ -341,13 +342,16 @@ public sealed class EdastroCanonnService : IDisposable
             return list;
 
         var fields = new List<string>(8);
+        var sb = new StringBuilder(128);
         foreach (ReadOnlySpan<char> rawLine in csv.AsSpan().EnumerateLines())
         {
             ReadOnlySpan<char> line = rawLine.Trim();
-            if (line.IsEmpty || line.StartsWith("POI Type,", StringComparison.OrdinalIgnoreCase))
+            if (line.IsEmpty ||
+                (!line.StartsWith("DSSA", StringComparison.OrdinalIgnoreCase) &&
+                 !line.StartsWith("\"DSSA", StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            ParseCsvLine(line, fields);
+            ParseCsvLine(line, fields, sb);
             if (fields.Count < 7)
                 continue;
 
@@ -405,10 +409,10 @@ public sealed class EdastroCanonnService : IDisposable
         return list;
     }
 
-    private static void ParseCsvLine(ReadOnlySpan<char> line, List<string> fields)
+    private static void ParseCsvLine(ReadOnlySpan<char> line, List<string> fields, StringBuilder sb)
     {
         fields.Clear();
-        var sb = new StringBuilder();
+        sb.Clear();
         bool inQuotes = false;
 
         for (int i = 0; i < line.Length; i++)

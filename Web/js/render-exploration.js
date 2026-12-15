@@ -254,7 +254,7 @@ export function recalculateWebJumpSandbox(flight = state.flightTranslations) {
   let jumps = 0;
   let totalLy = 0;
   while (rem >= maxPerJump - 0.0001 && jumps < 100) {
-    const step = calcSingle(maxPerJump);
+    const step = calcSingle(rem);
     if (step <= 0) break;
     totalLy += step;
     jumps++;
@@ -270,7 +270,7 @@ export function recalculateWebJumpSandbox(flight = state.flightTranslations) {
   const singleLy = calcSingle(fuel) * mult;
   const reaches = nextRouteLy <= 0 || singleLy >= nextRouteLy;
   const routeNote = nextRouteLy > 0
-    ? (reaches ? ` · ✓ >= ${nextRouteLy.toFixed(1)} AL` : ` · ⚠ < ${nextRouteLy.toFixed(1)} AL`)
+    ? (reaches ? ` · ✓ >= ${nextRouteLy.toFixed(1)} LY` : ` · ⚠ < ${nextRouteLy.toFixed(1)} LY`)
     : '';
   const fmt = (flight && flight.jumpSandboxResultFmt) || 'Jump: {0} LY · Jumps left: {1} ({2} LY total){3}';
   resEl.textContent = formatText(fmt, singleLy.toFixed(2), String(jumps), totalLy.toFixed(1), routeNote);

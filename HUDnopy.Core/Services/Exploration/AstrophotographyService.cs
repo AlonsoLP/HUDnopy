@@ -61,10 +61,11 @@ public static class AstrophotographyService
 
         // Detector A: Sibling moon alignments, eclipses, and close orbital approaches
         var parentGroups = bodies
-            .Where(static b => b.DirectParentBodyId.HasValue &&
-                               b.SemiMajorAxisMeters is > 0 &&
-                               b.OrbitalPeriodSeconds is > 60 &&
-                               b.MeanAnomalyDegrees.HasValue)
+            .Where(static b => b is not null &&
+                               b.DirectParentBodyId.HasValue &&
+                               b.SemiMajorAxisMeters is double sma && double.IsFinite(sma) && sma > 0 &&
+                               b.OrbitalPeriodSeconds is double orb && double.IsFinite(orb) && orb > 60 &&
+                               b.MeanAnomalyDegrees is double ma && double.IsFinite(ma))
             .GroupBy(static b => b.DirectParentBodyId!.Value);
 
         foreach (var group in parentGroups)
@@ -83,7 +84,9 @@ public static class AstrophotographyService
                     }
 
                     double currentSep = AngularDiffDeg(lonA, lonB);
-                    double incDiff = Math.Abs((a.OrbitalInclination ?? 0.0) - (b.OrbitalInclination ?? 0.0));
+                    double incA = a.OrbitalInclination is double ia && double.IsFinite(ia) ? ia : 0.0;
+                    double incB = b.OrbitalInclination is double ib && double.IsFinite(ib) ? ib : 0.0;
+                    double incDiff = Math.Abs(incA - incB);
                     string pairKey = $"{a.BodyName}|{b.BodyName}";
 
                     if (incDiff <= EclipseMaxInclinationDiffDeg)
@@ -119,7 +122,7 @@ public static class AstrophotographyService
                             }
                         }
 
-                        if (etaMin.HasValue)
+                        if (etaMin.HasValue && double.IsFinite(evalSep))
                         {
                             emittedSiblingPairs.Add(pairKey);
                             int score = ComputeEclipseScore(evalSep, incDiff, a.Landable == true || b.Landable == true);
@@ -127,7 +130,7 @@ public static class AstrophotographyService
                             string etaText = etaMin.Value == 0 ? "NOW" : $"{etaMin.Value}m";
                             string parentLabel = byBodyId.TryGetValue(group.Key, out var parent) ? parent.BodyName : "Parent";
                             string desc = etaMin.Value == 0
-                                ? $"{a.BodyName} & {b.BodyName} aligned around {parentLabel} ({currentSep:0.0}°)"
+                                ? string.Create(CultureInfo.InvariantCulture, $"{a.BodyName} & {b.BodyName} aligned around {parentLabel} ({currentSep:0.0}°)")
                                 : $"{a.BodyName} & {b.BodyName} converge in ~{etaMin.Value}m around {parentLabel}";
                             opportunities.Add(new AstrophotographyOpportunity(
                                 "Eclipse",
@@ -135,7 +138,7 @@ public static class AstrophotographyService
                                 a.BodyName,
                                 b.BodyName,
                                 Math.Round(evalSep, 1),
-                                $"{evalSep:0.0}°",
+                                string.Create(CultureInfo.InvariantCulture, $"{evalSep:0.0}°"),
                                 etaMin,
                                 etaText,
                                 score,
@@ -148,7 +151,9 @@ public static class AstrophotographyService
                     // Close sibling orbital approach when semi-major axes are close and angular sep <= 20°
                     double smaRatio = Math.Max(a.SemiMajorAxisMeters!.Value, b.SemiMajorAxisMeters!.Value) /
                                       Math.Max(1.0, Math.Min(a.SemiMajorAxisMeters!.Value, b.SemiMajorAxisMeters!.Value));
-                    if (!emittedSiblingPairs.Contains(pairKey) && smaRatio <= 1.5 && currentSep <= 20.0)
+                    if (!emittedSiblingPairs.Contains(pairKey) &&
+                        double.IsFinite(smaRatio) && smaRatio <= 1.5 &&
+                        double.IsFinite(currentSep) && currentSep <= 20.0)
                     {
                         emittedSiblingPairs.Add(pairKey);
                         int score = Math.Clamp((int)Math.Round(90.0 - currentSep * 1.5 + (a.Landable == true || b.Landable == true ? 8 : 0)), 50, 96);
@@ -159,12 +164,12 @@ public static class AstrophotographyService
                             a.BodyName,
                             b.BodyName,
                             Math.Round(currentSep, 1),
-                            $"{currentSep:0.0}°",
+                            string.Create(CultureInfo.InvariantCulture, $"{currentSep:0.0}°"),
                             0,
                             "NOW",
                             score,
                             $"{score}/100",
-                            $"Tight sibling pair ({smaRatio:0.00}× orbit, {currentSep:0.0}° apart)"));
+                            string.Create(CultureInfo.InvariantCulture, $"Tight sibling pair ({smaRatio:0.00}× orbit, {currentSep:0.0}° apart)")));
                     }
                 }
             }
@@ -173,25 +178,37 @@ public static class AstrophotographyService
         // Detector B: Landable moons orbiting ringed parents or very close to giant planets
         foreach (var body in bodies)
         {
-            if (!body.DirectParentBodyId.HasValue || !byBodyId.TryGetValue(body.DirectParentBodyId.Value, out var parent))
+            if (body is null || !body.DirectParentBodyId.HasValue || !byBodyId.TryGetValue(body.DirectParentBodyId.Value, out var parent))
                 continue;
 
             bool isLandable = body.Landable == true;
             if (!isLandable)
                 continue;
 
-            if (parent.Rings.Count > 0 && body.SemiMajorAxisMeters is > 0 and double sma)
+            if (parent.Rings is { Count: > 0 } &&
+                body.SemiMajorAxisMeters is double sma &&
+                double.IsFinite(sma) &&
+                sma > 0)
             {
-                double outerRing = parent.Rings.Max(static r => r.OuterRadiusMeters ?? 0.0);
+                double outerRing = 0.0;
+                foreach (var r in parent.Rings)
+                {
+                    if (r?.OuterRadiusMeters is double orad && double.IsFinite(orad) && orad > outerRing)
+                        outerRing = orad;
+                }
                 if ((outerRing > 0 && sma <= outerRing * 12.0) || sma <= 3.0e9)
                 {
                     emittedRingVistas.Add(body.BodyName);
-                    double absInc = Math.Abs(body.OrbitalInclination ?? 0.0);
+                    double rawInc = body.OrbitalInclination is double incVal && double.IsFinite(incVal) ? incVal : 0.0;
+                    double absInc = Math.Abs(rawInc);
                     int incBonus = absInc is >= 8.0 and <= 45.0 ? 22 : (absInc >= 3.0 ? 12 : 4);
                     int distBonus = outerRing > 0 && sma <= outerRing * 4.5 ? 14 : 6;
                     int score = Math.Clamp(60 + incBonus + distBonus, 55, 98);
                     string badge = nav.TryGetValue("astrophotoKindRingedVista", out var rLbl) ? rLbl : "Ringed Vista";
-                    double orbitRadii = outerRing > 0 ? sma / outerRing : sma / Math.Max(1.0, parent.RadiusMeters ?? 1e7);
+                    double fallbackRadius = parent.RadiusMeters is double pr && double.IsFinite(pr) && pr > 1.0 ? pr : 1e7;
+                    double orbitRadii = outerRing > 0 ? sma / outerRing : sma / fallbackRadius;
+                    if (!double.IsFinite(orbitRadii))
+                        continue;
                     string ratioUnit = outerRing > 0 ? "ring radii" : "planet radii";
                     opportunities.Add(new AstrophotographyOpportunity(
                         "RingedVista",
@@ -199,17 +216,19 @@ public static class AstrophotographyService
                         body.BodyName,
                         parent.BodyName,
                         Math.Round(absInc, 1),
-                        $"{absInc:0.0}° inc",
+                        string.Create(CultureInfo.InvariantCulture, $"{absInc:0.0}° inc"),
                         null,
                         "—",
                         score,
                         $"{score}/100",
-                        $"Landable moon at {orbitRadii:0.0}× {ratioUnit} of ringed {parent.BodyName}"));
+                        string.Create(CultureInfo.InvariantCulture, $"Landable moon at {orbitRadii:0.0}× {ratioUnit} of ringed {parent.BodyName}")));
                 }
             }
             else if (!emittedRingVistas.Contains(body.BodyName) &&
-                     parent.RadiusMeters is > 1.5e7 and double parentRadius &&
-                     body.SemiMajorAxisMeters is > 0 and double closeSma &&
+                     parent.RadiusMeters is double parentRadius &&
+                     double.IsFinite(parentRadius) && parentRadius > 1.5e7 &&
+                     body.SemiMajorAxisMeters is double closeSma &&
+                     double.IsFinite(closeSma) && closeSma > 0 &&
                      closeSma / parentRadius <= 8.0)
             {
                 double radii = closeSma / parentRadius;
@@ -221,12 +240,12 @@ public static class AstrophotographyService
                     body.BodyName,
                     parent.BodyName,
                     Math.Round(radii, 1),
-                    $"{radii:0.0}R",
+                    string.Create(CultureInfo.InvariantCulture, $"{radii:0.0}R"),
                     null,
                     "—",
                     score,
                     $"{score}/100",
-                    $"Close horizon giant vista ({radii:0.0}× parent radii of {parent.BodyName})"));
+                    string.Create(CultureInfo.InvariantCulture, $"Close horizon giant vista ({radii:0.0}× parent radii of {parent.BodyName})")));
             }
         }
 
@@ -266,15 +285,23 @@ public static class AstrophotographyService
     internal static bool TryComputeOrbitalLongitudeDeg(ExplorationBodyItem body, DateTimeOffset utcNow, out double longitudeDeg)
     {
         longitudeDeg = 0;
-        if (!body.MeanAnomalyDegrees.HasValue || body.OrbitalPeriodSeconds is not > 60)
+        if (body.MeanAnomalyDegrees is not double maDeg || !double.IsFinite(maDeg) ||
+            body.OrbitalPeriodSeconds is not double periodSec || !double.IsFinite(periodSec) || periodSec <= 60)
+        {
             return false;
+        }
 
         double dtSeconds = (utcNow - (body.ScanTimestampUtc ?? utcNow)).TotalSeconds;
-        double meanAnomalyDeg = Normalize360(body.MeanAnomalyDegrees.Value + 360.0 * (dtSeconds / body.OrbitalPeriodSeconds.Value));
+        double meanAnomalyDeg = Normalize360(maDeg + 360.0 * (dtSeconds / periodSec));
         double mRad = meanAnomalyDeg * Math.PI / 180.0;
-        double e = Math.Clamp(body.Eccentricity ?? 0.0, 0.0, 0.95);
+        double rawEcc = body.Eccentricity is double ec && double.IsFinite(ec) ? ec : 0.0;
+        double e = Math.Clamp(rawEcc, 0.0, 0.95);
         double trueAnomalyRad = mRad + 2.0 * e * Math.Sin(mRad) + 1.25 * e * e * Math.Sin(2.0 * mRad);
-        longitudeDeg = Normalize360((body.Periapsis ?? 0.0) + trueAnomalyRad * 180.0 / Math.PI);
+        double peri = body.Periapsis is double p && double.IsFinite(p) ? p : 0.0;
+        double result = Normalize360(peri + trueAnomalyRad * 180.0 / Math.PI);
+        if (!double.IsFinite(result))
+            return false;
+        longitudeDeg = result;
         return true;
     }
 

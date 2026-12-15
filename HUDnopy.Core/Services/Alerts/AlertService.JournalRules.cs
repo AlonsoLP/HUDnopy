@@ -754,7 +754,8 @@ public sealed partial class AlertService
         }
 
         string? legal = GetJournalRawText(data, "LegalStatus");
-        if (!string.Equals(legal, "Wanted", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(legal, "Wanted", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(legal, "WantedEnemy", StringComparison.OrdinalIgnoreCase))
             return;
         if (!TryGetJournalNumber(data, "Bounty", out double bounty) || bounty < 200_000)
             return;
@@ -778,7 +779,7 @@ public sealed partial class AlertService
     {
         if (!_hadActiveRoute || string.IsNullOrWhiteSpace(_lastRouteFinalSystem))
             return;
-        string? arrived = GetJournalText(gameEvent.Data, "StarSystem");
+        string? arrived = GetJournalRawText(gameEvent.Data, "StarSystem");
         if (!string.IsNullOrWhiteSpace(arrived) &&
             string.Equals(arrived, _lastRouteFinalSystem, StringComparison.OrdinalIgnoreCase))
         {
@@ -976,8 +977,8 @@ public sealed partial class AlertService
     private void EvaluateMiningHotspotAlert(GameJournalEvent gameEvent)
     {
         var data = gameEvent.Data;
-        string body = GetJournalText(data, "BodyName") ?? "Ring";
-        if (!body.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+        string? body = GetJournalRawText(data, "BodyName");
+        if (string.IsNullOrWhiteSpace(body) || !body.Contains("Ring", StringComparison.OrdinalIgnoreCase))
             return;
         if (!data.TryGetProperty("Signals", out var signals) || signals.ValueKind != JsonValueKind.Array)
             return;
@@ -1007,6 +1008,8 @@ public sealed partial class AlertService
 
     private void RegisterPendingTransfer(GameJournalEvent gameEvent)
     {
+        if (gameEvent.IsReplay)
+            return;
         var data = gameEvent.Data;
         if (!TryGetJournalNumber(data, "TransferTime", out double seconds) || seconds <= 0)
             return;

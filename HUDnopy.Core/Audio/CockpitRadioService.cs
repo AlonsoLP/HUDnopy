@@ -219,6 +219,7 @@ public sealed partial class CockpitRadioService : IDisposable
         ConnectCallback = async (context, cancellationToken) =>
         {
             IPAddress[] addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, cancellationToken).ConfigureAwait(false);
+            Exception? lastConnectException = null;
             foreach (var addr in addresses)
             {
                 if (IsForbiddenIpAddress(addr))
@@ -230,13 +231,20 @@ public sealed partial class CockpitRadioService : IDisposable
                     await socket.ConnectAsync(new IPEndPoint(addr, context.DnsEndPoint.Port), cancellationToken).ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
                 }
-                catch
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     socket.Dispose();
                     throw;
                 }
+                catch (Exception ex)
+                {
+                    socket.Dispose();
+                    lastConnectException = ex;
+                }
             }
 
+            if (lastConnectException is not null)
+                throw lastConnectException;
             throw new HttpRequestException($"Blocked forbidden or unresolvable radio host '{context.DnsEndPoint.Host}'.");
         }
     };
@@ -279,12 +287,15 @@ public sealed partial class CockpitRadioService : IDisposable
     public IReadOnlyList<RadioStationItem> GetAllStations()
     {
         var list = new List<RadioStationItem>(BuiltInStations);
-        if (_configService.Current.CustomRadioStations is { Count: > 0 } custom)
+        lock (ConfigService.StateSyncRoot)
         {
-            foreach (var st in custom)
+            if (_configService.Current.CustomRadioStations is { Count: > 0 } custom)
             {
-                if (!string.IsNullOrWhiteSpace(st.Name) && IsValidStreamUrl(st.StreamUrl))
-                    list.Add(st);
+                foreach (var st in custom)
+                {
+                    if (!string.IsNullOrWhiteSpace(st.Name) && IsValidStreamUrl(st.StreamUrl))
+                        list.Add(st);
+                }
             }
         }
         return list;
@@ -296,7 +307,11 @@ public sealed partial class CockpitRadioService : IDisposable
     public IReadOnlyList<RadioStationItem> GetPresetStations()
     {
         var all = GetAllStations();
-        var favIds = _configService.Current.RadioFavoriteIds ?? new List<string>();
+        string[] favIds;
+        lock (ConfigService.StateSyncRoot)
+        {
+            favIds = _configService.Current.RadioFavoriteIds?.ToArray() ?? Array.Empty<string>();
+        }
         var presets = new List<RadioStationItem>(6);
         foreach (string id in favIds)
         {
@@ -371,19 +386,22 @@ public sealed partial class CockpitRadioService : IDisposable
             }
         }
 
-        if (_configService.Current.CustomRadioStations is { Count: > 0 } custom)
+        lock (ConfigService.StateSyncRoot)
         {
-            int customIdx = 0;
-            foreach (var st in custom)
+            if (_configService.Current.CustomRadioStations is { Count: > 0 } custom)
             {
-                if (!string.IsNullOrWhiteSpace(st.Name) && IsValidStreamUrl(st.StreamUrl))
+                int customIdx = 0;
+                foreach (var st in custom)
                 {
-                    if (string.Equals(st.Id, stationId, StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(st.Name) && IsValidStreamUrl(st.StreamUrl))
                     {
-                        idx = BuiltInStations.Count + customIdx;
-                        break;
+                        if (string.Equals(st.Id, stationId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            idx = BuiltInStations.Count + customIdx;
+                            break;
+                        }
+                        customIdx++;
                     }
-                    customIdx++;
                 }
             }
         }
@@ -392,19 +410,34 @@ public sealed partial class CockpitRadioService : IDisposable
         return freq.ToString("0.0", CultureInfo.InvariantCulture);
     }
 
-    public bool IsFavorite(string? stationId) =>
-        !string.IsNullOrWhiteSpace(stationId) &&
-        (_configService.Current.RadioFavoriteIds?.Any(id => string.Equals(id, stationId, StringComparison.OrdinalIgnoreCase)) ?? false);
+    public bool IsFavorite(string? stationId)
+    {
+        if (string.IsNullOrWhiteSpace(stationId))
+            return false;
+        lock (ConfigService.StateSyncRoot)
+        {
+            return _configService.Current.RadioFavoriteIds?.Any(id => string.Equals(id, stationId, StringComparison.OrdinalIgnoreCase)) ?? false;
+        }
+    }
 
     public bool ToggleFavorite(string? stationId)
     {
-        bool nowFav;
-        lock (_sync)
+        string id;
+        if (string.IsNullOrWhiteSpace(stationId))
         {
-            string id = string.IsNullOrWhiteSpace(stationId) ? _currentStationId : stationId.Trim();
-            if (string.IsNullOrWhiteSpace(id))
-                return false;
+            lock (_sync)
+                id = _currentStationId;
+        }
+        else
+        {
+            id = stationId.Trim();
+        }
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
 
+        bool nowFav;
+        lock (ConfigService.StateSyncRoot)
+        {
             var updated = new List<string>(_configService.Current.RadioFavoriteIds ?? new List<string>());
             int existing = updated.FindIndex(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
             if (existing >= 0)
@@ -439,26 +472,44 @@ public sealed partial class CockpitRadioService : IDisposable
 
     public RadioStatusSnapshot GetStatus()
     {
+        bool isPlaying;
+        string stationId;
+        string stationName;
+        bool isDucked;
+        string statusMessage;
+        string frequencyMhz;
+        string nowPlaying;
+        string signalState;
+        int sleepRem = 0;
+
         lock (_sync)
         {
-            int sleepRem = 0;
             if (_sleepEndsAtUtc is DateTimeOffset endUtc)
                 sleepRem = Math.Max(0, (int)Math.Ceiling((endUtc - DateTimeOffset.UtcNow).TotalMinutes));
 
-            return new RadioStatusSnapshot(
-                _isPlaying,
-                _currentStationId,
-                _currentStationName,
-                Math.Clamp(_configService.Current.RadioVolumePercent, 0, 100),
-                IsEffectivelyDuckedLocked(),
-                _statusMessage,
-                _currentFrequencyMhz,
-                _nowPlaying,
-                NormalizeDspMode(_configService.Current.RadioDspMode),
-                _signalState,
-                sleepRem,
-                IsFavorite(_currentStationId));
+            isPlaying = _isPlaying;
+            stationId = _currentStationId;
+            stationName = _currentStationName;
+            isDucked = IsEffectivelyDuckedLocked();
+            statusMessage = _statusMessage;
+            frequencyMhz = _currentFrequencyMhz;
+            nowPlaying = _nowPlaying;
+            signalState = _signalState;
         }
+
+        return new RadioStatusSnapshot(
+            isPlaying,
+            stationId,
+            stationName,
+            Math.Clamp(_configService.Current.RadioVolumePercent, 0, 100),
+            isDucked,
+            statusMessage,
+            frequencyMhz,
+            nowPlaying,
+            NormalizeDspMode(_configService.Current.RadioDspMode),
+            signalState,
+            sleepRem,
+            IsFavorite(stationId));
     }
 
     public static bool IsValidStreamUrl(string? url)
@@ -1297,13 +1348,21 @@ public sealed partial class CockpitRadioService : IDisposable
 
     private void NotifyStatus()
     {
-        try
+        var handlers = StatusChanged;
+        if (handlers is null)
+            return;
+
+        var status = GetStatus();
+        foreach (var handler in Delegate.EnumerateInvocationList(handlers))
         {
-            StatusChanged?.Invoke(GetStatus());
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("CockpitRadioService", $"StatusChanged listener error: {ex.Message}");
+            try
+            {
+                handler(status);
+            }
+            catch (Exception ex)
+            {
+                AppDiagnosticsLogger.Warn("CockpitRadioService", $"StatusChanged listener error: {ex.Message}");
+            }
         }
     }
 

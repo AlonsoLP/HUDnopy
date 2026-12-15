@@ -181,7 +181,7 @@ public sealed partial class DeclarativePluginService : IDisposable
         lock (_syncLock)
             _manifests = loaded;
 
-        PluginsChanged?.Invoke();
+        RaisePluginsChanged();
     }
 
     public IReadOnlyList<PluginSummaryItem> GetPluginSummaries()
@@ -234,7 +234,7 @@ public sealed partial class DeclarativePluginService : IDisposable
         if (changed)
             _configService.Save();
 
-        PluginsChanged?.Invoke();
+        RaisePluginsChanged();
         return true;
     }
 
@@ -488,7 +488,7 @@ public sealed partial class DeclarativePluginService : IDisposable
                         ? manifest.Name
                         : RenderTemplate(rule.AlertTitle, state, gameEvent.EventType, gameEvent.Data);
                     string body = RenderTemplate(rule.AlertMessage, state, gameEvent.EventType, gameEvent.Data);
-                    PluginAlertRaised?.Invoke(title, body);
+                    RaisePluginAlertRaised(title, body);
                 }
 
                 if (allowWebhooks && IsSafeExternalWebhookUrl(rule.WebhookUrl))
@@ -553,6 +553,9 @@ public sealed partial class DeclarativePluginService : IDisposable
         if (string.IsNullOrWhiteSpace(rule.FieldName))
             return true;
 
+        if (data.ValueKind != JsonValueKind.Object)
+            return false;
+
         string? actual = JsonElementExtensions.GetStr(data, rule.FieldName);
         if (actual is null && data.TryGetProperty(rule.FieldName, out var prop))
             actual = prop.ToString();
@@ -607,6 +610,24 @@ public sealed partial class DeclarativePluginService : IDisposable
             return list is { Count: > 0 }
                 ? new HashSet<string>(list, StringComparer.OrdinalIgnoreCase)
                 : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void RaisePluginsChanged()
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(PluginsChanged))
+        {
+            try { h(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("Plugins", "PluginsChanged subscriber failed.", ex); }
+        }
+    }
+
+    private void RaisePluginAlertRaised(string title, string body)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(PluginAlertRaised))
+        {
+            try { h(title, body); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("Plugins", "PluginAlertRaised subscriber failed.", ex); }
         }
     }
 

@@ -175,8 +175,12 @@ internal static partial class Program
             IReadOnlyList<AiConfigProposal> pendingProposals,
             SentenceStreamSpeaker? streamSpeaker = null,
             List<(string Role, string Content)>? history = null,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            int? maxTokensOverride = null,
+            int? thinkingBudgetOverride = null)
         {
+            _ = maxTokensOverride;
+            _ = thinkingBudgetOverride;
             var res = OnGeminiAudio is not null
                 ? OnGeminiAudio(cfg, systemPrompt, wavBytes, requiredWakeWord, pendingProposals, streamSpeaker, history)
                 : (true, "Audio OK");

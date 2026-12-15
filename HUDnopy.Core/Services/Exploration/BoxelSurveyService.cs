@@ -11,6 +11,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -75,8 +76,11 @@ public static partial class BoxelSurveyService
             string sector = m.Groups["sector"].Value.Trim();
             string code3 = m.Groups["c1"].Value.ToUpperInvariant();
             char mass = char.ToLowerInvariant(m.Groups["mass"].Value[0]);
-            int boxelId = m.Groups["boxel"].Success && int.TryParse(m.Groups["boxel"].Value, out int bid) ? bid : 0;
-            int idx = int.TryParse(m.Groups["num"].Value, out int n) ? n : 0;
+            int boxelId = m.Groups["boxel"].Success &&
+                          int.TryParse(m.Groups["boxel"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int bid)
+                ? bid
+                : 0;
+            int idx = int.TryParse(m.Groups["num"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : 0;
             string boxelPrefix = m.Groups["boxel"].Success
                 ? $"{sector} {code3} {mass}{m.Groups["boxel"].Value}-"
                 : $"{sector} {code3} {mass}0-";
@@ -101,7 +105,7 @@ public static partial class BoxelSurveyService
             string tail = clean[(lastSpace + 1)..].Trim();
             if (tail.Length >= 2 &&
                 char.ToLowerInvariant(tail[0]) is >= 'a' and <= 'h' &&
-                int.TryParse(tail[1..], out int soloNum))
+                int.TryParse(tail[1..], NumberStyles.None, CultureInfo.InvariantCulture, out int soloNum))
             {
                 int secSplit = head.LastIndexOf(' ');
                 if (secSplit > 0)
@@ -217,7 +221,8 @@ public static partial class BoxelSurveyService
                     int idx = line.IndexOf("\"StarSystem\"", StringComparison.Ordinal);
                     if (idx < 0)
                         continue;
-                    int q1 = line.IndexOf('"', idx + 12);
+                    int colon = line.IndexOf(':', idx + 12);
+                    int q1 = colon > idx ? line.IndexOf('"', colon + 1) : -1;
                     int q2 = q1 >= 0 ? line.IndexOf('"', q1 + 1) : -1;
                     if (q1 >= 0 && q2 > q1 + 1)
                     {

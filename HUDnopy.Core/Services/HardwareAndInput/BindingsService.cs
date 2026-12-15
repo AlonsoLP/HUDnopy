@@ -242,7 +242,16 @@ public class BindingsService
             _snapshot = new BindingsSnapshot(published, activePath, activePreset, usingDefaults);
         }
 
-        BindingsUpdated?.Invoke(published);
+        RaiseBindingsUpdated(published);
+    }
+
+    private void RaiseBindingsUpdated(List<GameBinding> bindings)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(BindingsUpdated))
+        {
+            try { h(bindings); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("Bindings", "BindingsUpdated subscriber failed.", ex); }
+        }
     }
 
     private List<(string FilePath, BindsSlotScope Scope)> ResolveActiveBindsFiles()

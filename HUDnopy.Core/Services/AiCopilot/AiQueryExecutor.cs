@@ -143,7 +143,8 @@ internal sealed class AiQueryExecutor
         List<(string Role, string Content)> baseMessages,
         string firstReply,
         SentenceStreamSpeaker? streamSpeaker = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? maxTokensOverride = null)
     {
         var matches = AiTextUtilities.QueryCaptureRegex().Matches(firstReply)
             .Cast<Match>()
@@ -174,7 +175,7 @@ internal sealed class AiQueryExecutor
         };
 
         _onLlmTurn?.Invoke();
-        var (ok, secondReply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, followUpMessages, thinkingBudget: 0, streamSpeaker: streamSpeaker, ct: ct);
+        var (ok, secondReply) = await _providerClient.SendTextRequestAsync(cfg, systemPrompt, followUpMessages, thinkingBudget: 0, streamSpeaker: streamSpeaker, ct: ct, maxTokensOverride: maxTokensOverride);
         if (!ok || string.IsNullOrWhiteSpace(secondReply))
             return string.Join("\n", results);
 
@@ -189,7 +190,9 @@ internal sealed class AiQueryExecutor
         string extraScope = upperKind switch
         {
             "STATION" => $"|{stSnap.StationName}|{stSnap.Docked}",
-            "CARGO_BEST_SELL" => $"|{stSnap.CargoUsed}|{stSnap.CargoInventory.FirstOrDefault()?.Name}",
+            "CARGO_BEST_SELL" => stSnap.CargoInventory.OrderByDescending(static c => c.Count).FirstOrDefault() is { } topCargo
+                ? $"|{topCargo.Name}:{topCargo.Count}"
+                : "|empty",
             "FUEL_EMERGENCY" => $"|{(int)Math.Round(stSnap.FuelMain)}",
             _ => ""
         };
@@ -1305,9 +1308,10 @@ internal sealed class AiQueryExecutor
                 m.Slot.Contains("LifeSupport", StringComparison.OrdinalIgnoreCase));
         else if (lower is not ("all" or "now" or ""))
             query = query.Where(m =>
-                m.DisplayName.Contains(lower, StringComparison.OrdinalIgnoreCase) ||
-                m.Slot.Contains(lower, StringComparison.OrdinalIgnoreCase) ||
-                m.Engineering.Contains(lower, StringComparison.OrdinalIgnoreCase));
+                m is not null &&
+                ((m.DisplayName ?? "").Contains(lower, StringComparison.OrdinalIgnoreCase) ||
+                 (m.Slot ?? "").Contains(lower, StringComparison.OrdinalIgnoreCase) ||
+                 (m.Engineering ?? "").Contains(lower, StringComparison.OrdinalIgnoreCase)));
 
         var list = query.Take(16).ToList();
         if (list.Count == 0)
@@ -1443,10 +1447,11 @@ internal sealed class AiQueryExecutor
                 return "No hay módulos almacenados cargados (conecta Frontier cAPI en Ajustes -> Integraciones).";
             string filter = (p.Contains(':') || p.Contains('|')) ? p.Split(new[] { ':', '|' }, 2)[1].Trim() : "";
             var mods = s.StoredModules
-                .Where(m => string.IsNullOrWhiteSpace(filter) ||
-                            m.DisplayName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                            m.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                            m.StarSystem.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .Where(m => m is not null &&
+                            (string.IsNullOrWhiteSpace(filter) ||
+                             (m.DisplayName ?? "").Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                             (m.Name ?? "").Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                             (m.StarSystem ?? "").Contains(filter, StringComparison.OrdinalIgnoreCase)))
                 .Take(15)
                 .Select(static m => $"{m.DisplayName}{(string.IsNullOrWhiteSpace(m.Engineering) ? "" : $" [{m.Engineering}]")} en {m.StarSystem} ({m.StationName})")
                 .ToList();

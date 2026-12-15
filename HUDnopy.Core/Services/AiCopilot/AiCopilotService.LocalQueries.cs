@@ -122,6 +122,9 @@ public sealed partial class AiCopilotService
             }
         }
 
+        if (rawPrompt.Length > 140 && string.IsNullOrWhiteSpace(preNormalizedInput))
+            return (false, "");
+
         string norm = string.IsNullOrWhiteSpace(preNormalizedInput)
             ? AiTextUtilities.NormalizeVoiceMatchText(rawPrompt, cfg.AiWakeWord)
             : preNormalizedInput;
@@ -139,7 +142,7 @@ public sealed partial class AiCopilotService
         if (wordCount > 8)
             return (false, "");
 
-        var s = _fileWatcher.State;
+        var s = GetEffectiveStateForCopilot();
         var ops = OperationsTranslations.ForLanguage(cfg.InterfaceLanguage);
         var cult = LanguageCatalog.GetCulture(cfg.InterfaceLanguage);
 
@@ -160,6 +163,13 @@ public sealed partial class AiCopilotService
         IReadOnlyDictionary<string, string> ops,
         CultureInfo cult)
     {
+        bool privacyDesktop = StreamerPrivacy?.IsActiveForSurface("desktop") == true;
+        var privacySettings = StreamerPrivacy?.GetSettings();
+        bool hideLocDesktop = privacyDesktop && privacySettings?.HideLocation == true;
+        bool hideCarrierDesktop = privacyDesktop && privacySettings?.HideCarrier == true;
+        bool hideTargetsDesktop = privacyDesktop && privacySettings?.HideTargetsAndCmdr == true;
+        bool hideCreditsDesktop = privacyDesktop && privacySettings?.HideCredits == true;
+
         if (FlightChecklist is not null)
         {
             if (norm is "checklist" or "pre flight checklist" or "preflight checklist" or "checklist estandar" or "standard checklist" or "start standard checklist")
@@ -226,10 +236,12 @@ public sealed partial class AiCopilotService
             var coordMatch = CoordinateNavRegex().Match(rawPrompt);
             if (coordMatch.Success &&
                 double.TryParse(coordMatch.Groups[1].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLat) &&
-                double.TryParse(coordMatch.Groups[2].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLon))
+                double.TryParse(coordMatch.Groups[2].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double pLon) &&
+                double.IsFinite(pLat) && double.IsFinite(pLon))
             {
                 var (ok, msg) = PlanetaryNav.SetTarget(pLat, pLon, "Voice Target");
-                return (true, ok ? $"Surface target locked. {PlanetaryNav.BuildVoiceStatusSummary()}" : msg);
+                string summary = ok ? $"Surface target locked. {PlanetaryNav.BuildVoiceStatusSummary()}" : msg;
+                return (true, RedactForDisplayIfPrivacyActive(summary));
             }
 
             if (norm is "clear surface target" or "borrar destino de superficie" or "borrar coordenadas")
@@ -239,7 +251,7 @@ public sealed partial class AiCopilotService
             }
 
             if (norm is "surface target" or "bearing to target" or "rumbo al objetivo" or "glide status" or "angulo de descenso" or "estado del planeo")
-                return (true, PlanetaryNav.BuildVoiceStatusSummary());
+                return (true, RedactForDisplayIfPrivacyActive(PlanetaryNav.BuildVoiceStatusSummary()));
         }
 
         if (RouteFeeder is not null &&
@@ -250,15 +262,20 @@ public sealed partial class AiCopilotService
             if (!copied || string.IsNullOrWhiteSpace(sysName))
                 return (true, "No external route loaded in the Route Feeder.");
 
-            string detailSuffix = string.IsNullOrWhiteSpace(rf.NextDetails) ? "" : $" Targets: {rf.NextDetails}.";
-            return (true, $"Next route jump copied to clipboard: {sysName} ({rf.RemainingCount} remaining).{detailSuffix}");
+            string displaySys = hideLocDesktop ? StreamerPrivacyService.RedactedTag : sysName;
+            string detailSuffix = string.IsNullOrWhiteSpace(rf.NextDetails)
+                ? ""
+                : $" Targets: {(hideLocDesktop ? StreamerPrivacyService.RedactedTag : rf.NextDetails)}.";
+            return (true, $"Next route jump copied to clipboard: {displaySys} ({rf.RemainingCount} remaining).{detailSuffix}");
         }
 
         if (CarrierAnalytics is not null &&
             norm is "carrier upkeep" or "carrier runway" or "mantenimiento del portanaves" or "mantenimiento portanaves"
                 or "carrier orders" or "ordenes del portanaves")
         {
-            return (true, CarrierAnalytics.BuildVoiceSummary());
+            if (hideCreditsDesktop)
+                return (true, $"Carrier upkeep: {StreamerPrivacyService.RedactedTag}");
+            return (true, RedactForDisplayIfPrivacyActive(CarrierAnalytics.BuildVoiceSummary()));
         }
 
         if (AntiXenoTactical is not null &&
@@ -282,7 +299,7 @@ public sealed partial class AiCopilotService
         if (FieldNotes is not null &&
             norm is "list field notes" or "field notes" or "notas de campo" or "mis notas")
         {
-            return (true, FieldNotes.BuildVoiceSummary());
+            return (true, RedactForDisplayIfPrivacyActive(FieldNotes.BuildVoiceSummary()));
         }
 
         if (GalnetPlayer is not null)
@@ -302,7 +319,9 @@ public sealed partial class AiCopilotService
         if (CommanderProfiles is not null &&
             norm is "active commander" or "commander profiles" or "comandante activo" or "perfiles de comandante")
         {
-            return (true, CommanderProfiles.BuildVoiceSummary());
+            if (hideTargetsDesktop)
+                return (true, StreamerPrivacyService.MaskedCmdr);
+            return (true, RedactForDisplayIfPrivacyActive(CommanderProfiles.BuildVoiceSummary()));
         }
 
         if (StreamerPrivacy is not null &&
@@ -359,17 +378,19 @@ public sealed partial class AiCopilotService
             var respawns = AsteroidRespawns.GetSnapshot(language: cfg.InterfaceLanguage);
             if (respawns.Entries.Count == 0)
                 return (true, respawns.Summary);
-            string top = string.Join(" | ", respawns.Entries.Take(3).Select(static e => $"{e.RingOrBodyName} [{e.HotspotMineral}]: {e.StatusBadge}"));
-            return (true, $"{respawns.Summary}. {top}");
+            string summaryText = hideLocDesktop ? $"Asteroid respawns: {respawns.Entries.Count}" : respawns.Summary;
+            string top = string.Join(" | ", respawns.Entries.Take(3).Select(e =>
+                $"{(hideLocDesktop ? StreamerPrivacyService.RedactedTag : e.RingOrBodyName)} [{e.HotspotMineral}]: {e.StatusBadge}"));
+            return (true, $"{summaryText}. {top}");
         }
 
         if (norm is "astrophotography" or "astrofotografia" or "eclipse" or "eclipses")
         {
             var astro = AstrophotographyService.Evaluate(s, language: cfg.InterfaceLanguage);
             if (astro.OpportunityCount == 0)
-                return (true, astro.Summary);
+                return (true, RedactForDisplayIfPrivacyActive(astro.Summary));
             string top = string.Join(" | ", astro.Opportunities.Take(3).Select(static o => $"{o.KindBadge}: {o.PrimaryBody} / {o.SecondaryBody} ({o.EtaDisplay}, {o.ScoreDisplay})"));
-            return (true, $"{astro.Summary}. {top}");
+            return (true, RedactForDisplayIfPrivacyActive($"{astro.Summary}. {top}"));
         }
 
         if (norm is "synthesis" or "sintesis" or "jumponium" or "inyecciones fsd")
@@ -390,11 +411,6 @@ public sealed partial class AiCopilotService
             var crewSnap = SlfCrewTracker.GetSnapshot(cfg.InterfaceLanguage);
             return (true, string.IsNullOrWhiteSpace(crewSnap.WarningBanner) ? crewSnap.ActivePilotSummary : $"{crewSnap.WarningBanner} {crewSnap.ActivePilotSummary}");
         }
-
-        bool privacyDesktop = StreamerPrivacy?.IsActiveForSurface("desktop") == true;
-        var privacySettings = StreamerPrivacy?.GetSettings();
-        bool hideLocDesktop = privacyDesktop && privacySettings?.HideLocation == true;
-        bool hideTargetsDesktop = privacyDesktop && privacySettings?.HideTargetsAndCmdr == true;
 
         if (CombatPostMortem is not null &&
             norm is "post mortem" or "post-mortem" or "postmortem" or "combat report" or "informe combate" or "informe post mortem")
@@ -419,7 +435,9 @@ public sealed partial class AiCopilotService
         if (RebuyAudit is not null &&
             norm is "at risk" or "capital en riesgo" or "en riesgo" or "at-risk capital")
         {
-            return (true, RebuyAudit.Current.AtRiskSummary);
+            if (hideCreditsDesktop)
+                return (true, $"At-Risk Capital: {StreamerPrivacyService.RedactedTag}");
+            return (true, RedactForDisplayIfPrivacyActive(RebuyAudit.Current.AtRiskSummary));
         }
 
         if (AfkGuardian is not null &&
@@ -534,7 +552,8 @@ public sealed partial class AiCopilotService
             or "credits" or "balance" or "how many credits" or "my credits"
             or "combien de credits" or "wie viele credits" or "кредиты" or "сколько кредитов" or "quantos creditos")
         {
-            return (true, string.Format(cult, ops["covasInstantCredits"], s.Credits.ToString("N0", cult)));
+            string val = hideCreditsDesktop ? StreamerPrivacyService.RedactedTag : s.Credits.ToString("N0", cult);
+            return (true, string.Format(cult, ops["covasInstantCredits"], val));
         }
 
         if (norm is "donde estoy" or "en que sistema estoy" or "sistema actual" or "ubicacion" or "mi ubicacion"
@@ -568,6 +587,15 @@ public sealed partial class AiCopilotService
             or "unsold exploration" or "exploration value" or "exobiology value"
             or "donnees non vendues" or "unverkaufte daten" or "непроданные данные" or "dados nao vendidos")
         {
+            if (hideCreditsDesktop)
+            {
+                return (true, string.Format(
+                    cult,
+                    ops["covasInstantUnsold"],
+                    StreamerPrivacyService.RedactedTag,
+                    StreamerPrivacyService.RedactedTag,
+                    StreamerPrivacyService.RedactedTag));
+            }
             long total = s.UnsoldCartographyCredits + s.UnsoldExobiologyCredits;
             return (true, string.Format(
                 cult,
@@ -584,7 +612,7 @@ public sealed partial class AiCopilotService
             if (s.CurrentTarget is null ||
                 (string.IsNullOrWhiteSpace(s.CurrentTarget.Ship) && string.IsNullOrWhiteSpace(s.CurrentTarget.PilotName)))
                 return (true, ops["covasInstantNoTarget"]);
-            return (true, _queryExecutor.QueryCurrentTargetReport());
+            return (true, _queryExecutor.QueryCurrentTargetReport(s));
         }
 
         if (norm is "siguiente estrella" or "es repostable" or "estrella repostable"
@@ -715,10 +743,12 @@ public sealed partial class AiCopilotService
             or "stations" or "system stations" or "stations in system"
             or "stationen" or "станции" or "estacoes")
         {
-            var stations = UnifiedDataMerger.BuildUnifiedStations(s, _spanshService.State.Snapshot);
+            var stations = UnifiedDataMerger.BuildUnifiedStations(s, hideLocDesktop ? null : _spanshService.State.Snapshot);
             if (stations.Count == 0)
                 return (true, ops["covasInstantNoStations"]);
-            string names = string.Join(", ", stations.Take(4).Select(static st => st.Name));
+            string names = hideLocDesktop
+                ? StreamerPrivacyService.RedactedTag
+                : string.Join(", ", stations.Take(4).Select(static st => st.Name));
             return (true, string.Format(cult, ops["covasInstantStations"], stations.Count, names));
         }
 
@@ -738,7 +768,7 @@ public sealed partial class AiCopilotService
             {
                 string query = norm[factionPrefix.Length..].Trim();
                 if (!string.IsNullOrWhiteSpace(query))
-                    return (true, _queryExecutor.QuerySpanshFactionReport(query));
+                    return (true, RedactForDisplayIfPrivacyActive(_queryExecutor.QuerySpanshFactionReport(query)));
             }
         }
 

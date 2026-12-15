@@ -22,7 +22,7 @@ internal sealed partial class TelemetryStateEngine
 
     private void UpdateExplorationBodyState(string eventType, JsonElement data, bool isHistoryRestore = false)
     {
-        if (eventType is "Location" or "FSDJump" or "CarrierJump")
+        if (!isHistoryRestore && eventType is "Location" or "FSDJump" or "CarrierJump")
         {
             string? destination = GetJournalRawText(data, "StarSystem");
             string? eventSystemAddress = GetJournalIdentifier(data, "SystemAddress");
@@ -225,11 +225,11 @@ internal sealed partial class TelemetryStateEngine
         }
         else if (eventType is "FSSBodySignals" or "SAASignalsFound")
         {
-            body.BiologicalSignalCount = 0;
-            body.GeologicalSignalCount = 0;
             if (data.TryGetProperty("Signals", out var signals) &&
                 signals.ValueKind == JsonValueKind.Array)
             {
+                body.BiologicalSignalCount = 0;
+                body.GeologicalSignalCount = 0;
                 foreach (var signal in signals.EnumerateArray())
                 {
                     if (!TryGetJournalInt(signal, "Count", out int count) || count < 0)
@@ -617,16 +617,6 @@ internal sealed partial class TelemetryStateEngine
             : bodyName;
     }
 
-    private static bool AreEquivalentBodyNames(string systemName, string nameA, string nameB)
-    {
-        if (string.Equals(nameA, nameB, StringComparison.OrdinalIgnoreCase))
-            return true;
-        return string.Equals(
-            NormalizeExplorationBodyName(systemName, nameA),
-            NormalizeExplorationBodyName(systemName, nameB),
-            StringComparison.OrdinalIgnoreCase);
-    }
-
     private bool TryFindExplorationBodyByName(
         string systemName,
         string bodyName,
@@ -719,6 +709,34 @@ internal sealed partial class TelemetryStateEngine
     {
         if (_explorationBodies.Remove(key, out var removed))
             UnindexExplorationBody(key, removed);
+    }
+
+    private bool PruneExplorationBodies(Func<ExplorationBodyItem, bool> predicate)
+    {
+        var matchingKeys = new List<string>();
+        foreach (var kv in _explorationBodies)
+        {
+            if (predicate(kv.Value))
+                matchingKeys.Add(kv.Key);
+        }
+        if (matchingKeys.Count == 0)
+            return false;
+
+        foreach (string key in matchingKeys)
+            RemoveExplorationBody(key);
+
+        if (_explorationBodyOrder.Count > 0)
+        {
+            var removedSet = new HashSet<string>(matchingKeys, StringComparer.OrdinalIgnoreCase);
+            int remaining = _explorationBodyOrder.Count;
+            for (int i = 0; i < remaining; i++)
+            {
+                string queued = _explorationBodyOrder.Dequeue();
+                if (!removedSet.Contains(queued))
+                    _explorationBodyOrder.Enqueue(queued);
+            }
+        }
+        return true;
     }
 
     private void TrimExplorationBodyCache()
@@ -822,23 +840,7 @@ internal sealed partial class TelemetryStateEngine
             }
         }
 
-        var staleKeys = _explorationBodies
-            .Where(static kv => kv.Value.IsSpanshOnly)
-            .Select(static kv => kv.Key)
-            .ToList();
-        foreach (string key in staleKeys)
-            RemoveExplorationBody(key);
-        if (staleKeys.Count > 0 && _explorationBodyOrder.Count > 0)
-        {
-            var staleSet = new HashSet<string>(staleKeys, StringComparer.OrdinalIgnoreCase);
-            int remaining = _explorationBodyOrder.Count;
-            for (int i = 0; i < remaining; i++)
-            {
-                string queued = _explorationBodyOrder.Dequeue();
-                if (!staleSet.Contains(queued))
-                    _explorationBodyOrder.Enqueue(queued);
-            }
-        }
+        PruneExplorationBodies(static body => body.IsSpanshOnly);
 
         if (snapshot is null)
         {
@@ -865,7 +867,7 @@ internal sealed partial class TelemetryStateEngine
             {
                 if (string.IsNullOrWhiteSpace(st.Name) ||
                     string.IsNullOrWhiteSpace(st.BodyName) ||
-                    !SpanshSystemDataService.IsSystemMapDisplayableStationType(st.Type, st.Name))
+                    !SpanshSystemDataService.IsSystemMapDisplayableStationType(st.Type))
                 {
                     continue;
                 }

@@ -166,12 +166,14 @@ public sealed class SpanshFactionsDumpService : IDisposable
     private volatile bool _isDownloading;
     private volatile string _lastMessage = "";
     private long _lastManualDownloadTicks;
+    private long _indexGeneration;
     private int _disposed;
 
     public int GetDownloadCooldownSeconds() =>
         HttpClientHeaderDefaults.GetCooldownRemainingSeconds(
             Interlocked.Read(ref _lastManualDownloadTicks),
-            TimeSpan.FromSeconds(60));
+            TimeSpan.FromSeconds(60),
+            nowUtcTicks: _timeProvider.GetUtcNow().UtcTicks);
 
     public event Action<SpanshFactionsDumpStatus>? StatusChanged;
 
@@ -238,6 +240,10 @@ public sealed class SpanshFactionsDumpService : IDisposable
         }
         catch (ObjectDisposedException)
         {
+        }
+        catch (Exception ex)
+        {
+            AppDiagnosticsLogger.ExternalFailure("Spansh.Factions", "Auto-update loop failed unexpectedly", ex);
         }
     }
 
@@ -392,6 +398,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
             {
                 if (_configService.Current.EnableSpanshFactionsDump && Volatile.Read(ref _disposed) == 0 && !downloadCts.IsCancellationRequested)
                 {
+                    Interlocked.Increment(ref _indexGeneration);
                     _records = records;
                     _byName = byName;
                 }
@@ -418,18 +425,18 @@ public sealed class SpanshFactionsDumpService : IDisposable
         }
         finally
         {
-            lock (_indexLock)
-            {
-                if (ReferenceEquals(_activeDownloadCts, downloadCts))
-                    _activeDownloadCts = null;
-            }
-            downloadCts?.Dispose();
-            _isDownloading = false;
             if (lockTaken)
             {
+                lock (_indexLock)
+                {
+                    if (ReferenceEquals(_activeDownloadCts, downloadCts))
+                        _activeDownloadCts = null;
+                }
+                downloadCts?.Dispose();
+                _isDownloading = false;
                 try { _downloadLock.Release(); } catch (ObjectDisposedException) { }
+                RaiseStatusChanged();
             }
-            RaiseStatusChanged();
         }
     }
 
@@ -474,8 +481,13 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
     internal static bool IsAllowedSpanshUri(Uri uri)
     {
-        if (!uri.IsAbsoluteUri || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        if (!uri.IsAbsoluteUri ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+        {
             return false;
+        }
         string host = uri.Host;
         return string.Equals(host, "spansh.co.uk", StringComparison.OrdinalIgnoreCase) ||
                host.EndsWith(".spansh.co.uk", StringComparison.OrdinalIgnoreCase);
@@ -497,11 +509,15 @@ public sealed class SpanshFactionsDumpService : IDisposable
         {
             foreach (var sys in dto.Systems)
             {
+                if (sys is null)
+                    continue;
                 string sysName = (sys.Name ?? sys.SystemName ?? "").Trim();
                 if (string.IsNullOrWhiteSpace(sysName))
                     continue;
-                double rawInf = sys.Influence ?? 0;
-                double infPct = rawInf <= 1.0 && rawInf > 0 ? Math.Round(rawInf * 100.0, 2) : Math.Round(rawInf, 2);
+                double rawInf = sys.Influence is double infVal && double.IsFinite(infVal) ? infVal : 0.0;
+                double infPct = rawInf <= 1.0 && rawInf > 0
+                    ? Math.Round(rawInf * 100.0, 2)
+                    : Math.Round(Math.Clamp(rawInf, 0.0, 100.0), 2);
                 string state = (sys.State ?? "None").Trim();
                 bool isCtrl = sys.IsControllingFaction == true ||
                               sys.Controlling == true ||
@@ -678,6 +694,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
         CancellationTokenSource? toCancel;
         lock (_indexLock)
         {
+            Interlocked.Increment(ref _indexGeneration);
             _records = null;
             _byName = null;
             toCancel = _activeDownloadCts;
@@ -721,6 +738,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
         lock (_indexLoadLock)
         {
+            long loadStartGen = Interlocked.Read(ref _indexGeneration);
             lock (_indexLock)
             {
                 if (_records is not null && _byName is not null)
@@ -752,18 +770,34 @@ public sealed class SpanshFactionsDumpService : IDisposable
                     return false;
                 }
 
+                var cleanRecords = new List<SpanshFactionRecord>(loaded.Count);
                 var map = new Dictionary<string, SpanshFactionRecord>(loaded.Count, StringComparer.OrdinalIgnoreCase);
                 foreach (var r in loaded)
                 {
-                    if (!string.IsNullOrWhiteSpace(r.Name) && !map.ContainsKey(r.Name))
-                        map[r.Name] = r;
+                    if (r is null || string.IsNullOrWhiteSpace(r.Name) || map.ContainsKey(r.Name))
+                        continue;
+
+                    r.Systems = r.Systems is { Count: > 0 }
+                        ? r.Systems.Where(static s => s is not null && !string.IsNullOrWhiteSpace(s.SystemName)).ToList()
+                        : new List<SpanshFactionPresence>();
+                    map[r.Name] = r;
+                    cleanRecords.Add(r);
+                }
+
+                if (cleanRecords.Count == 0)
+                {
+                    records = new List<SpanshFactionRecord>(0);
+                    byName = new Dictionary<string, SpanshFactionRecord>(0, StringComparer.OrdinalIgnoreCase);
+                    return false;
                 }
 
                 lock (_indexLock)
                 {
-                    if (Volatile.Read(ref _disposed) == 0 && _configService.Current.EnableSpanshFactionsDump)
+                    if (Volatile.Read(ref _disposed) == 0 &&
+                        _configService.Current.EnableSpanshFactionsDump &&
+                        Interlocked.Read(ref _indexGeneration) == loadStartGen)
                     {
-                        _records ??= loaded;
+                        _records ??= cleanRecords;
                         _byName ??= map;
                         records = _records;
                         byName = _byName;
@@ -771,7 +805,7 @@ public sealed class SpanshFactionsDumpService : IDisposable
                     }
                 }
             }
-            catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
             {
                 AppDiagnosticsLogger.Warn("Spansh.Factions", $"Failed to load local factions index: {ex.Message}");
             }
@@ -824,6 +858,12 @@ public sealed class SpanshFactionsDumpService : IDisposable
             }
             try
             {
+                var fi = new FileInfo(_metaPath);
+                if (fi.Length > 64 * 1024)
+                {
+                    _cachedMeta = null;
+                    return null;
+                }
                 string json = File.ReadAllText(_metaPath);
                 _cachedMeta = JsonSerializer.Deserialize<DumpMetadata>(json, JsonOptions);
                 return _cachedMeta;
@@ -873,14 +913,13 @@ public sealed class SpanshFactionsDumpService : IDisposable
 
     private void RaiseStatusChanged()
     {
-        var handler = StatusChanged;
-        if (handler is null || Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
 
         var status = GetStatus();
-        foreach (Delegate d in handler.GetInvocationList())
+        foreach (var handler in Delegate.EnumerateInvocationList(StatusChanged))
         {
-            try { ((Action<SpanshFactionsDumpStatus>)d)(status); }
+            try { handler(status); }
             catch (Exception ex) { AppDiagnosticsLogger.Warn("Spansh.Factions", $"StatusChanged subscriber failed: {ex.Message}"); }
         }
     }

@@ -65,12 +65,21 @@ public partial class WebServerService
                     return;
                 }
                 string query = context.Request.Query["q"].ToString();
-                var results = SpanshFactionsDump.SearchFactions(query, 25);
+                var rawResults = SpanshFactionsDump.SearchFactions(query, 25);
+                var results = rawResults.Select(static r => new
+                {
+                    r.Name,
+                    r.Allegiance,
+                    r.Government,
+                    r.SystemCount,
+                    r.ControlledCount,
+                    r.TopSystemsDisplay
+                }).ToArray();
                 var status = SpanshFactionsDump.GetStatus();
                 await WriteJsonAsync(context, new
                 {
                     success = true,
-                    message = $"Found {results.Count}",
+                    message = $"Found {results.Length}",
                     status,
                     results
                 }, camelCase: true);

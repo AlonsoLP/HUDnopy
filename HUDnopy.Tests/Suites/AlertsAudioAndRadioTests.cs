@@ -642,6 +642,132 @@ internal static partial class Program
             alerts.ReportExternalServiceError("INARA", "Rate limited");
             Assert(alerts.Alerts.Count(a => a.AlertId == "external-service-error") == errsBefore + 2,
                 "ClearExternalServiceError must allow re-reporting after recovery.");
+
+            // Block 3 Audit regressions: ActiveAlerts StreamerPrivacy, ResolveOrganicBodyName system filter, WantedEnemy, missing BodyName mining-hotspot, replay transfer-complete, ClearExternalServiceError queue compaction, GalnetVoiceReaderService unstick, AlertSpeechService sanitizer drop, CockpitRadioService subscriber isolation
+            for (int c = 0; c < 70; c++)
+            {
+                alerts.ReportExternalServiceError("TEMP_RECOVERY", "blip");
+                alerts.ClearExternalServiceError("TEMP_RECOVERY");
+            }
+            int errsAfterCompaction = alerts.Alerts.Count(a => a.AlertId == "external-service-error");
+            alerts.ReportExternalServiceError("INARA", "Rate limited");
+            Assert(alerts.Alerts.Count(a => a.AlertId == "external-service-error") == errsAfterCompaction,
+                "Repeated ClearExternalServiceError cycles must compact order queue without evicting active service errors.");
+
+            {
+                var privacySvc = new StreamerPrivacyService(cfg);
+                lock (ConfigService.StateSyncRoot)
+                {
+                    cfg.Current.StreamerPrivacyEnabled = true;
+                    cfg.Current.StreamerPrivacyScope = "global";
+                    cfg.Current.StreamerPrivacyHideLocation = true;
+                    cfg.Current.StreamerPrivacyRedactAlertsAndTts = true;
+                }
+                watcher.ApplyCapiEnrichment(s =>
+                {
+                    s.CurrentSystem = "Colonia";
+                    s.StationName = "Jaques Station";
+                });
+                alerts.StreamerPrivacy = privacySvc;
+                try
+                {
+                    alerts.NotifyCanopyBreachProtocol(new CanopyBreachSnapshot(
+                        Active: true,
+                        LifeSupportGrade: "A",
+                        MaxOxygenSeconds: 1500,
+                        RemainingSeconds: 120,
+                        RemainingDisplay: "02:00",
+                        SynthesisChargesAvailable: 1,
+                        IronCount: 2,
+                        NickelCount: 2,
+                        RepairSearchAttempted: true,
+                        NearestRepairSystem: "Colonia",
+                        NearestRepairStation: "Jaques Station",
+                        NearestRepairDistanceLy: 0.0,
+                        WithinSingleJump: true,
+                        GuidanceText: "Repair"));
+                    var redactedBanner = alerts.ActiveAlerts.FirstOrDefault(a => a.AlertId == "cockpit-breach");
+                    Assert(redactedBanner is not null &&
+                           !redactedBanner.Message.Contains("Colonia", StringComparison.OrdinalIgnoreCase) &&
+                           !redactedBanner.Message.Contains("Jaques Station", StringComparison.OrdinalIgnoreCase),
+                        $"ActiveAlerts must redact system/station under StreamerPrivacy (got '{redactedBanner?.Message}').");
+                }
+                finally
+                {
+                    alerts.StreamerPrivacy = null;
+                    lock (ConfigService.StateSyncRoot)
+                        cfg.Current.StreamerPrivacyEnabled = false;
+                }
+            }
+
+            watcher.ApplyCapiEnrichment(s =>
+            {
+                s.CurrentSystem = "NewBioSys";
+                s.BodyName = "";
+                s.ExplorationBodies =
+                [
+                    new ExplorationBodyItem { SystemName = "OldBioSys", BodyId = 2, BodyName = "OldBioSys 2" },
+                    new ExplorationBodyItem { SystemName = "NewBioSys", BodyId = 2, BodyName = "NewBioSys 2" }
+                ];
+            });
+            using (var bioNoNameDoc = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:01:00Z","event":"ScanOrganic","ScanType":"Analyse","Species":"Stratum Tectonicas","Genus":"Stratum","Body":2}"""))
+                hub.Publish(new GameJournalEvent("ScanOrganic", DateTimeOffset.UtcNow, bioNoNameDoc.RootElement.Clone(), IsHistorical: false));
+            var latestBioAlert = alerts.Alerts.FirstOrDefault(a => a.AlertId == "exploration-activity");
+            Assert(latestBioAlert is not null &&
+                   latestBioAlert.Message.Contains("NewBioSys 2", StringComparison.Ordinal) &&
+                   !latestBioAlert.Message.Contains("OldBioSys 2", StringComparison.Ordinal),
+                $"ResolveOrganicBodyName must match BodyId within the current system (got '{latestBioAlert?.Message}').");
+
+            int wantedBefore = alerts.Alerts.Count(a => a.AlertId == "wanted-target");
+            using (var wantedEnemyDoc = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:01:05Z","event":"ShipTargeted","TargetLocked":true,"ScanStage":3,"Ship":"FerDeLance","PilotName":"Raider","LegalStatus":"WantedEnemy","Bounty":325000}"""))
+                hub.Publish(new GameJournalEvent("ShipTargeted", DateTimeOffset.UtcNow, wantedEnemyDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Count(a => a.AlertId == "wanted-target") == wantedBefore + 1,
+                "ShipTargeted with LegalStatus='WantedEnemy' must trigger wanted-target alert.");
+
+            int hotspotBefore = alerts.Alerts.Count(a => a.AlertId == "mining-hotspot");
+            using (var noBodySignalsDoc = JsonDocument.Parse("""{"timestamp":"2026-12-04T19:01:10Z","event":"SAASignalsFound","Signals":[{"Type":"Platinum","Count":2}]}"""))
+                hub.Publish(new GameJournalEvent("SAASignalsFound", DateTimeOffset.UtcNow, noBodySignalsDoc.RootElement.Clone(), IsHistorical: false));
+            Assert(alerts.Alerts.Count(a => a.AlertId == "mining-hotspot") == hotspotBefore,
+                "SAASignalsFound without BodyName must not synthesize 'Ring' and trigger mining-hotspot.");
+
+            int transferBefore = alerts.Alerts.Count(a => a.AlertId == "transfer-complete");
+            using (var replayTransferDoc = JsonDocument.Parse("""{"timestamp":"2025-01-01T10:00:00Z","event":"ShipyardTransfer","ShipType":"Krait_MkII","TransferTime":300}"""))
+                hub.Publish(new GameJournalEvent("ShipyardTransfer", new DateTimeOffset(2025, 1, 1, 10, 0, 0, TimeSpan.Zero), replayTransferDoc.RootElement.Clone(), IsHistorical: false, IsReplay: true));
+            watcher.ApplyCapiEnrichment(s => s.LastUpdated = DateTime.UtcNow);
+            Assert(alerts.Alerts.Count(a => a.AlertId == "transfer-complete") == transferBefore,
+                "ShipyardTransfer during replay must not trigger immediate transfer-complete alert.");
+
+            using (var galnetSvc = new GalnetService())
+            {
+                galnetSvc.SetArticlesForTest([new GalnetArticle("1", "06 DEC 3312", "Headline", "Body text.")]);
+                using var mutedGalnetPlayer = new GalnetVoiceReaderService(galnetSvc, speech);
+                mutedGalnetPlayer.Play(0);
+                Assert(!mutedGalnetPlayer.CurrentSnapshot.IsPlaying,
+                    "GalnetVoiceReaderService.Play must not stay stuck in IsPlaying=true when voice channel is muted/idle.");
+            }
+
+            cfg.Current.AudioVoiceMuted = false;
+            speech.TextSanitizer = _ => "   ";
+            try
+            {
+                speech.SpeakCustomText("Redacted text");
+                Assert(!speech.IsSpeaking,
+                    "AlertSpeechService must discard speech requests when TextSanitizer returns blank/whitespace.");
+            }
+            finally
+            {
+                speech.TextSanitizer = null;
+                cfg.Current.AudioVoiceMuted = true;
+            }
+
+            using (var testRadio = new CockpitRadioService(cfg))
+            {
+                bool secondListenerCalled = false;
+                testRadio.StatusChanged += _ => throw new InvalidOperationException("Simulated listener fault");
+                testRadio.StatusChanged += _ => secondListenerCalled = true;
+                Assert(testRadio.SelectStation("lave") && secondListenerCalled,
+                    "CockpitRadioService.StatusChanged must isolate subscriber exceptions cleanly.");
+            }
         }
     }
 }

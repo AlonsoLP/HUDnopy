@@ -73,8 +73,8 @@ public sealed class CommunitySyncService : IDisposable
         _edsm = new EdsmSyncClient(_httpClient, _configService, _fileWatcher, isDisposed, getLifetimeToken, UpdateStatus);
         _inara = new InaraSyncClient(_httpClient, _configService, _fileWatcher, isDisposed, getLifetimeToken, UpdateStatus);
 
-        _edsm.SystemIntelUpdated += intel => EdsmSystemIntelUpdated?.Invoke(intel);
-        _edsm.DiscoveryUpdated += intel => EdsmDiscoveryUpdated?.Invoke(intel);
+        _edsm.SystemIntelUpdated += RaiseSystemIntelUpdated;
+        _edsm.DiscoveryUpdated += RaiseDiscoveryUpdated;
 
         _gameEvents.JournalEventReceived += OnJournalEventReceived;
         _fileWatcher.SnapshotFileUpdated += OnSnapshotFileUpdated;
@@ -155,7 +155,7 @@ public sealed class CommunitySyncService : IDisposable
         // is allowed to trigger once during the initial Journal read when enabled.
         if (HttpClientHeaderDefaults.TestHttpHandlerFactory is null || !gameEvent.IsHistorical)
         {
-            if (cfg.EnableEdsmSync && gameEvent.EventType is "FSDJump" or "Location")
+            if (cfg.EnableEdsmSync && gameEvent.EventType is "FSDJump" or "Location" or "CarrierJump")
             {
                 string arrivedSys = GetStr(gameEvent.Data, "StarSystem") ?? state.CurrentSystem;
                 if (_edsm.TryBeginAutoFetch(arrivedSys))
@@ -329,6 +329,8 @@ public sealed class CommunitySyncService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "CommunitySync disposed.");
+        if (_fileWatcher.IsReplayMode)
+            return (false, "Modo Replay activo (sincronización pausada).");
 
         try
         {
@@ -361,6 +363,8 @@ public sealed class CommunitySyncService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "CommunitySync disposed.");
+        if (_fileWatcher.IsReplayMode)
+            return (false, "Modo Replay activo (sincronización pausada).");
 
         var cfg = _configService.Current;
         if (!cfg.EnableEdsmSync)
@@ -422,6 +426,8 @@ public sealed class CommunitySyncService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return (false, "CommunitySync disposed.");
+        if (_fileWatcher.IsReplayMode)
+            return (false, "Modo Replay activo (sincronización pausada).");
 
         var cfg = _configService.Current;
         if (!cfg.EnableInaraSync)
@@ -488,6 +494,8 @@ public sealed class CommunitySyncService : IDisposable
     {
         if (!allowDuringDispose && Volatile.Read(ref _disposed) != 0)
             return (false, LastSyncStatus);
+        if (_fileWatcher.IsReplayMode)
+            return (false, "Modo Replay activo (sincronización pausada).");
 
         bool gateAcquired = false;
         try
@@ -566,13 +574,28 @@ public sealed class CommunitySyncService : IDisposable
 
     private void RaiseSyncStatusChanged()
     {
-        var handlers = SyncStatusChanged;
-        if (handlers is null)
-            return;
-        foreach (Action handler in handlers.GetInvocationList())
+        foreach (var handler in Delegate.EnumerateInvocationList(SyncStatusChanged))
         {
             try { handler(); }
             catch (Exception ex) { AppDiagnosticsLogger.ExternalFailure("CommunitySync", "SyncStatusChanged subscriber failed", ex); }
+        }
+    }
+
+    private void RaiseSystemIntelUpdated(EdsmSystemIntel intel)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(EdsmSystemIntelUpdated))
+        {
+            try { handler(intel); }
+            catch (Exception ex) { AppDiagnosticsLogger.ExternalFailure("CommunitySync", "EdsmSystemIntelUpdated subscriber failed", ex); }
+        }
+    }
+
+    private void RaiseDiscoveryUpdated(EdsmSystemDiscoveryIntel intel)
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(EdsmDiscoveryUpdated))
+        {
+            try { handler(intel); }
+            catch (Exception ex) { AppDiagnosticsLogger.ExternalFailure("CommunitySync", "EdsmDiscoveryUpdated subscriber failed", ex); }
         }
     }
 

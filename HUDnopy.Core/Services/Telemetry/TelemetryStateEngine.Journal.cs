@@ -417,7 +417,8 @@ internal sealed partial class TelemetryStateEngine
     private static bool TryGetJournalDouble(JsonElement data, string propertyName, out double number)
     {
         number = 0;
-        return data.TryGetProperty(propertyName, out var value) &&
+        return data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(propertyName, out var value) &&
             value.ValueKind == JsonValueKind.Number &&
             value.TryGetDouble(out number) &&
             double.IsFinite(number);
@@ -489,6 +490,9 @@ internal sealed partial class TelemetryStateEngine
 
     private static string? GetJournalText(JsonElement data, params ReadOnlySpan<string> propertyNames)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return null;
+
         foreach (string propertyName in propertyNames)
         {
             if (data.TryGetProperty(propertyName, out var value) &&
@@ -502,6 +506,9 @@ internal sealed partial class TelemetryStateEngine
 
     private static string? GetJournalRawText(JsonElement data, params ReadOnlySpan<string> propertyNames)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return null;
+
         foreach (string propertyName in propertyNames)
         {
             if (data.TryGetProperty(propertyName, out var value) &&
@@ -515,6 +522,9 @@ internal sealed partial class TelemetryStateEngine
 
     private static string? GetJournalIdentifier(JsonElement data, params ReadOnlySpan<string> propertyNames)
     {
+        if (data.ValueKind != JsonValueKind.Object)
+            return null;
+
         foreach (string propertyName in propertyNames)
         {
             if (!data.TryGetProperty(propertyName, out var value))
@@ -531,7 +541,8 @@ internal sealed partial class TelemetryStateEngine
     private static bool TryGetJournalInt(JsonElement data, string propertyName, out int number)
     {
         number = 0;
-        return data.TryGetProperty(propertyName, out var value) &&
+        return data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(propertyName, out var value) &&
             value.ValueKind == JsonValueKind.Number &&
             value.TryGetInt32(out number);
     }
@@ -539,7 +550,8 @@ internal sealed partial class TelemetryStateEngine
     private static bool TryGetJournalLong(JsonElement data, string propertyName, out long number)
     {
         number = 0;
-        return data.TryGetProperty(propertyName, out var value) &&
+        return data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(propertyName, out var value) &&
             value.ValueKind == JsonValueKind.Number &&
             value.TryGetInt64(out number);
     }
@@ -624,7 +636,7 @@ internal sealed partial class TelemetryStateEngine
                     if (!sameCommander)
                         CarrierJournal.Reset();
 
-                    if (_journalSessionActive != true)
+                    if (_journalSessionActive != true || !sameCommander)
                     {
                         string prevVer = _state.GameVersion;
                         string prevBuild = _state.GameBuild;
@@ -647,7 +659,11 @@ internal sealed partial class TelemetryStateEngine
                         var prevEngineers = sameCommander ? _state.Engineers : new();
                         var prevCommanderProfile = sameCommander ? _state.CommanderProfile : new();
                         if (!sameCommander)
+                        {
                             _engineersByName.Clear();
+                            _materialsInventory.Clear();
+                            _hasMaterialSnapshot = false;
+                        }
                         _currentSystemAddress = null;
                         ClearExplorationBodyTracking();
                         _unsoldCartographyByBody.Clear();
@@ -673,6 +689,11 @@ internal sealed partial class TelemetryStateEngine
                         _combatChanged = false;
                         _sessionStatsChanged = false;
                         _systemNoteDirty = true;
+                        _lastSyncedNoteSystem = "";
+                        _lastSyncedMarketRef = null;
+                        _lastSyncedColonisationRef = null;
+                        _lastSyncedCarrierCargoRef = null;
+                        _lastSessionStatsTickUtc = default;
                         _deferredStartupLoadGame = null;
                         _deferredStartupSystemEvent = null;
                         _state = new ShipState
@@ -702,39 +723,6 @@ internal sealed partial class TelemetryStateEngine
                         };
                         _callbacks.ClearSnapshotFileStamps();
                         _materialsChanged = true;
-                    }
-                    else if (!sameCommander)
-                    {
-                        _inSrvJournal = false;
-                        _currentSystemAddress = null;
-                        ClearExplorationBodyTracking();
-                        _activeExoSampleCoords.Clear();
-                        ResetExoProjectionCache();
-                        _unsoldCartographyByBody.Clear();
-                        _unsoldExobiologyByKey.Clear();
-                        _engineersByName.Clear();
-                        _state.UnsoldCartographyCredits = 0;
-                        _state.UnsoldExobiologyCredits = 0;
-                        _state.ExobiologyTracker = null;
-                        _state.LastProspectedAsteroid = null;
-                        _state.DockedStationType = "";
-                        _state.DockedStationEconomy = "";
-                        _state.CommunityGoals = new();
-                        _state.Carrier = null;
-                        _state.LastCarrierJournalUtc = null;
-                        _state.CarrierCargo = new();
-                        _state.CarrierMarketOrders = new();
-                        _state.CarrierServices = new();
-                        _state.CarrierMaterials = new();
-                        _state.CarrierMaterialsStation = "";
-                        _state.StoredShips = new();
-                        _state.LastStoredShipsJournalUtc = null;
-                        _state.StoredModules = new();
-                        _state.LastStoredModulesJournalUtc = null;
-                        _state.InaraProfile = null;
-                        _state.WatchedBgsFactions = new();
-                        _state.Engineers = new();
-                        _state.CommanderProfile = new();
                     }
                     _journalSessionActive = true;
                     _state.IsGameDetected = true;
@@ -1217,15 +1205,22 @@ internal sealed partial class TelemetryStateEngine
                 case "ApproachBody":
                     {
                         string approachBody = ReadJsonString(root, "Body");
+                        string approachSys = ReadJsonString(root, "StarSystem");
+                        if (string.IsNullOrWhiteSpace(approachSys))
+                            approachSys = _state.CurrentSystem;
+
                         _state.ApproachBodyName = approachBody;
                         _state.ApproachBodyGravityG = null;
                         var matched = _explorationBodies.Values.FirstOrDefault(item =>
-                            string.Equals(item.SystemName, _state.CurrentSystem, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(item.SystemName, approachSys, StringComparison.OrdinalIgnoreCase) &&
                             string.Equals(item.BodyName, approachBody, StringComparison.OrdinalIgnoreCase) &&
-                            item.SurfaceGravity.HasValue)
-                            ?? _explorationBodies.Values.FirstOrDefault(item =>
-                                string.Equals(item.BodyName, approachBody, StringComparison.OrdinalIgnoreCase) &&
-                                item.SurfaceGravity.HasValue);
+                            item.SurfaceGravity.HasValue);
+                        if (matched is null &&
+                            TryFindExplorationBodyByName(approachSys, approachBody, out _, out var normMatched) &&
+                            normMatched?.SurfaceGravity is not null)
+                        {
+                            matched = normMatched;
+                        }
                         if (matched?.SurfaceGravity is double gravMs2)
                             _state.ApproachBodyGravityG = Math.Round(gravMs2 / 9.80665, 2);
                     }

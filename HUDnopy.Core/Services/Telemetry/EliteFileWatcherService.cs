@@ -48,6 +48,7 @@ public partial class EliteFileWatcherService : IDisposable
     private readonly HashSet<string> _recordedUnhandledKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _recordedUnhandledKeyOrder = new();
     private const int MaxRecordedUnhandledKeys = 2000;
+    private const long MaxUnhandledJsonFileBytes = 2 * 1024 * 1024;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks)> _unhandledFileStamps = new(StringComparer.OrdinalIgnoreCase);
 
     [Flags]
@@ -915,8 +916,7 @@ public partial class EliteFileWatcherService : IDisposable
                 if (string.Equals(kind, "Journal", StringComparison.OrdinalIgnoreCase))
                 {
                     _engine.ApplyJournalLine(rawJson, occurrenceKey: null, isHistorical: !inReplay, flushBatch: false, isReplay: inReplay);
-                    if (!inReplay)
-                        _engine.FlushPendingJournalBatch();
+                    _engine.FlushPendingJournalBatch();
                     if (batch.JournalEvents is { Count: > 0 } je)
                     {
                         for (int i = 0; i < je.Count; i++)
@@ -926,10 +926,13 @@ public partial class EliteFileWatcherService : IDisposable
                 else
                 {
                     using var doc = JsonDocument.Parse(rawJson);
-                    if (string.Equals(kind, "Status", StringComparison.OrdinalIgnoreCase))
-                        _engine.ApplyStatusJson(doc.RootElement);
-                    else if (string.Equals(kind, "Cargo", StringComparison.OrdinalIgnoreCase))
-                        _engine.ApplyCargoJson(doc.RootElement);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        if (string.Equals(kind, "Status", StringComparison.OrdinalIgnoreCase))
+                            _engine.ApplyStatusJson(doc.RootElement);
+                        else if (string.Equals(kind, "Cargo", StringComparison.OrdinalIgnoreCase))
+                            _engine.ApplyCargoJson(doc.RootElement);
+                    }
                 }
                 PreparePublishLocked(batch);
             }
@@ -1067,6 +1070,15 @@ public partial class EliteFileWatcherService : IDisposable
                     {
                         continue;
                     }
+                }
+
+                if (info.Length > MaxUnhandledJsonFileBytes)
+                {
+                    lock (_unhandledLock)
+                    {
+                        _unhandledFileStamps[info.FullName] = (info.Length, info.LastWriteTimeUtc.Ticks);
+                    }
+                    continue;
                 }
 
                 try

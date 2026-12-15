@@ -89,18 +89,22 @@ internal static class CarrierJournal
     private static readonly Dictionary<long, CarrierState> CarriersById = new();
 
     private static string? Text(JsonElement data, string key) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
 
     private static long? Long(JsonElement data, string key) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number &&
         value.TryGetInt64(out long number) ? number : null;
 
     private static double? Number(JsonElement data, string key) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number &&
         value.TryGetDouble(out double number) && double.IsFinite(number) ? number : null;
 
     private static bool? Boolean(JsonElement data, string key) =>
+        data.ValueKind == JsonValueKind.Object &&
         data.TryGetProperty(key, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? value.GetBoolean() : null;
 
@@ -244,6 +248,12 @@ internal static class CarrierJournal
                 carrier.DepartureTime = null;
             }
         }
+        DateTimeOffset effectiveNow = !updateCache && timestamp != default
+            ? timestamp
+            : (timestamp != default && timestamp > DateTimeOffset.UtcNow
+                ? timestamp
+                : DateTimeOffset.UtcNow);
+
         if (type == "CarrierJumpRequest")
         {
             DateTimeOffset? departure = DateTimeOffset.TryParse(
@@ -253,7 +263,7 @@ internal static class CarrierJournal
                 out var parsedDep)
                 ? parsedDep
                 : null;
-            if (departure.HasValue && departure.Value > DateTimeOffset.UtcNow)
+            if (departure.HasValue && departure.Value > effectiveNow)
             {
                 carrier.Destination = Text(data, "SystemName") ?? "";
                 carrier.DestinationBody = Text(data, "Body") ?? "";
@@ -273,12 +283,7 @@ internal static class CarrierJournal
             carrier.DepartureTime = null;
         }
         if (carrier.DepartureTime.HasValue)
-        {
-            DateTimeOffset effectiveNow = timestamp != default && timestamp > DateTimeOffset.UtcNow
-                ? timestamp
-                : DateTimeOffset.UtcNow;
             carrier.ClearExpiredJump(effectiveNow);
-        }
         if (type is "CarrierStats" or "CarrierDockingPermission")
         {
             carrier.DockingAccess = Text(data, "DockingAccess") ?? carrier.DockingAccess;

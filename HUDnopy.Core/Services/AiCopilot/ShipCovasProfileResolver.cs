@@ -34,8 +34,6 @@ public sealed record ResolvedCovasProfile(
 /// </summary>
 public static class ShipCovasProfileResolver
 {
-    public static readonly string[] RoleKeys = ["combat", "exploration", "mining", "trade", "carrier"];
-
     /// <summary>
     /// Detects the active ship role ("combat", "exploration", "mining", "trade", or "carrier")
     /// from the fitted loadout and ship type.

@@ -138,7 +138,7 @@ public partial class EliteFileWatcherService
             if (_sessionStartUtc == DateTime.MinValue)
                 _sessionStartUtc = DateTime.UtcNow;
 
-            bool batchChanged = _engine.FlushPendingJournalBatch();
+            _engine.FlushPendingJournalBatch();
             _engine.SyncDeferredMaterialsIfNeeded();
             if (isInitialReplay)
             {
@@ -384,18 +384,6 @@ public partial class EliteFileWatcherService
 
         return false;
     }
-
-    private static int CompareJournalInfoOldestFirst(FileInfo a, FileInfo b)
-    {
-        int cmp = a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc);
-        if (cmp != 0)
-            return cmp;
-        int recency = CompareJournalFileRecency(a.FullName, b.FullName);
-        return recency != 0 ? recency : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static int CompareJournalInfoNewestFirst(FileInfo a, FileInfo b) =>
-        CompareJournalInfoOldestFirst(b, a);
 
     internal static int CompareJournalFileRecency(string pathA, string pathB)
     {

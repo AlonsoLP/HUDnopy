@@ -127,8 +127,14 @@ public sealed class HapticTelemetryService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return false;
-        double gain = Math.Clamp(_configService.Current.HapticGainPercent, 10, 100) / 100.0;
-        PlayPulseAsync(kind, gain, _configService.Current.HapticOutputDeviceId);
+        double gain;
+        string? deviceId;
+        lock (ConfigService.StateSyncRoot)
+        {
+            gain = Math.Clamp(_configService.Current.HapticGainPercent, 10, 100) / 100.0;
+            deviceId = _configService.Current.HapticOutputDeviceId;
+        }
+        PlayPulseAsync(kind, gain, deviceId);
         return true;
     }
 
@@ -136,6 +142,14 @@ public sealed class HapticTelemetryService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;
+
+        bool enableHaptics;
+        int gainPercent;
+        lock (ConfigService.StateSyncRoot)
+        {
+            enableHaptics = _configService.Current.EnableHaptics;
+            gainPercent = _configService.Current.HapticGainPercent;
+        }
 
         HapticEffectKind? triggered = null;
         lock (_stateLock)
@@ -160,8 +174,7 @@ public sealed class HapticTelemetryService : IDisposable
                     s.CargoScoopDeployed != _prevScoop;
                 bool shieldLost = _prevShieldsUp && !s.ShieldsUp && s.InMainShip && !s.Docked;
 
-                var cfg = _configService.Current;
-                if (cfg.EnableHaptics && cfg.HapticGainPercent > 0)
+                if (enableHaptics && gainPercent > 0)
                 {
                     DateTimeOffset now = DateTimeOffset.UtcNow;
                     if (shieldLost && (now - _lastImpactUtc).TotalMilliseconds >= 250)
@@ -196,8 +209,14 @@ public sealed class HapticTelemetryService : IDisposable
         if (Volatile.Read(ref _disposed) != 0 || (gameEvent.IsHistorical && !gameEvent.IsReplay))
             return;
 
-        var cfg = _configService.Current;
-        if (!cfg.EnableHaptics || cfg.HapticGainPercent <= 0)
+        bool enableHaptics;
+        int gainPercent;
+        lock (ConfigService.StateSyncRoot)
+        {
+            enableHaptics = _configService.Current.EnableHaptics;
+            gainPercent = _configService.Current.HapticGainPercent;
+        }
+        if (!enableHaptics || gainPercent <= 0)
             return;
 
         HapticEffectKind? kind = gameEvent.EventType switch
@@ -232,17 +251,25 @@ public sealed class HapticTelemetryService : IDisposable
 
     private void TryEmitConfiguredPulse(HapticEffectKind kind)
     {
-        var cfg = _configService.Current;
-        if (!cfg.EnableHaptics || cfg.HapticGainPercent <= 0)
+        bool enableHaptics;
+        int gainPercent;
+        string? deviceId;
+        lock (ConfigService.StateSyncRoot)
+        {
+            enableHaptics = _configService.Current.EnableHaptics;
+            gainPercent = _configService.Current.HapticGainPercent;
+            deviceId = _configService.Current.HapticOutputDeviceId;
+        }
+        if (!enableHaptics || gainPercent <= 0)
             return;
 
-        double gain = Math.Clamp(cfg.HapticGainPercent, 0, 100) / 100.0;
+        double gain = Math.Clamp(gainPercent, 0, 100) / 100.0;
         if (PulseEmittedForTest is { } hook)
         {
             hook(kind, gain);
             return;
         }
-        PlayPulseAsync(kind, gain, cfg.HapticOutputDeviceId);
+        PlayPulseAsync(kind, gain, deviceId);
     }
 
     private void PlayPulseAsync(HapticEffectKind kind, double gain, string? deviceId)
@@ -289,6 +316,12 @@ public sealed class HapticTelemetryService : IDisposable
                     try { delayCts.Cancel(); } catch { }
                     output.PlaybackStopped -= onStopped;
                 }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
             }
             catch (Exception ex)
             {

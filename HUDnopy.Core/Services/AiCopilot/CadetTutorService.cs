@@ -43,7 +43,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
     private readonly HashSet<string> _completed = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<CadetMilestoneTip> _recentTips = new();
     private string _storagePath;
-    private bool _lowFuelNotifiedThisFlight;
+    private int _lowFuelNotifiedThisFlight;
     private int _disposed;
 
     public event Action? Changed;
@@ -79,7 +79,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         if (string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
             return;
 
-        string? jsonToAdopt = null;
+        CadetStateRecord? adoptSnapshot = null;
         lock (_ioLock)
         {
             var loaded = File.Exists(targetPath) ? ReadFromDisk(targetPath) : null;
@@ -89,13 +89,21 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 if (loaded is not null)
                 {
                     _completed.Clear();
-                    foreach (var id in loaded.CompletedIds) _completed.Add(id);
+                    if (loaded.CompletedIds is not null)
+                    {
+                        foreach (var id in loaded.CompletedIds)
+                        {
+                            if (!string.IsNullOrWhiteSpace(id))
+                                _completed.Add(id);
+                        }
+                    }
                     _recentTips.Clear();
-                    _recentTips.AddRange(loaded.RecentTips.Take(20));
+                    if (loaded.RecentTips is not null)
+                        _recentTips.AddRange(loaded.RecentTips.Where(static t => t is not null).Take(20));
                 }
                 else if (isInitialAdoption && _completed.Count > 0)
                 {
-                    jsonToAdopt = JsonSerializer.Serialize(new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList()), JsonOptions);
+                    adoptSnapshot = new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList());
                 }
                 else if (!isInitialAdoption)
                 {
@@ -104,14 +112,18 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 }
             }
 
-            if (jsonToAdopt is not null)
+            if (adoptSnapshot is not null)
             {
-                try { JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt); }
+                try
+                {
+                    string jsonToAdopt = JsonSerializer.Serialize(adoptSnapshot, JsonOptions);
+                    JournalEventHelpers.AtomicWriteUtf8File(targetPath, jsonToAdopt);
+                }
                 catch (Exception ex) { AppDiagnosticsLogger.Warn("CadetTutor", $"Failed adopting milestones: {ex.Message}"); }
             }
         }
 
-        Changed?.Invoke();
+        InvokeChangedSafe();
     }
 
     public CadetTutorSnapshot SetSettings(bool? enabled = null, bool? speakTts = null)
@@ -124,25 +136,24 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
                 _configService.Current.CadetTutorSpeakTts = speakTts.Value;
         }
         _configService.Save();
-        Changed?.Invoke();
+        InvokeChangedSafe();
         return GetSnapshot();
     }
 
     public CadetTutorSnapshot ResetMilestones()
     {
         string path;
-        string json;
         lock (_syncLock)
         {
             _completed.Clear();
             _recentTips.Clear();
-            _lowFuelNotifiedThisFlight = false;
+            Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
             path = _storagePath;
-            json = JsonSerializer.Serialize(new CadetStateRecord(new HashSet<string>(StringComparer.OrdinalIgnoreCase), new List<CadetMilestoneTip>()), JsonOptions);
         }
 
+        string json = JsonSerializer.Serialize(new CadetStateRecord(new HashSet<string>(StringComparer.OrdinalIgnoreCase), new List<CadetMilestoneTip>()), JsonOptions);
         WriteToDisk(path, json);
-        Changed?.Invoke();
+        InvokeChangedSafe();
         return GetSnapshot();
     }
 
@@ -169,7 +180,14 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             tips = _recentTips.ToList();
         }
 
-        CadetMilestoneTip? latest = tips.Count > 0 ? tips[0] : null;
+        var localizedTips = tips
+            .Select(t =>
+            {
+                var (title, explanation) = ResolveLocalizedTip(t.MilestoneId, lang);
+                return t with { Title = title, Explanation = explanation };
+            })
+            .ToList();
+        CadetMilestoneTip? latest = localizedTips.Count > 0 ? localizedTips[0] : null;
         string badge = enabled
             ? (ops.TryGetValue("cadetActiveBadge", out var ab) ? ab : "CADET ON")
             : (ops.TryGetValue("cadetOffBadge", out var ob) ? ob : "OFF");
@@ -188,7 +206,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             LatestTipText: latest?.Explanation ?? "",
             StatusBadge: badge,
             Summary: summary,
-            RecentTips: tips);
+            RecentTips: localizedTips);
     }
 
     private void OnShipStateUpdated(ShipState state)
@@ -203,19 +221,16 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             return;
 
         if (state.Docked)
-            _lowFuelNotifiedThisFlight = false;
+            Interlocked.Exchange(ref _lowFuelNotifiedThisFlight, 0);
 
         if (state.InMainShip && state.HasFuelTelemetry && state.HasFuelCapacity && state.FuelMax > 0)
         {
             double pct = (state.FuelMain + state.FuelReservoir) / state.FuelMax * 100.0;
-            if (pct <= 20.0 && !_lowFuelNotifiedThisFlight)
-            {
-                _lowFuelNotifiedThisFlight = true;
+            if (double.IsFinite(pct) && pct <= 20.0 && Interlocked.CompareExchange(ref _lowFuelNotifiedThisFlight, 1, 0) == 0)
                 TryTriggerMilestone("first-low-fuel", DateTimeOffset.UtcNow);
-            }
         }
 
-        if (state.ApproachBodyGravityG is >= 1.5)
+        if (state.ApproachBodyGravityG is double approachG && double.IsFinite(approachG) && approachG >= 1.5)
             TryTriggerMilestone("first-high-g", DateTimeOffset.UtcNow);
     }
 
@@ -230,6 +245,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         if (!enabled)
             return;
 
+        bool hasDataObject = ev.Data.ValueKind == JsonValueKind.Object;
         string? milestone = ev.EventType switch
         {
             "Undocked" => "first-undock",
@@ -237,7 +253,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             "FuelScoop" => "first-fuel-scoop",
             "HeatWarning" => "first-overheat",
             "Interdicted" => "first-interdiction",
-            "ShieldState" when ev.Data.TryGetProperty("ShieldsUp", out var su) && su.ValueKind == JsonValueKind.False => "first-shields-down",
+            "ShieldState" when hasDataObject && ev.Data.TryGetProperty("ShieldsUp", out var su) && su.ValueKind == JsonValueKind.False => "first-shields-down",
             "HullDamage" => "first-hull-damage",
             "FSSDiscoveryScan" => "first-fss-scan",
             "SAAScanComplete" => "first-dss-map",
@@ -252,7 +268,12 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
 
         if (milestone == "first-high-g-check")
         {
-            if (ev.Data.TryGetProperty("SurfaceGravity", out var sg) && sg.TryGetDouble(out double gMs2) && (gMs2 / 9.81) >= 1.5)
+            if (hasDataObject &&
+                ev.Data.TryGetProperty("SurfaceGravity", out var sg) &&
+                sg.ValueKind == JsonValueKind.Number &&
+                sg.TryGetDouble(out double gMs2) &&
+                double.IsFinite(gMs2) &&
+                (gMs2 / 9.81) >= 1.5)
                 TryTriggerMilestone("first-high-g", ev.Timestamp);
             return;
         }
@@ -271,7 +292,7 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         var tip = new CadetMilestoneTip(milestoneId, title, body, ts);
 
         string pathToSave;
-        string jsonToSave;
+        CadetStateRecord snapshot;
         lock (_syncLock)
         {
             if (!_completed.Add(milestoneId))
@@ -280,14 +301,13 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
             if (_recentTips.Count > 20)
                 _recentTips.RemoveRange(20, _recentTips.Count - 20);
             pathToSave = _storagePath;
-            jsonToSave = JsonSerializer.Serialize(
-                new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList()),
-                JsonOptions);
+            snapshot = new CadetStateRecord(_completed.ToHashSet(StringComparer.OrdinalIgnoreCase), _recentTips.ToList());
         }
 
+        string jsonToSave = JsonSerializer.Serialize(snapshot, JsonOptions);
         WriteToDisk(pathToSave, jsonToSave);
-        TipTriggered?.Invoke(tip);
-        Changed?.Invoke();
+        InvokeTipTriggeredSafe(tip);
+        InvokeChangedSafe();
     }
 
     private static (string Title, string Explanation) ResolveLocalizedTip(string id, string lang)
@@ -341,44 +361,84 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         _ => ("Reserva de Combustible", "Tu depósito principal ha bajado del 20%. Busca ya una estrella KGBFOAM o estación con repostaje; si te quedas seco, llama a Fuel Rats.")
     };
 
-    private static (string, string) GetTipFr(string id) => GetTipEn(id) switch
+    private static (string, string) GetTipFr(string id) => id switch
     {
-        var (t, e) => id switch
-        {
-            "first-undock" => ("Premier Décollage", "Rentrez le train après la plateforme et restez sous 100 m/s dans le sas. Les triangles creux sur le radar indiquent d'autres commandants."),
-            "first-fsd-jump" => ("Premier Saut Hyperespace", "Mettez les gaz à zéro pendant le décompte pour éviter l'étoile à l'arrivée. Vérifiez si l'étoile est de classe KGBFOAM."),
-            _ => (t, e)
-        }
+        "first-undock" => ("Premier Décollage", "Rentrez le train après la plateforme et restez sous 100 m/s dans le sas. Les triangles creux sur le radar indiquent d'autres commandants."),
+        "first-fsd-jump" => ("Premier Saut Hyperespace", "Mettez les gaz à zéro pendant le décompte pour éviter l'étoile à l'arrivée. Vérifiez si l'étoile est de classe KGBFOAM pour recharger."),
+        "first-fuel-scoop" => ("Puisage Solaire", "Orbite autour de l'étoile dans la zone sûre en gardant la chaleur sous 65%. Éloignez-vous avant de charger le réacteur FSD."),
+        "first-overheat" => ("Surchauffe Thermique", "La température du vaisseau dépasse 100% et endommage les modules. Lancez un dissipateur thermique ou éloignez-vous de l'étoile."),
+        "first-interdiction" => ("Alerte d'Interdiction", "Suivez le vecteur d'évasion bleu ou coupez les gaz pour soumettre le FSD plus vite. Ensuite, mettez 4 pips en SYS et sautez vers une autre étoile."),
+        "first-high-g" => ("Approche Haute Gravité", "La gravité dépasse 1,5 G et les propulseurs freinent plus lentement. Gardez le nez horizontal et évitez de booster vers le sol."),
+        "first-shields-down" => ("Boucliers Hors Ligne", "Vos boucliers sont tombés et la coque subit des dégâts directs. Mettez 4 pips en ENG et effectuez un saut de fuite vers une autre étoile."),
+        "first-hull-damage" => ("Dégâts de Coque", "Votre coque subit des impacts directs sans protection. Surveillez les propulseurs et la verrière, et rejoignez une station de réparation."),
+        "first-fss-scan" => ("Scanner Spectre Complet", "Activez le scanner de découverte puis coupez les gaz en super-navigation pour syntoniser les planètes précieuses dans le FSS."),
+        "first-dss-map" => ("Cartographie Terminée", "Respecter l'objectif d'efficacité offre un bonus sur les mondes terraformables et terrestres. Les zones bleues signalent la vie biologique."),
+        "first-docking-granted" => ("Plateforme Assignée", "Utilisez le compas et le schéma horaire pour vous aligner côté feu vert du sas. N'oubliez pas de sortir le train avant de vous poser."),
+        "first-docked" => ("Appontage Réussi", "Faites le plein, rechargez vos drones et vendez vos données d'exploration avant tout risque. Repair All ne répare pas l'intégrité structurelle."),
+        "first-crime" => ("Infraction / Prime", "Vous avez commis une infraction dans cette juridiction ; évitez les scans de sécurité. Les amendes à notoriété 0 se paient chez un Interstellar Factor."),
+        "first-canopy-breach" => ("Verrière Brisée", "Le support de vie consomme l'oxygène d'urgence. Synthétisez des recharges d'O2 dans le panneau droit et foncez vers la station la plus proche."),
+        "first-srv-deploy" => ("Premier Déploiement SRV", "Mettez le frein à main sous la soute pour rembarquer. Renvoyez le vaisseau en orbite si une menace approche au sol."),
+        _ => ("Alerte Réserve Carburant", "Votre réservoir principal passe sous les 20%. Ciblez aussitôt une étoile KGBFOAM ou une station — ou appelez les Fuel Rats.")
     };
 
-    private static (string, string) GetTipDe(string id) => GetTipEn(id) switch
+    private static (string, string) GetTipDe(string id) => id switch
     {
-        var (t, e) => id switch
-        {
-            "first-undock" => ("Erster Abdock-Vorgang", "Fahrwerk einziehen und unter 100 m/s durch die Schleuse fliegen. Hohle Dreiecke auf dem Radar sind echte Kommandanten."),
-            "first-fsd-jump" => ("Erster Hyperraumsprung", "Schub beim Countdown auf null setzen, um nicht in den Stern zu fliegen. KGBFOAM-Sterne erlauben Treibstoffaufnahme."),
-            _ => (t, e)
-        }
+        "first-undock" => ("Erster Abdock-Vorgang", "Fahrwerk einziehen und unter 100 m/s durch die Schleuse fliegen. Hohle Dreiecke auf dem Radar sind andere Kommandanten."),
+        "first-fsd-jump" => ("Erster Hyperraumsprung", "Schub beim Countdown auf null setzen, um nicht in den Stern zu fliegen. KGBFOAM-Sterne erlauben Treibstoffaufnahme."),
+        "first-fuel-scoop" => ("Treibstoffsammler Aktiv", "Umkreisen Sie den Stern bei unter 65% Hitze in der grünen Zone. Ziehen Sie vor dem FSD-Aufladen vom Stern weg."),
+        "first-overheat" => ("Thermische Überhitzung", "Die Schifftemperatur übersteigt 100% und beschädigt Module. Zünden Sie einen Kühlkörper oder entfernen Sie sich sofort vom Stern."),
+        "first-interdiction" => ("Abfang-Warnung", "Steuern Sie auf den blauen Fluchtvektor oder setzen Sie den Schub auf null für kürzere FSD-Abklingzeit. Dann 4 Pips auf SYS und High-Wake."),
+        "first-high-g" => ("Anflug Hohe Schwerkraft", "Die Schwerkraft liegt über 1,5 G, sodass vertikale Düsen schwächer bremsen. Bleiben Sie waagerecht und vermeiden Sie Boost nach unten."),
+        "first-shields-down" => ("Schilde Ausgefallen", "Ihre Schilde sind offline und Treffer schädigen direkt die Hülle. Setzen Sie 4 Pips auf ENG und springen Sie in ein anderes System."),
+        "first-hull-damage" => ("Hüllenschaden", "Die Hülle nimmt ohne Schildschutz direkten Schaden. Behalten Sie Triebwerke sowie Kanzel im Blick und suchen Sie eine Reparaturstation."),
+        "first-fss-scan" => ("Voll-Spektrum-Scanner", "Nutzen Sie den Aufklärungsscanner, stellen Sie im Supercruise den Schub auf null und stimmen Sie lohnende Welten im FSS ab."),
+        "first-dss-map" => ("Oberflächenscan Komplett", "Das Effizienzziel bringt einen Kreditbonus bei erdähnlichen und terraformierbaren Welten. Blaue Bereiche zeigen biologische Signale."),
+        "first-docking-granted" => ("Landeplatz Zugewiesen", "Nutzen Sie Kompass und Landeplatz-Uhr und fliegen Sie auf der grünen Seite durch die Schleuse. Vergessen Sie nicht das Fahrwerk."),
+        "first-docked" => ("Sicher Angedockt", "Tanken Sie auf, füllen Sie Drohnen nach und verkaufen Sie Erkundungsdaten. 'Repair All' repariert keine Schiffs-Integrität."),
+        "first-crime" => ("Kopfgeld / Strafe Erhalten", "Sie haben ein Vergehen begangen; meiden Sie Polizeiscans. Bei Notoriety 0 lassen sich Strafen sicher beim Interstellar Factor begleichen."),
+        "first-canopy-breach" => ("Kanzel Durchbrochen", "Die Lebenserhaltung nutzt nun Notfall-Sauerstoff. Synthetisieren Sie bei Bedarf O2 im rechten Panel und fliegen Sie zur nächsten Station."),
+        "first-srv-deploy" => ("Erster SRV-Einsatz", "Aktivieren Sie unter der Ladeluke die Handbremse zum Einsteigen. Schicken Sie das Schiff bei Gefahr am Boden in den Orbit."),
+        _ => ("Treibstoff-Warnung", "Ihr Haupttank liegt unter 20%. Wählen Sie sofort einen KGBFOAM-Stern oder eine Station — oder rufen Sie rechtzeitig die Fuel Rats.")
     };
 
-    private static (string, string) GetTipRu(string id) => GetTipEn(id) switch
+    private static (string, string) GetTipRu(string id) => id switch
     {
-        var (t, e) => id switch
-        {
-            "first-undock" => ("Первый взлёт", "Уберите шасси после площадки и держите скорость ниже 100 м/с в шлюзе. Пустые треугольники на радаре — другие командиры."),
-            "first-fsd-jump" => ("Первый гиперпрыжок", "Сбросьте тягу на ноль во время отсчёта, чтобы не врезаться в звезду. Звёзды класса KGBFOAM подходят для заправки."),
-            _ => (t, e)
-        }
+        "first-undock" => ("Первый взлёт", "Уберите шасси после площадки и держите скорость ниже 100 м/с в шлюзе. Пустые треугольники на радаре — другие командиры."),
+        "first-fsd-jump" => ("Первый гиперпрыжок", "Сбросьте тягу на ноль во время отсчёта, чтобы не врезаться в звезду. Звёзды класса KGBFOAM подходят для заправки."),
+        "first-fuel-scoop" => ("Солнечная дозаправка", "Облетайте звезду в зелёной зоне, удерживая нагрев ниже 65%. Перед зарядкой FSD отойдите от звезды."),
+        "first-overheat" => ("Термический перегрев", "Температура превысила 100%, модули получают тепловой урон. Сбросьте теплоотвод или немедленно отверните от звезды."),
+        "first-interdiction" => ("Предупреждение о перехвате", "Держите курс на синий вектор ухода или сбросьте тягу в ноль для быстрого остывания FSD. После выхода дайте 4 пипки в SYS и уходите хай-вейком."),
+        "first-high-g" => ("Посадка при высокой гравитации", "Гравитация выше 1,5 G снижает запас тяги вертикальных двигателей. Держите нос горизонтально и не используйте форсаж вниз."),
+        "first-shields-down" => ("Щиты отключены", "Щиты упали, и огонь идёт прямо по корпусу. Переведите 4 пипки в ENG и совершите прыжок в другую систему."),
+        "first-hull-damage" => ("Повреждение корпуса", "Корпус получает прямой урон без щитов. Следите за двигателями и фонарём кабины, направляйтесь на ближайшую станцию ремонта."),
+        "first-fss-scan" => ("Полный спектральный сканер", "Просканируйте систему импульсом, сбросьте тягу в суперкруизе и настройте FSS на ценные планеты."),
+        "first-dss-map" => ("Картографирование завершено", "Бонус эффективности увеличивает выплату за землеподобные и терраформируемые миры. Синие зоны отмечают места для экзобиологии."),
+        "first-docking-granted" => ("Назначена площадка", "Ориентируйтесь по компасу и схеме площадок, заходя в шлюз со стороны зелёных огней. Не забудьте выпустить шасси перед посадкой."),
+        "first-docked" => ("Успешная стыковка", "Пополните топливо и дроны, продайте данные картографии и экзобиологии. Общий ремонт не восстанавливает структурную целостность."),
+        "first-crime" => ("Назначен штраф или награда", "Вы совершили правонарушение; избегайте сканирования полицией. При нулевой дурной славе штрафы оплачиваются у Interstellar Factor."),
+        "first-canopy-breach" => ("Фонарь кабины пробит", "Система жизнеобеспечения перешла на аварийный кислород. Синтезируйте запас O2 в правой панели и летите к ближайшей станции."),
+        "first-srv-deploy" => ("Первый выезд ТРП", "Для возврата на борт включите ручной тормоз под грузовым люком. При опасности на поверхности отпустите корабль на орбиту."),
+        _ => ("Мало топлива", "Основной бак опустился ниже 20%. Немедленно летите к звезде KGBFOAM или станции — либо вызовите Fuel Rats.")
     };
 
-    private static (string, string) GetTipPt(string id) => GetTipEn(id) switch
+    private static (string, string) GetTipPt(string id) => id switch
     {
-        var (t, e) => id switch
-        {
-            "first-undock" => ("Primeira Decolagem", "Recolha o trem de pouso ao sair da plataforma e fique abaixo de 100 m/s na comporta. Triângulos vazados no radar são outros comandantes."),
-            "first-fsd-jump" => ("Primeiro Salto Hiperespacial", "Zere o acelerador na contagem regressiva para não colidir com a estrela ao chegar. Verifique se a estrela é KGBFOAM para reabastecer."),
-            _ => (t, e)
-        }
+        "first-undock" => ("Primeira Decolagem", "Recolha o trem de pouso ao sair da plataforma e fique abaixo de 100 m/s na comporta. Triângulos vazados no radar são outros comandantes."),
+        "first-fsd-jump" => ("Primeiro Salto Hiperespacial", "Zere o acelerador na contagem regressiva para não colidir com a estrela ao chegar. Verifique se a estrela é KGBFOAM para reabastecer."),
+        "first-fuel-scoop" => ("Coleta Solar de Combustível", "Orbite a estrela na zona segura mantendo o calor abaixo de 65%. Afaste-se antes de carregar o FSD."),
+        "first-overheat" => ("Superaquecimento Térmico", "A temperatura passou de 100% e os módulos estão sofrendo dano térmico. Lance um dissipador ou afaste-se da estrela imediatamente."),
+        "first-interdiction" => ("Alerta de Interdição", "Aponte para o vetor azul de fuga ou zere a aceleração para reduzir a recarga do FSD. Ao sair, coloque 4 pips em SYS e salte para outra estrela."),
+        "first-high-g" => ("Aproximação de Alta Gravidade", "A gravidade excede 1,5 G e os propulsores freiam mais devagar. Mantenha o nariz nivelado e evite usar boost apontado para o chão."),
+        "first-shields-down" => ("Escudos Desativados", "Seus escudos caíram e o casco sofre dano direto. Coloque 4 pips em ENG e salte para outro sistema."),
+        "first-hull-damage" => ("Dano no Casco", "Seu casco está sofrendo impactos diretos sem proteção. Monitore os propulsores e a carlinga e siga para uma estação de reparo."),
+        "first-fss-scan" => ("Scanner de Espectro Completo", "Ative o scanner de descoberta, zere o acelerador em supercruzeiro e sintonize mundos valiosos no FSS."),
+        "first-dss-map" => ("Mapeamento de Superfície Concluído", "Atingir a meta de sondas rende bônus em mundos terraformáveis e tipo Terra. Áreas azuis indicam locais para exobiologia."),
+        "first-docking-granted" => ("Plataforma Designada", "Use a bússola e o localizador de pistas alinhando pelo lado verde da comporta. Lembre-se de baixar o trem de pouso antes de pousar."),
+        "first-docked" => ("Atracado com Segurança", "Reabasteça, reponha drones e venda seus dados antes de correr riscos. 'Repair All' não repara a integridade estrutural em Manutenção Avançada."),
+        "first-crime" => ("Multa ou Recompensa", "Você cometeu uma infração nesta jurisdição; evite varreduras policiais. Com Notoriedade 0, pague multas com segurança em um Interstellar Factor."),
+        "first-canopy-breach" => ("Carlinga Rompida", "O suporte de vida está usando oxigênio de reserva. Sintetize recargas de O2 no painel direito e siga direto para a estação mais próxima."),
+        "first-srv-deploy" => ("Primeiro Uso do SRV", "Acione o freio de mão sob a escotilha de carga para embarcar. Dispense a nave para a órbita se houver ameaça em solo."),
+        _ => ("Reserva de Combustível", "Seu tanque principal caiu abaixo de 20%. Busque já uma estrela KGBFOAM ou estação — ou acione os Fuel Rats antes de secar.")
     };
 
     private void LoadFromDisk()
@@ -390,9 +450,41 @@ public sealed class CadetTutorService : ICommanderScopedService, IDisposable
         lock (_syncLock)
         {
             _completed.Clear();
-            foreach (var id in loaded.CompletedIds) _completed.Add(id);
+            if (loaded.CompletedIds is not null)
+            {
+                foreach (var id in loaded.CompletedIds)
+                {
+                    if (!string.IsNullOrWhiteSpace(id))
+                        _completed.Add(id);
+                }
+            }
             _recentTips.Clear();
-            _recentTips.AddRange(loaded.RecentTips.Take(20));
+            if (loaded.RecentTips is not null)
+                _recentTips.AddRange(loaded.RecentTips.Where(static t => t is not null).Take(20));
+        }
+    }
+
+    private void InvokeChangedSafe()
+    {
+        var handler = Changed;
+        if (handler is null)
+            return;
+        foreach (var sub in Delegate.EnumerateInvocationList(handler))
+        {
+            try { sub(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CadetTutor", $"Changed subscriber failed: {ex.Message}"); }
+        }
+    }
+
+    private void InvokeTipTriggeredSafe(CadetMilestoneTip tip)
+    {
+        var handler = TipTriggered;
+        if (handler is null)
+            return;
+        foreach (var sub in Delegate.EnumerateInvocationList(handler))
+        {
+            try { sub(tip); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("CadetTutor", $"TipTriggered subscriber failed: {ex.Message}"); }
         }
     }
 

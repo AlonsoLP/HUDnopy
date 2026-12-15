@@ -337,12 +337,9 @@ internal sealed partial class TelemetryStateEngine
 
         if (!cfg.EnableSpanshSystemData)
         {
-            var spanshKeys = _explorationBodies.Where(static kv => kv.Value.IsSpanshOnly).Select(static kv => kv.Key).ToList();
-            foreach (string key in spanshKeys)
-            {
-                RemoveExplorationBody(key);
+            bool spanshRemoved = PruneExplorationBodies(static body => body.IsSpanshOnly);
+            if (spanshRemoved)
                 changed = true;
-            }
             foreach (var b in _explorationBodies.Values)
             {
                 if (string.Equals(b.DataSource, "Local+Spansh", StringComparison.OrdinalIgnoreCase))
@@ -357,15 +354,16 @@ internal sealed partial class TelemetryStateEngine
         if (!cfg.EnableEdsmSync)
         {
             if (_state.EdsmDiscoveryIntel is not null) { _state.EdsmDiscoveryIntel = null; changed = true; }
-            var edsmBodyKeys = _explorationBodies
-                .Where(static kv => string.Equals(kv.Value.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
-                .Select(static kv => kv.Key).ToList();
-            foreach (string key in edsmBodyKeys)
+            if (PruneExplorationBodies(static body => string.Equals(body.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase)))
             {
-                RemoveExplorationBody(key);
+                RebuildExplorationBodiesSnapshot();
                 changed = true;
             }
-            if (edsmBodyKeys.Count > 0) RebuildExplorationBodiesSnapshot();
+            if (string.Equals(_state.Shipyard.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
+            {
+                _state.Shipyard = new ShipyardSnapshot();
+                changed = true;
+            }
             var remainingFacs = _state.SystemFactions
                 .Where(static f => !string.Equals(f.DataSource, "EDSM", StringComparison.OrdinalIgnoreCase))
                 .ToList();

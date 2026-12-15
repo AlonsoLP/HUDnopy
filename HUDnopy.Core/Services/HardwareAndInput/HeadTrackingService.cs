@@ -165,10 +165,22 @@ public sealed class HeadTrackingService : IDisposable
 
         if (wantUdp && Volatile.Read(ref _disposed) == 0)
         {
-            lock (_sync)
+            bool stillWantUdp;
+            int latestPort;
+            lock (ConfigService.StateSyncRoot)
             {
-                if (_udpClient is null && Volatile.Read(ref _disposed) == 0)
-                    StartListenerLocked(wantPort);
+                var cfg = _configService.Current;
+                stillWantUdp = cfg.EnableHeadTrackingUdp;
+                latestPort = Math.Clamp(cfg.HeadTrackingUdpPort, 1024, 65535);
+            }
+
+            if (stillWantUdp)
+            {
+                lock (_sync)
+                {
+                    if (_udpClient is null && Volatile.Read(ref _disposed) == 0)
+                        StartListenerLocked(latestPort);
+                }
             }
         }
 
@@ -193,9 +205,10 @@ public sealed class HeadTrackingService : IDisposable
 
     private void StartListenerLocked(int port)
     {
+        UdpClient? udp = null;
         try
         {
-            var udp = new UdpClient(AddressFamily.InterNetwork);
+            udp = new UdpClient(AddressFamily.InterNetwork);
             udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             // Strictly loopback-only so no LAN interface is ever exposed.
             udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
@@ -208,6 +221,7 @@ public sealed class HeadTrackingService : IDisposable
         }
         catch (Exception ex)
         {
+            try { udp?.Dispose(); } catch { }
             AppDiagnosticsLogger.Warn("HeadTracking", $"OpenTrack UDP bind failed on 127.0.0.1:{port}: {ex.Message}");
             _udpClient = null;
             _listenerCts = null;
@@ -377,7 +391,16 @@ public sealed class HeadTrackingService : IDisposable
         }
 
         if (shouldPublish)
-            StateChanged?.Invoke(next);
+            RaiseStateChanged(next);
+    }
+
+    private void RaiseStateChanged(HeadTrackingOverlayState state)
+    {
+        foreach (var h in Delegate.EnumerateInvocationList(StateChanged))
+        {
+            try { h(state); }
+            catch (Exception ex) { AppDiagnosticsLogger.Error("HeadTracking", "StateChanged subscriber failed.", ex); }
+        }
     }
 
     private static void StopListenerResources(CancellationTokenSource? cts, UdpClient? udp)

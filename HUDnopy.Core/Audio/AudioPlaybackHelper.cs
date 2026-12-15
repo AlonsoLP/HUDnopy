@@ -12,6 +12,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
 using HUDnopy.Models;
@@ -138,27 +139,6 @@ public static class AudioPlaybackHelper
             "eva" or "helmet" or "intercom" => "eva",
             _ => "natural"
         };
-
-    /// <summary>
-    /// Creates a shared-mode <see cref="WasapiPlayer"/> with optional per-channel WASAPI output
-    /// device routing, IAudioClient3 low latency, and MMCSS priority, falling back to <see cref="WaveOut"/>.
-    /// </summary>
-    public static IWavePlayer CreateOutputPlayer(int latencyMs = 80, string? deviceId = null)
-    {
-        try
-        {
-            return CreateWasapiPlayerInternal(latencyMs, deviceId);
-        }
-        catch (Exception ex)
-        {
-            AppDiagnosticsLogger.Warn("Audio", $"WasapiPlayer creation failed (HResult=0x{ex.HResult:X8}: {ex.Message}); falling back to WaveOut.");
-            return new WaveOut
-            {
-                BufferMilliseconds = Math.Max(20, latencyMs / 2),
-                NumberOfBuffers = 2
-            };
-        }
-    }
 
     /// <summary>
     /// Creates and initializes an audio player for <paramref name="source"/>, falling back to <see cref="WaveOut"/>
@@ -325,6 +305,77 @@ public static class AudioPlaybackHelper
                 Interlocked.Decrement(ref _activeDeckClicks);
             }
         });
+    }
+
+    /// <summary>
+    /// Safely extracts a ZIP archive to <paramref name="destinationDir"/> enforcing path traversal,
+    /// Unix symlink rejection, entry count, and uncompressed byte limits.
+    /// </summary>
+    internal static void ExtractZipSafely(string zipPath, string destinationDir, int maxEntries, long maxTotalBytes)
+    {
+        string rootFull = Path.GetFullPath(destinationDir);
+        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
+            rootFull += Path.DirectorySeparatorChar;
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        if (archive.Entries.Count > maxEntries)
+            throw new InvalidDataException($"Zip archive exceeds entry limit ({archive.Entries.Count} > {maxEntries}).");
+
+        long totalBytes = 0;
+        Span<byte> buf = stackalloc byte[8192];
+        foreach (var entry in archive.Entries)
+        {
+            // Skip Unix symlink entries (st_mode S_IFLNK == 0xA000).
+            uint unixMode = (uint)(entry.ExternalAttributes >> 16) & 0xF000u;
+            if (unixMode == 0xA000u)
+                continue;
+
+            string destPath = Path.GetFullPath(Path.Combine(rootFull, entry.FullName));
+            if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Blocked unsafe zip entry path: '{entry.FullName}'.");
+
+            if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            {
+                Directory.CreateDirectory(destPath);
+                continue;
+            }
+
+            if (entry.Length > maxTotalBytes || totalBytes + entry.Length > maxTotalBytes)
+                throw new InvalidDataException("Zip archive uncompressed size exceeds limit.");
+
+            string? parentDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            using var entryStream = entry.Open();
+            using var outFs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            int read;
+            while ((read = entryStream.Read(buf)) > 0)
+            {
+                totalBytes += read;
+                if (totalBytes > maxTotalBytes)
+                    throw new InvalidDataException("Zip archive extracted byte limit exceeded.");
+                outFs.Write(buf[..read]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Recursively moves staged files and directories from <paramref name="sourceDir"/> into <paramref name="destDir"/>.
+    /// </summary>
+    internal static void MergeDirectoryContents(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
+        {
+            string targetSubDir = Path.Combine(destDir, Path.GetFileName(subDir));
+            MergeDirectoryContents(subDir, targetSubDir);
+        }
+        foreach (string file in Directory.EnumerateFiles(sourceDir))
+        {
+            string destFile = Path.Combine(destDir, Path.GetFileName(file));
+            File.Move(file, destFile, overwrite: true);
+        }
     }
 
     /// <summary>

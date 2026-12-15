@@ -77,8 +77,9 @@ public sealed class CommanderLogbookService
 
     public IReadOnlyList<CommanderLogbookEntry> GetEntries()
     {
+        EnsureLoaded();
         lock (_sync)
-            return EnsureLoadedLocked().ToList();
+            return (_cachedEntries ?? new List<CommanderLogbookEntry>()).ToList();
     }
 
     /// <summary>
@@ -86,12 +87,13 @@ public sealed class CommanderLogbookService
     /// </summary>
     public void ReloadFromDisk()
     {
-        lock (_sync)
+        lock (_ioSync)
         {
-            _cachedEntries = null;
-            _ = EnsureLoadedLocked();
+            var reloaded = ReadEntriesFromDiskLocked();
+            lock (_sync)
+                _cachedEntries = reloaded;
         }
-        EntriesChanged?.Invoke();
+        PublishEntriesChanged();
     }
 
     public bool DeleteEntry(string? id)
@@ -100,23 +102,26 @@ public sealed class CommanderLogbookService
             return false;
 
         bool removed;
-        string? jsonToSave = null;
-        string path = _entriesFilePath;
-        lock (_sync)
+        lock (_ioSync)
         {
-            var list = EnsureLoadedLocked();
-            int countBefore = list.Count;
-            list.RemoveAll(e => string.Equals(e.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
-            removed = list.Count != countBefore;
-            if (removed)
-                jsonToSave = SerializeEntriesLocked(list);
+            EnsureLoadedUnderIoLock();
+            string? jsonToSave = null;
+            lock (_sync)
+            {
+                var list = _cachedEntries!;
+                int countBefore = list.Count;
+                list.RemoveAll(e => string.Equals(e.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
+                removed = list.Count != countBefore;
+                if (removed)
+                    jsonToSave = SerializeEntriesLocked(list);
+            }
+
+            if (jsonToSave is not null)
+                SaveEntriesJsonLocked(_entriesFilePath, jsonToSave);
         }
 
-        if (jsonToSave is not null)
-            SaveEntriesJson(path, jsonToSave);
-
         if (removed)
-            EntriesChanged?.Invoke();
+            PublishEntriesChanged();
         return removed;
     }
 
@@ -169,7 +174,7 @@ public sealed class CommanderLogbookService
             ? (string.IsNullOrWhiteSpace(_fileWatcher.State.CommanderName) ? "Unknown" : _fileWatcher.State.CommanderName)
             : summary.CommanderName;
         string period = summary.EarliestUtc.HasValue && summary.LatestUtc.HasValue
-            ? $"{summary.EarliestUtc.Value:yyyy-MM-dd} → {summary.LatestUtc.Value:yyyy-MM-dd}"
+            ? $"{summary.EarliestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} → {summary.LatestUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"
             : DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         string narrativeText = "";
@@ -179,12 +184,17 @@ public sealed class CommanderLogbookService
             string facts = BuildCompactAiFacts(commander, scopeLabel, period, summary);
             var (ok, aiText, aiErr) = await _aiCopilot.GenerateLogbookNarrativeAsync(facts, lang, ct).ConfigureAwait(false);
             if (!ok || string.IsNullOrWhiteSpace(aiText))
-                return (false, null, string.Format(ops["logbookAiFailed"], string.IsNullOrWhiteSpace(aiErr) ? "Error" : aiErr));
+                return (false, null, string.Format(CultureInfo.InvariantCulture, ops["logbookAiFailed"], string.IsNullOrWhiteSpace(aiErr) ? "Error" : aiErr));
             narrativeText = aiText.Trim();
             aiUsed = true;
         }
 
-        string title = string.Format(ops["logbookEntryTitle"], commander, scopeLabel, summary.LatestUtc?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        string title = string.Format(
+            CultureInfo.InvariantCulture,
+            ops["logbookEntryTitle"],
+            commander,
+            scopeLabel,
+            summary.LatestUtc?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         string markdown = BuildMarkdown(title, commander, period, scopeLabel, aiUsed, narrativeText, summary, ops);
         string bbCode = BuildInaraBbCode(title, commander, period, scopeLabel, aiUsed, narrativeText, summary, ops);
 
@@ -201,19 +211,23 @@ public sealed class CommanderLogbookService
             Markdown: markdown,
             InaraBbCode: bbCode);
 
-        string entriesJson;
-        string entriesPath = _entriesFilePath;
-        lock (_sync)
+        lock (_ioSync)
         {
-            var list = EnsureLoadedLocked();
-            list.Insert(0, entry);
-            if (list.Count > MaxStoredEntries)
-                list.RemoveRange(MaxStoredEntries, list.Count - MaxStoredEntries);
-            entriesJson = SerializeEntriesLocked(list);
+            EnsureLoadedUnderIoLock();
+            string entriesJson;
+            lock (_sync)
+            {
+                var list = _cachedEntries!;
+                list.Insert(0, entry);
+                if (list.Count > MaxStoredEntries)
+                    list.RemoveRange(MaxStoredEntries, list.Count - MaxStoredEntries);
+                entriesJson = SerializeEntriesLocked(list);
+            }
+
+            SaveEntriesJsonLocked(_entriesFilePath, entriesJson);
         }
 
-        SaveEntriesJson(entriesPath, entriesJson);
-        EntriesChanged?.Invoke();
+        PublishEntriesChanged();
         return (true, entry, ops["logbookGeneratedOk"]);
     }
 
@@ -222,7 +236,7 @@ public sealed class CommanderLogbookService
         ArgumentNullException.ThrowIfNull(entry);
         string safeScope = NormalizeScope(entry.Scope);
         string dest = Path.GetFullPath(string.IsNullOrWhiteSpace(targetPath)
-            ? Path.Combine(_storageDir, "Exports", $"Logbook_{entry.CreatedUtc:yyyy-MM-dd_HH-mm-ss}_{safeScope}.md")
+            ? Path.Combine(_storageDir, "Exports", $"Logbook_{entry.CreatedUtc.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)}_{safeScope}.md")
             : targetPath.Trim());
         lock (_ioSync)
             JournalEventHelpers.AtomicWriteUtf8File(dest, entry.Markdown);
@@ -326,9 +340,11 @@ public sealed class CommanderLogbookService
         // Attach recent converted screenshots captured during the same window
         if (_screenshotManager is not null && summary.EarliestUtc.HasValue)
         {
+            DateTimeOffset upperBound = (summary.LatestUtc ?? DateTimeOffset.UtcNow).AddMinutes(5);
             foreach (var shot in _screenshotManager.GetRecentScreenshots())
             {
                 if (shot.TimestampUtc >= summary.EarliestUtc.Value &&
+                    shot.TimestampUtc <= upperBound &&
                     summary.RecentScreenshots.Count < 8)
                 {
                     summary.RecentScreenshots.Add(shot);
@@ -479,7 +495,8 @@ public sealed class CommanderLogbookService
             sb.AppendLine($"Route: {s.StartSystem} -> {s.EndSystem}");
         if (s.ShipsFlown.Count > 0)
             sb.AppendLine($"Ships: {string.Join(", ", s.ShipsFlown.Take(4))}");
-        sb.AppendLine($"Stats: {s.TotalJumps} jumps, {s.TotalDistanceLy:0.1} LY, {s.UniqueSystems.Count} unique systems, {s.CarrierJumps} carrier jumps, {s.MissionsCompleted} missions, {s.BountyKills} bounties ({s.BountyCredits:N0} CR), {s.Interdictions} interdictions, {s.Deaths} ship losses");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+            $"Stats: {s.TotalJumps} jumps, {s.TotalDistanceLy:0.0} LY, {s.UniqueSystems.Count} unique systems, {s.CarrierJumps} carrier jumps, {s.MissionsCompleted} missions, {s.BountyKills} bounties ({s.BountyCredits:N0} CR), {s.Interdictions} interdictions, {s.Deaths} ship losses"));
         if (s.FirstDiscoveries.Count > 0)
             sb.AppendLine($"First discoveries ({s.FirstDiscoveries.Count}): {string.Join(", ", s.FirstDiscoveries.Take(8))}");
         if (s.FirstFootfalls.Count > 0)
@@ -527,14 +544,14 @@ public sealed class CommanderLogbookService
 
         sb.AppendLine($"## {ops["logbookSectionMilestones"]}");
         sb.AppendLine();
-        sb.AppendLine($"- **{ops["logbookStatNavigation"]}:** {s.TotalJumps:N0} jumps · {s.TotalDistanceLy.ToString("N1", CultureInfo.InvariantCulture)} LY · {s.UniqueSystems.Count:N0} systems{(s.CarrierJumps > 0 ? $" · {s.CarrierJumps} Carrier jumps" : "")}");
-        sb.AppendLine($"- **{ops["logbookStatDiscovery"]}:** {s.FirstDiscoveries.Count:N0} first discoveries · {s.FirstFootfalls.Count:N0} first footfalls · {s.ElwBodies.Count} ELW / {s.WaterWorlds.Count} WW / {s.AmmoniaWorlds.Count} AW");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"- **{ops["logbookStatNavigation"]}:** {s.TotalJumps:N0} jumps · {s.TotalDistanceLy:N1} LY · {s.UniqueSystems.Count:N0} systems{(s.CarrierJumps > 0 ? $" · {s.CarrierJumps} Carrier jumps" : "")}"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"- **{ops["logbookStatDiscovery"]}:** {s.FirstDiscoveries.Count:N0} first discoveries · {s.FirstFootfalls.Count:N0} first footfalls · {s.ElwBodies.Count} ELW / {s.WaterWorlds.Count} WW / {s.AmmoniaWorlds.Count} AW"));
         if (s.OrganicsCount > 0)
-            sb.AppendLine($"- **{ops["logbookStatExobiology"]}:** {s.OrganicsCount:N0} ({string.Join(", ", s.OrganicsSpecies.Take(6))})");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"- **{ops["logbookStatExobiology"]}:** {s.OrganicsCount:N0} ({string.Join(", ", s.OrganicsSpecies.Take(6))})"));
         if (s.BountyKills > 0 || s.Interdictions > 0 || s.Deaths > 0)
-            sb.AppendLine($"- **{ops["logbookStatCombat"]}:** {s.BountyKills:N0} bounties ({s.BountyCredits:N0} CR) · {s.Interdictions:N0} interdictions · {s.Deaths:N0} losses");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"- **{ops["logbookStatCombat"]}:** {s.BountyKills:N0} bounties ({s.BountyCredits:N0} CR) · {s.Interdictions:N0} interdictions · {s.Deaths:N0} losses"));
         if (s.MissionsCompleted > 0 || s.Promotions.Count > 0)
-            sb.AppendLine($"- **{ops["logbookStatCareer"]}:** {s.MissionsCompleted:N0} missions{(s.Promotions.Count > 0 ? $" · Promotions: {string.Join(", ", s.Promotions)}" : "")}");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"- **{ops["logbookStatCareer"]}:** {s.MissionsCompleted:N0} missions{(s.Promotions.Count > 0 ? $" · Promotions: {string.Join(", ", s.Promotions)}" : "")}"));
         if (s.FirstFootfalls.Count > 0)
             sb.AppendLine($"- **First Footfalls:** {string.Join(", ", s.FirstFootfalls.Take(8))}");
         if (s.ElwBodies.Count > 0)
@@ -554,7 +571,7 @@ public sealed class CommanderLogbookService
                 sb.AppendLine($"- `{shot.OutputFileName}` — {shot.SystemName}{(string.IsNullOrWhiteSpace(shot.BodyName) ? "" : $" / {shot.BodyName}")}");
         }
         sb.AppendLine();
-        sb.AppendLine($"*HUDnopy v{HttpClientHeaderDefaults.ProductVersion} · {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm} UTC*");
+        sb.AppendLine($"*HUDnopy v{HttpClientHeaderDefaults.ProductVersion} · {DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC*");
         return sb.ToString();
     }
 
@@ -583,12 +600,12 @@ public sealed class CommanderLogbookService
 
         sb.AppendLine($"[b]{ops["logbookSectionMilestones"]}[/b]");
         sb.AppendLine("[list]");
-        sb.AppendLine($"[*][b]{ops["logbookStatNavigation"]}:[/b] {s.TotalJumps:N0} jumps, {s.TotalDistanceLy.ToString("N1", CultureInfo.InvariantCulture)} LY, {s.UniqueSystems.Count:N0} systems");
-        sb.AppendLine($"[*][b]{ops["logbookStatDiscovery"]}:[/b] {s.FirstDiscoveries.Count:N0} first discoveries, {s.FirstFootfalls.Count:N0} first footfalls, {s.ElwBodies.Count} ELW / {s.WaterWorlds.Count} WW / {s.AmmoniaWorlds.Count} AW");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"[*][b]{ops["logbookStatNavigation"]}:[/b] {s.TotalJumps:N0} jumps, {s.TotalDistanceLy:N1} LY, {s.UniqueSystems.Count:N0} systems"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"[*][b]{ops["logbookStatDiscovery"]}:[/b] {s.FirstDiscoveries.Count:N0} first discoveries, {s.FirstFootfalls.Count:N0} first footfalls, {s.ElwBodies.Count} ELW / {s.WaterWorlds.Count} WW / {s.AmmoniaWorlds.Count} AW"));
         if (s.OrganicsCount > 0)
-            sb.AppendLine($"[*][b]{ops["logbookStatExobiology"]}:[/b] {s.OrganicsCount:N0} ({string.Join(", ", s.OrganicsSpecies.Take(6))})");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"[*][b]{ops["logbookStatExobiology"]}:[/b] {s.OrganicsCount:N0} ({string.Join(", ", s.OrganicsSpecies.Take(6))})"));
         if (s.BountyKills > 0 || s.Interdictions > 0 || s.Deaths > 0)
-            sb.AppendLine($"[*][b]{ops["logbookStatCombat"]}:[/b] {s.BountyKills:N0} bounties ({s.BountyCredits:N0} CR), {s.Interdictions:N0} interdictions, {s.Deaths:N0} losses");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"[*][b]{ops["logbookStatCombat"]}:[/b] {s.BountyKills:N0} bounties ({s.BountyCredits:N0} CR), {s.Interdictions:N0} interdictions, {s.Deaths:N0} losses"));
         if (s.SystemNotes.Count > 0)
         {
             foreach (var (sys, note) in s.SystemNotes.Take(5))
@@ -599,11 +616,35 @@ public sealed class CommanderLogbookService
         return sb.ToString();
     }
 
-    private List<CommanderLogbookEntry> EnsureLoadedLocked()
+    private void EnsureLoaded()
     {
-        if (_cachedEntries is not null)
-            return _cachedEntries;
+        lock (_sync)
+        {
+            if (_cachedEntries is not null)
+                return;
+        }
 
+        lock (_ioSync)
+            EnsureLoadedUnderIoLock();
+    }
+
+    private void EnsureLoadedUnderIoLock()
+    {
+        lock (_sync)
+        {
+            if (_cachedEntries is not null)
+                return;
+        }
+
+        var loaded = ReadEntriesFromDiskLocked();
+        lock (_sync)
+        {
+            _cachedEntries ??= loaded;
+        }
+    }
+
+    private List<CommanderLogbookEntry> ReadEntriesFromDiskLocked()
+    {
         try
         {
             var fileInfo = new FileInfo(_entriesFilePath);
@@ -613,8 +654,10 @@ public sealed class CommanderLogbookService
                 var parsed = JsonSerializer.Deserialize(json, CommanderLogbookJsonContext.Default.ListCommanderLogbookEntry);
                 if (parsed is not null)
                 {
-                    _cachedEntries = parsed;
-                    return _cachedEntries;
+                    return parsed
+                        .Where(static e => e is not null && !string.IsNullOrWhiteSpace(e.Id))
+                        .Take(MaxStoredEntries)
+                        .ToList();
                 }
             }
         }
@@ -623,23 +666,30 @@ public sealed class CommanderLogbookService
             AppDiagnosticsLogger.Warn("Logbook", $"Failed to load logbook entries: {ex.Message}");
         }
 
-        _cachedEntries = new List<CommanderLogbookEntry>();
-        return _cachedEntries;
+        return new List<CommanderLogbookEntry>();
     }
 
     private static string SerializeEntriesLocked(List<CommanderLogbookEntry> entries) =>
         JsonSerializer.Serialize(entries, CommanderLogbookJsonContext.Default.ListCommanderLogbookEntry);
 
-    private void SaveEntriesJson(string path, string json)
+    private static void SaveEntriesJsonLocked(string path, string json)
     {
         try
         {
-            lock (_ioSync)
-                JournalEventHelpers.AtomicWriteUtf8File(path, json);
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("Logbook", $"Failed to save logbook entries: {ex.Message}");
+        }
+    }
+
+    private void PublishEntriesChanged()
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(EntriesChanged))
+        {
+            try { handler(); }
+            catch (Exception ex) { AppDiagnosticsLogger.Warn("Logbook", $"EntriesChanged subscriber failed: {ex.Message}"); }
         }
     }
 

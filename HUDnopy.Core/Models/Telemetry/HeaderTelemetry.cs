@@ -98,7 +98,7 @@ public static class HeaderTelemetry
 
         var dashboard = DashboardTranslations.ForLanguage(language);
         var flight = FlightTranslations.ForLanguage(language);
-        var culture = CultureInfo.GetCultureInfo(language);
+        var culture = LanguageCatalog.GetCulture(language);
         bool hasSession = state.CommanderName != "CMDR DESCONOCIDO";
         string number(double value) => value.ToString("0.0", culture);
 
@@ -147,12 +147,15 @@ public static class HeaderTelemetry
 
         if (Need(HeaderModuleMask.Fuel))
         {
-            double fuelPct = state.HasFuelCapacity && state.FuelMax > 0
-                ? Math.Clamp(state.FuelMain / state.FuelMax * 100, 0, 100)
+            bool finiteMain = double.IsFinite(state.FuelMain);
+            bool finiteMax = double.IsFinite(state.FuelMax);
+            double safeMain = finiteMain ? Math.Max(0, state.FuelMain) : 0;
+            double fuelPct = finiteMain && finiteMax && state.HasFuelCapacity && state.FuelMax > 0
+                ? Math.Clamp(safeMain / state.FuelMax * 100, 0, 100)
                 : 0;
-            string fuel = state.HasFuelCapacity && state.FuelMax > 0
-                ? $"{number(state.FuelMain)} / {number(state.FuelMax)} T ({number(fuelPct)}%)"
-                : state.HasStatusTelemetry ? $"{number(state.FuelMain)} T ({dashboard["capacityUnconfirmed"]})" : "---";
+            string fuel = finiteMain && finiteMax && state.HasFuelCapacity && state.FuelMax > 0
+                ? $"{number(safeMain)} / {number(state.FuelMax)} T ({number(fuelPct)}%)"
+                : state.HasStatusTelemetry && finiteMain ? $"{number(safeMain)} T ({dashboard["capacityUnconfirmed"]})" : "---";
 
             modules.Add(new HeaderModule(
                 "fuel",
@@ -161,7 +164,7 @@ public static class HeaderTelemetry
                 (enabled & HeaderModuleMask.Fuel) != 0,
                 GaugeKind: "fuel",
                 Percent: fuelPct,
-                SecondaryActive: state.HasFuelCapacity && state.FuelMax > 0));
+                SecondaryActive: finiteMax && state.HasFuelCapacity && state.FuelMax > 0));
         }
 
         if (Need(HeaderModuleMask.Cargo))

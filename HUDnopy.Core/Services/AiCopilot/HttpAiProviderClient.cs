@@ -289,7 +289,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         try
         {
             byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "AI.Vision", "Vision HTTP", ct).ConfigureAwait(false);
+            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "Vision HTTP", ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -310,16 +310,18 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         IReadOnlyList<AiConfigProposal> pendingProposals,
         SentenceStreamSpeaker? streamSpeaker = null,
         List<(string Role, string Content)>? history = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? maxTokensOverride = null,
+        int? thinkingBudgetOverride = null)
     {
         if (string.IsNullOrWhiteSpace(cfg.AiGeminiApiKey) || string.IsNullOrWhiteSpace(cfg.AiGeminiModel))
             return (false, "Configura tu Gemini API Key y modelo en AJUSTES.");
 
         string model = NormalizeGeminiModelName(cfg.AiGeminiModel);
         // Voice audio path defaults to fast thinking budget unless user explicitly forced "yes"
-        int thinkingBudget = string.Equals(cfg.AiThinkingMode, "yes", StringComparison.OrdinalIgnoreCase)
+        int thinkingBudget = thinkingBudgetOverride ?? (string.Equals(cfg.AiThinkingMode, "yes", StringComparison.OrdinalIgnoreCase)
             ? (cfg.AiVerbosity == "detailed" ? 1024 : 512)
-            : 0;
+            : 0);
 
         string audioInstruction = string.IsNullOrWhiteSpace(requiredWakeWord)
             ? "Escucha el mensaje de voz del comandante y responde directamente. Si solo pide silencio o parar de hablar, responde únicamente [[SILENCE]]."
@@ -371,7 +373,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             }
         });
 
-        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contentsList.ToArray(), thinkingBudget, streamSpeaker, isAudio: true, ct: ct).ConfigureAwait(false);
+        return await StreamGeminiInternalAsync(cfg, model, systemPrompt, contentsList.ToArray(), thinkingBudget, streamSpeaker, isAudio: true, maxTokensOverride: maxTokensOverride, ct: ct).ConfigureAwait(false);
     }
 
     public async Task<(bool Success, string Transcript)> TranscribeWithWhisperAsync(
@@ -516,12 +518,19 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             }
             if (phrases.Count > 0)
             {
-                var choices = new Choices(phrases.ToArray());
-                var macroGrammar = new Grammar(new GrammarBuilder(choices) { Culture = recognizerInfo.Culture })
+                try
                 {
-                    Weight = 1.0f
-                };
-                engine.LoadGrammar(macroGrammar);
+                    var choices = new Choices(phrases.ToArray());
+                    var macroGrammar = new Grammar(new GrammarBuilder(choices) { Culture = recognizerInfo.Culture })
+                    {
+                        Weight = 1.0f
+                    };
+                    engine.LoadGrammar(macroGrammar);
+                }
+                catch (Exception ex)
+                {
+                    AppDiagnosticsLogger.Warn("AI.WindowsSpeech", $"Failed loading voice macro grammar; falling back to dictation only: {ex.Message}");
+                }
             }
 
             engine.LoadGrammar(new DictationGrammar());
@@ -597,6 +606,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         string apiKey,
         CancellationToken ct = default)
     {
+        string? activeKeyForRedaction = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim();
         try
         {
             string normalizedProvider = (provider ?? "").Trim().ToLowerInvariant();
@@ -604,6 +614,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             {
                 if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
                     return (false, new List<string>(), keyErr);
+                activeKeyForRedaction = cleanKey;
                 if (string.IsNullOrWhiteSpace(cleanKey))
                     return (false, new List<string>(), "Introduce primero tu Gemini API Key.");
 
@@ -677,6 +688,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
 
                 if (!TryNormalizeApiKey(apiKey, out string cleanKey, out string keyErr))
                     return (false, new List<string>(), keyErr);
+                activeKeyForRedaction = cleanKey;
 
                 if (!AiTextUtilities.TryBuildAiEndpointUri(endpoint, "/models", cleanKey, out Uri? modelsUri, out string uriErr) || modelsUri is null)
                     return (false, new List<string>(), uriErr);
@@ -734,7 +746,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         catch (Exception ex)
         {
             AppDiagnosticsLogger.ExternalFailure("AI.Models", $"Failed to fetch available models for provider '{provider}'", ex);
-            return (false, new List<string>(), $"Error al consultar modelos: {SafeMessage(ex.Message)}");
+            return (false, new List<string>(), $"Error al consultar modelos: {SafeMessage(ex.Message, activeKeyForRedaction)}");
         }
     }
 
@@ -778,7 +790,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         try
         {
             byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "AI.OpenAI", "Error HTTP", ct).ConfigureAwait(false);
+            return await ExecuteOpenAiChatCompletionsAsync(endpointUri, cleanKey, payloadBytes, streamSpeaker, useStream, "Error HTTP", ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -797,7 +809,6 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
         byte[] payloadBytes,
         SentenceStreamSpeaker? streamSpeaker,
         bool useStream,
-        string diagCategory,
         string httpErrorPrefix,
         CancellationToken ct)
     {
@@ -850,6 +861,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                     string json = sseItem.Data.Trim();
                     if (string.IsNullOrEmpty(json))
                         continue;
+                    idleCts.CancelAfter(TimeSpan.FromSeconds(25));
                     if (json == "[DONE]")
                         break;
                     try
@@ -917,7 +929,6 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
             }
         }
 
-        _ = diagCategory;
         return (false, "Respuesta vacía del proveedor IA.");
     }
 
@@ -1007,6 +1018,7 @@ internal sealed class HttpAiProviderClient : IAiProviderClient
                     string json = sseItem.Data.Trim();
                     if (string.IsNullOrEmpty(json))
                         continue;
+                    idleCts.CancelAfter(TimeSpan.FromSeconds(20));
 
                     try
                     {

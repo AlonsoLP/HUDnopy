@@ -34,7 +34,6 @@ public sealed class FieldNotesService : ICommanderScopedService
     private readonly Lock _sync = new();
     private readonly Lock _ioSync = new();
 
-    private string _storageDir;
     private string _filePath;
     private string _activeScope = "default";
     private readonly List<FieldNotePersistedItem> _notes = new();
@@ -57,11 +56,15 @@ public sealed class FieldNotesService : ICommanderScopedService
         ArgumentNullException.ThrowIfNull(configService);
         _watcher = watcher ?? throw new ArgumentNullException(nameof(watcher));
 
-        _storageDir = ResolveInitialDirectory(configService, storageDirectoryOverride);
-        _filePath = Path.Combine(_storageDir, "field-notes.json");
+        string initialDir = ResolveInitialDirectory(configService, storageDirectoryOverride);
+        _filePath = Path.Combine(initialDir, "field-notes.json");
 
-        LoadLocked();
-        _current = BuildSnapshotLocked();
+        var loaded = ReadNotesFromPath(_filePath);
+        lock (_sync)
+        {
+            _notes.AddRange(loaded);
+            _current = BuildSnapshotLocked();
+        }
     }
 
     /// <summary>
@@ -78,38 +81,48 @@ public sealed class FieldNotesService : ICommanderScopedService
         if (string.IsNullOrWhiteSpace(scope))
             scope = "default";
 
-        FieldNotesSnapshot snap;
-        FieldNotesPersistenceDto? migrateDto = null;
-
         lock (_sync)
         {
             if (string.Equals(_filePath, targetPath, StringComparison.OrdinalIgnoreCase))
                 return;
-
-            _storageDir = targetDir;
-            _filePath = targetPath;
-            _activeScope = scope;
-
-            if (File.Exists(targetPath))
-            {
-                _notes.Clear();
-                LoadLocked();
-            }
-            else if (isInitialAdoption && _notes.Count > 0)
-            {
-                migrateDto = SnapshotPersistenceLocked();
-            }
-            else
-            {
-                _notes.Clear();
-            }
-
-            snap = BuildSnapshotLocked();
-            Volatile.Write(ref _current, snap);
         }
 
-        if (migrateDto is not null)
-            SavePersistence(targetPath, migrateDto);
+        FieldNotesSnapshot snap;
+        lock (_ioSync)
+        {
+            bool targetExists = File.Exists(targetPath);
+            List<FieldNotePersistedItem> loaded = targetExists ? ReadNotesFromPath(targetPath) : new List<FieldNotePersistedItem>();
+            FieldNotesPersistenceDto? migrateDto = null;
+
+            lock (_sync)
+            {
+                if (string.Equals(_filePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                _filePath = targetPath;
+                _activeScope = scope;
+
+                if (targetExists)
+                {
+                    _notes.Clear();
+                    _notes.AddRange(loaded);
+                }
+                else if (isInitialAdoption && _notes.Count > 0)
+                {
+                    migrateDto = SnapshotPersistenceLocked();
+                }
+                else
+                {
+                    _notes.Clear();
+                }
+
+                snap = BuildSnapshotLocked();
+                Volatile.Write(ref _current, snap);
+            }
+
+            if (migrateDto is not null)
+                SavePersistenceLocked(targetPath, migrateDto);
+        }
 
         PublishSnapshot(snap);
     }
@@ -146,21 +159,25 @@ public sealed class FieldNotesService : ICommanderScopedService
         };
 
         FieldNotesSnapshot snap;
-        FieldNotesPersistenceDto dto;
-        string path;
-        lock (_sync)
+        lock (_ioSync)
         {
-            _notes.Insert(0, entry);
-            if (_notes.Count > MaxNotes)
-                _notes.RemoveRange(MaxNotes, _notes.Count - MaxNotes);
+            FieldNotesPersistenceDto dto;
+            string path;
+            lock (_sync)
+            {
+                _notes.Insert(0, entry);
+                if (_notes.Count > MaxNotes)
+                    _notes.RemoveRange(MaxNotes, _notes.Count - MaxNotes);
 
-            path = _filePath;
-            dto = SnapshotPersistenceLocked();
-            snap = BuildSnapshotLocked();
-            Volatile.Write(ref _current, snap);
+                path = _filePath;
+                dto = SnapshotPersistenceLocked();
+                snap = BuildSnapshotLocked();
+                Volatile.Write(ref _current, snap);
+            }
+
+            SavePersistenceLocked(path, dto);
         }
 
-        SavePersistence(path, dto);
         PublishSnapshot(snap);
 
         var createdItem = snap.Notes.FirstOrDefault(n => string.Equals(n.Id, entry.Id, StringComparison.Ordinal));
@@ -175,21 +192,25 @@ public sealed class FieldNotesService : ICommanderScopedService
             return false;
 
         FieldNotesSnapshot snap;
-        FieldNotesPersistenceDto dto;
-        string path;
-        lock (_sync)
+        lock (_ioSync)
         {
-            int removed = _notes.RemoveAll(n => string.Equals(n.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (removed == 0)
-                return false;
+            FieldNotesPersistenceDto dto;
+            string path;
+            lock (_sync)
+            {
+                int removed = _notes.RemoveAll(n => string.Equals(n.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (removed == 0)
+                    return false;
 
-            path = _filePath;
-            dto = SnapshotPersistenceLocked();
-            snap = BuildSnapshotLocked();
-            Volatile.Write(ref _current, snap);
+                path = _filePath;
+                dto = SnapshotPersistenceLocked();
+                snap = BuildSnapshotLocked();
+                Volatile.Write(ref _current, snap);
+            }
+
+            SavePersistenceLocked(path, dto);
         }
 
-        SavePersistence(path, dto);
         PublishSnapshot(snap);
         return true;
     }
@@ -258,37 +279,61 @@ public sealed class FieldNotesService : ICommanderScopedService
         }).ToList()
     };
 
-    private void LoadLocked()
+    private static List<FieldNotePersistedItem> ReadNotesFromPath(string path)
     {
+        var loaded = new List<FieldNotePersistedItem>();
         try
         {
-            if (!File.Exists(_filePath))
-                return;
+            if (!File.Exists(path))
+                return loaded;
 
-            string json = File.ReadAllText(_filePath, Encoding.UTF8);
+            string json = File.ReadAllText(path, Encoding.UTF8);
             var dto = JsonSerializer.Deserialize(json, CoreJsonContext.Default.FieldNotesPersistenceDto);
             if (dto?.Notes is null)
-                return;
+                return loaded;
 
             foreach (var n in dto.Notes)
             {
-                if (n is not null && !string.IsNullOrWhiteSpace(n.NoteText))
-                    _notes.Add(n);
+                if (loaded.Count >= MaxNotes)
+                    break;
+                if (n is null || string.IsNullOrWhiteSpace(n.NoteText))
+                    continue;
+
+                string cleanText = n.NoteText.Trim();
+                if (cleanText.Length > MaxNoteLength)
+                    cleanText = cleanText[..MaxNoteLength].TrimEnd();
+
+                string id = !string.IsNullOrWhiteSpace(n.Id) ? n.Id.Trim() : Guid.NewGuid().ToString("N")[..12];
+                string sys = string.IsNullOrWhiteSpace(n.StarSystem) ? "Unknown System" : n.StarSystem.Trim();
+                string body = string.IsNullOrWhiteSpace(n.BodyName) ? "" : n.BodyName.Trim();
+                double? lat = n.Latitude is double la && double.IsFinite(la) ? la : null;
+                double? lon = n.Longitude is double lo && double.IsFinite(lo) ? lo : null;
+
+                loaded.Add(new FieldNotePersistedItem
+                {
+                    Id = id,
+                    CreatedUtc = n.CreatedUtc,
+                    StarSystem = sys,
+                    BodyName = body,
+                    Latitude = lat,
+                    Longitude = lon,
+                    NoteText = cleanText
+                });
             }
         }
         catch (Exception ex)
         {
             AppDiagnosticsLogger.Warn("FieldNotes", $"Failed to load field-notes.json: {ex.Message}");
         }
+        return loaded;
     }
 
-    private void SavePersistence(string path, FieldNotesPersistenceDto dto)
+    private static void SavePersistenceLocked(string path, FieldNotesPersistenceDto dto)
     {
         try
         {
             string json = JsonSerializer.Serialize(dto, CoreJsonContext.Default.FieldNotesPersistenceDto);
-            lock (_ioSync)
-                JournalEventHelpers.AtomicWriteUtf8File(path, json);
+            JournalEventHelpers.AtomicWriteUtf8File(path, json);
         }
         catch (Exception ex)
         {
